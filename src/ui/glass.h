@@ -6,9 +6,12 @@
 #define SB_GLASS_H
 #include "ui/gfx.h"
 #include "core/anim.h"
-typedef struct { GfxTarget t; int ok; Tween a; } SGlass;
+typedef struct { GfxTarget t; int ok; Tween a; int own; GfxTarget st[3]; } SGlass; /* own: its blur's steps its own (sglass_prepare), else shared */
 /* bakes the page region (layout units) the sheet will cover; the glass then fades in over 0.3 s */
 void sglass_bake(SGlass *g, float x, float y, float w, float h);
+/* the targets a sheet of that size bakes into, made ahead and kept (its blur's steps its own), so its first bake makes
+   no framebuffer (slow on the TV). One a call: call it once a frame until it returns 1 (all four made). Nothing is drawn */
+int  sglass_prepare(SGlass *g, float w, float h);
 void sglass_tick(SGlass *g, float dt);
 /* the sheet's surface: its opaque base and the glass over it, corners rounded by r */
 void sglass_draw(const SGlass *g, float x, float y, float w, float h, float r);

@@ -24,7 +24,7 @@ static void nr_tick(Board *b, float dt) {
   NR.base = base; tween_tick(&NR.y, dt); }
 /* the page: every row from its place, the ones above the focused row fading out in the 40 px over its title */
 static void nr_draw(Board *b, float A) {
-  int vis = 0; float cum = 0;
+  int vis = 0; float cum = 0; A *= 1 - 0.5f * navpill_dim(); /* (the drawer open: the rows at half) */
   for (int i = 0; i < b->n; i++) { if (!row_on(b, i)) continue; Row *r = &b->rows[i]; float h = row_h(r), y = NX_ROWS_Y + cum - NR.y.v; cum += h;
     float fa = y >= NX_ROWS_Y ? 1 : clampf((y - (NX_ROWS_Y - NR_FADE)) / NR_FADE, 0, 1);
     if (fa > 0.003f && y < SB_H) row_put(b, r, i, y, A * fa, vis++);
@@ -88,5 +88,6 @@ static void nr_hero_draw(Board *b, float a, float ry) {
   gfx_offset_pop(); gfx_opacity_pop(); }
 /* Back on Home: first to row 1, card 1 (its scroll back to the start), then Origin's own (0: the bar, the exit prompt) */
 static int nr_back(Board *b) {
+  if (topNav.active) return 0; /* (the pill: the exit question, core/app.c) */
   int n = first_visible_row(b, 0, 1); if (n < 0) return 0; Row *t = &b->rows[n]; if (b->rowIdx == n && t->col <= 0) return 0;
   b->rowIdx = n; t->col = 0; slide_row(t); hero_soon(b, hs_ms(b)); return 1; }

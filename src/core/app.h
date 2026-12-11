@@ -115,6 +115,7 @@ void topnav_focus(void);
 void topnav_draw(void);
 void topnav_tick(float dt);
 void topnav_switch(int idx);
+void topnav_go(int idx);     /* one of its places, as the colour keys go there (Noir's drawer) */
 void topnav_release(void); /* the focus out of the top bar, its highlight fading */
 
 /* ---- the backdrop ---- */

@@ -20,6 +20,7 @@
 #include "screens/revpanel.h"
 #include "ui/glass.h"
 #include "ui/tokens.h"
+#include "ui/navpill.h"
 #include "screens/welcome.h"
 #include "screens/whos.h"
 #include "ui/face.h"
@@ -371,7 +372,7 @@ void app_clock_face_next(void) { clockFaceAsk = 1; }
 static int clock_face_on(void) { return (clockLiquid || clockFaceAsk) && profiles_on() && SCR != SCR_LOGIN; }
 static float clockW(void) { return text_width(app_clock_12() ? "00:00 PM" : "00:00", CLOCK_PX, 600, -0.6f); }
 static float clockNameW; /* the name's room as the glass opens (focused) */
-void app_clock_face_slot(float *cx, float *cy, float *d) { float W0 = text_width("00:00", CLOCK_PX, 600, -0.6f), right = app_rtl() ? CLOCK_R + W0 : SB_W - CLOCK_R, W = clockW(), ph = CLOCK_PH, py = 50 - ph / 2;
+void app_clock_face_slot(float *cx, float *cy, float *d) { if (navpill_on()) { navpill_face_slot(cx, cy, d); return; } /* (Noir's Home: in its pill) */ float W0 = text_width("00:00", CLOCK_PX, 600, -0.6f), right = app_rtl() ? CLOCK_R + W0 : SB_W - CLOCK_R, W = clockW(), ph = CLOCK_PH, py = 50 - ph / 2;
   *d = CLOCK_FACE; *cy = py + ph / 2; *cx = app_rtl() ? right + CLOCK_PAD + clockNameW + CLOCK_FACE / 2 : right - W - CLOCK_PAD - clockNameW - CLOCK_FACE / 2; } /* (as app_clock_draw puts it) */
 static void face_focus(int i, int b);
 static void face_act(int i, int b);
@@ -468,10 +469,13 @@ static void topnav_enter_content(void) {
   else if (t != SCR_SEARCH && t != SCR_SET && screens[SCR] && screens[SCR]->key) screens[SCR]->key(K_DOWN); /* Search and Settings keep their own top highlight */
   topnav_paint();
 }
+/* one of the bar's places, as its colour keys go there (Noir's drawer: ui/navpill.c) */
+void topnav_go(int i) { topnav_flush(1); if (chipScr(i) != SCR) { topNav.idx = -1; topnav_switch(i); } topNav.idx = i; topnav_enter_content(); }
 static void topnav_nudge(void) { nudge_start(&topNav.nudge, K_UP); }
 /* the pill leaves on the key press; the screen follows once the remote rests (150 ms): building a screen in
    the same moment starves the slide, and passing through a tab on the way to another one no longer builds it */
 static int topnav_key(int k) {
+  if (navpill_on()) return navpill_key(k); /* Noir's Home: the pill and its drawer */
   if (update_pill_key(k, topNav.idx == NAV_SET)) { topnav_paint(); return 1; }
   topnav_paint();
   /* the face (with profiles): in the clock's glass, after Library; OK opens the other faces, Down goes into the page */
@@ -500,6 +504,7 @@ static int topnav_key(int k) {
   return 1;
 }
 void topnav_tick(float dt) {
+  navpill_tick(dt);
   if (topNav.want >= 0 && NOW >= topNav.swAt) topnav_flush(0);
   tween_tick(&topNav.px, dt); tween_tick(&topNav.pw, dt); tween_tick(&topNav.pill, dt); for (int i = 0; i < 2; i++) { tween_tick(&topNav.cornerF[i], dt); tween_tick(&topNav.cornerS[i], dt); tween_tick(&topNav.dotK[i], dt); } tween_tick(&topNav.setRot, dt);
   nudge_tick(&topNav.nudge, dt); if (edKick > 0) { edKick -= dt / 0.9f; if (edKick < 0) edKick = 0; }
@@ -586,6 +591,7 @@ const char *topnav_edit_label = "Appearance"; /* the capsule's words while it is
 /* the tabs' capsule, from its left end to its right (right to left the tabs stand the other way round) */
 static void caps_span(float *x0, float *x1) { int a = app_rtl() ? NAV_LIB : NAV_DISC, b = app_rtl() ? NAV_DISC : NAV_LIB; *x0 = topNav.chipX[a] - 8; *x1 = topNav.chipX[b] + topNav.chipW[b] + 8; }
 void topnav_draw(void) {
+  if (navpill_on()) { navpill_draw(); return; } /* Noir's Home: its pill instead of the bar, and no clock */
   if (!topNav.laidOut) topnav_paint();
   int signin = SCR == SCR_LOGIN; float pg = revpanel_page_k(); /* the reviews risen into the title page: the bar goes up and away for its buttons */
   if (pg >= 0.999f) return;
@@ -922,8 +928,10 @@ void app_go(Scr s, const void *params, int noStack) {
 void app_back(void) {
   if (topNav.want >= 0) { topnav_flush(1); Scr cur = (SCR == SCR_DETAIL || SCR == SCR_SIM) ? SCR_HOME : SCR; for (int j = 0; j < 5; j++) if (chipScr(j) == cur) topNav.idx = j; topnav_paint(); return; } /* Back while the pill travels: it returns */
   if (app_overlay) { app_overlay->key(K_BACK); return; }
+  if (navpill_back()) return; /* Noir's drawer open: it closes */
   if (SCR == SCR_LOGIN) { if (screens[SCR] && screens[SCR]->key) screens[SCR]->key(K_BACK); return; }
   if (screens[SCR] && screens[SCR]->key && screens[SCR]->key(K_BACK)) return; /* the screen stepped back inside itself */
+  if (navpill_on() && !topNav.active) { exit_ask(); return; } /* Noir's Home at row 1, card 1: the exit question (not the pill) */
   int ci = -1; for (int j = 0; j < 5; j++) if (chipScr(j) == SCR) ci = j;
   if (topNav.active) { if (SCR != SCR_HOME) { nav_slide(NAV_HOME >= ci ? 1 : -1); topNav.idx = NAV_HOME; app_go(SCR_HOME, NULL, 1); topNav.active = 0; topnav_paint(); } else exit_ask(); return; }
   if (nback) { Scr prev = backStack[--nback]; navf.kind = NAV_BACKZ; navf.x = backX[nback]; navf.y = backY[nback]; app_go(prev, NULL, 1); return; }

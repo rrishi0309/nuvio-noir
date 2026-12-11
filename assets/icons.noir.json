@@ -1,0 +1,5 @@
+{"nx_home": "<svg viewBox=\"0 0 24 24\" stroke-width=\"2\"><path d=\"M3.5 10.5L12 3.5l8.5 7M5.5 9v11h5v-6h3v6h5V9\"/></svg>",
+ "nx_disc": "<svg viewBox=\"0 0 24 24\" stroke-width=\"2\"><path d=\"M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M15.6 8.4l-2.2 5-5 2.2 2.2-5z\"/></svg>",
+ "nx_lib": "<svg viewBox=\"0 0 24 24\" stroke-width=\"2\"><path d=\"M6.5 3.5h11v17l-5.5-4-5.5 4z\"/></svg>",
+ "nx_user": "<svg viewBox=\"0 0 24 24\" stroke-width=\"2\"><path d=\"M16 8a4 4 0 1 1-8 0a4 4 0 1 1 8 0M4.5 20.5a7.5 7.5 0 0 1 15 0\"/></svg>",
+ "nx_chev": "<svg viewBox=\"0 0 24 24\" stroke-width=\"2.4\"><path d=\"M9 5.5l6.5 6.5L9 18.5\"/></svg>"}

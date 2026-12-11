@@ -17,14 +17,23 @@ static GLuint grain_tex(void) {
   t = gfx_tex_create(px, 128, 128, 1, 0); return t;
 }
 GLuint glass_grain_tex(void) { return grain_tex(); }
-void sglass_free(SGlass *g) { if (g->t.fbo) gfx_target_free(&g->t); memset(g, 0, sizeof *g); }
+void sglass_free(SGlass *g) { if (g->t.fbo) gfx_target_free(&g->t); for (int i = 0; i < 3; i++) if (g->st[i].fbo) gfx_target_free(&g->st[i]); memset(g, 0, sizeof *g); }
 #include <stdio.h>
 #include <stdlib.h>
 #include <SDL2/SDL.h>
+/* a sheet's sizes: the blur works from a quarter of it in each direction (W, H); the glass is kept at half (FW, FH):
+   smooth when stretched, the grain fine */
+static void sg_sizes(float w, float h, int *W, int *H, int *FW, int *FH) { *W = (int)ceilf(w / 4); *H = (int)ceilf(h / 4); *FW = (int)ceilf(w / 2); *FH = (int)ceilf(h / 2); if (*FW > 1024) { *FH = *FH * 1024 / *FW; *FW = 1024; } }
+static GfxTarget sShared[3]; /* the blur's steps, shared by the sheets that have none of their own */
+int sglass_prepare(SGlass *g, float w, float h) {
+  int W, H, FW, FH; sg_sizes(w, h, &W, &H, &FW, &FH); g->own = 1;
+  if (!g->t.fbo) { gfx_target_create(&g->t, FW, FH); return 0; }
+  int bw = (W + 1) / 2, bh = (H + 1) / 2, sw[3] = { W, bw, bw }, sh[3] = { H, bh, bh };
+  for (int i = 0; i < 3; i++) if (!g->st[i].fbo) { gfx_target_create(&g->st[i], sw[i], sh[i]); return 0; }
+  return 1; }
 void sglass_bake(SGlass *g, float x, float y, float w, float h) {
   Uint32 tb0 = SDL_GetTicks();
-  int W = (int)ceilf(w / 4), H = (int)ceilf(h / 4); /* the blur works from a quarter of the sheet in each direction */
-  int FW = (int)ceilf(w / 2), FH = (int)ceilf(h / 2); if (FW > 1024) { FH = FH * 1024 / FW; FW = 1024; } /* the glass kept at half: smooth when stretched, the grain fine */
+  int W, H, FW, FH; sg_sizes(w, h, &W, &H, &FW, &FH);
   if (g->t.fbo && (g->t.w != FW || g->t.h != FH)) gfx_target_free(&g->t);
   g->ok = 0; tween_set(&g->a, 0);
   if (!g->t.fbo && !gfx_target_create(&g->t, FW, FH)) return;
@@ -33,7 +42,7 @@ void sglass_bake(SGlass *g, float x, float y, float w, float h) {
   /* frosted: the backdrop under the sheet taken down in two even steps (no stair-steps from skipping texels), then a
      gaussian three times over (wider each time: a soft, round blur, never blocky). The steps' targets are kept between
      bakes: making framebuffers cost a quarter of a second on the TV */
-  static GfxTarget s[3]; int ns = 0;
+  GfxTarget *s = g->own ? g->st : sShared; int ns = 0;
   if (src && alpha > 0.05f) {
     int bw = (W + 1) / 2, bh = (H + 1) / 2; /* blurred at an eighth of the sheet: frosted, not just softened */
     int sw[3] = { W, bw, bw }, sh[3] = { H, bh, bh };

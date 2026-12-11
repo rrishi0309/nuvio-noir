@@ -23,6 +23,7 @@
 #include "ui/sound.h"
 #include "ui/tokens.h"
 #include "ui/noirkit.h"
+#include "ui/navpill.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1166,7 +1167,7 @@ static void hero_draw(Board *b) {
   a *= hs_k(); /* (the layout changing: the hero dips out and comes back in its new face) */
   if (a <= 0.001f) return;
   if (st == LY_CINEMA) { gfx_offset_push(0, ry); ci_info(b, a * ra, ta, ma); gfx_offset_pop(); return; }
-  if (st == LY_NOIR) { nr_hero_draw(b, a * ra, ry); return; } /* (board_noir.inc) */
+  if (st == LY_NOIR) { nr_hero_draw(b, a * ra * (1 - 0.5f * navpill_dim()), ry); return; } /* (board_noir.inc; the drawer open: dimmed with the rows) */
   gfx_opacity_push(a * ra); gfx_offset_push(0, ry);
   int rtl = app_rtl(); float x = rtl ? SB_W - HERO_X : HERO_X, y = HERO_Y + 14; /* (Home's Classic hero: a little further from the top bar's pills, its three lines still fit above the rows) */ int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   /* Classic: from under the top bar's pills down */
@@ -1282,6 +1283,7 @@ static int board_key(Board *b, int k) {
   if (k == K_BACK && b->kind == 1 && b->rows[b->rowIdx].filt) { topNav.idx = NAV_DISC; topnav_focus(); return 1; } /* Back on the strip: up to the bar, on Discover's own tab */
   Row *r = &b->rows[b->rowIdx];
   if (k == K_RIGHT) move_h(b, 1);
+  else if (k == K_LEFT && b->kind == 0 && style_shown() == LY_NOIR && r->col <= 0) navpill_open(1); /* (Noir: a row's first card, Left: the drawer) */
   else if (k == K_LEFT) move_h(b, -1);
   else if (k == K_DOWN) { int n = first_visible_row(b, b->rowIdx + 1, 1); if (n >= 0) { grid_carry(b, b->rowIdx, n); uf_carry(b, b->rowIdx, n); b->rowIdx = n; hero_soon(b, hs_ms(b)); disc_more(b); } else nudge_start(&r->nudge, K_DOWN); }
   else if (k == K_UP) { int n = first_visible_row(b, b->rowIdx - 1, -1); if (n >= 0) { grid_carry(b, b->rowIdx, n); uf_carry(b, b->rowIdx, n); b->rowIdx = n; hero_soon(b, hs_ms(b)); } else if (b->kind == 1) { b->featOn = 1; hero_soon(b, hs_ms(b)); feat_arm(b); } else topnav_focus(); }
@@ -2165,6 +2167,8 @@ void board_addons_changed(void) { boards[0].built = 0; boards[1].built = 0; boar
 /* the bar hands the focus down: the first row (Discover: its spotlight) */
 void board_from_bar(void) { Board *b = cur(); if (!b) return; int n = first_visible_row(b, 0, 1); b->rowIdx = n >= 0 ? n : 0;
   if (b->kind == 1) { b->featOn = 1; feat_arm(b); } hero_soon(b, hs_ms(b)); }
+int board_noir(void) { return style_shown() == LY_NOIR; } /* Home's layout is Noir (ui/navpill.c) */
+int board_noir_top(void) { Board *b = &boards[0]; int n = first_visible_row(b, 0, 1); return n < 0 || b->rowIdx <= n; } /* ... its focus on its first row */
 /* the titles of the moment for the screensaver: the spotlight, then the first rows of Home and Discover (6 of each) */
 int board_saver_items(Item *out, int max) {
   int n = 0; Board *d = &boards[1];
