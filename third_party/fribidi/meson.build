@@ -1,4 +1,4 @@
-project('fribidi', 'c', version: '1.0.16',
+project('fribidi', 'c', version: '1.0.18',
   meson_version : '>= 0.54')
 
 # New release:
@@ -20,10 +20,6 @@ libversion = '@0@.@1@.0'.format(soversion, interface_version, interface_age)
 
 # C compiler. This is the cross compiler if we're cross-compiling
 cc = meson.get_compiler('c')
-
-if cc.get_id() == 'gcc' and cc.has_argument('-ansi')
-  add_project_arguments('-ansi', language: 'c')
-endif
 
 # Handle symbol visibility for Windows
 fribidi_static_cargs = []
