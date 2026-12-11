@@ -92,6 +92,7 @@ void app_play(const Stream *s, const char *type, const char *id, const char *vid
 void app_play_auto(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
 extern int app_play_auto_pick; /* set while app_play_auto() hands the stream to the player */
 void app_play_from_start(const Item *it);
+int app_take_play_from_start(const char *id, const char *vid);
 void app_open_external(
     const char *url,
     const char *name); /* an addon's outside link: a stremio:///detail page here, else a code for the phone */

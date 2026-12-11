@@ -1371,7 +1371,7 @@ static void build(void) {
   set_s(&prefBase[PB_QUAL], "prefQuality", "Source quality",
         "Unticked types are only played when nothing else is found", QUALO, 4, QUAL_ALL);
   set_s(&prefBase[PB_TYPE], "prefStreamType", "Stream type",
-        "Debrid only never autoplays P2P. They stay in the list", STYPEO, 3, "both");
+        "Debrid only blocks P2P playback", STYPEO, 3, "both");
   set_s(&prefBase[PB_ONLY], "streamOnly", "Sources in these languages only",
         "Tick the languages to list and play. Sources that name no language, or are multi-audio, stay", ONLYO, 1, "all");
   /* Appearance, row by row: Screensaver only where there is one (a TV), Interface size only on a desktop */

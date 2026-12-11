@@ -7,6 +7,12 @@ static char speed[32];
 static int calls;
 static unsigned frame;
 static cJSON *settings;
+static const char *streamType = "both";
+static struct {
+  StreamPartCb part;
+  StreamDoneCb done;
+  void *ud;
+} lookup;
 
 double app_now(void) {
   return now;
@@ -27,7 +33,11 @@ const char *T1(const char *en, const char *k, const char *v) {
   return en;
 }
 const char *store_get(const char *key, const char *fallback) {
-  return strcmp(key, "netMbps") ? fallback : speed;
+  if (!strcmp(key, "netMbps"))
+    return speed;
+  if (!strcmp(key, "prefStreamType"))
+    return streamType;
+  return fallback;
 }
 void store_set(const char *key, const char *value) {
   if (!strcmp(key, "netMbps"))
@@ -58,6 +68,32 @@ const char *subs_lang_name(const char *code) {
 static int p2pOk;
 int p2p_available(void) {
   return p2pOk;
+}
+void audiolang_langs(const char *type, const char *id, BestLangs *out) {
+  (void)type;
+  (void)id;
+  memset(out, 0, sizeof *out);
+}
+unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans,
+                       void *ud) {
+  (void)ans;
+  assert(!strcmp(type, "movie") && !strcmp(vid, "title"));
+  lookup.part = part;
+  lookup.done = done;
+  lookup.ud = ud;
+  return 1;
+}
+char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
+  (void)uri;
+  (void)payload;
+  (void)timeoutMs;
+  abort(); /* The capability probe in this test is held and completed through its mailbox. */
+}
+int plat_panel_lines(void) {
+  return 1080;
+}
+const char *plat_device_name(void) {
+  return "Fixture TV";
 }
 static char lastTitle[160], lastSum[192];
 static int nothing; /* done(NULL, NULL): nothing suits */
@@ -156,6 +192,42 @@ static void next_episode_flow(void) {
   now = 13;
   tick();
   assert(calls == 1 && strstr(lastTitle, "First addon"));
+
+  start("100");
+  p2pOk = 1;
+  streamType = "debrid";
+  F.prefer = prefer_episode;
+  offer_p2p("Season pack 1080p WEB-DL 35 GB seeds: 200", 0);
+  offer_as("Debrid 1080p WEB-DL 4 GB", 1);
+  on_done(2, (void *)(uintptr_t)1);
+  assert(calls == 1 && strstr(lastTitle, "Debrid"));
+  p2pOk = 0;
+  streamType = "both";
+}
+
+static void lookup_during_caps_probe(void) {
+  start("100");
+  capsKnown = 0;
+  capsAsking = 1;
+  memset(&lookup, 0, sizeof lookup);
+  assert(best_choose("movie", "title", 100, NULL, picked, NULL));
+  assert(lookup.part && F.waitingCaps);
+
+  StreamGroup g = { .n = 1, .items = calloc(1, sizeof(Stream)) };
+  assert(g.items);
+  snprintf(g.items[0].title, sizeof g.items[0].title, "Debrid 1080p WEB-DL 4 GB");
+  snprintf(g.items[0].url, sizeof g.items[0].url, "https://stream.example.test/film");
+  lookup.part(&g, 0, lookup.ud);
+  lookup.done(1, lookup.ud);
+  assert(F.done && !calls);
+
+  mail.caps = (TvCaps){ .maxRes = 1080 };
+  mail.capsReady = mail.capsSure = 1;
+  mail.dtsCfg = -1;
+  tick();
+  assert(calls == 1 && strstr(lastTitle, "Debrid"));
+  cJSON_Delete(settings);
+  settings = NULL;
 }
 
 static void dolby_lessons(void) {
@@ -182,6 +254,7 @@ static void dolby_lessons(void) {
 int main(void) {
   dolby_lessons();
   next_episode_flow();
+  lookup_during_caps_probe();
   start("0");
   offer();
   now = 2;

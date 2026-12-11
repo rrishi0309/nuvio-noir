@@ -19,6 +19,7 @@
 #include "core/best.h"
 #include "core/fmtfacts.h"
 #include "core/prefetch.h"
+#include "core/playpolicy.h"
 #include "core/reltime.h"
 #include "core/upnext.h"
 #include <stdio.h>
@@ -3121,6 +3122,7 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
     copy_str(o->ext, sizeof o->ext, ext); /* a web page (or a stremio:// link): another device opens it */
   else
     return 0;
+  o->p2p = sb_playback_p2p(o);
   copy_str(o->addon, sizeof o->addon, addon);
   copy_str(o->name, sizeof o->name, js_str(s, "name", ""));
   copy_str(o->title, sizeof o->title, js_str(s, "description", js_str(s, "title", "")));
@@ -3235,7 +3237,7 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   copy_str(out->name, sizeof out->name, js_str(s, "name", ""));
   copy_str(out->addon, sizeof out->addon, js_str(s, "addon", ""));
   copy_str(out->title, sizeof out->title, js_str(s, "title", ""));
-  out->p2p = !strncmp(out->url, "p2p://", 6);
+  out->p2p = js_bool(s, "p2p", 0) || sb_playback_p2p_url(out->url);
   out->addonKey = strtoull(js_str(s, "addonKey", ""), NULL, 16);
   out->debridVerified = js_bool(s, "debrid", 0);
   int cache = (int)js_num(s, "cache", STREAM_CACHE_UNKNOWN);
@@ -3255,6 +3257,8 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
   cJSON_AddStringToObject(o, "name", s->name);
   cJSON_AddStringToObject(o, "addon", s->addon);
   cJSON_AddStringToObject(o, "title", s->title);
+  if (s->p2p)
+    cJSON_AddBoolToObject(o, "p2p", 1);
   if (s->addonKey) {
     char key[17];
     snprintf(key, sizeof key, "%llx", s->addonKey);
@@ -3687,17 +3691,19 @@ static int resume_valid(const cJSON *s) {
       return 1;
   return 0;
 }
-int sb_resume_stream(const char *id, const char *vid, Stream *out) {
+ResumeStream sb_resume_lookup(const char *id, const char *vid, Stream *out) {
   char k[200];
   snprintf(k, sizeof k, "%s_%s", id, vid);
   const cJSON *all = store_node("streams"), *s = all ? cJSON_GetObjectItemCaseSensitive(all, k) : NULL;
   if (!s)
-    return 0;
+    return RESUME_UNAVAILABLE;
   if (!resume_valid(s)) {
     fprintf(stderr, "[resume] remembered stream's account or addon is unavailable\n");
-    return 0;
+    return RESUME_UNAVAILABLE;
   }
   stream_from_saved(out, s);
+  if (!sb_playback_allows(out))
+    return RESUME_P2P_BLOCKED;
   /* a stream this device can't play (a 4K or AV1 file remembered from a choice made by hand, a device that changed) is
      not resumed: the best stream for this device is chosen instead */
   {
@@ -3705,14 +3711,17 @@ int sb_resume_stream(const char *id, const char *vid, Stream *out) {
     if (out->url[0] && c && !best_rate(out, c, -1, 100, NULL)) {
       fprintf(stderr, "[resume] %s: the remembered stream does not suit this device (%dp max): choosing again\n", k,
               c->maxRes);
-      return 0;
+      return RESUME_UNAVAILABLE;
     }
   }
   if (out->url[0] && best_stream_hidden(out)) { /* the audio language is not one of "Sources in these languages only" */
     fprintf(stderr, "[resume] %s: the remembered stream is in a language the sources are limited away from: choosing again\n", k);
-    return 0;
+    return RESUME_UNAVAILABLE;
   }
-  return out->url[0] != 0;
+  return out->url[0] ? RESUME_PLAYABLE : RESUME_UNAVAILABLE;
+}
+int sb_resume_stream(const char *id, const char *vid, Stream *out) {
+  return sb_resume_lookup(id, vid, out) == RESUME_PLAYABLE;
 }
 void sb_remember_stream(const char *id, const char *vid, const Stream *s) {
   if (!s->url[0])

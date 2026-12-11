@@ -96,7 +96,7 @@ typedef struct {
   /* the preferences (Settings > Playback > Automatic pick), read once per choice; all zero = the defaults:
      res: the ceiling in p (0 auto: the TV's own; else 2160 / 1080 / 720, the effective one is min(panel, res));
      qmask: the TICKED source types, bit 0 remux, 1 bluray, 2 web, 3 hdtv (0 and 15 = all ticked: no effect);
-     stype: 0 both, 1 debrid only (P2P is never played automatically), 2 prefer P2P */
+     stype: 0 both, 1 debrid only, 2 prefer P2P */
   int res;
   unsigned qmask;
   int stype;

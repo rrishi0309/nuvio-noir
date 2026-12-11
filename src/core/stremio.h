@@ -205,6 +205,8 @@ unsigned sb_streams_one(const char *type, const char *vid, int which, StreamPart
 void sb_stream_info(const Stream *s, char *out, size_t cap);
 /* the last played stream of a title/episode */
 unsigned sb_resume_version(void); /* bumps when a fresh addon answer updated a remembered stream */
+typedef enum { RESUME_UNAVAILABLE, RESUME_PLAYABLE, RESUME_P2P_BLOCKED } ResumeStream;
+ResumeStream sb_resume_lookup(const char *id, const char *vid, Stream *out);
 int sb_resume_stream(const char *id, const char *vid, Stream *out);
 void sb_remember_stream(const char *id, const char *vid, const Stream *s);
 void sb_forget_stream(const char *id, const char *vid); /* (the stream remembered for it is not offered again) */

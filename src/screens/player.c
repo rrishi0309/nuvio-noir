@@ -7,6 +7,7 @@
 #endif
 #include "screens/player.h"
 #include "screens/board.h"
+#include "screens/btrailer.h"
 #include "screens/streams.h"
 #include "core/app.h"
 #include "core/keys.h"
@@ -17,6 +18,7 @@
 #include "core/trackorder.h"
 #include "core/net.h"
 #include "core/prefetch.h"
+#include "core/playpolicy.h"
 #include "core/store.h"
 #include "core/subs.h"
 #include "core/video.h"
@@ -383,7 +385,7 @@ static struct {
     } src[4];
   } sk;
   int nextTried;
-  int altPicking, altDelay; /* alternate audio (Tizen only; stays 0 elsewhere) */
+  int altPicking, altDelay, altAudioP2p; /* alternate audio (Tizen only; stays 0 elsewhere) */
   Stream previousEpisode;
   int ended;
   double endGoAt;
@@ -549,16 +551,21 @@ static struct {
     char err[160];
   } r81;
 } P;
+static int stop_blocked_playback(const char *url);
 /* the film's loads read ahead as Settings > Playback > Buffer ahead says (a desktop's player; #44); a trailer the
    standard way */
 static void pl_buffer(void) {
   video_buffer_ahead(P.isTrailer ? 0 : atoi(store_get("bufferAhead", "0")));
 }
 static void pl_load(const char *u) {
+  if (stop_blocked_playback(u))
+    return;
   pl_buffer();
   video_load(u);
 }
 static void pl_load_timed(const char *u, double d) {
+  if (stop_blocked_playback(u))
+    return;
   pl_buffer();
   video_load_timed(u, d);
 }
@@ -798,7 +805,7 @@ static void fail(const char *t) {
   video_unload();
   P.live = 0;
   P.canNext = P.st.url[0] && strcmp(P.type, "other") && !P.isTrailer;
-  if (P.canNext)
+  if (P.canNext && sb_playback_allows(&P.st))
     best_skip(P.st.url); /* OK picks the best of the others */
   int autoGo = P.canNext && autoPick && !P.pictured && autoTries < AUTO_TRIES;
   P.autoNextAt = autoGo ? now_() + 1.5 : 0;
@@ -814,6 +821,21 @@ static void fail(const char *t) {
              : P.canNext ? T("OK: try the next stream  ·  Back: close")
                          : T("Press Back to close"));
   set_status(s);
+}
+static int stop_blocked_playback(const char *url) {
+  if (sb_playback_allows(&P.st) && sb_playback_allows_url(url) && !(P.isP2p && sb_debrid_only()))
+    return 0;
+  P.resolving = P.dts.conv = P.dts.suspended = 0;
+  P.dts.deferUntil = 0;
+  p2pTok++;
+  p2p_player_closed();
+  hls_conv_stop();
+  if (mkv) {
+    mkv_close(mkv);
+    mkv = NULL;
+  }
+  fail(T("P2P playback is disabled in Debrid only mode"));
+  return 1;
 }
 /* why a stream did not play, in words: what its server answered, the P2P stream's peers, then the TV's own codes
    ("202 Media Not Found; 203 AV Type Not Founded") read with what the stream's text says it is */
@@ -1057,6 +1079,8 @@ static void try_resume(void) {
    try_resume jumps at the first picture as before. Only for loads that carry no position of their own: the
    conversion's, the reloads after an audio change or an error call pl_load / pl_load_timed and keep their jump. */
 static void pl_load_resume(const char *u) {
+  if (stop_blocked_playback(u))
+    return;
   int fromLib = 0;
   double sec = P.didResume ? 0 : resume_sec(&fromLib);
   if (sec <= 0) {
@@ -2804,6 +2828,8 @@ static void audio_open_conversion(void) {
   hls_conv_start(P.url, P.dts.convOrd, flags);
 }
 static void play_or_resume(void) {
+  if (stop_blocked_playback(P.altTried ? P.alt : P.url))
+    return;
   if (!P.dts.suspended) {
     video_play();
     return;
@@ -5194,6 +5220,10 @@ static void src_rows(void) {
 }
 static void close_tray(void);
 static void alt_choose(const Stream *source) {
+  if (!sb_playback_allows(source)) {
+    toast(T("P2P playback is disabled in Debrid only mode"), 2500, NULL);
+    return;
+  }
   if (!strncmp(source->url, "http://", 7) || !strncmp(source->url, "https://", 8)) {
     char local[SB_URL_MAX] = "";
     int wantsProxy = source->hdrs[0] || source->rhdrs[0];
@@ -5202,6 +5232,7 @@ static void alt_choose(const Stream *source) {
       url = local;
     if ((!wantsProxy || local[0]) && tizen_audio_source_start(url)) {
       P.altDelay = 0;
+      P.altAudioP2p = sb_playback_p2p(source);
       tizen_audio_source_sync(0);
       close_tray();
       toast(T("Opening alternate audio"), 2500, NULL);
@@ -6276,6 +6307,8 @@ static void try_next(void);
 void player_key(int k, int down) {
   if (!down || !P.open)
     return;
+  if (!P.failed && !P.closing)
+    stop_blocked_playback(P.altTried ? P.alt : P.url);
   app_touch();
   P.lastAct = now_();
   if (P.ssOn) {
@@ -6851,6 +6884,8 @@ static int r81_tick(VidState vs) {
   return 0;
 }
 static void start_video(void) {
+  if (stop_blocked_playback(P.url))
+    return;
   P.started = 1;
   P.isTrailer = !strcmp(P.type, "other");
   P.isHls = strstr(P.url, ".m3u8") != NULL;
@@ -7174,6 +7209,15 @@ static void on_yt(const Trailer *t, const char *err, void *ud) {
   start_video();
 }
 static void play_stream(const Stream *s, const char *vid, double startAt) {
+  if (!sb_playback_allows(s)) {
+    if (autoPick && !P.closing) {
+      prepare(vid, startAt, 1);
+      P.st = *s;
+      fail(T("P2P playback is disabled in Debrid only mode"));
+    } else
+      toast(T("P2P playback is disabled in Debrid only mode"), 2500, NULL);
+    return;
+  }
   if (!s->url[0]) {
     if (s->ext[0])
       app_open_external(s->ext, s->name);
@@ -7188,6 +7232,10 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
     }
     toast(T("Couldn’t start the P2P engine"), 2500, NULL);
     return;
+  }
+  if (startAt <= 0 && strcmp(P.type, "other") && app_take_play_from_start(P.id, vid)) {
+    startAt = -1;
+    autoFromStart = 1;
   }
   prepare(vid, startAt, 1);
   if (!strcmp(P.type, "other")) {
@@ -7221,8 +7269,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
     P.ytTok = trailer_find(NULL, P.url + 5, 0, on_yt, (void *)(uintptr_t)p2pTok);
     return;
   }
-  if (!strncmp(P.url, "p2p://",
-               6)) { /* the engine finds the peers and the file while the title art shows how it goes */
+  if (!strncasecmp(P.url, "p2p://", 6)) { /* the engine resolves it while the title art shows how it goes */
     P.resolving = 1;
     set_status("");
     p2pTok++;
@@ -7417,6 +7464,7 @@ static void choose_prepared(const char *vid, int fromStart) {
   bestTok = best_choose(P.type, P.vid, best_runtime(P.meta), on_best_status, on_best_done, (void *)(uintptr_t)bestSess);
 }
 void player_choose_best(const char *type, const char *id, const char *vid) {
+  btr_release();
   open_title(type, id);
   choose_prepared(vid, 0);
 }
@@ -7495,6 +7543,12 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
   snprintf(artLogo, sizeof artLogo, "%s", logo ? logo : "");
 }
 void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos) {
+  if (!sb_playback_allows(s)) {
+    castSubsN = -1;
+    artName[0] = artPoster[0] = artBg[0] = artLogo[0] = 0;
+    toast(T("P2P playback is disabled in Debrid only mode"), 2500, NULL);
+    return;
+  }
   autoPick = autoFromStart = 0; /* (a phone casting picked it) */
   open_title(type, id);
   play_stream(s, vid, pos > 0 ? pos : 0);
@@ -8203,6 +8257,10 @@ static void foc_update(void) {
 static void vol_tick(void);
 static void vol_draw(void);
 void player_tick(float dt) {
+  if (P.altAudioP2p && sb_debrid_only()) {
+    P.altAudioP2p = 0;
+    tizen_audio_source_stop();
+  }
   if (P.open && tizen_audio_source_failed()) {
     toast(T("Alternate audio failed. Original audio restored"), 3500, NULL);
     refresh_tray(3);
@@ -8220,6 +8278,8 @@ void player_tick(float dt) {
   hand_tick(dt);
   subs_pump(); /* subtitle files and lists, fetched on their own threads */
   if (!P.open)
+    return;
+  if (!P.failed && !P.closing && stop_blocked_playback(P.altTried ? P.alt : P.url))
     return;
   video_pump();
   r81_watch(); /* (#81: a reload the pump just sent restarts the converted stream's wait for a picture) */
@@ -8374,7 +8434,7 @@ void player_tick(float dt) {
     vs = video_state();
   }
   if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
-    if (P.alt[0] && !P.altTried) {
+    if (P.alt[0] && !P.altTried && sb_playback_allows_url(P.alt)) {
       P.altTried = 1;
 #if SB_WEBOS || SB_PREVIEW
       P.diagFallback = "Alternative source";

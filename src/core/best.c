@@ -5,6 +5,7 @@
    source, size (with the running time: its bitrate), seeds. Debrid files are taken at the best quality the
    TV and the line carry, P2P streams need live peers. The scoring is the web app's, number for number. */
 #include "core/best.h"
+#include "core/playpolicy.h"
 #include "core/soundpath.h"
 #include "core/i18n.h"
 #include <stdio.h>
@@ -884,7 +885,7 @@ static int ceiling_of(const TvCaps *c, const BestOrder *o) {
   return o && o->res > 0 && o->res < panel ? o->res : panel;
 }
 static int is_p2p(const Stream *s) {
-  return s->p2p || !strncmp(s->url, "p2p://", 6);
+  return sb_playback_p2p(s);
 }
 static unsigned qmask_of(const BestOrder *o) {
   unsigned m = o ? o->qmask & 15u : 0;
@@ -2434,6 +2435,7 @@ static int was_skipped(const Stream *s) {
 static struct {
   unsigned tok;
   int on, done, fin, wait, said3, t12, t30, dur, durKnown, first, hasUse, tGrace;
+  int waitingCaps;
   double t0, useAt; /* useAt: when a stream was first usable (hasUse) */
   char type[16], vid[80];
   BestLangs langs; /* the languages of this choice, fixed when it starts */
@@ -2488,9 +2490,9 @@ _Static_assert(ADDONS_MAX <= BEST_FIRST_ADDONS, "BestFirst must have a place for
 static int first_usable_and_fresh(const Stream *s) {
   if (sb_stream_is_limit(s) || was_skipped(s))
     return 0;
-  if (F.ord.stype == 1 && is_p2p(s))
-    return 0; /* "Debrid only": a P2P stream is never played automatically (the list still has it) */
-  return !(s->p2p || !strncmp(s->url, "p2p://", 6)) || p2p_available();
+  if (is_p2p(s))
+    return F.ord.stype != 1 && !sb_debrid_only() && p2p_available();
+  return 1;
 }
 /* An early pick (best_pick_is_ideal: the panel's resolution, the wanted language, a direct stream) can hardly be
    bettered only for the presets: the web app's score and the language preset. A custom order (the addon criterion
@@ -2505,7 +2507,7 @@ static int order_allows_early(const BestOrder *o) {
   return o->n == lang.n && !memcmp(o->c, lang.c, sizeof(int) * (size_t)lang.n);
 }
 static void decide(int force) {
-  if (!F.on || F.fin)
+  if (!F.on || F.fin || (F.waitingCaps && !F.t30))
     return;
   double now = app_now(), el = now - F.t0;
   BestRate r;
@@ -2520,6 +2522,8 @@ static void decide(int force) {
   } else if (F.first) {
     int at = 0;
     b = best_first_ready(&F.fs, F.done || force || el >= 12, &at);
+    if (b && !sb_playback_allows(b))
+      b = NULL;
     if (b) {
       memset(&r, 0, sizeof r);
       if (!best_rate(b, NULL, -1, F.dur, &r)) { /* (left out by the scoring: said by its addon's name) */
@@ -2696,12 +2700,6 @@ static void on_done(int total, void *ud) {
   F.done = 1;
   decide(1);
 }
-static void on_caps(const TvCaps *c, void *ud) {
-  (void)c;
-  if (!F.on || (unsigned)(uintptr_t)ud != F.tok)
-    return;
-  sb_streams_ex(F.type, F.vid, on_part, on_done, on_ans, ud);
-}
 unsigned best_choose(const char *type, const char *vid, int durMin, BestStatusCb status, BestDoneCb done, void *ud) {
   return best_choose_preferred(type, vid, durMin, status, done, ud, NULL);
 }
@@ -2729,8 +2727,12 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
   snprintf(F.vid, sizeof F.vid, "%s", vid);
   unsigned tok = F.tok;
   say();
-  best_caps_probe(on_caps, (void *)(uintptr_t)tok);
-  return tok;
+  /* Ask while the TV reports its capabilities. Completed title prefetches are reused by sb_streams_ex. */
+  F.waitingCaps = best_caps() == NULL;
+  sb_streams_ex(F.type, F.vid, on_part, on_done, on_ans, (void *)(uintptr_t)tok);
+  if (F.on && F.tok == tok && F.waitingCaps)
+    best_caps_probe(NULL, NULL);
+  return F.on && F.tok == tok ? tok : 0;
 }
 void best_choose_cancel(unsigned tok) {
   if (F.on && F.tok == tok)
@@ -2765,8 +2767,10 @@ void best_tick(void) {
   pthread_mutex_unlock(&mailMu);
   if (cr) {
     caps_landed(&c, csure, ccfg);
-    if (F.on && F.tGrace)
-      decide(0);
+    if (F.on && (F.waitingCaps || F.tGrace)) {
+      F.waitingCaps = 0;
+      decide(F.done || F.t30);
+    }
   }
   if (sr) {
     speed_landed(sok, mb);
