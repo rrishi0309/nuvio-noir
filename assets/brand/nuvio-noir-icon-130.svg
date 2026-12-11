@@ -1,18 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="130" height="130" viewBox="0 0 130 130">
-  <title>Nuvio Noir · Aperture · 130 px</title>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="130" height="130" viewBox="0 0 130 130">
+  <title>Nuvio Noir · Refraction · 130 px</title>
   <defs>
-    <radialGradient id="tile" cx=".34" cy=".27" r=".72">
-      <stop stop-color="#25252d"/>
-      <stop offset="1" stop-color="#121214"/>
+    <radialGradient id="tile" cx=".38" cy=".31" r=".76">
+      <stop stop-color="#1e2752"/>
+      <stop offset=".62" stop-color="#11152b"/>
+      <stop offset="1" stop-color="#0d0f17"/>
     </radialGradient>
-    <linearGradient id="ink" x1="44" y1="20" x2="89" y2="109" gradientUnits="userSpaceOnUse">
-      <stop offset=".39" stop-color="#f8f7f2"/>
-      <stop offset="1" stop-color="#afbcf0"/>
+    <radialGradient id="bounce" cx=".66" cy=".76" r=".48">
+      <stop stop-color="#4578fd" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#4578fd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="depth" x1="28" y1="30" x2="82" y2="111" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#849ffb"/>
+      <stop offset=".48" stop-color="#304fb6"/>
+      <stop offset="1" stop-color="#7292ff"/>
     </linearGradient>
+    <linearGradient id="glass" x1="37" y1="23" x2="84" y2="100" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#edf4ff"/>
+      <stop offset=".29" stop-color="#b6cbff"/>
+      <stop offset=".57" stop-color="#739aff"/>
+      <stop offset="1" stop-color="#4a72fb"/>
+    </linearGradient>
+    <linearGradient id="leg" x1="33" y1="41" x2="30" y2="98" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#547af3"/>
+      <stop offset="1" stop-color="#deeaff"/>
+    </linearGradient>
+    <linearGradient id="light" x1="92" y1="29" x2="89" y2="89" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e3efff"/>
+      <stop offset=".55" stop-color="#9ab6ff"/>
+      <stop offset="1" stop-color="#5d7df5"/>
+    </linearGradient>
+    <!-- Align the thickest edges and keep enough depth for a clean three-pixel sidewall. -->
+    <path id="shape"
+      d="M25 99C20 100 18 97 19 92L29 35C30 29 35 24 41 23L47 21C53 20 58 22 61 28L82 62L87 37C88 32 92 28 97 27L105 24C110 23 114 26 112 32L101 93C100 99 96 103 90 105L83 107C77 109 72 106 68 101L46 64L41 89C40 94 37 97 32 98Z"/>
   </defs>
   <rect width="130" height="130" fill="url(#tile)"/>
-  <!-- The larger icon keeps the wider cutout and snaps its extremities to the 130 px grid. -->
-  <path fill="url(#ink)" fill-rule="evenodd"
-    d="M68 21C92 21 109 37 109 60C109 86 88 109 62 109C38 109 21 93 21 70C21 44 42 21 68 21Z
-       M38 58L79 39Q83 37 85 41L94 65Q96 69 92 72L51 91Q47 93 45 89L36 65Q34 61 38 58Z"/>
+  <rect width="130" height="130" fill="url(#bounce)"/>
+  <use xlink:href="#shape" transform="translate(1 3)" fill="url(#depth)"/>
+  <use xlink:href="#shape" fill="url(#glass)"/>
+  <path fill="url(#leg)"
+    d="M29 35C30 29 35 24 41 23L44 22C39 25 37 30 38 36L46 64L41 89C40 94 37 97 32 98L25 99C20 100 18 97 19 92Z"/>
+  <path fill="url(#light)"
+    d="M87 37C88 32 92 28 97 27L105 24C110 23 114 26 112 32L101 93C100 99 96 103 90 105L86 106C93 103 95 98 93 90L82 62Z"/>
+  <use xlink:href="#shape" fill="none" stroke="url(#light)" stroke-opacity=".55" stroke-width=".8" stroke-linejoin="round"/>
 </svg>
