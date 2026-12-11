@@ -1,13 +1,28 @@
 /* The per-profile swap of the store: A's data set aside, B's in its place, and back again to exactly what A had. */
 #include "core/store.h"
 #include "core/json.h"
+#include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 void plat_thread_background(int nice) {
   (void)nice;
+}
+
+/* The store only needs a clock. Loading Homebrew's SDL2 compatibility library can put up a startup dialog. */
+Uint64 SDL_GetPerformanceFrequency(void) {
+  return 1000000000;
+}
+Uint64 SDL_GetPerformanceCounter(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (Uint64)t.tv_sec * SDL_GetPerformanceFrequency() + t.tv_nsec;
+}
+Uint32 SDL_GetTicks(void) {
+  return (Uint32)(SDL_GetPerformanceCounter() / 1000000);
 }
 
 static int fails, checks;
