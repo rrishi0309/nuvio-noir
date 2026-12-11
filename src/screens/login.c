@@ -346,6 +346,15 @@ static void enter(const void *p) {
   L.t0 = app_now();
   if (!L.revealed)
     L.revealAt = app_now() + 1.6; /* the halves wait for the QR code (1.6 s at most), then rise in together */
+#if SB_PREVIEW
+  if (getenv("SB_LOGIN_FIXTURE") && getenv("SB_CLEAN_SHOT")) {
+    snprintf(L.code, sizeof L.code, "DEMO");
+    snprintf(L.link, sizeof L.link, "Offline preview only");
+    L.qrOk = 1;
+    reveal();
+    return;
+  }
+#endif
   start_qr();
 }
 static void leave(void) {
@@ -556,6 +565,10 @@ static void tick(float dt) {
   timer_tick(&L.in, dt);
   nudge_tick(&L.nudge, dt);
   osk_tick(&L.osk, dt);
+#if SB_PREVIEW
+  if (getenv("SB_LOGIN_FIXTURE") && getenv("SB_CLEAN_SHOT"))
+    return;
+#endif
   if (!L.revealed && app_now() >= L.revealAt)
     reveal();
   if (L.svc) {

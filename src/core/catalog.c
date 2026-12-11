@@ -155,6 +155,13 @@ void catalog_metrics_write(cJSON *meta, const CatalogMetrics *m) {
 
 static void tmdb_art(char *out, size_t cap, const char *size, const char *path) {
   size_t len = strlen(path);
+#if SB_PREVIEW
+  const char *base = getenv("SB_TMDB");
+  if (base && getenv("SB_CLEAN_SHOT") && !strncmp(base, "http://127.0.0.1:", 17) && path[0] == '/') {
+    snprintf(out, cap, "%s%s", base, path);
+    return;
+  }
+#endif
   if (len > 1 && len < 256 && *path == '/' &&
       strspn(path + 1, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-") == len - 1)
     snprintf(out, cap, "https://image.tmdb.org/t/p/%s%s", size, path);

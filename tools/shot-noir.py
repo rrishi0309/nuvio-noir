@@ -20,6 +20,15 @@ SCENES = {  # remote input, screenshot frame
     "home": ("150:up", 245),
     "rail": ("150:up,210:down", 310),
     "title": ("", 215),
+    "fallback": ("", 250),
+    "empty-list": ("150:up,172:right,185:right,198:right,211:right,224:right,237:right", 345),
+    "recent": ("150:green", 240),
+    "login": ("", 170),
+    "discover": ("150:up,175:right,207:ok", 320),
+    "empty-results": ("150:up,175:right,207:ok", 330),
+    "offline": ("150:up,175:right,207:ok", 330),
+    "filters": ("150:up,175:right,207:ok,272:ok,299:down,317:down,335:down,355:right,375:right", 425),
+    "catalog": ("150:blue,220:up,247:ok", 298),
     "streams": ("170:ok", 365),
     "settings": ("150:red", 220),
     "profiles": ("", 220),
@@ -83,8 +92,22 @@ def serve():
             typ = "image/jpeg"
             if not data:
                 typ = "application/json"
-                if "/catalog/" in path:
+                if path.startswith("/empty-results/discover/"):
+                    result = {"page": 1, "total_pages": 0, "results": []}
+                elif path.startswith("/offline/discover/"):
+                    self.send_error(503)
+                    return
+                elif "/discover/" in path:
+                    result = {"page": 1, "total_pages": 1, "results": [
+                        dict(id=i+1, title=m["name"], name=m["name"], release_date="2026-08-12",
+                             first_air_date="2026-08-12", overview=m["description"], vote_count=312+i*240,
+                             vote_average=round(8.9 - i*.2, 1), popularity=100-i,
+                             poster_path=f"/p{i}.jpg", backdrop_path=f"/b{i}.jpg")
+                        for i, m in enumerate(movies)]}
+                elif "/catalog/" in path:
                     result = {"metas": movies if "origin" in path else movies[4:] + movies[:4]}
+                elif "/meta/" in path and "noart" in path:
+                    result = {"meta": dict(movies[0], id="noart", poster="", background="")}
                 elif "/meta/" in path:
                     result = {"meta": next((m for m in movies if m["id"] in path), movies[0])}
                 elif "/stream/" in path:
@@ -103,7 +126,7 @@ def serve():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{server.server_port}"
     movies = [dict(id=f"sky{i}", type="movie", name=title, releaseInfo="2026", year=2026,
-                   genres=["Adventure", "Sci-Fi"], runtime="128 min", imdbRating="8.3",
+                   genres=["Adventure", "Sci-Fi"], runtime="128 min", imdbRating=f"{(8.3, 7.6, 8.1, 7.8, 8.7, 7.9, 8.2, 7.5, 8.4, 7.7)[i]:.1f}",
                    description="When the last beacon on a frozen moon goes dark, a cartographer follows a signal beyond the edge of every known map.",
                    poster=f"{url}/p{i}.jpg", background=f"{url}/b{i}.jpg") for i, title in enumerate(TITLES)]
     streams = []
@@ -143,7 +166,7 @@ def main():
     for scene in args.scenes or SCENES:
         keys, frame = SCENES[scene]
         with tempfile.TemporaryDirectory() as tmp:
-            state = dict(guideSeen="1", whatsNewSeen=args.version, updAuto="false", addons=addons,
+            state = dict(guideSeen="1", whatsNewSeen=args.version, updAuto="false", addons=json.loads(json.dumps(addons)),
                          autoBest="false", accent="blue", soundSystem="speakers", uiLang="en",
                          prefStreamType="debrid", tvCaps2=dict(maxRes=2160, dv=True, hdr=True, av1=True),
                          spProfiles=[dict(i=i+1, name=n, color=c) for i, (n, c) in enumerate(
@@ -154,6 +177,21 @@ def main():
                        SB_WINDOW="1280x720", SB_VID_HDR="DolbyVision", SB_VID_SUBS="1", SB_VID_IMMERSIVE="ATMOS",
                        SB_VID_SIZE="3840x1604", SB_VID_DUR="7680", SB_VID_START="2182",
                        SB_VID_AUDIO="eac3:eng:6,ac3:fra:6,aac:spa:2")
+            if scene == "fallback":
+                env["SB_OPEN"] = "stremio:///detail/movie/noart"
+            if scene == "login":
+                env["SB_LOGIN_FIXTURE"] = "1"
+            if scene in ("discover", "filters", "empty-results", "offline"):
+                env["SB_TMDB"] = f"http://127.0.0.1:{server.server_port}"
+                if scene in ("empty-results", "offline"):
+                    env["SB_TMDB"] += "/" + scene
+                Path(tmp, "tmdb.key").write_text("offline-fixture-only")
+                state.update(recsOn="false")
+            if scene == "catalog":
+                state["addons"][0]["manifest"]["catalogs"][0]["extra"] = [
+                    {"name": "genre", "options": ["Adventure", "Comedy", "Drama", "Mystery"]}]
+            if scene == "recent":
+                state["searchHistory"] = ["Arclight Bay", "The Violet Reach", "Vela Station"]
             if scene in ("title", "streams"):
                 env["SB_OPEN"] = "stremio:///detail/movie/sky0"
             if scene in ("player", "sources", "audio", "subtitles"):
