@@ -374,6 +374,8 @@ static void dn_draw(void) {
   float ry = DE_PEEK_Y + (DE_CARD_Y - DE_PEEK_Y) * pk;
   if (ha > 0.001f) { int rtl = app_rtl(); gfx_opacity_push(ha); text_draw(T("Episodes"), rtl ? SB_W - NX_GUTTER : NX_GUTTER, ry - 44, T_ROW.px, T_ROW.weight, C_TEXT1, T_ROW.track, 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT); gfx_opacity_pop(); }
   dn_row(ry); }
+/* the title's art as this page chose it, for Sources over it (screens/streams_noir.inc): the same picture, not decoded again */
+const char *detail_logo_url(const char *id) { return SCR == SCR_DETAIL && D.logoUrl[0] && id && !strcmp(ID(), id) ? D.logoUrl : NULL; }
 /* Nuvio Noir's episodes: the top bar goes up and away (core/app.c topnav_draw) */
 float detail_bar_away(void) { return SCR == SCR_DETAIL && dn_on() && dn_series() ? DN.pk.v : 0; }
 /* where the next page grows out of: the focused action, season or episode */
