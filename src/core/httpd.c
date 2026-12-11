@@ -643,6 +643,8 @@ static int read_headers(HttpRequest *request) {
   return request->got == MAX_REQ || memchr(bytes, 0, request->got) ? -1 : 0;
 }
 static void handle(HttpRequest *request) {
+  if (mono() >= request->deadline)
+    return;
   int fd = request->fd;
   char *req = request->bytes;
   int post = !strncmp(req, "POST ", 5);
@@ -836,7 +838,7 @@ static int listen_on(void) {
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* the preview: this machine only (an open port made macOS ask for network
                                                  access at every new build) */
 #endif
-  if (bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, MAX_PENDING)) {
+  if (fcntl(fd, F_SETFL, O_NONBLOCK) || bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, MAX_PENDING)) {
     close(fd);
     return -1;
   }
