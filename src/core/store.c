@@ -2,12 +2,14 @@
 #include "core/store.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <unistd.h>
 #include <SDL2/SDL.h>
 
 static char dir[1024], path[1100];
@@ -147,11 +149,16 @@ static void cache_path(const char *key, char *out, size_t cap) {
 }
 unsigned char *cache_read(const char *key, long maxAge, size_t *len) {
   char p[1200]; cache_path(key, p, sizeof p);
-  struct stat st; if (stat(p, &st)) return NULL;
-  if (maxAge > 0 && time(NULL) - st.st_mtime > maxAge) return NULL;
-  unsigned char *b = (unsigned char *)read_all(p, len);
-  if (b) { struct timespec ts[2] = { { 0, UTIME_NOW }, { 0, UTIME_OMIT } }; utimensat(AT_FDCWD, p, ts, 0); } /* last used: the access time (the change time says how fresh it is) */
-  return b;
+  int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC); if (fd < 0) return NULL;
+  struct stat st; time_t now = time(NULL);
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uintmax_t)st.st_size >= SIZE_MAX ||
+      (maxAge > 0 && now - st.st_mtime > maxAge)) { close(fd); return NULL; }
+  FILE *f = fdopen(fd, "rb"); if (!f) { close(fd); return NULL; }
+  size_t n = (size_t)st.st_size; unsigned char *b = malloc(n + 1);
+  if (!b || fread(b, 1, n, f) != n) { free(b); fclose(f); return NULL; }
+  /* The pruner sorts in seconds. Update the file we read, even if a writer has replaced the path. */
+  if (st.st_atime != now) { struct timespec ts[2] = { { 0, UTIME_NOW }, { 0, UTIME_OMIT } }; futimens(fd, ts); }
+  fclose(f); b[n] = 0; if (len) *len = n; return b;
 }
 /* pictures on screen (and the ones just drawn): never pruned. The picture cache hands the names over now and then */
 static pthread_mutex_t protMu = PTHREAD_MUTEX_INITIALIZER; static char (*prot)[40]; static int nprot;

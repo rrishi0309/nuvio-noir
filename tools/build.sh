@@ -5,7 +5,7 @@
 #   tools/build.sh webos          -> build/webos/stremioorigin      (LG webOS, ARMv7, SDL2 + GLES2)
 #   tools/build.sh mac --run      -> build and start it
 # Third-party code (FreeType, HarfBuzz, FriBidi, cJSON, stb) is compiled once per target into
-# build/<target>/tp/libtp.a and reused until `--clean-tp`.
+# build/<target>/tp/libtp.a and reused until its sources change (an update merged or checked out) or `--clean-tp`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ORIGIN_BUILD="${ORIGIN_BUILD:-$HOME/origin-build}"   # the private build folder outside the repo: toolchain, SDK, sources, keys
@@ -93,6 +93,13 @@ CFLAGS="$CFLAGS ${SB_EXTRA_CFLAGS:-}" # (development: e.g. -DSB_SUMMARIES=1 to t
 
 # ---- third-party ---------------------------------------------------------------------------
 if [ $CLEAN_TP = 1 ]; then rm -rf "$B/tp"; mkdir -p "$B/tp"; fi
+# a third-party source newer than the library (an update merged or checked out): all of it built again, and the app's
+# objects too (they include its headers, and stb's code lives in them). Without this an existing build folder kept
+# linking the old FreeType, HarfBuzz... under the new headers
+if [ -f "$B/tp/libtp.a" ] && [ -n "$(find "$TP/freetype/src" "$TP/freetype/include" "$TP/harfbuzz/src" "$TP/fribidi/lib" "$TP/config" "$TP/cjson" \
+     "$TP/qrcodegen" "$TP/webp/src" "$TP/libass/libass" "$TP/stb" -type f -newer "$B/tp/libtp.a" 2>/dev/null | head -1)" ]; then
+  echo "== third-party sources changed: building them and the app again"; rm -rf "$B/tp" "$B"/obj/*.o; mkdir -p "$B/tp"
+fi
 if [ ! -f "$B/tp/libtp.a" ]; then
   echo "== third-party ($TARGET)"
   TPQ="-w $OPT"

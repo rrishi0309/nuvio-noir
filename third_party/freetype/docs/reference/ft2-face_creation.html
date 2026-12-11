@@ -6,7 +6,7 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="API Reference Documentation for FreeType-2.13.3">
+        <meta name="description" content="API Reference Documentation for FreeType-2.15.0">
       
       
         <meta name="author" content="FreeType Contributors">
@@ -21,19 +21,22 @@
         <link rel="next" href="ft2-font_testing_macros.html">
       
       
+        
+      
+      
       <link rel="icon" href="images/favico.ico">
-      <meta name="generator" content="mkdocs-1.6.0, mkdocs-material-9.5.31">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
     
     
       
-        <title>Face Creation - FreeType-2.13.3 API Reference</title>
+        <title>Face Creation - FreeType-2.15.0 API Reference</title>
       
     
     
-      <link rel="stylesheet" href="assets/stylesheets/main.3cba04c6.min.css">
+      <link rel="stylesheet" href="assets/stylesheets/main.484c7ddc.min.css">
       
         
-        <link rel="stylesheet" href="assets/stylesheets/palette.06af60db.min.css">
+        <link rel="stylesheet" href="assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -54,11 +57,10 @@
     
       <link rel="stylesheet" href="stylesheets/extra.css">
     
-    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
-    
     
     
   </head>
@@ -94,20 +96,20 @@
 
 <header class="md-header md-header--shadow" data-md-component="header">
   <nav class="md-header__inner md-grid" aria-label="Header">
-    <a href="index.html" title="FreeType-2.13.3 API Reference" class="md-header__button md-logo" aria-label="FreeType-2.13.3 API Reference" data-md-component="logo">
+    <a href="index.html" title="FreeType-2.15.0 API Reference" class="md-header__button md-logo" aria-label="FreeType-2.15.0 API Reference" data-md-component="logo">
       
   <img src="images/favico.ico" alt="logo">
 
     </a>
     <label class="md-header__button md-icon" for="__drawer">
       
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3V6m0 5h18v2H3v-2m0 5h18v2H3v-2Z"/></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
     </label>
     <div class="md-header__title" data-md-component="header-title">
       <div class="md-header__ellipsis">
         <div class="md-header__topic">
           <span class="md-ellipsis">
-            FreeType-2.13.3 API Reference
+            FreeType-2.15.0 API Reference
           </span>
         </div>
         <div class="md-header__topic" data-md-component="header-topic">
@@ -125,26 +127,28 @@
     
     
     
-      <label class="md-header__button md-icon" for="__search">
-        
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
-      </label>
-      <div class="md-search" data-md-component="search" role="dialog">
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
   <label class="md-search__overlay" for="__search"></label>
   <div class="md-search__inner" role="search">
     <form class="md-search__form" name="search">
       <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
       <label class="md-search__icon md-icon" for="__search">
         
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
         
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11h12Z"/></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
       </label>
       <nav class="md-search__options" aria-label="Search">
         
         <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
           
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41Z"/></svg>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
         </button>
       </nav>
       
@@ -161,6 +165,7 @@
     </div>
   </div>
 </div>
+      
     
     
   </nav>
@@ -188,12 +193,12 @@
 
 <nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
   <label class="md-nav__title" for="__drawer">
-    <a href="index.html" title="FreeType-2.13.3 API Reference" class="md-nav__button md-logo" aria-label="FreeType-2.13.3 API Reference" data-md-component="logo">
+    <a href="index.html" title="FreeType-2.15.0 API Reference" class="md-nav__button md-logo" aria-label="FreeType-2.15.0 API Reference" data-md-component="logo">
       
   <img src="images/favico.ico" alt="logo">
 
     </a>
-    FreeType-2.13.3 API Reference
+    FreeType-2.15.0 API Reference
   </label>
   
   <ul class="md-nav__list" data-md-scrollfix>
@@ -208,9 +213,16 @@
       <a href="index.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     TOC
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -228,9 +240,16 @@
       <a href="ft2-index.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Index
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -248,6 +267,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--nested">
       
         
@@ -258,9 +278,16 @@
           <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     General Remarks
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -269,7 +296,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_3">
             <span class="md-nav__icon md-icon"></span>
-            General Remarks
+            
+  
+    General Remarks
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -283,9 +314,16 @@
       <a href="ft2-preamble.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Preamble
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -304,9 +342,16 @@
       <a href="ft2-header_inclusion.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     FreeType's header inclusion scheme
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -325,9 +370,16 @@
       <a href="ft2-user_allocation.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     User allocation
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -355,6 +407,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--active md-nav__item--nested">
       
         
@@ -365,9 +418,16 @@
           <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Core API
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -376,7 +436,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
           <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
-            Core API
+            
+  
+    Core API
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -390,9 +454,16 @@
       <a href="ft2-basic_types.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Basic Data Types
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -411,9 +482,16 @@
       <a href="ft2-library_setup.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Library Setup
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -441,9 +519,16 @@
         <label class="md-nav__link md-nav__link--active" for="__toc">
           
   
+  
   <span class="md-ellipsis">
+    
+  
     Face Creation
+  
+
+    
   </span>
+  
   
 
           <span class="md-nav__icon md-icon"></span>
@@ -452,9 +537,16 @@
       <a href="ft2-face_creation.html" class="md-nav__link md-nav__link--active">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Face Creation
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -477,7 +569,9 @@
         <li class="md-nav__item">
   <a href="#synopsis" class="md-nav__link">
     <span class="md-ellipsis">
-      Synopsis
+      
+        Synopsis
+      
     </span>
   </a>
   
@@ -486,7 +580,9 @@
         <li class="md-nav__item">
   <a href="#ft_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Face
+      
+        FT_Face
+      
     </span>
   </a>
   
@@ -495,7 +591,9 @@
         <li class="md-nav__item">
   <a href="#ft_facerec" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_FaceRec
+      
+        FT_FaceRec
+      
     </span>
   </a>
   
@@ -504,7 +602,9 @@
         <li class="md-nav__item">
   <a href="#ft_face_flag_xxx" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_FACE_FLAG_XXX
+      
+        FT_FACE_FLAG_XXX
+      
     </span>
   </a>
   
@@ -513,7 +613,9 @@
         <li class="md-nav__item">
   <a href="#ft_style_flag_xxx" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_STYLE_FLAG_XXX
+      
+        FT_STYLE_FLAG_XXX
+      
     </span>
   </a>
   
@@ -522,7 +624,9 @@
         <li class="md-nav__item">
   <a href="#ft_new_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_New_Face
+      
+        FT_New_Face
+      
     </span>
   </a>
   
@@ -531,7 +635,9 @@
         <li class="md-nav__item">
   <a href="#ft_done_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Done_Face
+      
+        FT_Done_Face
+      
     </span>
   </a>
   
@@ -540,7 +646,9 @@
         <li class="md-nav__item">
   <a href="#ft_reference_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Reference_Face
+      
+        FT_Reference_Face
+      
     </span>
   </a>
   
@@ -549,7 +657,9 @@
         <li class="md-nav__item">
   <a href="#ft_new_memory_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_New_Memory_Face
+      
+        FT_New_Memory_Face
+      
     </span>
   </a>
   
@@ -558,7 +668,9 @@
         <li class="md-nav__item">
   <a href="#ft_face_properties" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Face_Properties
+      
+        FT_Face_Properties
+      
     </span>
   </a>
   
@@ -567,7 +679,9 @@
         <li class="md-nav__item">
   <a href="#ft_open_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Open_Face
+      
+        FT_Open_Face
+      
     </span>
   </a>
   
@@ -576,7 +690,9 @@
         <li class="md-nav__item">
   <a href="#ft_open_args" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Open_Args
+      
+        FT_Open_Args
+      
     </span>
   </a>
   
@@ -585,7 +701,9 @@
         <li class="md-nav__item">
   <a href="#ft_open_xxx" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_OPEN_XXX
+      
+        FT_OPEN_XXX
+      
     </span>
   </a>
   
@@ -594,7 +712,9 @@
         <li class="md-nav__item">
   <a href="#ft_parameter" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Parameter
+      
+        FT_Parameter
+      
     </span>
   </a>
   
@@ -603,7 +723,9 @@
         <li class="md-nav__item">
   <a href="#ft_attach_file" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Attach_File
+      
+        FT_Attach_File
+      
     </span>
   </a>
   
@@ -612,7 +734,9 @@
         <li class="md-nav__item">
   <a href="#ft_attach_stream" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Attach_Stream
+      
+        FT_Attach_Stream
+      
     </span>
   </a>
   
@@ -637,9 +761,16 @@
       <a href="ft2-font_testing_macros.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Font Testing Macros
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -658,9 +789,16 @@
       <a href="ft2-sizing_and_scaling.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Sizing and Scaling
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -679,9 +817,16 @@
       <a href="ft2-glyph_retrieval.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Glyph Retrieval
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -700,9 +845,16 @@
       <a href="ft2-character_mapping.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Character Mapping
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -721,9 +873,16 @@
       <a href="ft2-information_retrieval.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Information Retrieval
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -742,9 +901,16 @@
       <a href="ft2-other_api_data.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Other API Data
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -770,6 +936,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--nested">
       
         
@@ -780,9 +947,16 @@
           <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Extended API
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -791,7 +965,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_5">
             <span class="md-nav__icon md-icon"></span>
-            Extended API
+            
+  
+    Extended API
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -805,9 +983,16 @@
       <a href="ft2-glyph_variants.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Unicode Variation Sequences
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -826,9 +1011,16 @@
       <a href="ft2-color_management.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Glyph Color Management
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -847,9 +1039,16 @@
       <a href="ft2-layer_management.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Glyph Layer Management
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -868,9 +1067,16 @@
       <a href="ft2-glyph_management.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Glyph Management
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -889,9 +1095,16 @@
       <a href="ft2-mac_specific.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Mac Specific Interface
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -910,9 +1123,16 @@
       <a href="ft2-sizes_management.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Size Management
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -931,9 +1151,16 @@
       <a href="ft2-header_file_macros.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Header File Macros
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -959,6 +1186,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--nested">
       
         
@@ -969,9 +1197,16 @@
           <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Format-Specific API
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -980,7 +1215,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_6">
             <span class="md-nav__icon md-icon"></span>
-            Format-Specific API
+            
+  
+    Format-Specific API
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -994,9 +1233,16 @@
       <a href="ft2-multiple_masters.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
-    Multiple Masters
+    
+  
+    OpenType Font Variations, TrueType GX, and Adobe MM Fonts
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1015,9 +1261,16 @@
       <a href="ft2-truetype_tables.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     TrueType Tables
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1036,9 +1289,16 @@
       <a href="ft2-type1_tables.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Type 1 Tables
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1057,9 +1317,16 @@
       <a href="ft2-sfnt_names.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     SFNT Names
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1078,9 +1345,16 @@
       <a href="ft2-bdf_fonts.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     BDF and PCF Files
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1099,9 +1373,16 @@
       <a href="ft2-cid_fonts.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     CID Fonts
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1120,9 +1401,16 @@
       <a href="ft2-pfr_fonts.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     PFR Fonts
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1141,9 +1429,16 @@
       <a href="ft2-winfnt_fonts.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Window FNT Files
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1162,9 +1457,16 @@
       <a href="ft2-svg_fonts.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     OpenType SVG Fonts
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1183,9 +1485,16 @@
       <a href="ft2-font_formats.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Font Formats
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1204,9 +1513,16 @@
       <a href="ft2-gasp_table.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Gasp Table
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1232,6 +1548,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--nested">
       
         
@@ -1242,9 +1559,16 @@
           <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Controlling FreeType Modules
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -1253,7 +1577,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_7">
             <span class="md-nav__icon md-icon"></span>
-            Controlling FreeType Modules
+            
+  
+    Controlling FreeType Modules
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -1267,9 +1595,16 @@
       <a href="ft2-auto_hinter.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     The auto-hinter
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1288,9 +1623,16 @@
       <a href="ft2-cff_driver.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     The CFF driver
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1309,9 +1651,16 @@
       <a href="ft2-t1_cid_driver.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     The Type 1 and CID drivers
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1330,9 +1679,16 @@
       <a href="ft2-tt_driver.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     The TrueType driver
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1351,9 +1707,16 @@
       <a href="ft2-pcf_driver.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     The PCF driver
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1372,9 +1735,16 @@
       <a href="ft2-ot_svg_driver.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     The SVG driver
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1393,9 +1763,16 @@
       <a href="ft2-properties.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Driver properties
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1414,9 +1791,16 @@
       <a href="ft2-parameter_tags.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Parameter Tags
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1435,9 +1819,16 @@
       <a href="ft2-lcd_rendering.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Subpixel Rendering
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1459,6 +1850,7 @@
   
   
   
+    
     
     
     
@@ -1473,9 +1865,16 @@
           <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Cache Sub-System
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -1484,7 +1883,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_8">
             <span class="md-nav__icon md-icon"></span>
-            Cache Sub-System
+            
+  
+    Cache Sub-System
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -1498,9 +1901,16 @@
       <a href="ft2-cache_subsystem.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Cache Sub-System
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1526,6 +1936,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--nested">
       
         
@@ -1536,9 +1947,16 @@
           <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Support API
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -1547,7 +1965,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_9">
             <span class="md-nav__icon md-icon"></span>
-            Support API
+            
+  
+    Support API
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -1561,9 +1983,16 @@
       <a href="ft2-computations.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Computations
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1582,9 +2011,16 @@
       <a href="ft2-list_processing.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     List Processing
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1603,9 +2039,16 @@
       <a href="ft2-outline_processing.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Outline Processing
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1624,9 +2067,16 @@
       <a href="ft2-quick_advance.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Quick retrieval of advance values
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1645,9 +2095,16 @@
       <a href="ft2-bitmap_handling.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Bitmap Handling
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1666,9 +2123,16 @@
       <a href="ft2-raster.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Scanline Converter
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1687,9 +2151,16 @@
       <a href="ft2-glyph_stroker.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Glyph Stroker
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1708,9 +2179,16 @@
       <a href="ft2-system_interface.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     System Interface
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1729,9 +2207,16 @@
       <a href="ft2-module_management.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Module Management
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1750,9 +2235,16 @@
       <a href="ft2-gzip.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     GZIP Streams
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1771,9 +2263,16 @@
       <a href="ft2-lzw.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     LZW Streams
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1792,9 +2291,16 @@
       <a href="ft2-bzip2.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     BZIP2 Streams
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1813,9 +2319,16 @@
       <a href="ft2-debugging_apis.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     External Debugging APIs
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1841,6 +2354,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--nested">
       
         
@@ -1851,9 +2365,16 @@
           <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Error Codes
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -1862,7 +2383,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_10">
             <span class="md-nav__icon md-icon"></span>
-            Error Codes
+            
+  
+    Error Codes
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -1876,9 +2401,16 @@
       <a href="ft2-error_enumerations.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Error Enumerations
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1897,9 +2429,16 @@
       <a href="ft2-error_code_values.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Error Code Values
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1925,6 +2464,7 @@
     
     
     
+    
     <li class="md-nav__item md-nav__item--nested">
       
         
@@ -1935,9 +2475,16 @@
           <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
             
   
+  
   <span class="md-ellipsis">
+    
+  
     Miscellaneous
+  
+
+    
   </span>
+  
   
 
             <span class="md-nav__icon md-icon"></span>
@@ -1946,7 +2493,11 @@
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_11">
             <span class="md-nav__icon md-icon"></span>
-            Miscellaneous
+            
+  
+    Miscellaneous
+  
+
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
             
@@ -1960,9 +2511,16 @@
       <a href="ft2-gx_validation.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     TrueTypeGX/AAT Validation
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -1981,9 +2539,16 @@
       <a href="ft2-incremental.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     Incremental Loading
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -2002,9 +2567,16 @@
       <a href="ft2-truetype_engine.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     The TrueType Engine
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -2023,9 +2595,16 @@
       <a href="ft2-ot_validation.html" class="md-nav__link">
         
   
+  
   <span class="md-ellipsis">
+    
+  
     OpenType Validation
+  
+
+    
   </span>
+  
   
 
       </a>
@@ -2070,7 +2649,9 @@
         <li class="md-nav__item">
   <a href="#synopsis" class="md-nav__link">
     <span class="md-ellipsis">
-      Synopsis
+      
+        Synopsis
+      
     </span>
   </a>
   
@@ -2079,7 +2660,9 @@
         <li class="md-nav__item">
   <a href="#ft_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Face
+      
+        FT_Face
+      
     </span>
   </a>
   
@@ -2088,7 +2671,9 @@
         <li class="md-nav__item">
   <a href="#ft_facerec" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_FaceRec
+      
+        FT_FaceRec
+      
     </span>
   </a>
   
@@ -2097,7 +2682,9 @@
         <li class="md-nav__item">
   <a href="#ft_face_flag_xxx" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_FACE_FLAG_XXX
+      
+        FT_FACE_FLAG_XXX
+      
     </span>
   </a>
   
@@ -2106,7 +2693,9 @@
         <li class="md-nav__item">
   <a href="#ft_style_flag_xxx" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_STYLE_FLAG_XXX
+      
+        FT_STYLE_FLAG_XXX
+      
     </span>
   </a>
   
@@ -2115,7 +2704,9 @@
         <li class="md-nav__item">
   <a href="#ft_new_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_New_Face
+      
+        FT_New_Face
+      
     </span>
   </a>
   
@@ -2124,7 +2715,9 @@
         <li class="md-nav__item">
   <a href="#ft_done_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Done_Face
+      
+        FT_Done_Face
+      
     </span>
   </a>
   
@@ -2133,7 +2726,9 @@
         <li class="md-nav__item">
   <a href="#ft_reference_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Reference_Face
+      
+        FT_Reference_Face
+      
     </span>
   </a>
   
@@ -2142,7 +2737,9 @@
         <li class="md-nav__item">
   <a href="#ft_new_memory_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_New_Memory_Face
+      
+        FT_New_Memory_Face
+      
     </span>
   </a>
   
@@ -2151,7 +2748,9 @@
         <li class="md-nav__item">
   <a href="#ft_face_properties" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Face_Properties
+      
+        FT_Face_Properties
+      
     </span>
   </a>
   
@@ -2160,7 +2759,9 @@
         <li class="md-nav__item">
   <a href="#ft_open_face" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Open_Face
+      
+        FT_Open_Face
+      
     </span>
   </a>
   
@@ -2169,7 +2770,9 @@
         <li class="md-nav__item">
   <a href="#ft_open_args" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Open_Args
+      
+        FT_Open_Args
+      
     </span>
   </a>
   
@@ -2178,7 +2781,9 @@
         <li class="md-nav__item">
   <a href="#ft_open_xxx" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_OPEN_XXX
+      
+        FT_OPEN_XXX
+      
     </span>
   </a>
   
@@ -2187,7 +2792,9 @@
         <li class="md-nav__item">
   <a href="#ft_parameter" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Parameter
+      
+        FT_Parameter
+      
     </span>
   </a>
   
@@ -2196,7 +2803,9 @@
         <li class="md-nav__item">
   <a href="#ft_attach_file" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Attach_File
+      
+        FT_Attach_File
+      
     </span>
   </a>
   
@@ -2205,7 +2814,9 @@
         <li class="md-nav__item">
   <a href="#ft_attach_stream" class="md-nav__link">
     <span class="md-ellipsis">
-      FT_Attach_Stream
+      
+        FT_Attach_Stream
+      
     </span>
   </a>
   
@@ -2221,9 +2832,11 @@
           
           
             <div class="md-content" data-md-component="content">
+              
               <article class="md-content__inner md-typeset">
                 
                   
+
 
 
 <p><a href="https://www.freetype.org">FreeType</a> &raquo; <a href="../">Docs</a> &raquo; <a href="index.html#core-api">Core API</a> &raquo; Face Creation</p>
@@ -2315,7 +2928,7 @@
 </td></tr>
 <tr><td class="val" id="face_index">face_index</td><td class="desc">
 <p>This field holds two different values. Bits 0-15 are the index of the face in the font file (starting with value 0). They are set to 0 if there is only one face in the font file.</p>
-<p>[Since 2.6.1] Bits 16-30 are relevant to GX and OpenType variation fonts only, holding the named instance index for the current face index (starting with value 1; value 0 indicates font access without a named instance). For non-variation fonts, bits 16-30 are ignored. If we have the third named instance of face 4, say, <code>face_index</code> is set to 0x00030004.</p>
+<p>[Since 2.6.1] Bits 16-30 are relevant to TrueType GX and OpenType Font Variations only, holding the named instance index for the current face index (starting with value 1; value 0 indicates font access without a named instance). For non-variation fonts, bits 16-30 are ignored. If we have the third named instance of face 4, say, <code>face_index</code> is set to 0x00030004.</p>
 <p>Bit 31 is always zero (that is, <code>face_index</code> is always a positive value).</p>
 <p>[Since 2.9] Changing the design coordinates with <code><a href="ft2-multiple_masters.html#ft_set_var_design_coordinates">FT_Set_Var_Design_Coordinates</a></code> or <code><a href="ft2-multiple_masters.html#ft_set_var_blend_coordinates">FT_Set_Var_Blend_Coordinates</a></code> does not influence the named instance index value (only <code><a href="ft2-multiple_masters.html#ft_set_named_instance">FT_Set_Named_Instance</a></code> does that).</p>
 </td></tr>
@@ -2324,7 +2937,7 @@
 </td></tr>
 <tr><td class="val" id="style_flags">style_flags</td><td class="desc">
 <p>The lower 16 bits contain a set of bit flags indicating the style of the face; see <code><a href="ft2-face_creation.html#ft_style_flag_xxx">FT_STYLE_FLAG_XXX</a></code> for the details.</p>
-<p>[Since 2.6.1] Bits 16-30 hold the number of named instances available for the current face if we have a GX or OpenType variation (sub)font. Bit 31 is always zero (that is, <code>style_flags</code> is always a positive value). Note that a variation font has always at least one named instance, namely the default instance.</p>
+<p>[Since 2.6.1] Bits 16-30 hold the number of named instances available for the current face if we have a TrueType GX or OpenType Font Variation. Bit 31 is always zero (that is, <code>style_flags</code> is always a positive value). Note that a variation font has always at least one named instance, namely the default instance.</p>
 </td></tr>
 <tr><td class="val" id="num_glyphs">num_glyphs</td><td class="desc">
 <p>The number of glyphs in the face. If the face is scalable and has sbits (see <code>num_fixed_sizes</code>), it is set to the number of outline glyphs.</p>
@@ -2356,7 +2969,7 @@
 <tr><td class="val" id="bbox">bbox</td><td class="desc">
 <p>The font bounding box. Coordinates are expressed in font units (see <code>units_per_EM</code>). The box is large enough to contain any glyph from the font. Thus, <code>bbox.yMax</code> can be seen as the ‘maximum ascender’, and <code>bbox.yMin</code> as the ‘minimum descender’. Only relevant for scalable formats.</p>
 <p>Note that the bounding box might be off by (at least) one pixel for hinted fonts. See <code><a href="ft2-sizing_and_scaling.html#ft_size_metrics">FT_Size_Metrics</a></code> for further discussion.</p>
-<p>Note that the bounding box does not vary in OpenType variation fonts and should only be used in relation to the default instance.</p>
+<p>Note that the bounding box does not vary in OpenType Font Variations and should only be used in relation to the default instance.</p>
 </td></tr>
 <tr><td class="val" id="units_per_em">units_per_EM</td><td class="desc">
 <p>The number of font units per EM square for this face. This is typically 2048 for TrueType fonts, and 1000 for Type 1 fonts. Only relevant for scalable formats.</p>
@@ -2397,7 +3010,7 @@
 <h4>note</h4>
 
 <p>Fields may be changed after a call to <code><a href="ft2-face_creation.html#ft_attach_file">FT_Attach_File</a></code> or <code><a href="ft2-face_creation.html#ft_attach_stream">FT_Attach_Stream</a></code>.</p>
-<p>For an OpenType variation font, the values of the following fields can change after a call to <code><a href="ft2-multiple_masters.html#ft_set_var_design_coordinates">FT_Set_Var_Design_Coordinates</a></code> (and friends) if the font contains an &lsquo;MVAR&rsquo; table: <code>ascender</code>, <code>descender</code>, <code>height</code>, <code>underline_position</code>, and <code>underline_thickness</code>.</p>
+<p>For OpenType Font Variations, the values of the following fields can change after a call to <code><a href="ft2-multiple_masters.html#ft_set_var_design_coordinates">FT_Set_Var_Design_Coordinates</a></code> (and friends) if the font contains an &lsquo;MVAR&rsquo; table: <code>ascender</code>, <code>descender</code>, <code>height</code>, <code>underline_position</code>, and <code>underline_thickness</code>.</p>
 <p>Especially for TrueType fonts see also the documentation for <code><a href="ft2-sizing_and_scaling.html#ft_size_metrics">FT_Size_Metrics</a></code>.</p>
 <hr>
 
@@ -2453,8 +3066,8 @@
 <p>THIS FLAG IS DEPRECATED. DO NOT USE OR TEST IT.</p>
 </td></tr>
 <tr><td class="val" id="ft_face_flag_multiple_masters">FT_FACE_FLAG_MULTIPLE_MASTERS</td><td class="desc">
-<p>The face contains multiple masters and is capable of interpolating between them. Supported formats are Adobe MM, TrueType GX, and OpenType variation fonts.</p>
-<p>See section ‘<a href="ft2-multiple_masters.html#multiple_masters">Multiple Masters</a>’ for API details.</p>
+<p>The face contains multiple masters and is capable of interpolating between them. Supported formats are Adobe MM, TrueType GX, and OpenType Font Variations.</p>
+<p>See section ‘<a href="ft2-multiple_masters.html#multiple_masters">OpenType Font Variations, TrueType GX, and Adobe MM Fonts</a>’ for API details.</p>
 </td></tr>
 <tr><td class="val" id="ft_face_flag_glyph_names">FT_FACE_FLAG_GLYPH_NAMES</td><td class="desc">
 <p>The face contains glyph names, which can be retrieved using <code><a href="ft2-information_retrieval.html#ft_get_glyph_name">FT_Get_Glyph_Name</a></code>. Note that some TrueType fonts contain broken glyph name tables. Use the function <code><a href="ft2-type1_tables.html#ft_has_ps_glyph_names">FT_Has_PS_Glyph_Names</a></code> when needed.</p>
@@ -2664,10 +3277,10 @@
 <p><code><a href="ft2-parameter_tags.html#ft_param_tag_stem_darkening">FT_PARAM_TAG_STEM_DARKENING</a></code> (stem darkening, corresponding to the property <code>no-stem-darkening</code> provided by the &lsquo;autofit&rsquo;, &lsquo;cff&rsquo;, &lsquo;type1&rsquo;, and &lsquo;t1cid&rsquo; modules; see <code><a href="ft2-properties.html#no-stem-darkening">no-stem-darkening</a></code>).</p>
 </li>
 <li>
-<p><code><a href="ft2-parameter_tags.html#ft_param_tag_lcd_filter_weights">FT_PARAM_TAG_LCD_FILTER_WEIGHTS</a></code> (LCD filter weights, corresponding to function <code><a href="ft2-lcd_rendering.html#ft_library_setlcdfilterweights">FT_Library_SetLcdFilterWeights</a></code>).</p>
+<p><code><a href="ft2-parameter_tags.html#ft_param_tag_random_seed">FT_PARAM_TAG_RANDOM_SEED</a></code> (seed value for the CFF, Type&nbsp;1, and CID &lsquo;random&rsquo; operator, corresponding to the <code>random-seed</code> property provided by the &lsquo;cff&rsquo;, &lsquo;type1&rsquo;, and &lsquo;t1cid&rsquo; modules; see <code><a href="ft2-properties.html#random-seed">random-seed</a></code>).</p>
 </li>
 <li>
-<p><code><a href="ft2-parameter_tags.html#ft_param_tag_random_seed">FT_PARAM_TAG_RANDOM_SEED</a></code> (seed value for the CFF, Type&nbsp;1, and CID &lsquo;random&rsquo; operator, corresponding to the <code>random-seed</code> property provided by the &lsquo;cff&rsquo;, &lsquo;type1&rsquo;, and &lsquo;t1cid&rsquo; modules; see <code><a href="ft2-properties.html#random-seed">random-seed</a></code>).</p>
+<p><code><a href="ft2-parameter_tags.html#ft_param_tag_lcd_filter_weights">FT_PARAM_TAG_LCD_FILTER_WEIGHTS</a></code> (no longer supported).</p>
 </li>
 </ul>
 <p>Pass <code>NULL</code> as <code>data</code> in <code><a href="ft2-face_creation.html#ft_parameter">FT_Parameter</a></code> for a given tag to reset the option and use the library or module default again.</p>
@@ -2694,25 +3307,17 @@
   FT_Bool              darken_stems = 1;
 
   FT_Parameter         property2;
-  FT_LcdFiveTapFilter  custom_weight =
-                         { 0x11, 0x44, 0x56, 0x44, 0x11 };
-
-  FT_Parameter         property3;
   FT_Int32             random_seed = 314159265;
 
-  FT_Parameter         properties[3] = { property1,
-                                         property2,
-                                         property3 };
+  FT_Parameter         properties[2] = { property1,
+                                         property2 };
 
 
   property1.tag  = FT_PARAM_TAG_STEM_DARKENING;
   property1.data = &amp;darken_stems;
 
-  property2.tag  = FT_PARAM_TAG_LCD_FILTER_WEIGHTS;
-  property2.data = custom_weight;
-
-  property3.tag  = FT_PARAM_TAG_RANDOM_SEED;
-  property3.data = &amp;random_seed;
+  property2.tag  = FT_PARAM_TAG_RANDOM_SEED;
+  property2.data = &amp;random_seed;
 
   FT_Face_Properties( face, 3, properties );
 </code></pre></div></p>
@@ -2720,7 +3325,7 @@
 <div class="highlight"><pre><span></span><code>  FT_Parameter  property;
 
 
-  property.tag  = FT_PARAM_TAG_LCD_FILTER_WEIGHTS;
+  property.tag  = FT_PARAM_TAG_STEM_DARKENING;
   property.data = NULL;
 
   FT_Face_Properties( face, 1, &amp;property );
@@ -2754,7 +3359,7 @@
 </td></tr>
 <tr><td class="val" id="face_index">face_index</td><td class="desc">
 <p>This field holds two different values. Bits 0-15 are the index of the face in the font file (starting with value 0). Set it to 0 if there is only one face in the font file.</p>
-<p>[Since 2.6.1] Bits 16-30 are relevant to GX and OpenType variation fonts only, specifying the named instance index for the current face index (starting with value 1; value 0 makes FreeType ignore named instances). For non-variation fonts, bits 16-30 are ignored. Assuming that you want to access the third named instance in face 4, <code>face_index</code> should be set to 0x00030004. If you want to access face 4 without variation handling, simply set <code>face_index</code> to value 4.</p>
+<p>[Since 2.6.1] Bits 16-30 are relevant to TrueType GX and OpenType Font Variations only, specifying the named instance index for the current face index (starting with value 1; value 0 makes FreeType ignore named instances). For non-variation fonts, bits 16-30 are ignored. Assuming that you want to access the third named instance in face 4, <code>face_index</code> should be set to 0x00030004. If you want to access face 4 without variation handling, simply set <code>face_index</code> to value 4.</p>
 <p><code>FT_Open_Face</code> and its siblings can be used to quickly check whether the font format of a given font resource is supported by FreeType. In general, if the <code>face_index</code> argument is negative, the function's return value is 0 if the font format is recognized, or non-zero otherwise. The function allocates a more or less empty face handle in <code>*aface</code> (if <code>aface</code> isn't <code>NULL</code>); the only two useful fields in this special case are <code>face-&gt;num_faces</code> and <code>face-&gt;style_flags</code>. For any negative value of <code>face_index</code>, <code>face-&gt;num_faces</code> gives the number of faces within the font file. For the negative value ‘-(N+1)’ (with ‘N’ a non-negative 16-bit value), bits 16-30 in <code>face-&gt;style_flags</code> give the number of named instances in face ‘N’ if we have a variation font (or zero otherwise). After examination, the returned <code><a href="ft2-face_creation.html#ft_face">FT_Face</a></code> structure should be deallocated with a call to <code><a href="ft2-face_creation.html#ft_done_face">FT_Done_Face</a></code>.</p>
 </td></tr>
 </table>
@@ -3049,7 +3654,7 @@
       <div class="md-copyright">
   
     <div class="md-copyright__highlight">
-      Copyright 2024 <a href = "https://www.freetype.org/license.html">The FreeType Project</a>.
+      Copyright 2026 <a href = "https://www.freetype.org/license.html">The FreeType Project</a>.
     </div>
   
   
@@ -3070,10 +3675,13 @@
     </div>
     
     
-    <script id="__config" type="application/json">{"base": ".", "features": [], "search": "assets/javascripts/workers/search.b8dbb3d2.min.js", "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}}</script>
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": [], "search": "assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="assets/javascripts/bundle.fe8b6f2b.min.js"></script>
+      <script src="assets/javascripts/bundle.79ae519e.min.js"></script>
       
         <script src="javascripts/extra.js"></script>
       

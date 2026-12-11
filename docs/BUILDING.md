@@ -62,7 +62,7 @@ tools/build-ffmpeg.sh webos
 SB_RELEASE=1 tools/package.sh
 ```
 
-The setup script verifies Zig 0.17.0 and the openlgtv Buildroot `2026.11-webos` SDK against pinned SHA-256 hashes. Both hosts use the same SDK sysroot. The engine uses libtorrent 2.0.12 and Boost 1.86.0. The converter uses FFmpeg 7.1.1 and libdovi 3.3.2. The build checks the ARM relocation tables, and the package script normalizes archive ownership and includes the libraries and their third-party license files.
+The setup script verifies Zig 0.17.0 and the openlgtv Buildroot `2026.11-webos` SDK against pinned SHA-256 hashes. Both hosts use the same SDK sysroot. The engine uses libtorrent 2.0.12 and Boost 1.86.0. The converter uses FFmpeg 7.1.6 and libdovi 3.4.0. The build checks the ARM relocation tables, and the package script normalizes archive ownership and includes the libraries and their third-party license files.
 
 For version 0.1.0 the package is `dist/io.github.rrishi0309.nuvionoir_0.1.0_arm.ipk`. The following command checks the three compiled ARM binaries together.
 
