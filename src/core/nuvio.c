@@ -1174,7 +1174,9 @@ typedef struct Job {
   double startMs, snapMs;
   char scope[160], client[48];
   int done, invalid, writing;
-  cJSON *rows[3], *seen;
+  cJSON *rows[NM_COLLECTIONS], *events[NM_COLLECTIONS], *seen;
+  double cursor[NM_COLLECTIONS], nextCursor[NM_COLLECTIONS];
+  int deltaKind, deltaPages, deltaFailed[NM_COLLECTIONS];
   NmIn in;
   NmOut out;
   NmWrite *write;
@@ -1198,8 +1200,10 @@ static void job_free(Job *j) {
   for (int i = 0; i < j->nb; i++)
     free(j->bodies[i]);
   cJSON_Delete(j->snap);
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < NM_COLLECTIONS; i++) {
     cJSON_Delete(j->rows[i]);
+    cJSON_Delete(j->events[i]);
+  }
   cJSON_Delete(j->seen);
   nm_out_free(&j->out);
   free(j);
@@ -1219,6 +1223,117 @@ static void job_end(Job *j, int ok) {
   }
 }
 static void job_step(Job *j);
+static const char *const syncCollections[NM_COLLECTIONS] = { "library", "watch_progress", "watched_items" };
+static const char *const syncKeys[NM_COLLECTIONS] = { "ids", "p", "w" };
+#define DELTA_LIMIT 500
+#define DELTA_PAGES 8
+static void job_cursor(Job *j);
+static void job_delta(Job *j);
+
+static int usable_pull(Job *j) {
+  if (j->orphan) {
+    job_free(j);
+    return 0;
+  }
+  if (j->gen != syncGen) {
+    job_end(j, 0);
+    return 0;
+  }
+  return 1;
+}
+
+static int valid_cursor(const cJSON *value) {
+  return cJSON_IsNumber(value) && value->valuedouble >= 0 && value->valuedouble <= 9007199254740991.0 &&
+         value->valuedouble == (double)(long long)value->valuedouble;
+}
+
+static void on_cursor(int st, const cJSON *value, void *ud) {
+  Job *j = ud;
+  if (!usable_pull(j))
+    return;
+  int kind = j->deltaKind++;
+  if (st == 200 && valid_cursor(value))
+    j->cursor[kind] = j->nextCursor[kind] = value->valuedouble;
+  else
+    j->deltaFailed[kind] = 1;
+  job_cursor(j);
+}
+
+static void job_cursor(Job *j) {
+  while (j->deltaKind < NM_COLLECTIONS && j->cursor[j->deltaKind] >= 0)
+    j->deltaKind++;
+  if (j->deltaKind == NM_COLLECTIONS) {
+    j->deltaKind = 0;
+    job_step(j);
+    return;
+  }
+  char fn[96];
+  snprintf(fn, sizeof fn, "sync_get_%s_delta_cursor", syncCollections[j->deltaKind]);
+  cJSON *body = cJSON_CreateObject();
+  cJSON_AddNumberToObject(body, "p_profile_id", j->profile);
+  rpc(fn, body, on_cursor, j);
+}
+
+static void on_delta(int st, const cJSON *page, void *ud) {
+  Job *j = ud;
+  if (!usable_pull(j))
+    return;
+  int kind = j->deltaKind;
+  int rows = cJSON_GetArraySize(page);
+  if (st != 200 || !cJSON_IsArray(page) || rows > DELTA_LIMIT)
+    j->deltaFailed[kind] = 1;
+  else {
+    const cJSON *row;
+    cJSON_ArrayForEach(row, page) {
+      const cJSON *id = cJSON_GetObjectItemCaseSensitive(row, "event_id");
+      if (!valid_cursor(id) || id->valuedouble <= j->nextCursor[kind]) {
+        j->deltaFailed[kind] = 1;
+        break;
+      }
+      cJSON *copy = cJSON_Duplicate(row, 1);
+      if (!cJSON_AddItemToArray(j->events[kind], copy)) {
+        cJSON_Delete(copy);
+        j->deltaFailed[kind] = 1;
+        break;
+      }
+      j->nextCursor[kind] = id->valuedouble;
+    }
+    if (rows == DELTA_LIMIT && !j->deltaFailed[kind]) {
+      if (++j->deltaPages < DELTA_PAGES) {
+        job_delta(j);
+        return;
+      }
+      j->deltaFailed[kind] = 1;
+    }
+  }
+  j->deltaKind++;
+  j->deltaPages = 0;
+  job_delta(j);
+}
+
+static void job_delta(Job *j) {
+  while (j->deltaKind < NM_COLLECTIONS && j->deltaFailed[j->deltaKind])
+    j->deltaKind++;
+  if (j->deltaKind == NM_COLLECTIONS) {
+    j->snap = cJSON_CreateObject();
+    j->walk = lib_all()->child;
+    j->libV = lib_version();
+    j->snapMs = nm_now_ms();
+    j->phase = J_SNAP;
+    return;
+  }
+  int kind = j->deltaKind;
+  if (!j->events[kind])
+    j->events[kind] = cJSON_CreateArray();
+  char fn[96];
+  snprintf(fn, sizeof fn, "sync_pull_%s_delta", syncCollections[kind]);
+  cJSON *body = cJSON_CreateObject();
+  cJSON_AddNumberToObject(body, "p_profile_id", j->profile);
+  cJSON_AddNumberToObject(body, "p_since_event_id", j->nextCursor[kind]);
+  cJSON_AddNumberToObject(body, "p_limit", DELTA_LIMIT);
+  rpc(fn, body, on_delta, j);
+}
+
 static int count_rows(const char *b) {
   int n = 0;
   for (const char *p = b; (p = strstr(p, "\"content_id\"")); p += 12)
@@ -1227,14 +1342,8 @@ static int count_rows(const char *b) {
 } /* (the page's length, no parse here) */
 static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
   Job *j = ud;
-  if (j->orphan) {
-    job_free(j);
+  if (!usable_pull(j))
     return;
-  }
-  if (j->gen != syncGen) {
-    job_end(j, 0);
-    return;
-  }
   if (st != 200 || !b || !n || *b != '[' || j->nb == 24) {
     fprintf(stderr, "[nuvio] sync stopped at stage %d (HTTP %d)\n", j->stage, st);
     job_end(j, 0);
@@ -1273,11 +1382,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
       }
       j->watCapped = 1;
     }
-    j->snap = cJSON_CreateObject();
-    j->walk = lib_all()->child;
-    j->libV = lib_version();
-    j->snapMs = nm_now_ms();
-    j->phase = J_SNAP;
+    job_delta(j);
     return;
   }
   job_step(j);
@@ -1317,7 +1422,7 @@ static cJSON *read_json(const char *p) {
 static void *merge_thread(void *a) {
   plat_thread_background(15);
   Job *j = a;
-  for (int k = 0; k < 3; k++)
+  for (int k = 0; k < NM_COLLECTIONS; k++)
     j->rows[k] = cJSON_CreateArray();
   for (int i = 0; i < j->nb; i++) {
     cJSON *t = cJSON_Parse(j->bodies[i]);
@@ -1341,6 +1446,24 @@ static void *merge_thread(void *a) {
     snprintf(p, sizeof p, "%s/acct/%s.keys.json", store_data_dir(), j->scope);
     j->seen = read_json(p); /* migrate the saved library and watched keys from older releases */
   }
+  if (!j->seen)
+    j->seen = cJSON_CreateObject();
+  for (int k = 0; k < NM_COLLECTIONS; k++) {
+    if (j->deltaFailed[k] || !cJSON_GetArraySize(j->events[k]))
+      continue;
+    const cJSON *previous = js_arr(j->seen, syncKeys[k]);
+    cJSON *history = previous ? cJSON_Duplicate(previous, 1) : cJSON_CreateArray();
+    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history) : NULL;
+    if (rows && (!previous ? cJSON_AddItemToObject(j->seen, syncKeys[k], history) :
+                             cJSON_ReplaceItemInObjectCaseSensitive(j->seen, syncKeys[k], history))) {
+      cJSON_Delete(j->rows[k]);
+      j->rows[k] = rows;
+    } else {
+      cJSON_Delete(history);
+      cJSON_Delete(rows);
+      j->deltaFailed[k] = 1;
+    }
+  }
   NmIn *in = &j->in;
   memset(in, 0, sizeof *in);
   in->lib = j->snap;
@@ -1353,9 +1476,9 @@ static void *merge_thread(void *a) {
   in->now = j->startMs;
   in->profile = j->profile;
   in->client = j->client;
-  in->libCapped = j->libCapped;
-  in->progCapped = j->progCapped;
-  in->watCapped = j->watCapped;
+  in->libCapped = j->libCapped || j->deltaFailed[NM_LIBRARY];
+  in->progCapped = j->progCapped || j->deltaFailed[NM_PROGRESS];
+  in->watCapped = j->watCapped || j->deltaFailed[NM_WATCHED];
   nm_merge(in, &j->out);
   __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
   return NULL;
@@ -1407,10 +1530,15 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
   j->profile = nv_profile_current();
   j->startMs = nm_now_ms();
   j->seen = cJSON_Duplicate(store_node("nvSyncState"), 1);
+  const cJSON *cursors = js_arr(j->seen, "cursor");
+  for (int k = 0; k < NM_COLLECTIONS; k++) {
+    const cJSON *cursor = cJSON_GetArrayItem(cursors, k);
+    j->cursor[k] = j->nextCursor[k] = valid_cursor(cursor) ? cursor->valuedouble : -1;
+  }
   nv_scope(j->profile, j->scope, sizeof j->scope);
   snprintf(j->client, sizeof j->client, "%s", store_get("nvClient", ""));
   J = j;
-  job_step(j);
+  job_cursor(j);
 }
 /* names and pictures for titles that came down without them (progress rows carry none): one change for all of them */
 static void on_meta_fill(cJSON *m, void *ud) {
@@ -1589,6 +1717,9 @@ static void job_tick(Job *j) {
   cJSON_AddItemToObject(seen, "w", o->wKeys);
   cJSON_AddItemToObject(seen, "p", o->pKeys);
   o->libIds = o->wKeys = o->pKeys = NULL;
+  cJSON *cursors = cJSON_AddArrayToObject(seen, "cursor");
+  for (int k = 0; k < NM_COLLECTIONS; k++)
+    cJSON_AddItemToArray(cursors, cJSON_CreateNumber(j->deltaFailed[k] ? j->cursor[k] : j->nextCursor[k]));
   int kept = store_set_node("nvSyncState", seen);
   if (j->changed)
     lib_commit();

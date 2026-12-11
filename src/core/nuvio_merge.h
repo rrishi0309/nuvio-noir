@@ -43,6 +43,10 @@ typedef struct {
   cJSON *libIds, *wKeys, *pKeys; /* cumulative server identities, owned here */
 } NmOut;
 
+typedef enum { NM_LIBRARY, NM_PROGRESS, NM_WATCHED, NM_COLLECTIONS } NmCollection;
+/* Overlay the latest delta event for each row on a snapshot and add observed keys to the profile's history. */
+cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history);
+
 void nm_merge(const NmIn *in, NmOut *out);
 void nm_out_free(NmOut *out);
 double nm_now_ms(void);

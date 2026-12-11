@@ -386,6 +386,37 @@ static void t_phone_removal_wins(void) {
   cJSON_Delete(seen);
 }
 
+static void t_delta_removals(void) {
+  cJSON *snapshot = J("[{\"content_id\":\"old\",\"content_type\":\"movie\",\"progress_key\":\"opaque-key\"}]");
+  cJSON *deletes = J("[{\"operation\":\"delete\",\"content_id\":\"old\",\"content_type\":\"movie\",\"progress_key\":\"opaque-key\"}]");
+  cJSON *progressDelete = J("[{\"operation\":\"delete\",\"progress_key\":\"opaque-key\"}]");
+  const char *keys[] = { "movie\nold", "old", "old" };
+  for (int kind = 0; kind < NM_COLLECTIONS; kind++) {
+    cJSON *history = J("[]");
+    cJSON *final = nm_reconcile_delta(kind, snapshot, kind == NM_PROGRESS ? progressDelete : deletes, history);
+    CHECK(cJSON_IsArray(final) && !cJSON_GetArraySize(final), "a deletion after the snapshot removes its row");
+    int matched = 0;
+    const cJSON *k;
+    cJSON_ArrayForEach(k, history)
+      matched |= cJSON_IsString(k) && !strcmp(k->valuestring, keys[kind]);
+    CHECK(matched, "a deleted row keeps its local identity in server history");
+    cJSON_Delete(final);
+    cJSON_Delete(history);
+  }
+  cJSON *events = J("[{\"operation\":\"delete\",\"content_id\":\"old\",\"content_type\":\"movie\"},"
+                    "{\"operation\":\"upsert\",\"content_id\":\"old\",\"content_type\":\"movie\",\"name\":\"Resaved\"}]");
+  cJSON *history = J("[]");
+  cJSON *final = nm_reconcile_delta(NM_LIBRARY, snapshot, events, history);
+  CHECK(cJSON_GetArraySize(final) == 1 && !strcmp(js_str(cJSON_GetArrayItem(final, 0), "name", ""), "Resaved"),
+        "a later upsert supersedes a deletion");
+  cJSON_Delete(final);
+  cJSON_Delete(history);
+  cJSON_Delete(events);
+  cJSON_Delete(snapshot);
+  cJSON_Delete(deletes);
+  cJSON_Delete(progressDelete);
+}
+
 static void t_big(void) { /* linear: 20000 rows against a library of 20000 */
   cJSON *lib = cJSON_CreateObject(), *rl = cJSON_CreateArray(), *e = J("[]");
   for (int i = 0; i < 20000; i++) {
@@ -419,6 +450,7 @@ int main(void) {
   t_watched_up();
   t_watched_remove();
   t_phone_removal_wins();
+  t_delta_removals();
   t_big();
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;

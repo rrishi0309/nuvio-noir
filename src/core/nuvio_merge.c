@@ -782,6 +782,96 @@ static void merge_watched(Cx *c) {
   flush_writes(c, &adds);
 }
 
+static void sync_key(NmCollection collection, const cJSON *row, int forServer, char *out, size_t cap) {
+  const char *id = js_str(row, "content_id", "");
+  if (collection == NM_LIBRARY) {
+    lib_key(out, cap, id, js_str(row, "content_type", "movie"));
+  } else if (collection == NM_PROGRESS) {
+    const char *key = js_str(row, "progress_key", "");
+    if (*key && (forServer || !*id))
+      snprintf(out, cap, "%s", key);
+    else
+      prog_identity(row, out, cap);
+  } else {
+    const cJSON *se = fld(row, "season"), *ep = fld(row, "episode");
+    int episode = cJSON_IsNumber(se) && cJSON_IsNumber(ep);
+    w_key(out, cap, id, episode, episode ? se->valueint : 0, episode ? ep->valueint : 0);
+  }
+}
+
+static int remember(cJSON *history, Map *seen, const char *key) {
+  if (map_get(seen, key))
+    return 1;
+  cJSON *value = cJSON_CreateString(key);
+  if (!cJSON_AddItemToArray(history, value)) {
+    cJSON_Delete(value);
+    return 0;
+  }
+  map_put(seen, value->valuestring, value);
+  return 1;
+}
+
+cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history) {
+  Map latest, seen;
+  map_init(&latest, (unsigned)cJSON_GetArraySize(events));
+  map_init(&seen, (unsigned)cJSON_GetArraySize(history));
+  set_of(&seen, history);
+  cJSON *keys = cJSON_CreateArray(), *rows = cJSON_CreateArray();
+  const cJSON *row;
+  char key[300];
+  cJSON_ArrayForEach(row, events) {
+    sync_key(collection, row, 1, key, sizeof key);
+    const char *op = js_str(row, "operation", "");
+    if ((!js_str(row, "content_id", "")[0] && (collection != NM_PROGRESS || strcmp(op, "delete"))) ||
+        (collection == NM_PROGRESS && !js_str(row, "progress_key", "")[0]) ||
+        (collection == NM_LIBRARY && !js_str(row, "content_type", "")[0]) ||
+        (strcmp(op, "upsert") && strcmp(op, "delete")))
+      goto fail;
+    cJSON *k = cJSON_CreateString(key);
+    if (!cJSON_AddItemToArray(keys, k)) {
+      cJSON_Delete(k);
+      goto fail;
+    }
+    map_put(&latest, k->valuestring, (void *)row);
+    sync_key(collection, row, 0, key, sizeof key);
+    if (!remember(history, &seen, key))
+      goto fail;
+  }
+  cJSON_ArrayForEach(row, snapshot) {
+    sync_key(collection, row, 1, key, sizeof key);
+    if (map_get(&latest, key)) {
+      sync_key(collection, row, 0, key, sizeof key);
+      if (!remember(history, &seen, key))
+        goto fail;
+    } else {
+      cJSON *copy = cJSON_Duplicate(row, 1);
+      if (!cJSON_AddItemToArray(rows, copy)) {
+        cJSON_Delete(copy);
+        goto fail;
+      }
+    }
+  }
+  cJSON_ArrayForEach(row, events) {
+    sync_key(collection, row, 1, key, sizeof key);
+    if (map_get(&latest, key) == row && !strcmp(js_str(row, "operation", ""), "upsert")) {
+      cJSON *copy = cJSON_Duplicate(row, 1);
+      if (!cJSON_AddItemToArray(rows, copy)) {
+        cJSON_Delete(copy);
+        goto fail;
+      }
+    }
+  }
+  goto done;
+fail:
+  cJSON_Delete(rows);
+  rows = NULL;
+done:
+  cJSON_Delete(keys);
+  map_free(&seen);
+  map_free(&latest);
+  return rows;
+}
+
 void nm_merge(const NmIn *in, NmOut *o) {
   memset(o, 0, sizeof *o);
   o->libIds = cJSON_CreateArray();
