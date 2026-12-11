@@ -139,6 +139,7 @@ typedef struct {
   double dotsGo;
   char scoped[64];
   Tween hostY;
+  int catalogueHero; /* no Top picks: first shelf artwork while navigation has focus */
 #if SB_PRECISE_POINTER_NAV
   int pointerBrowse;
   float pointerBase;
@@ -1717,7 +1718,7 @@ static void hero_apply(Board *b) {
   int delay = (app_splash_done && !fast) ? (int)((0.4f - idle) * 1000) : 0;
   if (delay < 0)
     delay = 0;
-  if (b->cine)
+  if (b->cine && !b->catalogueHero)
     bg_set(NULL, 0, NULL);
   else
     bg_set(bgu, delay, pu); /* shown ~0.4 s after the last move (the cinematic Home has none) */
@@ -2035,9 +2036,11 @@ static GLuint grad_tex(int vertical) {
 }
 static void bill_btn(float x, float y, float w, int play, int on, float a) {
   float h = 66; /* as the bar: the focused one light with dark words, the other grey (no ring) */
-  gfx_rrect(x, y, w, h, h / 2, on ? RGBA(0xe5, 0xe5, 0xe5, (int)(255 * a)) : RGBA(0x6d, 0x6d, 0x70, (int)(178 * a)));
+  if (on)
+    gfx_shadow(x, y + 8, w, h, h / 2, 26, BLACK_A((int)(148 * a)));
+  gfx_rrect(x, y, w, h, h / 2, on ? WHITE_A((int)(250 * a)) : RGBA(34, 40, 52, (int)(200 * a)));
+  gfx_ring(x, y, w, h, h / 2, 1.5f, WHITE_A((int)((on ? 210 : 65) * a)));
   uint32_t ink = on ? RGBA(0x14, 0x14, 0x14, (int)(255 * a)) : WHITE_A((int)(255 * a));
-  (void)play;
   if (play)
     icon_draw("play", x + 34, y + h / 2 - 13, 26, ink);
   else {
@@ -2137,7 +2140,7 @@ static void bill_draw(Board *b) {
     if (va > 0.001f)
       gfx_hole(X, Y, W, H, 28, va);
   }
-  gfx_ring(X, Y, W, H, 28, 2, WHITE_A(70));
+  gfx_ring(X, Y, W, H, 28, 1, WHITE_A(46));
   if (rtl)
     gfx_alpha_tex_uv(grad_tex(0), X + W * 0.35f, Y, W * 0.65f, H, RGB(10, 10, 11), 1, 0, 0, 1);
   else
@@ -2155,9 +2158,13 @@ static void bill_draw(Board *b) {
     gfx_opacity_push(ha);
     int dk = logo_dark(v->logo), lf = logo_fit(v->logo, 560, 160, &lw, &lh, &lt); /* (asked for either way) */
     if (dk == 0 && lf)
-      gfx_image(lt, rtl ? x - lw : x, my - 26 - lh, lw, lh, 0, WHITE_A((int)(255 * b->logoIn.v)), 0, 0, 1, 1);
-    else if (dk == 1 && !v->wait)
-      text_draw_wrapped(v->name, x, my - 26 - 2 * 80, 900, 2, 76, 700, WHITE_A(255), -1.2f, align, 80);
+      sx_image(hero_key(b), lt, rtl ? x - lw : x, my - 26 - lh, lw, lh, 0,
+               WHITE_A((int)(255 * b->logoIn.v)), 0, 0, 1, 1);
+    else if (!v->wait) {
+      int lines = text_wrap_count(v->name, 900, 2, 76, 800, -1.4f);
+      sx_text_wrapped(hero_key(b), v->name, x, my - 26 - lines * 80, 900, 2, 76, 800,
+                      WHITE_A(255), -1.4f, align, 80);
+    }
     meta_draw_p(&hl->mp, x, my, WHITE_A(235), align);
     gfx_opacity_pop();
   }
@@ -2260,14 +2267,14 @@ static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch
   logo_src(it, lu, sizeof lu);
   float lw, lh;
   GLuint lt;
+  char key[80];
+  snprintf(key, sizeof key, "logo:%s", it->id);
   if (logo_fit(lu, 360, 130, &lw, &lh, &lt))
-    gfx_image(lt, rtl ? ox + ow - 28 - lw : ox + 28, cy + ch - 28 - lh, lw, lh, 0, WHITE_A((int)(255 * ek)), 0, 0, 1,
-              1);
+    sx_image(key, lt, rtl ? ox + ow - 28 - lw : ox + 28, cy + ch - 28 - lh, lw, lh, 0,
+             WHITE_A((int)(255 * ek)), 0, 0, 1, 1);
   else if ((!lu[0] || img_failed(lu)) && it->name[0])
-    text_draw_wrapped(it->name, ox + 28, cy + ch - 28 - 2 * 44, ow - 56, 2, 40, 700, WHITE_A((int)(255 * ek)), -0.4f,
-                      rtl ? ALIGN_RIGHT : ALIGN_LEFT,
-                      44); /* no logo: the title in words (an anime without fanart, an Indian film metahub has no
-                              logo for: the open card showed a picture and no name) */
+    sx_text_wrapped(key, it->name, rtl ? ox + ow - 28 : ox + 28, cy + ch - 28 - 2 * 44, ow - 56, 2, 40,
+                    700, WHITE_A((int)(255 * ek)), -0.4f, rtl ? ALIGN_RIGHT : ALIGN_LEFT, 44);
   int bd = recs_badges(it);
   float bx = rtl ? ox + 22 : ox + ow - 22, byy = cy + ch - 22 - 42;
   for (int k = 0; k < 2; k++) {
@@ -2312,11 +2319,18 @@ static void spot_focus(int a, int c) {
 }
 #endif
 static void hero_draw(Board *b) {
+  float reveal = 1;
   if (b->cine) {
-    if (b->bill)
+    if (b->bill) {
       bill_draw(b);
-    return;
-  } /* the cinematic Home: the billboard; the rows draw their own details */
+      return;
+    }
+    /* Give a catalogue-only Home the same reading area as a featured
+       title, without inserting a new focus stop or fetching another feed. */
+    reveal = clampf((b->topY.v - 342) / (ROWS_TOP - 342), 0, 1);
+    if (b->kind || reveal < 0.001f)
+      return;
+  }
   if (spot1(b) && b->spotA.v > 0.001f)
     gfx_alpha_tex(scrim_tex(), 260, 170, SB_W - 520, 460,
                   RGBA(18, 18, 20, (int)(255 * b->spotA.v))); /* painted once, one quad */
@@ -2347,10 +2361,11 @@ static void hero_draw(Board *b) {
   }
   if (a <= 0.001f)
     return;
-  gfx_opacity_push(a * ra);
-  gfx_offset_push(0, ry);
+  gfx_opacity_push(a * ra * reveal);
+  gfx_offset_push(0, ry - (1 - reveal) * 26);
   int rtl = app_rtl();
-  float x = rtl ? SB_W - HERO_X : HERO_X, y = HERO_Y;
+  float inset = b->cine ? 68 : HERO_X;
+  float x = rtl ? SB_W - inset : inset, y = b->cine ? 146 : HERO_Y;
   int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   HeroView *v = &b->view;
   HeroLay *hl = hero_lay(b);
@@ -2372,7 +2387,8 @@ static void hero_draw(Board *b) {
   meta_draw_p(&hl->mp, x, y, WHITE_A(255), align);
   y += text_line_height(META_PX) > 34 ? text_line_height(META_PX) : 34;
   y += 16;
-  text_draw_wrapped(v->desc, x, y, HERO_W, 3, DESC_PX, 400, WHITE_A(204), 0, align, DESC_LH);
+  text_draw_wrapped(v->desc, x, y, b->cine ? CINE_DESC_W : HERO_W, b->cine ? 2 : 3, DESC_PX, 400,
+                    WHITE_A(223), 0, align, DESC_LH);
   gfx_offset_pop();
   gfx_opacity_pop();
 }
@@ -3184,8 +3200,13 @@ static void board_tick(float dt) {
       b->rows[i].extra = b->cine && fo && i == b->rowIdx && b->rows[i].items.n && !b->rows[i].wide && !b->rows[i].ntiles
                              ? CINE_DET_H
                              : 0;
-    tween_to(&b->topY, b->cine && !spotOn(b) && !(b->bill && topNav.active && !b->rowIdx) ? CINE_TOP : ROWS_TOP, 0.32f,
-             EASE_WEB);
+    int read = !b->kind && b->cine && !b->bill && topNav.active && !form_touch();
+    if (read != b->catalogueHero) {
+      b->catalogueHero = read;
+      hero_soon(b, 0);
+    }
+    int dock = b->cine && !spotOn(b) && !read && !(b->bill && topNav.active && !b->rowIdx);
+    tween_to(&b->topY, dock ? CINE_TOP : ROWS_TOP, 0.34f, GLIDE_EASE);
     tween_tick(&b->topY, dt);
   }
   if (spotk(b)) {
@@ -3930,7 +3951,7 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   gfx_offset_push(nudge_x(&r->nudge), nudge_y(&r->nudge) + rx);
   if (ta < 1)
     gfx_opacity_push(ta);
-  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 600, RGB(0xe9, 0xe9, 0xee), 0, SB_W - 104,
+  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, WHITE_A(active ? 255 : 222), -0.4f, SB_W - 104,
             rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   if (ta < 1)
     gfx_opacity_pop();

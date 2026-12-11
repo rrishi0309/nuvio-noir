@@ -832,6 +832,11 @@ float lift_begin_z(unsigned long long key, int focused, float hold, float x, flo
 }
 void lift_end(unsigned long long key, float x, float y, float w, float h, float r) {
   LiftE *e = lift_find(key, 0);
+  /* The bright edge tracks the lift, including when shine is disabled. */
+  if (e && e->k.v > 0.002f) {
+    gfx_ring_out(x, y, w, h, r, 4, WHITE_A((int)(245 * e->k.v)));
+    gfx_ring_out(x - 5, y - 5, w + 10, h + 10, r + 5, 2, col_alpha(ACC2, .44f * e->k.v));
+  }
   if (e && e->k.v > 0.002f && strcmp(store_get("posterShine", "true"), "false")) {
     float k = e->k.v;
     gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(24 * k)),
@@ -844,7 +849,7 @@ void lift_end(unsigned long long key, float x, float y, float w, float h, float 
                                         : p > 1 ? 1
                                                 : p),
             pos = -0.2f + 1.0f * q,
-            al = 78 * q + 110 * sinf(3.14159f * q); /* bright as it crosses, settling to its faint rest */
+            al = 18 * q + 74 * sinf(3.14159f * q); /* bright as it crosses, settling to its faint rest */
       gfx_glare(x, y, w, h, r, pos, WHITE_A((int)(al * k)));
     }
   }
