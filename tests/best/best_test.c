@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "bad fixture\n");
     return 2;
   }
-  TvCaps c = { atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), atoi(argv[6]), atoi(argv[7]) };
+  TvCaps c = { atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), atoi(argv[6]), atoi(argv[7]), 0, 0, 0 };
   double mbps = atof(argv[8]);
   double dur = cJSON_GetObjectItemCaseSensitive(j, "dur")->valuedouble;
   Stream *all = calloc(2000, sizeof *all);

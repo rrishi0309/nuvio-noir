@@ -2,6 +2,7 @@
    rank by criteria in the user's order, and the order setting is read the same way everywhere. tests/best/rank.sh
    builds and runs it. */
 #include "core/best.h"
+#include "core/soundpath.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -21,11 +22,11 @@ double best_net_mbps(void) {
 }
 
 static int fails;
-static const TvCaps TV4K = { 2160, 1, 1, 1, 1, 1, 0, 0 };
-static const TvCaps TVNODV = { 2160, 1, 0, 1, 1, 1, 0, 0 };
-static const TvCaps TVDVONLY = { 2160, 0, 1, 1, 1, 1, 0, 0 }; /* Dolby Vision but no HDR10 reported (Android reads
+static const TvCaps TV4K = { 2160, 1, 1, 1, 1, 1, 0, 0, 0 };
+static const TvCaps TVNODV = { 2160, 1, 0, 1, 1, 1, 0, 0, 0 };
+static const TvCaps TVDVONLY = { 2160, 0, 1, 1, 1, 1, 0, 0, 0 }; /* Dolby Vision but no HDR10 reported (Android reads
                                                                    them apart) */
-static const TvCaps TVNOAV1 = { 2160, 1, 1, 0, 1, 1, 0, 0 };
+static const TvCaps TVNOAV1 = { 2160, 1, 1, 0, 1, 1, 0, 0, 0 };
 static const TvCaps *tvc = &TV4K; /* the TV and the line the next picks are made on */
 static double lineMbps = 500;
 static double durMin = 100; /* the running time the next picks use, in minutes */
@@ -184,6 +185,27 @@ int main(void) {
     want("dvp5 reads as DV", !strcmp(hl, "DV"), 1);
     best_hdr_of("Movie 2160p HDR10 dvpn8 xdvp8 dvp80 dvp", hl, sizeof hl);
     want("dvp inside other words is not Dolby Vision", !strcmp(hl, "HDR10"), 1);
+    TvCaps tv = { .maxRes = 2160, .hdr = 1, .dv = 1, .av1 = 1 };
+    tvc = &tv;
+    Stream dolby[] = { mk("A", "Movie 2160p BluRay REMUX DV TrueHD Atmos 7.1 / DD 5.1", 20, 0),
+                       mk("B", "Movie 2160p WEB-DL DV EAC3 JOC 5.1", 20, 0),
+                       mk("C", "Movie 2160p WEB-DL HDR10 EAC3 Atmos 5.1", 20, 0),
+                       mk("D", "Movie 2160p WEB-DL HDR10+ EAC3 Atmos 5.1", 20, 0) };
+    want("TV decodes: Dolby Vision and DD+ Atmos first", pick("picture", "", "eng", dolby, 4), 1);
+    BestRate bare, companion, hdr10, plus;
+    best_rate(&dolby[0], &tv, 500, 100, &companion);
+    Stream original = mk("A", "Movie 2160p BluRay REMUX DV TrueHD Atmos 7.1", 20, 0);
+    best_rate(&original, &tv, 500, 100, &bare);
+    want("TrueHD fallback identifies the named Dolby companion",
+         !companion.mute && strstr(companion.sum, "DD 5.1") != NULL, 1);
+    want("TrueHD without a companion identifies the Dolby Digital conversion",
+         bare.mute && strstr(bare.sum, "DD 5.1") != NULL, 1);
+    best_rate(&dolby[2], &tv, 500, 100, &hdr10);
+    best_rate(&dolby[3], &tv, 500, 100, &plus);
+    want("HDR10+ and HDR10 have the same score", hdr10.sc == plus.sc, 1);
+    tv.pass = SOUND_PASS_TRUEHD;
+    want("eARC: Dolby Vision and TrueHD Atmos first", pick("picture", "", "eng", dolby, 4), 0);
+    tvc = &TV4K;
   }
   /* ---- the headroom: a sized direct file needs 2.5 times its average bitrate (P2P and unsized streams 1.3) ---- */
   {

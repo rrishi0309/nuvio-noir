@@ -9,6 +9,7 @@
 /* ---- what the TV can show and decode ---- */
 typedef struct {
   int maxRes, hdr, dv, av1, dts, truehd, noac3, noeac3;
+  unsigned pass; /* SOUND_PASS_* for the active receiver */
 } TvCaps;
 /* noac3/noeac3: the device can't play Dolby Digital (Plus); 0 on every TV, some Android phones and boxes */ /* dts:
                                                                                                                 1
@@ -186,6 +187,8 @@ void best_stream_info(const Stream *s, char *out, size_t cap);
 const char *best_res_of(const char *label);
 void best_hdr_of(const char *label, char *out, size_t cap);
 void best_audio_of(const char *label, char *out, size_t cap);
+int best_dolby_companion(const char *label, char *out, size_t cap);
+const char *best_converted_audio(const char *audio);
 
 /* ---- choosing for Play ---- */
 /* Fetches the streams of type/vid and picks one: at once when every addon answered, else after up to 12 s

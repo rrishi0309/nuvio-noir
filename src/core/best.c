@@ -226,6 +226,20 @@ static int codec_ch(const char *s, const char *w, int bounds) {
   }
   return 0;
 }
+static const char *ddplus_at(const char *s) {
+  const char *first = NULL;
+  static const char *const names[] = { "ddp", "dd+", "eac3", "e-ac3", "eac-3", "e-ac-3", "ec-3", "dolby digital plus" };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+    size_t n = strlen(names[i]);
+    for (const char *p = s; (p = strstr(p, names[i])); p += n)
+      if (word_at(s, p, n, 1, 0)) {
+        if (!first || p < first)
+          first = p;
+        break;
+      }
+  }
+  return first;
+}
 void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048];
   lower(label, s, sizeof s);
@@ -241,8 +255,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "DTS-HD";
   else if (has_word(s, "dts"))
     au = "DTS";
-  else if (find_w(s, "ddp", 1, 0) || strstr(s, "dd+") || strstr(s, "eac3") || strstr(s, "e-ac3") ||
-           strstr(s, "eac-3") || strstr(s, "e-ac-3") || strstr(s, "dolby digital plus"))
+  else if (ddplus_at(s))
     au = "EAC3";
   else if (has_word(s, "dd") || codec_ch(s, "dd", 1) || has_word(s, "ac3") || has_word(s, "ac-3") ||
            strstr(s, "dolby digital"))
@@ -255,7 +268,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "FLAC";
   else if (has_word(s, "mp3"))
     au = "MP3";
-  int atmos = strstr(s, "atmos") != NULL;
+  int atmos = has_word(s, "atmos") || (!strcmp(au, "EAC3") && has_word(s, "joc"));
   char a[24];
   snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
   /* channels: the first "5 1" not glued to another number */
@@ -419,6 +432,50 @@ static int other_audio(const char *l) {
          strstr(l, "dolby digital") || has_word(l, "dd") || codec_ch(l, "dd", 1) || has_word(l, "ac3") ||
          has_word(l, "aac") || codec_ch(l, "aac", 0) || has_word(l, "mp3") || has_word(l, "opus") ||
          has_word(l, "flac");
+}
+int best_dolby_companion(const char *label, char *out, size_t cap) {
+  if (!cap)
+    return 0;
+  char s[2048];
+  lower(label, s, sizeof s);
+  blank(s, "._");
+  const char *p = ddplus_at(s);
+  int plus = p != NULL;
+  if (!p)
+    for (const char *q = s; *q; q++)
+      if ((q == s || !wch((unsigned char)q[-1])) &&
+          ((!strncmp(q, "dd", 2) && (word_at(s, q, 2, 1, 1) || codec_ch(q, "dd", 1))) ||
+           (!strncmp(q, "ac3", 3) && word_at(s, q, 3, 1, 1)) || (!strncmp(q, "ac-3", 4) && word_at(s, q, 4, 1, 1)) ||
+           !strncmp(q, "dolby digital", 13))) {
+        p = q;
+        break;
+      }
+  if (!p) {
+    out[0] = 0;
+    return 0;
+  }
+  char track[96];
+  snprintf(track, sizeof track, "%.*s", (int)strcspn(p, "/|\n"), p);
+  char *next = strstr(track, "truehd");
+  if (next)
+    *next = 0;
+  best_audio_of(track, out, cap);
+  const char *codec = plus ? "EAC3" : "AC3";
+  if (strncmp(out, codec, strlen(codec)))
+    snprintf(out, cap, "%s", codec);
+  if (!plus) {
+    char *at = strstr(out, " Atmos");
+    if (at)
+      memmove(at, at + 6, strlen(at + 6) + 1);
+  }
+  return 1;
+}
+const char *best_converted_audio(const char *audio) {
+  const char *ch = strrchr(audio, ' ');
+  return !strncmp(audio, "DTS", 3) && ch && ch[1] >= '1' && ch[1] <= '5' && ch[2] == '.' &&
+                 (ch[1] < '5' || ch[3] == '0')
+             ? "AC3 2.0"
+             : "AC3 5.1";
 }
 
 /* ---- the score ------------------------------------------------------------------------------------ */
@@ -797,22 +854,22 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
       c->dv && c->hdr && best_dv_prefer(); /* (the setting: HDR10 streams stand where Dolby Vision ones did;
                                               only on a display that reports HDR10 too: else DV stays first) */
   if (dv)
-    sc += c->dv ? (hdr10First ? 0 : 20) : (hdrBase ? -5 : -30); /* the TV's own Dolby Vision first; without it the HDR
+    sc += c->dv ? (hdr10First ? 0 : 92) : (hdrBase ? -5 : -30); /* the TV's own Dolby Vision first; without it the HDR
                                                                    base plays */
   else if (hdr10First && hdrBase)
-    sc += 20;
-  int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL, thd = strstr(au, "TrueHD") != NULL,
-      cdts = dm == 1
-                 ? 0
-                 : c->dts; /* DTS: Off, neither favoured nor avoided; Convert, it will be; Auto, what was found out */
+    sc += 92;
+  int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL, dm = best_dts_mode();
+  int dts = dm != 2 && (codec == SOUND_DTS || codec == SOUND_DTSHD), thd = codec == SOUND_TRUEHD;
+  int cdts = dm != 1 && (c->dts || sound_codec_passes(codec, c->pass));
+  int truehd = c->truehd || (c->pass & SOUND_PASS_TRUEHD);
   int dd = !dts && !thd &&
            ((!strcmp(a0, "EAC3") && c->noeac3) ||
             (!strcmp(a0, "AC3") && c->noac3)); /* Dolby Digital (Plus) on a device without it (some Android ones) */
   int mute =
-      ((dts && !cdts && dm != 1) || (thd && !c->truehd) || dd) &&
+      ((dts && !cdts && dm != 1) || (thd && !truehd) || dd) &&
       !other_audio(
           l); /* nothing else named: the sound is the one this TV can't decode (DTS set to Convert: it will be) */
-  if ((dts && cdts) || (thd && c->truehd))
+  if ((dts && cdts) || (thd && truehd))
     sc += 16; /* the TV decodes the special track: the best sound it can give */
   else if (dts || thd || dd) {
     sc -= 45; /* the file's other tracks have to stand in */
@@ -825,8 +882,16 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     sc += 8;
   else if (!strcmp(a0, "Opus") || !strcmp(a0, "FLAC"))
     sc -= 15;
-  if (strstr(au, "Atmos"))
-    sc += 6;
+  char fallback[32] = "";
+  if (thd && atm && !truehd) {
+    if (!best_dolby_companion(t, fallback, sizeof fallback))
+      snprintf(fallback, sizeof fallback, "%s", best_converted_audio(au));
+    sc += strstr(fallback, "Atmos") && !c->noeac3 ? 34 : -18;
+  } else if (atm && codec == SOUND_EAC3 && !c->noeac3) {
+    sc += 34;
+  } else if (atm && thd && truehd) {
+    sc += (c->pass & SOUND_PASS_TRUEHD) ? 52 : 26;
+  }
   if (has_word(l, "av1") && !c->av1) {
     sc -= 200; /* nothing to fall back to: the picture won't decode */
     weak = 1;
@@ -875,7 +940,10 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     h2[k] = 0;
     snprintf(parts[np++], 48, "%s", h2);
   }
-  if (au[0])
+  if (fallback[0]) {
+    int ac3 = !strncmp(fallback, "AC3", 3);
+    snprintf(parts[np++], 48, "%s%s", ac3 ? "DD" : "DD+", fallback + (ac3 ? 3 : 4));
+  } else if (au[0])
     snprintf(parts[np++], 48, "%s", au);
   if (mb) {
     if (mb >= 1024) {
@@ -1827,6 +1895,7 @@ const TvCaps *best_caps(void) {
   if (capsKnown > 0) { /* what playback learned, each time: a "no" that expires gives the TV's own answer back */
     int l = best_learned("dts");
     caps.dts = l >= 0 ? l : capsDtsBase;
+    caps.pass = best_audio_passthrough();
   }
   return capsKnown > 0 ? &caps : NULL;
 }
