@@ -101,19 +101,24 @@ static void late_refresh(int replace) {
     nv_logout();
 }
 
-static void profile_locks(void) {
-  const char *rows = "[{\"profile_index\":1,\"name\":\"Viewer\"},{\"profile_index\":2,\"name\":\"Locked\"}]";
-  const char *locks = "[{\"profile_index\":2,\"pin_enabled\":true}]";
+static void save_kept_profiles(void) {
   store_set("nvAccess", "tv-session");
   store_set("nvRefresh", "tv-refresh");
   store_set("nvExp", "4102444800");
   store_set("nvOwner", "test");
   store_set("nvProfile", "1");
-  /* The preceding run saw an unlocked profile 1 and a locked profile 2. */
   assert(store_set_node("nvProfiles", cJSON_Parse("[{\"i\":1,\"name\":\"Viewer\",\"pin\":false,\"pinVerified\":true},"
                                                    "{\"i\":2,\"name\":\"Locked\",\"pin\":true,\"pinVerified\":true}]")));
+  store_flush();
+}
+static void profile_locks(void) {
+  const char *rows = "[{\"profile_index\":1,\"name\":\"Viewer\"},{\"profile_index\":2,\"name\":\"Locked\"}]";
+  const char *locks = "[{\"profile_index\":2,\"pin_enabled\":true}]";
+  /* A separate process wrote the previous lock state. Local history cannot authorize this launch. */
+  assert(nv_signed_in() && nv_profile_current() == 1 && nv_profile_count() == 2);
   assert(!nv_profile_can_open(1) && !nv_profile_can_open(2));
-
+  nv_sync_library(NULL, NULL);
+  assert(count == 0);
   int ok = -1;
   unsigned req = count;
   nv_pull_profiles(NULL, NULL);
@@ -121,6 +126,8 @@ static void profile_locks(void) {
   assert(count == req + 2 && strstr(requests[req].url, "sync_pull_profile_locks"));
   reply(req + 1, 200, rows);
   assert(nv_profiles_loading() && ok == -1 && !nv_profile_can_open(1));
+  nv_sync_library(NULL, NULL);
+  assert(count == req + 2);
   reply(req, 200, "[{\"profile_index\":1,\"pin_enabled\":true},{\"profile_index\":2,\"pin_enabled\":true}]");
   assert(ok == 1 && nv_profile_locks_fresh() && !nv_profile_can_open(1));
   assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetArrayItem(store_node("nvProfiles"), 0), "pin")));
@@ -145,6 +152,8 @@ static void profile_locks(void) {
   reply(req, 403, "[]");
   NvProfile p;
   assert(ok == 0 && !nv_profiles_loading() && !nv_profile_locks_fresh());
+  nv_sync_library(NULL, NULL);
+  assert(count == req + 2);
   assert(nv_profile_count() == 2);
   assert(nv_profile_get(0, &p) && !strcmp(p.name, "Viewer") && p.pin);
   assert(nv_profile_get(1, &p) && p.pin); /* the formerly unlocked profile cannot get in either */
@@ -272,16 +281,25 @@ static void full_progress_snapshot(void) {
 }
 
 int main(int argc, char **argv) {
-  assert(argc == 2);
+  assert(argc == 2 || argc == 3);
   assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
   assert(!setenv("SB_NV_KEY", "k", 1));
   unsetenv("SB_NV_URL2");
   store_init(argv[1]);
+  if (argc == 3) {
+    if (!strcmp(argv[2], "save"))
+      save_kept_profiles();
+    else {
+      assert(!strcmp(argv[2], "restart"));
+      profile_locks();
+      puts("saved profile restart, delayed lock and failed lock checks passed");
+    }
+    return 0;
+  }
   logout(1, "4102444800"); /* Settings sign-out with a selected profile */
   logout(0, "0"); /* Back from the sign-in profile chooser, even when the token needs renewal */
   late_refresh(0);
   late_refresh(1);
-  profile_locks();
   pin_replies();
   abandoned_login(0);
   abandoned_login(1);
