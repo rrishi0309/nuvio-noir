@@ -212,7 +212,8 @@ void nerds_draw(void) {
 #else
   const float W = 560;
 #endif
-  const float LW = 132, PAD = 18, LH = 30;
+  const float LW = 132, PAD = 18;
+  float LH = player_open() ? (nlines > 22 ? 22 : 26) : 30;
   float h = PAD * 2 + 34 + nlines * LH, x = SB_W - 40 - W, y = 104;
   int rtl = app_rtl();
   if (rtl)
@@ -221,7 +222,7 @@ void nerds_draw(void) {
     x = rtl ? SB_W - 40 - W : 40;
     y = 40;
   } /* (in the player: the free top corner, away from its clock and its trays) */
-  gfx_rrect(x, y, W, h, 18, RGBA(8, 8, 12, 214));
+  gfx_rrect(x, y, W, h, 18, RGBA(8, 12, 20, 242));
   gfx_ring(x, y, W, h, 18, 1, WHITE_A(36));
   text_draw("STATS FOR NERDS", x + PAD, y + PAD, 17, 800, ACC3, 1.6f, 0, ALIGN_LEFT);
   for (int i = 0; i < nlines; i++) {

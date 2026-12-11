@@ -984,6 +984,9 @@ static void layout(void) {
     sound = T("HDMI eARC");
   else if (path->out == SOUND_OUT_UNKNOWN && !strcmp(mode, "receiver"))
     sound = T("eARC selected");
+#elif SB_PREVIEW
+  if (!strcmp(store_get("soundSystem", "auto"), "speakers"))
+    sound = T("TV speakers or FlexConnect");
 #endif
   const char *hdr = !in.caps ? T("HDR support unknown") : in.caps->dv && in.caps->hdr ? T("Dolby Vision / HDR10") :
                     in.caps->dv ? T("Dolby Vision") : in.caps->hdr ? T("HDR10") : T("SDR");
@@ -1285,6 +1288,7 @@ static void draw(void) {
   int rtl = app_rtl();
   float sx = sheet_x(), dx = S.x.v * (rtl ? -1 : 1);
   gfx_opacity_push(a);
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(88));
   gfx_offset_push(dx, 0);
   if (S.open) {
     hit_act(0, 0, SB_W, SB_H, outside_act, 0, 0);
@@ -1297,6 +1301,7 @@ static void draw(void) {
   else
     gfx_shadow(rtl ? bx + 24 : bx - 24, 0, bw, SB_H, 32, 70, BLACK_A(128)); /* (the sheet opaque: none under it) */
   sglass_draw(&S.glass, bx, 0, bw, SB_H, 32);
+  gfx_rrect_v(bx, 0, bw, SB_H, 32, RGBA(8, 15, 28, 80), RGBA(7, 10, 19, 165));
   if (S.open && !S.closing && a >= 0.999f && fabsf(dx) < 0.01f && S.glass.ok && S.glass.a.v >= 0.999f)
     app_occluder(bx + 24, 0, bw - 48, SB_H); /* still and opaque */
   gfx_clip_push(rtl ? sx + SW - 1 : sx, 1, 1, SB_H - 2);

@@ -9467,7 +9467,7 @@ static void draw_osd(void) {
       txt_sh(s, W - 64 - fsR, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT,
              128);
     } /* a quiet line just under the clock's glass, in line with the time */
-    if (P.live && !P.isTrailer && !P.healthStats && !nerds_on()) {
+    if (P.live && !P.isTrailer && !P.healthStats && !nerds_on() && P.tray.openA.v <= .001f) {
       static TMemo healthWidth;
       float width = fminf(700, tm_width(&healthWidth, P.health, 22, 600, 0) + 38);
       float x = W - 64 - fsR - width, y = 166;
@@ -9580,8 +9580,8 @@ static void draw_osd(void) {
         float w = 40 + tw + (P.chip[i].icon ? 36 : 0);
         if (k > 0.001f) {
           gfx_opacity_push(k);
-          gfx_rrect(cx, cy, w, 46, 23, RGBA(10, 12, 22, 140));
-          gfx_ring(cx, cy, w, 46, 23, 2, WHITE_A(56));
+          gfx_rrect_v(cx, cy, w, 46, 13, RGBA(40, 48, 65, 206), RGBA(19, 25, 37, 216));
+          gfx_ring(cx, cy, w, 46, 13, 1.5f, b ? col_alpha(ACC2, .74f) : WHITE_A(49));
           float tx = cx + 20, ty = cy + (46 - L24) / 2;
           if (P.chip[i].icon) {
             icon_draw(P.chip[i].icon, tx, cy + 10, 26, WHITE_A(230));
@@ -9646,7 +9646,7 @@ static void draw_osd(void) {
     snprintf(c2, sizeof c2, "-%s", r);
     int f = P.mode == 1 && P.row == 1, sk = P.skOn;
     int hov = MAC_UI && P.hvOn; /* the pointer on the bar: the track thickens, as a Mac's slider does */
-    float th = MAC_UI ? (f || sk || hov ? 8 : 5) : f || sk ? 10 : 6;
+    float th = MAC_UI ? (f || sk || hov ? 8 : 5) : 7 + 4 * P.knA.v;
     float tx = og.tx, tw = og.tw, ty = trkC - th / 2;
     text_draw(c1, og.timeL, barTop, og.tsz, 600, WHITE_A(255), 0, 0, ALIGN_LEFT);
     text_draw(c2, og.timeR, barTop, og.tsz, 600, WHITE_A(184), 0, 0, ALIGN_RIGHT);
@@ -9676,7 +9676,7 @@ static void draw_osd(void) {
       if (MAC_UI)
         gfx_circle(kx, trkC, f || sk || hov ? 10 : 7, WHITE_A(255));
       else if (f || sk) {
-        gfx_circle(kx, trkC, 22, acc_a(0.5f));
+        gfx_circle(kx, trkC, 25, acc_a(0.42f));
         gfx_circle(kx, trkC, 15, WHITE_A(255));
       } else
         gfx_circle(kx, trkC, 9, WHITE_A(255));
@@ -10342,9 +10342,9 @@ static void draw_tray(void) {
   float sc = P.tray.open.v;
   gfx_opacity_push(P.tray.openA.v);
   gfx_scale_push(sc, sc, P.tray.ox, P.tray.oy);
-  gfx_rrect(x, y, W, H, 28, RGBA(18, 16, 28, 204));
-  gfx_rrect_v(x, y, W, H, 28, WHITE_A(20), WHITE_A(5));
-  gfx_ring(x, y, W, H, 28, 1, WHITE_A(31));
+  gfx_shadow(x, y + 12, W, H, 28, 40, BLACK_A(112));
+  gfx_rrect_v(x, y, W, H, 28, RGBA(27, 34, 48, 239), RGBA(10, 14, 23, 246));
+  gfx_ring(x, y, W, H, 28, 1.5f, WHITE_A(50));
   gfx_offset_push(nudge_x(&P.nudge) * (P.mode == 2), nudge_y(&P.nudge) * (P.mode == 2));
   float ix = x + 1, cy = y + 1 + 22;
   if (P.tray.ntabs) {
