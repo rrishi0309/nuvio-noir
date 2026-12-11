@@ -40,6 +40,7 @@
 #include "screens/livepeek.h"
 #include "screens/btrailer.h"
 #include "screens/board.h"
+#include "screens/detail.h"
 #include "screens/search.h"
 #include "screens/login.h"
 #include "screens/splash.h"
@@ -593,7 +594,7 @@ static void caps_span(float *x0, float *x1) { int a = app_rtl() ? NAV_LIB : NAV_
 void topnav_draw(void) {
   if (navpill_on()) { navpill_draw(); return; } /* Noir's Home: its pill instead of the bar, and no clock */
   if (!topNav.laidOut) topnav_paint();
-  int signin = SCR == SCR_LOGIN; float pg = revpanel_page_k(); /* the reviews risen into the title page: the bar goes up and away for its buttons */
+  int signin = SCR == SCR_LOGIN; float pg = fmaxf(revpanel_page_k(), detail_bar_away()); /* the reviews risen into the title page: the bar goes up and away for its buttons (Noir's episodes too) */
   if (pg >= 0.999f) return;
   if (!signin && pg < 0.3f) for (int i = 0; i < 5; i++) { float h = i < 2 ? CLOCK_PH : 66; hit_add_nav(topNav.chipX[i], 50 - h / 2, topNav.chipW[i], h, chip_focus, chip_act, i, 0); }
   static float barOut, barV; { float want = btr_melt() > 0.04f && !homeedit_on() ? 1.0f : 0.0f, /* (the studio's trailer preview: the bar stays, it says where one is) */ w = 11.0f, dt = DT > 0.05f ? 0.05f : DT; barV += (w * w * (want - barOut) - 2 * w * barV) * dt; barOut += barV * dt; if (fabsf(want - barOut) < 0.002f && fabsf(barV) < 0.01f) { barOut = want; barV = 0; } } /* its own motion: a spring that starts softly, travels and settles (half a second), turning back smoothly from wherever it is */

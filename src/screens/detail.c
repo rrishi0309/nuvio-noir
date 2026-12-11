@@ -40,6 +40,8 @@
 #include "ui/tokens.h"
 #include "ui/noirkit.h"
 #include "ui/fmtchips.h"
+#include "ui/strip.h"
+#include "ui/motion.h"
 
 #define EP_W 617.0f   /* episode card 589 + gap */
 #define MAXBTN 9 /* (Play, Trailer, Collection, Similar, Library, Reviews, the eye, the mark) */
@@ -498,9 +500,10 @@ static const Item *focused(void) {
   return it;
 }
 static void not_aired(const char *vid);
+static void dn_play_vid(const char *vid);
 static void open_ep(const Item *it) { /* a short OK on an episode (the app's press path): as the key does */
   for (int i = 0; i < D.neps; i++) if (!strcmp(js_str(D.eps[i], "id", ""), it->videoId) && unreleased(D.eps[i])) { not_aired(it->videoId); return; }
-  if (best_on()) play_best_vid(it->videoId); else detail_open_streams(it->videoId); }
+  if (best_on()) { if (dn_on()) dn_play_vid(it->videoId); else play_best_vid(it->videoId); } else detail_open_streams(it->videoId); }
 static void nudge_btn(int k) { nudge_start(&D.nudge, k); }
 /* OK on an episode that has not aired: its streams open as usual, and where they would say none was found, the first time ever one light line (how many still come before it, its
    date, or that nobody knows yet); after that, just its date */
@@ -926,5 +929,5 @@ static int key(int k) { if (homePlay == 1 && !player_open()) homePlay = 0; /* (n
   if (z != D.zone || b != D.btnIdx || p != D.pIdx || se != D.seasonIdx || e != D.epIdx) sound_focus();
   return r;
 }
-static const Item *focused_menu(void) { return best_on() && D.zone == 2 ? NULL : focused(); } /* best stream on: holding an episode is its streams, not its menu */
+static const Item *focused_menu(void) { return !dn_on() && best_on() && D.zone == 2 ? NULL : focused(); } /* best stream on: holding an episode is its streams, not its menu (Noir: its menu, SPEC 3.2) */
 Screen detailScreen = { enter, leave, key, tick, draw, focused_menu, open_ep, NULL, origin, out };
