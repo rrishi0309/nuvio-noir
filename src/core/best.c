@@ -13,6 +13,7 @@
 #include <math.h>
 #ifndef SB_BEST_PURE
 #include "core/app.h"
+#include "core/warm.h"
 #include "core/json.h"
 #include "core/net.h"
 #include "core/store.h"
@@ -705,8 +706,8 @@ static unsigned long long skipped[24]; static int nSkipped;
 static unsigned long long url_hash(const char *u) { unsigned long long h = 1469598103934665603ull; for (; *u; u++) { h ^= (unsigned char)*u; h *= 1099511628211ull; } return h; }
 void best_skip(const char *url) { if (url && *url) skipped[nSkipped++ % 24] = url_hash(url); }
 static int was_skipped(const Stream *s) { unsigned long long h = url_hash(s->url); for (int i = 0; i < nSkipped && i < 24; i++) if (skipped[i] == h) return 1; return 0; }
-static struct { unsigned tok; int on, done, fin, wait, said3, t12, t30, dur; double t0; char type[16], vid[SB_VID]; Stream *all; int n, cap; BestStatusCb status; BestDoneCb cb; void *ud; } F;
-static void flow_end(void) { F.on = 0; free(F.all); F.all = NULL; F.n = F.cap = 0; }
+static struct { unsigned tok, req; int on, done, fin, wait, said3, t12, t30, dur; double t0; char type[16], vid[SB_VID]; Stream *all; const Stream *warmRank[WARM_STREAMS]; int n, cap; StreamPartCb warmPart; BestStatusCb status; BestDoneCb cb; void *ud; } F;
+static void flow_end(void) { if (F.req) sb_streams_warm_cancel(F.req); F.on = 0; F.req = 0; free(F.all); F.all = NULL; F.n = F.cap = 0; }
 static void say(void) {
   if (!F.on || F.fin || !F.status) return; int slow = F.wait > 0 && app_now() - F.t0 > 2.8; char t[256], n[16]; /* only when it takes a while: some addons are slow */
   size_t k = snprintf(t, sizeof t, "%s", T("Choosing the best stream"));
@@ -717,39 +718,61 @@ static void say(void) {
 static void decide(int force) {
   if (!F.on || F.fin) return;
   double el = app_now() - F.t0;
-  if (!F.done && !force && el < 10) return;
-  const Stream **l = F.n ? malloc(F.n * sizeof *l) : NULL; int nl = 0; for (int i = 0; i < F.n; i++) if (!was_skipped(&F.all[i])) l[nl++] = &F.all[i]; /* never one that just failed */
+  if (!F.done && !force && (F.warmPart || el < 10)) return;
+  const Stream **l = F.n ? malloc(F.n * sizeof *l) : NULL; int nl = 0;
+  for (int i = 0; l && i < F.n; i++) {
+    const Stream *s = F.warmPart ? F.warmRank[i] : &F.all[i]; if (!was_skipped(s)) l[nl++] = s;
+  } /* never one that just failed */
   BestRate r; const Stream *b = best_pick(l, nl, F.dur, NULL, -1, &r); free(l);
   if (!b) { if (!F.done && el < 30) return; F.fin = 1; BestDoneCb cb = F.cb; void *ud = F.ud; fprintf(stderr, "[best] nothing suits this TV (%d streams)\n", F.n); flow_end(); if (cb) cb(NULL, NULL, ud); return; }
-  F.fin = 1; char info[2048]; best_stream_info(b, info, sizeof info); if (strlen(info) > 160) info[160] = 0; fprintf(stderr, "[best] %s | %s\n", r.sum, info);
+  F.fin = 1; fprintf(stderr, "[best] chose a source (%d streams)\n", F.n);
   if (F.status) F.status(r.sum, F.ud);
   Stream pick = *b; r.s = &pick; BestDoneCb cb = F.cb; void *ud = F.ud; flow_end(); if (cb) cb(&pick, &r, ud);
 }
 static void on_part(StreamGroup *g, int gi, void *ud) {
-  (void)gi;
+  if (F.warmPart) warm_tick();
   if (F.on && !F.fin && (unsigned)(uintptr_t)ud == F.tok) {
-    if (F.n + g->n > F.cap) { F.cap = (F.n + g->n) * 2; F.all = realloc(F.all, F.cap * sizeof *F.all); }
-    memcpy(F.all + F.n, g->items, g->n * sizeof *g->items); F.n += g->n; say(); decide(0);
+    if (F.warmPart) {
+      for (int i = 0; i < g->n; i++) F.warmRank[F.n++] = &g->items[i];
+      F.warmPart(g, gi, F.ud); return;
+    }
+    if (g->n && F.n + g->n > F.cap) {
+      int cap = (F.n + g->n) * 2;
+      Stream *all = realloc(F.all, cap * sizeof *F.all); if (all) { F.all = all; F.cap = cap; }
+    }
+    if (g->n && g->n <= F.cap - F.n) { memcpy(F.all + F.n, g->items, g->n * sizeof *g->items); F.n += g->n; }
+    say(); decide(0);
   }
   free(g->items); /* the part's streams belong to whoever receives them */
 }
 static void on_ans(int pending, int count, void *ud) { (void)count; if ((unsigned)(uintptr_t)ud != F.tok) return; F.wait = pending; say(); }
 static void on_done(int total, void *ud) { (void)total; if ((unsigned)(uintptr_t)ud != F.tok || !F.on) return; F.done = 1; decide(1); }
-static void on_caps(const TvCaps *c, void *ud) { (void)c; if (!F.on || (unsigned)(uintptr_t)ud != F.tok) return; sb_streams_ex(F.type, F.vid, on_part, on_done, on_ans, ud); }
-unsigned best_choose(const char *type, const char *vid, int durMin, BestStatusCb status, BestDoneCb done, void *ud) {
+static void on_caps(const TvCaps *c, void *ud) {
+  (void)c; if (!F.on || (unsigned)(uintptr_t)ud != F.tok) return;
+  if (F.warmPart) F.req = sb_streams_warm(F.type, F.vid, on_part, on_done, on_ans, ud);
+  else sb_streams_ex(F.type, F.vid, on_part, on_done, on_ans, ud);
+}
+static unsigned choose(const char *type, const char *vid, int durMin, StreamPartCb part, BestStatusCb status, BestDoneCb done, void *ud) {
   static unsigned tokN; flow_end(); memset(&F, 0, sizeof F);
   { const char *au = store_get("defaultAudioTrack", ""), *su = store_get("subsLang", ""); best_set_langs(au, su); } /* the user's audio and subtitle languages, for this choice */
-  F.tok = ++tokN; F.on = 1; F.wait = -1; F.t0 = app_now(); F.dur = durMin > 0 ? durMin : 100; F.status = status; F.cb = done; F.ud = ud;
+  F.tok = ++tokN; F.on = 1; F.wait = -1; F.t0 = app_now(); F.dur = durMin > 0 ? durMin : 100; F.status = status; F.cb = done; F.ud = ud; F.warmPart = part;
   snprintf(F.type, sizeof F.type, "%s", type); snprintf(F.vid, sizeof F.vid, "%s", vid);
   unsigned tok = F.tok; say();
   best_caps_probe(on_caps, (void *)(uintptr_t)tok);
   return tok;
 }
+unsigned best_choose(const char *type, const char *vid, int durMin, BestStatusCb status, BestDoneCb done, void *ud) {
+  warm_cancel(); return choose(type, vid, durMin, NULL, status, done, ud);
+}
+unsigned best_choose_warm(const char *type, const char *vid, int durMin, StreamPartCb part, BestDoneCb done, void *ud) {
+  if (F.on) { if (done) done(NULL, NULL, ud); return 0; }
+  return choose(type, vid, durMin, part, NULL, done, ud);
+}
 void best_choose_cancel(unsigned tok) { if (F.on && F.tok == tok) flow_end(); }
 
 void best_tick(void) {
   static unsigned frame; if (frame == app_frame() && frame) return; frame = app_frame(); /* safe to call from more than one place */
-  sound_tick();
+  warm_tick(); sound_tick();
   int cr = 0, csure = 0, ccfg = -1, sr = 0, sok = 0; TvCaps c; double mb = 0;
   pthread_mutex_lock(&mailMu); if (mail.capsReady) { cr = 1; c = mail.caps; csure = mail.capsSure; ccfg = mail.dtsCfg; mail.capsReady = 0; } if (mail.speedReady) { sr = 1; sok = mail.speedOk; mb = mail.mbps; mail.speedReady = 0; } pthread_mutex_unlock(&mailMu);
   if (cr) caps_landed(&c, csure, ccfg);

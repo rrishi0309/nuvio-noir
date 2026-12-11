@@ -13,6 +13,7 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/best.h"
+#include "core/warm.h"
 #include "core/tmdb.h"
 #include "core/trailer.h"
 #include "ui/shared.h"
@@ -469,7 +470,7 @@ static void enter(const void *pp) { mkPopJ = -1; mkPopAt = -10; for (int j = 0; 
     make_btns(); if (!D.bgKeep[0] && (D.p.it.background[0] || D.p.it.poster[0])) { char u[512], a[512]; bg_set(sb_bg_mid(&D.p.it, u, sizeof u), 0, sb_poster_of(&D.p.it, a, sizeof a)); } paint(); }
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
 }
-static void leave(void) { homePlay = 0; streams_close(1); faces_cancel(); spoil_forget(); }
+static void leave(void) { warm_cancel(); homePlay = 0; streams_close(1); faces_cancel(); spoil_forget(); }
 static void ep_label(const char *vid, char *out, size_t cap) {
   if (!is_series()) { char rt[32] = ""; int mn = sb_runtime_min(js_str(D.meta, "runtime", "")); if (mn) sb_fmt_runtime(mn, rt, sizeof rt); const char *y = js_str(D.meta, "releaseInfo", js_str(D.meta, "year", "")); snprintf(out, cap, "%s%s%s", y, *y && *rt ? "  " : "", rt); return; }
   /* the episode's own numbers; from its id only when the page doesn't list it, and an anime id ("kitsu:12:612") has no
@@ -561,6 +562,14 @@ static void coll_check(void) {
   D.nfacts = (D.facts[0][0] || D.facts[1][0] || D.facts[2][0]) ? 1 : 0; D.ver++; make_btns(); }
 static void tick(float dt) {
   if (homePlay) { if (player_open() && !player_closing()) homePlay = 2; else if (homePlay == 2) { homePlay = 0; fprintf(stderr, "[detail] Play from Home: the player closing, back to Home\n"); D.zone = 0; app_back(); return; } } /* (the buttons' place first: Back from there leaves the page, never steps inside it) */
+  /* Once per Noir Detail open, when metadata has settled what Play targets. */
+  { static unsigned warmed;
+    if (warmed != D.gen && D.meta && !homePlay && !player_open() && !streams_open() && !strcmp(store_get("homeStyle", "0"), "4")) {
+      char vid[SB_VID]; warmed = D.gen;
+      if (play_target(vid, sizeof vid) && (!is_series() || !D.eps || D.epIdx >= D.neps || !unreleased(D.eps[D.epIdx])))
+        warm_start(D.p.it.type, vid, best_dur(D.meta, D.p.it.type));
+    }
+  }
   coll_check();
   { static int waited; if (D.meta && (credits_gen() != D.credGen || (!D.nppl && !waited && app_now() - D.openAt >= 2.0))) { waited = app_now() - D.openAt >= 2.0; D.credGen = credits_gen(); unsigned n0 = D.nppl; ppl_build(); if ((unsigned)D.nppl != n0) DC.ok = 0; if (!n0 && D.nppl && !D.hadPpl && !D.moreWait) { timer_start(&D.pplIn, 0.42f); D.hadPpl = 1; } } /* (late faces fade up, never pop) */ if (app_now() - D.openAt < 0.1) waited = 0; } /* TMDB's people came in, or 2 s went by: the names Cinemeta has */
   tween_set(&D.pScroll, 0); /* (seven faces: no scrolling) */
