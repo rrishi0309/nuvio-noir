@@ -446,6 +446,8 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
     if (row != map_get(remote, id))
       continue;
     cJSON *l = map_get(&c->items, id);
+    if (l && strcmp(type, js_str(l, "type", "movie")))
+      continue; /* the local library has one record per ID; edits still belong to its exact type */
     double edit = js_num(l, NM_LIBRARY_EDIT, 0), added = t_of(row, "added_at");
     if (edit < 0 && -edit > added && !strcmp(type, js_str(l, "type", ""))) {
       if (!in->libCapped) {
@@ -485,10 +487,12 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
   if (!in->libCapped && cJSON_IsArray(in->rLib)) {
     cJSON_ArrayForEach(it, in->lib) {
       const char *id = js_str(it, "_id", ""), *type = js_str(it, "type", "movie");
-      if (!*id || map_get(remote, id))
+      if (!*id)
         continue;
       double edit = js_num(it, NM_LIBRARY_EDIT, 0);
       lib_key(seen, sizeof seen, id, type);
+      if (map_get(&present, seen))
+        continue;
       int known = map_get(prevIds, seen) || map_get(prevIds, id); /* the older cache saved IDs without types */
       if (edit < 0 || (edit && known)) {
         cJSON_DeleteItemFromObjectCaseSensitive(it, NM_LIBRARY_EDIT);
@@ -926,7 +930,9 @@ cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const 
       cJSON_Delete(k);
       goto fail;
     }
-    map_put(&latest, k->valuestring, (void *)row);
+    const cJSON *previous = map_get(&latest, key);
+    if (!previous || js_num(row, "event_id", 0) > js_num(previous, "event_id", 0))
+      map_put(&latest, k->valuestring, (void *)row);
     sync_key(collection, row, 0, key, sizeof key);
     if (!remember(history, &seen, key))
       goto fail;
@@ -990,8 +996,12 @@ void nm_merge(const NmIn *in, NmOut *o) {
   map_init(&remote, in->rLib ? (unsigned)cJSON_GetArraySize(in->rLib) : 8);
   cJSON_ArrayForEach(row, in->rLib) {
     const char *id = js_str(row, "content_id", NULL);
-    if (id && *id)
-      map_put(&remote, id, (void *)row);
+    if (id && *id) {
+      const cJSON *local = map_get(&c.items, id);
+      const cJSON *old = map_get(&remote, id);
+      if (!old || !strcmp(js_str(local, "type", ""), js_str(row, "content_type", "movie")))
+        map_put(&remote, id, (void *)row);
+    }
   }
   map_init(&prevIds, in->prevIds ? (unsigned)cJSON_GetArraySize(in->prevIds) : 8);
   set_of(&prevIds, in->prevIds);

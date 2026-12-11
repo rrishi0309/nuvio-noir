@@ -424,6 +424,24 @@ static void t_phone_removal_wins(void) {
   cJSON_Delete(seen);
 }
 
+static void t_library_type_identity(void) {
+  cJSON *local = item("same-id", "movie", 0, NEW, NEW, 0, 0, "");
+  cJSON *lib = obj_with(local), *empty = J("[]");
+  cJSON *snapshot = J("[{\"content_id\":\"same-id\",\"content_type\":\"series\"}]");
+  cJSON *seen = J("[\"movie\\nsame-id\"]");
+  cJSON_AddNumberToObject(local, NM_LIBRARY_EDIT, NOW);
+  NmIn in = base(lib, snapshot, empty, empty);
+  in.prevIds = seen;
+  NmOut out;
+  nm_merge(&in, &out);
+  CHECK(!out.writes && js_bool(local, "removed", 0) && !js_num(local, NM_LIBRARY_EDIT, 0),
+        "the same ID under a different type cannot revive a deleted library row");
+  nm_out_free(&out);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+  cJSON_Delete(snapshot);
+  cJSON_Delete(seen);
+}
 static void t_delta_removals(void) {
   cJSON *snapshot = J("[{\"content_id\":\"old\",\"content_type\":\"movie\",\"progress_key\":\"opaque-key\"}]");
   cJSON *deletes = J("[{\"operation\":\"delete\",\"content_id\":\"old\",\"content_type\":\"movie\",\"progress_key\":\"opaque-key\"}]");
@@ -441,8 +459,9 @@ static void t_delta_removals(void) {
     cJSON_Delete(final);
     cJSON_Delete(history);
   }
-  cJSON *events = J("[{\"operation\":\"delete\",\"content_id\":\"old\",\"content_type\":\"movie\"},"
-                    "{\"operation\":\"upsert\",\"content_id\":\"old\",\"content_type\":\"movie\",\"name\":\"Resaved\"}]");
+  cJSON *events = J("[{\"operation\":\"upsert\",\"event_id\":2,\"content_id\":\"old\","
+                    "\"content_type\":\"movie\",\"name\":\"Resaved\"},"
+                    "{\"operation\":\"delete\",\"event_id\":1,\"content_id\":\"old\",\"content_type\":\"movie\"}]");
   cJSON *history = J("[]");
   cJSON *final = nm_reconcile_delta(NM_LIBRARY, snapshot, events, history);
   CHECK(cJSON_GetArraySize(final) == 1 && !strcmp(js_str(cJSON_GetArrayItem(final, 0), "name", ""), "Resaved"),
@@ -489,6 +508,7 @@ int main(void) {
   t_watched_up();
   t_watched_remove();
   t_phone_removal_wins();
+  t_library_type_identity();
   t_delta_removals();
   t_big();
   printf("%d checks, %d failed\n", checks, fails);

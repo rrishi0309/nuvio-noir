@@ -1242,7 +1242,7 @@ typedef struct Job {
   int done, invalid, writing;
   cJSON *rows[NM_COLLECTIONS], *events[NM_COLLECTIONS], *seen;
   double cursor[NM_COLLECTIONS], nextCursor[NM_COLLECTIONS];
-  int deltaKind, deltaPages, deltaFailed[NM_COLLECTIONS];
+  int deltaKind, deltaPages, deltaFailed[NM_COLLECTIONS], deltaMore[NM_COLLECTIONS];
   NmIn in;
   NmOut out;
   NmWrite *write;
@@ -1350,9 +1350,10 @@ static void on_delta(int st, const cJSON *page, void *ud) {
     j->deltaFailed[kind] = 1;
   else {
     const cJSON *row;
+    double since = j->nextCursor[kind];
     cJSON_ArrayForEach(row, page) {
       const cJSON *id = cJSON_GetObjectItemCaseSensitive(row, "event_id");
-      if (!valid_cursor(id) || id->valuedouble <= j->nextCursor[kind]) {
+      if (!valid_cursor(id) || id->valuedouble <= since) {
         j->deltaFailed[kind] = 1;
         break;
       }
@@ -1362,14 +1363,15 @@ static void on_delta(int st, const cJSON *page, void *ud) {
         j->deltaFailed[kind] = 1;
         break;
       }
-      j->nextCursor[kind] = id->valuedouble;
+      if (id->valuedouble > j->nextCursor[kind])
+        j->nextCursor[kind] = id->valuedouble;
     }
     if (rows == DELTA_LIMIT && !j->deltaFailed[kind]) {
       if (++j->deltaPages < DELTA_PAGES) {
         job_delta(j);
         return;
       }
-      j->deltaFailed[kind] = 1;
+      j->deltaMore[kind] = 1;
     }
   }
   j->deltaKind++;
@@ -1497,8 +1499,11 @@ static void *merge_thread(void *a) {
     cJSON *to = j->rows[j->kind[i]];
     if (cJSON_IsArray(t)) {
       cJSON *e;
-      while ((e = t->child))
+      while ((e = t->child)) {
+        if (!js_str(e, "content_id", "")[0])
+          j->invalid = 1;
         cJSON_AddItemToArray(to, cJSON_DetachItemViaPointer(t, e));
+      }
     } else
       j->invalid = 1;
     cJSON_Delete(t);
@@ -1522,8 +1527,14 @@ static void *merge_thread(void *a) {
     cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history) : NULL;
     if (rows && (!previous ? cJSON_AddItemToObject(j->seen, syncKeys[k], history) :
                              cJSON_ReplaceItemInObjectCaseSensitive(j->seen, syncKeys[k], history))) {
-      cJSON_Delete(j->rows[k]);
-      j->rows[k] = rows;
+      /* A partial log may end with an event superseded by another page. Keep its history but
+         display the snapshot until the log is caught up. */
+      if (j->deltaMore[k])
+        cJSON_Delete(rows);
+      else {
+        cJSON_Delete(j->rows[k]);
+        j->rows[k] = rows;
+      }
     } else {
       cJSON_Delete(history);
       cJSON_Delete(rows);
@@ -1542,9 +1553,9 @@ static void *merge_thread(void *a) {
   in->now = j->startMs;
   in->profile = j->profile;
   in->client = j->client;
-  in->libCapped = j->libCapped || j->deltaFailed[NM_LIBRARY];
-  in->progCapped = j->progCapped || j->deltaFailed[NM_PROGRESS];
-  in->watCapped = j->watCapped || j->deltaFailed[NM_WATCHED];
+  in->libCapped = j->libCapped || j->deltaFailed[NM_LIBRARY] || j->deltaMore[NM_LIBRARY];
+  in->progCapped = j->progCapped || j->deltaFailed[NM_PROGRESS] || j->deltaMore[NM_PROGRESS];
+  in->watCapped = j->watCapped || j->deltaFailed[NM_WATCHED] || j->deltaMore[NM_WATCHED];
   nm_merge(in, &j->out);
   __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
   return NULL;
@@ -1793,6 +1804,9 @@ static void job_tick(Job *j) {
     job_end(j, 0);
     return;
   }
+  for (int k = 0; k < NM_COLLECTIONS; k++)
+    if (j->deltaMore[k] && !j->deltaFailed[k])
+      nv_push_soon();
   j->phase = J_PUSH;
   j->write = o->writes;
   job_push(j);
