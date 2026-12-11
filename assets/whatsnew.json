@@ -24,7 +24,12 @@
     {
       "icon": "g_sync",
       "title": "Safer sync",
-      "text": "The TV sends only what you changed on it, so your phone's library, progress and watched marks stay put."
+      "text": "Phone removals win over TV edits that were already waiting. Save, replay or mark watched again on the TV to sync a new edit."
+    },
+    {
+      "icon": "wn_people",
+      "title": "Profile PINs",
+      "text": "Noir checks profile locks before opening Home. If the check fails, retry or select a profile to enter its PIN."
     },
     {
       "icon": "g_phone",
