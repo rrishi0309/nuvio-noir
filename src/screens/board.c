@@ -21,6 +21,10 @@
 #include "ui/img.h"
 #include "ui/widgets.h"
 #include "ui/sound.h"
+#include "ui/tokens.h"
+#include "ui/noirkit.h"
+#include "ui/navpill.h"
+#include "ui/motion.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,8 +116,11 @@ static float RK(const Row *r) { return r->k > 0 ? r->k : 1; }
 /* The Appearance studio (the end of this file) holds no copy of any layout: its Layout choices are these layouts' names and
    preview the real Home re-flowed into them (store_preview of homeStyle: style_shown() below), Size runs home_size_tick,
    Arrange rows' small cards are these rows' own pictures. A change to a layout here shows in the studio as it is. */
-enum { LY_CLASSIC, LY_CINEMA, LY_UNFOLD = 3 }; /* (2: Billboard's, gone) */
+enum { LY_CLASSIC, LY_CINEMA, LY_UNFOLD = 3, LY_NOIR = 4 }; /* (2: Billboard's, gone; 4: Nuvio Noir's, board_noir.inc) */
 static int style_shown(void);
+/* Nuvio Noir (board_noir.inc): its page, rows and words */
+static void nr_tick(Board *b, float dt); static void nr_draw(Board *b, float A); static float nr_row_top(Board *b, int i); static int nr_back(Board *b);
+static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA); static void nr_hero_draw(Board *b, float a, float ry);
 static int LY(const Row *r) { return r->home ? style_shown() : 0; } /* (the layout drawn: it changes while the page has dipped out) */
 /* a row drawn with 16:9 cards: Continue Watching and Upcoming (wide), and a catalog whose addon gives landscape art
    (posterShape "landscape", #116: lcat), except in Cinema, whose catalogs are 16:9 already in their own way */
@@ -139,7 +146,21 @@ static int LY(const Row *r) { return r->home ? style_shown() : 0; } /* (the layo
 #define UF_T_ROW 0.41f /* Unfold's motion (its note: uf_row_draw; times before the app's speed, 0.83: 0.34 s seen): a row up or down, the row arrived at growing and opening its card, the one left shrinking, the page gliding: one clock; */
 #define UF_T_COL 0.33f  /* the unit going from one card to the next, and the row's scroll under it: one clock (0.27 s seen) */
 #define UF_EASE(running) ((running) ? EASE_OUT : EASE_EMPH) /* one curve for all of it; a move started while the last one still runs carries on at speed (no second soft start: a held key never stops and goes) */
-#define UF_ART_T 0.24f /* the unit's art (and its frost) coming in over its poster */
+#define UF_ART_T 0.24f
+/* Nuvio Noir (docs/design/SPEC.md 3.1; the sizes in ui/tokens.h): posters 224x336 and 16:9 cards 420x236 (live badges
+   Origin's 178), 24 apart from the 104 gutter; a row's title (28 on 34) 46 over its cards, 48 from its cards' foot to the
+   next row's title; the focused row's title on 518. The hero's words: the title's art in a 544x160 box on 264, the
+   kicker on 288, the facts on 326, three lines of 25 on 36 from 372, 806 wide */
+#define NR_TITLE_DY 46.0f
+#define NR_FADE 40.0f
+#define NR_LOGO_W 544.0f
+#define NR_LOGO_H 160.0f
+#define NR_LOGO_FOOT 264.0f
+#define NR_KICK_Y 288.0f
+#define NR_META_Y 326.0f
+#define NR_DESC_Y 372.0f
+#define NR_DESC_W 806.0f
+#define NR_DESC_N 3 /* the unit's art (and its frost) coming in over its poster */
 /* row shapes beside a layout's own sizes (lay_shapes): a Top 10 (Cinema: a figure in each card's corner) */
 enum { SH_NONE, SH_TOP };
 /* Unfold's cards: compact (a poster 150x225, a 16:9 card 300x169, a live badge 120) in every row but the focused one,
@@ -155,33 +176,37 @@ static float uf_band(const Row *r) { return uf_h(r); } /* the row's band, as it 
 static int land(const Row *r) { int ly = LY(r); return ly == LY_CINEMA ? !r->round : WIDE(r); } /* landscape art */
 static float card_w(const Row *r) { int ly = LY(r);
   if (ly == LY_CINEMA) return (r->round ? CI_RD : CI_W) * RK(r);
+  if (ly == LY_NOIR) return (r->round ? RD_D : WIDE(r) ? NX_WIDE_W : NX_POSTER_W) * RK(r);
   if (ly == LY_UNFOLD) return uf_w(r) * RK(r);
   return (r->round ? RD_D : WIDE(r) ? RW_W : r->grid ? GC_W : RC_W) * RK(r); }
 static float card_h(const Row *r) { int ly = LY(r);
   if (ly == LY_CINEMA) return (r->round ? CI_RD : CI_H) * RK(r);
+  if (ly == LY_NOIR) return (r->round ? RD_D : WIDE(r) ? NX_WIDE_H : NX_POSTER_H) * RK(r);
   if (ly == LY_UNFOLD) return uf_h(r) * RK(r);
   return (r->round ? RD_D : WIDE(r) ? RW_H : r->grid ? GC_H : RC_H) * RK(r); }
 /* the size a card's picture is made at (drawn scaled to its size: Unfold's unit opens from its card's own picture) */
 static float own_w(const Row *r) { if (LY(r) != LY_UNFOLD) return card_w(r) / RK(r); return r->round ? UF_RD : WIDE(r) ? UF_WW : UF_SW; }
 static float own_h(const Row *r) { if (LY(r) != LY_UNFOLD) return card_h(r) / RK(r); return r->round ? UF_RD : WIDE(r) ? UF_WH : UF_SH; }
-static float tpx_f(const Row *r) { return (LY(r) == LY_UNFOLD ? 26 + 4 * r->uk.v : 30) * RK(r); } /* a layout's row title, as it grows */
-static int title_px(const Row *r) { if (LY(r)) { int p = (int)((LY(r) == LY_UNFOLD && r->uk.v < 0.5f ? 26 : 30) * RK(r) + 0.5f); return p < 22 ? 22 : p; }
+static float tpx_f(const Row *r) { return (LY(r) == LY_UNFOLD ? 26 + 4 * r->uk.v : LY(r) == LY_NOIR ? T_ROW.px : 30) * RK(r); } /* a layout's row title, as it grows */
+static int title_px(const Row *r) { if (LY(r)) { int p = (int)((LY(r) == LY_UNFOLD && r->uk.v < 0.5f ? 26 : LY(r) == LY_NOIR ? T_ROW.px : 30) * RK(r) + 0.5f); return p < 22 ? 22 : p; }
   int p = (int)(31 * RK(r) + 0.5f); return p < 24 ? 24 : p; } /* (never under 24: read from across the room) */ /* a row's title, at Home's size */
 static float GK(const Row *r) { float c = RK(r); return c < 1 ? c - (c - (1 - (1 - c) / 0.75f)) * 0.8f : c; } /* a row's spacing, smaller: most of the way from its cards' size down to the size set (the rows come closer) */
 /* from a row's top (its title's) to its cards: the layouts set their titles' baselines (Cinema 22 above the cards, the
    others 20) */
-static float cards_dy(const Row *r) { int ly = LY(r); if (!ly) return r->grid ? 18 : 18 * GK(r) + text_line_height(title_px(r)) + 26 * GK(r); return BL(tpx_f(r)) + (ly == LY_CINEMA ? 22 : 20) * RK(r); }
+static float cards_dy(const Row *r) { int ly = LY(r); if (ly == LY_NOIR) return NR_TITLE_DY * RK(r); if (!ly) return r->grid ? 18 : 18 * GK(r) + text_line_height(title_px(r)) + 26 * GK(r); return BL(tpx_f(r)) + (ly == LY_CINEMA ? 22 : 20) * RK(r); }
 static float row_h(const Row *r) { if (r->filt) return FILT_H; if (r->grid) return 18 + card_h(r) + 34; int ly = LY(r);
+  if (ly == LY_NOIR) return (cards_dy(r) + card_h(r) + (r->round ? 44 * RK(r) : 0) + NX_ROW_GAP * RK(r)) * (r->closing || r->opening ? r->hk : 1); /* (a live badge: its name under it) */
   if (ly) { float k = RK(r), band = ly == LY_CINEMA ? CI_H * k : uf_band(r) * k + (r->round ? (ly == LY_UNFOLD ? UF_NAMES : 40) * k * (1 - clampf(r->uk.v * 2, 0, 1)) : 0); /* (a compact badge: its name under it, its room closing as the row opens) */
     float after = ly == LY_UNFOLD ? 66 * k - BL(26 * k) : 60 * k - BL(30 * k); /* (the foot of the cards to the next title's baseline: Cinema 60, Unfold 66) */
     return (cards_dy(r) + band + after) * (r->closing || r->opening ? r->hk : 1); }
   return (18 * GK(r) + text_line_height(title_px(r)) + 26 * GK(r) + card_h(r) + 34 * GK(r) + (r->round ? 44 * RK(r) : 0)) * (r->closing || r->opening ? r->hk : 1); } /* (a live badge: its name under it) */ /* (a row closing: its height goes as the ones under it move up) */
 static float step_of(const Row *r) { int ly = LY(r);
+  if (ly == LY_NOIR) return card_w(r) + NX_GAP * RK(r);
   if (ly == LY_CINEMA) return (r->round ? CI_RSTEP : CI_W + CI_GAP) * RK(r);
   if (ly == LY_UNFOLD) return ((r->round ? UF_RD : WIDE(r) ? UF_WW : UF_PW) + 16) * RK(r); /* (the compact step: the row's scroll counts in it, open or not) */
   return card_w(r) + RGAP * RK(r); }
 static int grid_cols(void) { return (int)((SB_W - 96 + RGAP) / (GC_W + RGAP)); }
-static float row_x0(const Row *r) { if (!r->grid) return 48; int n = grid_cols(); return (SB_W - (n * (GC_W + RGAP) - RGAP)) / 2; } /* (the grid centred under the centred strip) */
+static float row_x0(const Row *r) { if (!r->grid) return LY(r) == LY_NOIR ? NX_GUTTER : 48; int n = grid_cols(); return (SB_W - (n * (GC_W + RGAP) - RGAP)) / 2; } /* (the grid centred under the centred strip) */
 static const Item *focused_of(Board *b) { if (spotOn(b) && b->nfeat) return &b->feat[b->featIdx % b->nfeat]; if (b->rowIdx < 0 || b->rowIdx >= b->n) return NULL; Row *r = &b->rows[b->rowIdx]; return r->col < r->items.n ? &r->items.items[r->col] : NULL; }
 static int fy_car(const Board *b);
 int board_shelf_card(void);
@@ -204,12 +229,12 @@ static float home_ka(void) { return hkA.v > 0 ? hkA.v : home_k(); }
 static float home_cardk(float k) { return k < 1 ? 1 - (1 - k) * 0.75f : k; }
 /* Home's layout (a person's: homeStyle, see LY_*); a face without Edit Home shows Classic */
 static int hsForce = -1; /* (the Home Studio demo drawing Home in another layout for a moment: homeedit_demo_draw) */
-static int home_style(void) { static unsigned ser = ~0u; static int st; if (hsForce >= 0) return hsForce; if (!home_edit_available() || home_rows_only()) return 0; if (store_serial() != ser) { ser = store_serial(); st = atoi(store_get("homeStyle", "0")); if (st != LY_CINEMA && st != LY_UNFOLD) st = LY_CLASSIC; } /* (Billboard's 2, or anything unknown: Classic) */ return st; }
+static int home_style(void) { static unsigned ser = ~0u; static int st; if (hsForce >= 0) return hsForce; if (!home_edit_available() || home_rows_only()) return 0; if (store_serial() != ser) { ser = store_serial(); st = atoi(store_get("homeStyle", "0")); if (st != LY_CINEMA && st != LY_UNFOLD && st != LY_NOIR) st = LY_CLASSIC; } /* (Billboard's 2, or anything unknown: Classic) */ return st; }
 #define LAY_FLAT RGB(0x0e, 0x0f, 0x14) /* Unfold: the flat page under its rows (no backdrop) */
 static float sstep(float a, float b, float x) { float t = clampf((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 static Tween hsA; static int hsShown = -1; /* the layout changing: the page dips out (hsA), changes layout (hsShown) and comes back */
 static int style_shown(void) { return hsShown < 0 ? home_style() : hsShown; }
-static int hs_ms(const Board *b) { return b->kind == 0 && style_shown() ? (style_shown() == LY_UNFOLD && !app_key_held() ? 140 : 220) : 150; } /* (Unfold: 140 after a single press, its words in as the unit settles; a held key as the others) */ /* the hero after a move: the layouts' words and art follow once the focus has rested 220 ms */
+static int hs_ms(const Board *b) { return b->kind == 0 && style_shown() ? (style_shown() == LY_NOIR ? (int)(DWELL_HERO * 1000) : style_shown() == LY_UNFOLD && !app_key_held() ? 140 : 220) : 150; } /* (Noir: 300 ms, fewer backdrops decoded at 3-4 presses a second) */ /* (Unfold: 140 after a single press, its words in as the unit settles; a held key as the others) */ /* the hero after a move: the layouts' words and art follow once the focus has rested 220 ms */
 static float hs_k(void) { return hsA.v > 0 || hsShown >= 0 ? hsA.v : 1; }
 static float rows_top(const Board *b) { if (b->kind != 0) return ROWS_TOP; float k = home_ka(), lift = k > 1 ? (k - 1) * (RC_H + 60 + 37) : 0; return ROWS_TOP - lift; } /* (Classic: never over 100%, its own top; bigger only for a moment, gliding down from another layout's size) */
 static int band_on(void) { live_refresh(0); return live_catalogs() > 0; } /* (the live catalogs known first: the live row holds them, never rows of their own) */ /* (the live row holds the live catalogs: they are not rows of their own) */
@@ -230,7 +255,9 @@ static void slide_row(Row *r) {
   if (ly == LY_CINEMA) off = (r->col > 1 ? r->col - 1 : 0) * w; /* (Cinema: the row slides under a ring that keeps its column) */
   else if (ly == LY_UNFOLD) { int sm = uf_slots(r), lo = sm > 0, k0 = (int)(r->off.to / w + 0.5f); /* (Unfold: the focus moves, the row only when the unit nears an edge: a card kept in view before it and one after) */
     if (r->col - k0 > sm) k0 = r->col - sm; if (r->col - k0 < lo) k0 = r->col - lo; if (k0 < 0) k0 = 0; off = k0 * w; }
-  tween_to(&r->off, off, ly == LY_UNFOLD ? UF_T_COL : ly ? 0.3f : 0.18f, ly == LY_UNFOLD ? UF_EASE(r->off.on || r->fc.on) : EASE_ROW);
+  else if (ly == LY_NOIR) off = strip_anchor(r->col, w); /* (Noir: left-anchored, the focused card at the gutter: ui/strip.h, tests/strip) */
+  int held = ly == LY_NOIR && app_key_held(); /* (Noir: a held key's steps quicker, each from where the last one is) */
+  tween_to(&r->off, off, ly == LY_UNFOLD ? UF_T_COL : ly == LY_NOIR ? (held ? M_GLIDE_HELD : M_GLIDE) : ly ? 0.3f : 0.18f, ly == LY_UNFOLD ? UF_EASE(r->off.on || r->fc.on) : held ? EASE_OUT : EASE_ROW);
   if (r->popCol != r->col) { r->popCol = r->col; focus_pop(&r->pop); } /* the floating copy pops on every move */
 }
 /* ---- Discover's filters: a type, a genre, a decade (the rows asked again with them; the decade sorts the answers) ---- */
@@ -826,6 +853,7 @@ static void cl_desc_fit(const char *d, float room, int *px, float *lh, int *n, c
 static int desc_ready(Board *b, const char *d) { int st = b->kind == 0 ? style_shown() : 0; if (!d[0]) return 1; if (b->kind == 1) return text_wrapped_ready(d, 1080, 2, DESC_PX, 400, 0);
   if (st == LY_CINEMA) { int n, px; float w, lh; ci_desc_fit(d, &px, &w, &lh, &n); return text_wrapped_ready(d, w, n, px, 400, 0); }
   if (st == LY_UNFOLD) { int n; const char *f = desc_fit(d, 470, 4, 22, &n); return text_wrapped_ready(f, 470, n, 22, 400, 0); }
+  if (st == LY_NOIR) { int n; const char *f = desc_fit(d, NR_DESC_W, NR_DESC_N, T_BODY.px, &n); return text_wrapped_ready(f, NR_DESC_W, n, T_BODY.px, T_BODY.weight, 0); }
   { int px, n; float lh; const char *t; cl_desc_fit(d, cl_desc_room(b), &px, &lh, &n, &t); return text_wrapped_ready(t, HERO_W, n, px, 400, 0); } }
 /* an episode's "S2 E4" (a series' card in Continue Watching or Upcoming) */
 static void ep_tag(const Item *it, char *out, size_t cap) { out[0] = 0; if (live_type(it->type) || (!it->cw && it->airAt <= 0)) return; const char *c = strrchr(it->videoId, ':'); if (!c) return;
@@ -945,9 +973,9 @@ static HeroLay *hero_lay(Board *b) {
   l->discName = text_wrap_count(v->name, 1700, 1, 58, 800, -1.6f);
   l->discDesc = v->desc[0] ? text_wrap_count(v->desc, 1500, 2, DD_PX, 400, 0) : 0; /* (wide: the spotlight spans the screen) */
   l->homeName = text_wrap_count(v->name, HERO_W, 2, 76, 800, -1.6f);
-  l->lyName = st == LY_CINEMA ? text_wrap_count(v->name, 720, 2, 80, 800, -1.6f) : 1; /* (Cinema: the name in two lines at most; Unfold one) */
+  l->lyName = st == LY_CINEMA ? text_wrap_count(v->name, 720, 2, 80, 800, -1.6f) : st == LY_NOIR ? text_wrap_count(v->name, NR_DESC_W, 2, T_HERO.px, T_HERO.weight, T_HERO.track) : 1; /* (Cinema and Noir: the name in two lines at most; Unfold one) */
   meta_prep(&l->mp, v->metaLine, NULL, v->metaName, META_PX);
-  if (st) meta_prep(&l->mpL, v->metaLine, NULL, v->metaName, st == LY_UNFOLD ? 24 : 28);
+  if (st) meta_prep(&l->mpL, v->metaLine, NULL, v->metaName, st == LY_UNFOLD || st == LY_NOIR ? T_META.px : 28);
   return l;
 }
 /* the spotlight's label, upper-cased once per language */
@@ -1127,11 +1155,11 @@ static void ci_info(Board *b, float a, float ta, float ma) {
   gfx_opacity_pop(); gfx_opacity_pop(); }
 static void hero_draw(Board *b) {
   float melt = btr_melt(), ta = 1 - (b->kind == 1 ? 0.81f : 0.22f) * melt, ma = 1 - 0.9f * melt; /* the trailer: the title stays at .78 (Discover's big one goes with the rows), the rest .1 */
-  if (b->kind == 1 && b->spotA.v > 0.001f) gfx_alpha_tex(scrim_tex(), 110, 96, SB_W - 220, 400 + b->spotY.v, RGBA(12, 11, 17, (int)(255 * b->spotA.v))); /* painted once, one quad */
+  if (b->kind == 1 && b->spotA.v > 0.001f) gfx_alpha_tex(scrim_tex(), 110, 96, SB_W - 220, 400 + b->spotY.v, PAGE_A((int)(255 * b->spotA.v))); /* painted once, one quad */
   if (b->kind == 1) { dots_draw(b); fy_draw(b); } /* (For you's line of posters, when there are picks) */
   if (b->kind == 0) { static int pw; int po = player_open(); if (pw && !po && cur() == b) hero_soon(b, 0); pw = po; } /* back from the player: the hero and the backdrop are the focused card's again (never the channel that played) */
   int st = b->kind == 0 ? style_shown() : 0;
-  if (b->kind == 0) { hero_chan(b, st); if (st <= LY_CINEMA) hero_live_box(b, 0); } /* (the box over the wall) */
+  if (b->kind == 0) { hero_chan(b, st); if (st <= LY_CINEMA || st == LY_NOIR) hero_live_box(b, 0); } /* (the box over the wall) */
   /* first launch: the hero rises 18 px and fades in (no delay) */
   float rv = app_reveal_x(0, 0.5f), ry = 18 * (1 - ease_apply(EASE_WEB, rv)), ra = ease_apply(EASE_CSS_EASE, app_reveal_x(0, 0.45f));
   if (st == LY_UNFOLD) return; /* (Unfold: the words are in the focused card's unit) */
@@ -1140,6 +1168,7 @@ static void hero_draw(Board *b) {
   a *= hs_k(); /* (the layout changing: the hero dips out and comes back in its new face) */
   if (a <= 0.001f) return;
   if (st == LY_CINEMA) { gfx_offset_push(0, ry); ci_info(b, a * ra, ta, ma); gfx_offset_pop(); return; }
+  if (st == LY_NOIR) { nr_hero_draw(b, a * ra * (1 - 0.5f * navpill_dim()), ry); return; } /* (board_noir.inc; the drawer open: dimmed with the rows) */
   gfx_opacity_push(a * ra); gfx_offset_push(0, ry);
   int rtl = app_rtl(); float x = rtl ? SB_W - HERO_X : HERO_X, y = HERO_Y + 14; /* (Home's Classic hero: a little further from the top bar's pills, its three lines still fit above the rows) */ int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   /* Classic: from under the top bar's pills down */
@@ -1255,12 +1284,14 @@ static int board_key(Board *b, int k) {
   if (k == K_BACK && b->kind == 1 && b->rows[b->rowIdx].filt) { topNav.idx = NAV_DISC; topnav_focus(); return 1; } /* Back on the strip: up to the bar, on Discover's own tab */
   Row *r = &b->rows[b->rowIdx];
   if (k == K_RIGHT) move_h(b, 1);
+  else if (k == K_LEFT && b->kind == 0 && style_shown() == LY_NOIR && r->col <= 0) navpill_open(1); /* (Noir: a row's first card, Left: the drawer) */
   else if (k == K_LEFT) move_h(b, -1);
   else if (k == K_DOWN) { int n = first_visible_row(b, b->rowIdx + 1, 1); if (n >= 0) { grid_carry(b, b->rowIdx, n); uf_carry(b, b->rowIdx, n); b->rowIdx = n; hero_soon(b, hs_ms(b)); disc_more(b); } else nudge_start(&r->nudge, K_DOWN); }
   else if (k == K_UP) { int n = first_visible_row(b, b->rowIdx - 1, -1); if (n >= 0) { grid_carry(b, b->rowIdx, n); uf_carry(b, b->rowIdx, n); b->rowIdx = n; hero_soon(b, hs_ms(b)); } else if (b->kind == 1) { b->featOn = 1; hero_soon(b, hs_ms(b)); feat_arm(b); } else topnav_focus(); }
   else if (k == K_OK) { const Item *it = focused_of(b); if (it) app_open_item(it); }
   else if (k == K_BACK && b->kind == 1 && r->grid) { int f = 0; while (f < b->n && !b->rows[f].filt) f++; if (f >= b->n) return 0; /* Discover's grid: Back goes to its top, the first pill (Back there: the bar) */
     b->rowIdx = f; b->rows[f].col = 0; hero_soon(b, hs_ms(b)); }
+  else if (k == K_BACK && b->kind == 0 && style_shown() == LY_NOIR) return nr_back(b); /* (Noir: row 1, card 1 first) */
   else if (k == K_BACK && b->kind == 0) { int n = first_visible_row(b, 0, 1); if (n < 0 || n >= b->rowIdx) return 0; /* Home scrolled down: Back goes to its top row first (Back there: the bar), as Discover's grid does */
     grid_carry(b, b->rowIdx, n); uf_carry(b, b->rowIdx, n); b->rowIdx = n; hero_soon(b, hs_ms(b)); }
   else if (k == K_BACK) return 0;
@@ -1296,7 +1327,7 @@ static void board_tick(float dt) {
     else if (sp && b->nfeat && !topNav.active && !b->scoped[0] && b->heroSet && b->heroSpot) { const Item *it = &b->hero; char pu[512], lu[512]; accent_scope(it->id, sb_poster_of(it, pu, sizeof pu), sb_logo_of(it, lu, sizeof lu)); snprintf(b->scoped, sizeof b->scoped, "%s", it->id); }
     if (b->featAt && app_now() >= b->featAt) { b->featAt = 0;
       if (sp && !topNav.active && !fy_car(b)) { if (app_idle() < FEAT_SECS - 0.25) feat_arm(b); else feat_go(b, 1); } } } /* (something pressed meanwhile: its timer starts again) */
-  if (b->heroPending && app_now() >= b->heroAt) { b->heroPending = 0; hero_apply(b); }
+  if (b->heroPending && app_now() >= b->heroAt && !(b->kind == 0 && style_shown() == LY_NOIR && app_idle() < DWELL_HERO)) { b->heroPending = 0; hero_apply(b); } /* (Noir: never while a key repeats) */
   hero_tick(b, dt); logos_ahead(b, 0);
   /* the rows above the focused one scroll out of the way and fade as they go (0.14 s); only the focused row and
      the next one are shown, a row coming into view fades in (0.28 s) */
@@ -1304,6 +1335,7 @@ static void board_tick(float dt) {
   float y = 0; if (fo) for (int i = 0; i < base; i++) if (!b->rows[i].hidden && !b->rows[i].filt && !b->rows[i].shelved) y += row_h(&b->rows[i]); /* (Discover's strip stays put: the grid scrolls under it) */
   if (b->kind == 0) lay_shapes(b);
   if (b->kind == 0 && style_shown() != LY_UNFOLD) uf_frost_free(); /* (Unfold left: its frost's memory back) */
+  if (b->kind == 0) bg_set_mode(style_shown() == LY_NOIR ? BG_HERO : BG_MAIN); /* (Noir: the picture only in its hero box) */
   if (b->kind == 0 && style_shown()) { lay_tick(b, dt); return; } /* (Home's other layouts: their own motion) */
   if (arrSnap && b->kind == 0) { tween_set(&b->hostY, -y); arrSnap = 0; } /* (Arrange rows moved a row: the carried one stays where it is, the page does not glide) */
   tween_to(&b->hostY, -y, 0.22f, EASE_ROW); tween_tick(&b->hostY, dt);
@@ -1590,6 +1622,7 @@ static void ov_draw(Board *b, float kk);
 static void row_draw0(Board *b, Row *r, int ri, float y, int near, float rowA) {
   if (r->filt) { filt_draw(b, r, ri, y, rowA, focusOn(b) && ri == b->rowIdx); return; }
   int ly = LY(r); if (ly == LY_UNFOLD) { uf_row_draw(b, r, ri, y, near, rowA); return; } /* (Unfold: its own, the focused card opening into its unit) */
+  if (ly == LY_NOIR) { nr_row_draw(b, r, ri, y, near, rowA); return; } /* (Noir: board_noir.inc) */
   int rtl = app_rtl(); float lh = text_line_height(title_px(r)), melt = btr_melt();
   int active = focusOn(b) && ri == b->rowIdx;
   /* first launch: each row rises 30 px and fades in, 60 ms after the one above */
@@ -1676,6 +1709,7 @@ static float uf_top(Board *b, int j) {
 /* where row i's top stands now (Cinema: its shelf) */
 static float lay_row_top(Board *b, int i) { int ly = style_shown();
   if (ly == LY_CINEMA) return ci_base() - BL(30 * lay_k());
+  if (ly == LY_NOIR) return nr_row_top(b, i);
   return uf_top(b, i); }
 /* Unfold: card i of a row as drawn now. How far it is open (the unit is at fc: a whole column, or between two as it goes
    from one card to the next, the one closing as the other opens: together they always take one unit's room, so nothing
@@ -1720,6 +1754,7 @@ static void lay_tick(Board *b, float dt) {
     else if (stage >= 0 && LS.ufA.to != tgt) tween_to(&LS.ufA, tgt, UF_T_ROW, UF_EASE(run));
     if (stage >= 0 && b->rows[stage].col != LS.ufCol) { LS.ufDir = b->rows[stage].col > LS.ufCol ? 1 : -1; LS.ufCol = b->rows[stage].col; LS.ufAt = now; }
     for (int i = 0; i < b->n; i++) { tween_tick(&b->rows[i].uk, dt); tween_tick(&b->rows[i].fc, dt); } tween_tick(&LS.ufA, dt); uf_frost_tick(); }
+  else if (ly == LY_NOIR) nr_tick(b, dt); /* (the page under the focused row) */
   LS.snap = 0; }
 /* a tab switch: each row in view rises 28 px and fades in, 50 ms after the one above (0.32 s each, the glide's curve) */
 static float tab_in(Board *b, int vis, float *rdy) { *rdy = 0; if (!b->fade.on) return 1; float t = (timer_x(&b->fade) * 0.5f - 0.05f * (vis < 4 ? vis : 4)) / 0.38f, rk = ease_apply(EASE_CSS_EASEOUT, t < 0 ? 0 : t > 1 ? 1 : t); *rdy = 28 * (1 - rk); return rk; }
@@ -1781,7 +1816,7 @@ static void lay_tint(Board *b, float a) {
   uint32_t now = lay_theme(b); float k = a * (1 - btr_melt()); ltK = k; if (k <= 0.003f) return;
   float cx = SB_W * 0.25f, cy = SB_H * 0.3f; if (app_rtl()) cx = SB_W - cx;
   gfx_alpha_tex(gfx_radial_tex(), cx - 1700, cy - 1000, 3400, 2000, col_alpha(now, 0.46f * k)); }
-static void lay_backdrop(Board *b) { int ly = style_shown(); if (ly == LY_CINEMA) ci_veils(hs_k()); else lay_tint(b, hs_k()); }
+static void lay_backdrop(Board *b) { int ly = style_shown(); if (ly == LY_CINEMA) ci_veils(hs_k()); else if (ly == LY_UNFOLD) lay_tint(b, hs_k()); } /* (Noir: nothing over the backdrop's own hero box) */
 /* the top bar's glass and the studio's: what Home's layout draws over the backdrop (Cinema's veils, Unfold's glow), drawn
    into the glass's own picture of the page (core/app.c lg_bake) so the pills take the colour really behind them; and a
    signature of it, which changes whenever that does (the bake is made again then, not every frame) */
@@ -1789,7 +1824,7 @@ void board_glass_under(void) { if (SCR != SCR_HOME || !style_shown()) return; la
 unsigned board_glass_sig(void) { if (SCR != SCR_HOME) return 0; int ly = style_shown(); if (!ly) return 1;
   unsigned h = 2166136261u; uint32_t c = ltNow; unsigned q[5] = { (unsigned)ly, (unsigned)(hs_k() * 24), (unsigned)(btr_melt() * 24), ly == LY_UNFOLD ? (c & 0xf8f8f8u) : 0, ly == LY_UNFOLD ? (unsigned)(ltK * 24) : 0 };
   for (int i = 0; i < 5; i++) h = (h ^ q[i]) * 16777619u; return h | 2; }
-static void lay_rows_draw(Board *b) { int ly = style_shown(); float A = hs_k(); if (ly == LY_CINEMA) ci_draw(b, A); else uf_draw(b, A); }
+static void lay_rows_draw(Board *b) { int ly = style_shown(); float A = hs_k(); if (ly == LY_CINEMA) ci_draw(b, A); else if (ly == LY_NOIR) nr_draw(b, A); else uf_draw(b, A); }
 /* Unfold's row: the compact cards (posters 150x225, 16:9 300x169, badges 120 with their names), the row's title at
    60%. The focused row (u: how far it has grown) has its title white with "n / N" at the far end and is one band 360
    high: every card in it as tall as the unit (posters 240x360, 16:9 cards 480x360 with their landscape picture cover-cropped, a live row's badges 240x360 tiles),
@@ -2037,11 +2072,12 @@ static void uf_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA)
     if (r->col < r->items.n && uf_e(r, r->col) > 0.001f) uf_unit(b, r, ri, r->col, cy, active); }
   gfx_opacity_pop(); gfx_offset_pop(); }
 /* Home: row i starts on the screen below the focused row vi (a smaller Home shows more rows, never a gap under them) */
+#include "screens/board_noir.inc"
 static int fits_below(Board *b, int vi, int i) { float y = rows_top(b); for (int q = vi; q < i && q < b->n; q++) if (!b->rows[q].hidden && !b->rows[q].shelved) y += row_h(&b->rows[q]); return y < SB_H - 40; }
 static void board_page(Board *b) {
   int ly = b->kind == 0 ? style_shown() : 0; if (ly) lay_backdrop(b); /* (the layouts' veils or their flat page's glow, under the words) */
   hero_draw(b);
-  { float vk = btr_card_any(); if (vk > 0.001f) { int va = (int)(150 * vk); /* a trailer in a poster: the screen's edges darken around it (a vignette), as a cinema dims */
+  { float vk = ly == LY_NOIR ? 0 : btr_card_any(); if (vk > 0.001f) { int va = (int)(150 * vk); /* a trailer in a poster: the screen's edges darken around it (a vignette), as a cinema dims */
       gfx_rrect_v(0, 0, SB_W, 340, 0, BLACK_A(va), BLACK_A(0)); gfx_rrect_v(0, SB_H - 300, SB_W, 300, 0, BLACK_A(0), BLACK_A(va));
       gfx_rrect_h(0, 0, 460, SB_H, 0, BLACK_A(va), BLACK_A(0)); gfx_rrect_h(SB_W - 460, 0, 460, SB_H, 0, BLACK_A(0), BLACK_A(va)); } }
   if (ly) { lay_rows_draw(b); return; } /* (their own pages) */
@@ -2132,6 +2168,9 @@ void board_addons_changed(void) { boards[0].built = 0; boards[1].built = 0; boar
 /* the bar hands the focus down: the first row (Discover: its spotlight) */
 void board_from_bar(void) { Board *b = cur(); if (!b) return; int n = first_visible_row(b, 0, 1); b->rowIdx = n >= 0 ? n : 0;
   if (b->kind == 1) { b->featOn = 1; feat_arm(b); } hero_soon(b, hs_ms(b)); }
+int board_noir(void) { return style_shown() == LY_NOIR; } /* Home's layout is Noir (ui/navpill.c) */
+int board_noir_dwell(void) { return nr_grow_ok(&boards[0]) && cur() == &boards[0]; } /* ... and its focused card may grow and preview (screens/btrailer.c) */
+int board_noir_top(void) { Board *b = &boards[0]; int n = first_visible_row(b, 0, 1); return n < 0 || b->rowIdx <= n; } /* ... its focus on its first row */
 /* the titles of the moment for the screensaver: the spotlight, then the first rows of Home and Discover (6 of each) */
 int board_saver_items(Item *out, int max) {
   int n = 0; Board *d = &boards[1];
@@ -2149,6 +2188,7 @@ int board_trailer_rect(float *x, float *y, float *w, float *h) {
   if (!b || spotOn(b) || b->rowIdx >= b->n || topNav.active || editing(b) || (b->kind == 0 && ED.on && !homeedit_trailer_item(NULL))) return 0; Row *r = &b->rows[b->rowIdx]; if (!tr_can(r) || r->col >= r->items.n) return 0; /* (the studio: only its trailer preview) */
   int ly = b->kind == 0 ? style_shown() : 0;
   if (ly == LY_UNFOLD) return uf_art_rect(b, x, y, w, h); /* (Unfold: the unit's art, exactly; nothing grows) */
+  if (ly == LY_NOIR) return nr_trailer_rect(b, x, y, w, h); /* (Noir: the dwelled poster grown, once it is; board_noir.inc) */
   if (ly) { if (ly == LY_CINEMA && b->rowIdx != LS.ciRow) return 0; float top = lay_row_top(b, b->rowIdx) + cards_dy(r), cw = card_w(r), cx = row_x0(r) + r->col * step_of(r) - r->off.v, dl, dr; if (app_rtl()) cx = SB_W - cx - cw;
     tr_full(r, cx, top, x, y, w, h, &dl, &dr); return 1; } /* (Cinema: its 16:9 card plays as it is) */
   float cy = rows_top(b) + b->hostY.v; for (int i = 0; i < b->rowIdx; i++) if (!b->rows[i].hidden) cy += row_h(&b->rows[i]);
@@ -2164,7 +2204,7 @@ void board_bg_face(BgFace *f) {
   uint32_t fl = dk.v > 0.002f ? col_mix(LAY_FLAT, lay_theme(&boards[0]), 0.09f) : LAY_FLAT; /* (the flat page itself a shade of the theme) */
   f->fade = 1 - dk.v; f->flat = (fl & 0x00ffffffu) | ((uint32_t)(dk.v * 255 + .5f) << 24); }
 /* no background trailer behind Unfold (no backdrop) */
-int board_bg_hidden(void) { return SCR == SCR_HOME && style_shown() == LY_UNFOLD; }
+int board_bg_hidden(void) { return SCR == SCR_HOME && (style_shown() == LY_UNFOLD || style_shown() == LY_NOIR); } /* (Noir: its preview is in the card) */
 /* where the focused card is (a title page grows out of it) */
 static int board_origin(float *x, float *y) {
   Board *b = cur(); if (!b || spotOn(b) || b->rowIdx >= b->n || topNav.active) return 0; Row *r = &b->rows[b->rowIdx]; if (r->col >= r->items.n) return 0;
@@ -2232,9 +2272,9 @@ extern const uint32_t *settings_accent_rgb(int i); /* (core/app.c: the accent's 
 static const char *const CAT_NAME[NCATS] = { "Layout", "Colour", "Trailers", "Rows", "Spoilers", "Clock", "Screensaver", "Apply" };
 static const char *const CAT_ICON[NCATS] = { "st_layout", "st_colour", "st_trailer", "st_rows", "st_spoil", "st_clock", "st_saver", "check" };
 static const char *const CAT_KEY[NCATS] = { "homeStyle", "accent", "trailerPlace", NULL, "spoilers", "clockFormat", "ssDelay", NULL };
-#define NLAY 3
-static const char *const LAY_NAME[NLAY] = { "Classic", "Cinema", "Unfold" }; /* (LY_CLASSIC, LY_CINEMA, LY_UNFOLD) */
-static const char *const LAY_VAL[NLAY] = { "0", "1", "3" }; /* (homeStyle's numbers: 2 was Billboard's) */
+#define NLAY 4
+static const char *const LAY_NAME[NLAY] = { "Classic", "Cinema", "Unfold", "Noir" }; /* (LY_CLASSIC, LY_CINEMA, LY_UNFOLD, LY_NOIR) */
+static const char *const LAY_VAL[NLAY] = { "0", "1", "3", "4" }; /* (homeStyle's numbers: 2 was Billboard's) */
 static int lastCat = C_LAYOUT; /* yellow opens on the category used last (Layout the first time: yellow was Edit Home) */
 #define ST_RX 1776.0f  /* the rail (left to right; right to left it is mirrored): 96 wide, its stops 92 apart round y 576 */
 #define ST_RW 96.0f
@@ -2252,7 +2292,7 @@ static float st_stop_y(float i) { return 576 - st_rail_h() / 2 + 48 + 92 * i; }
 static float st_card_y(int cat, float h) { float y = st_stop_y((float)st_stop(cat)) - h / 2; if (y > 1040 - h) y = 1040 - h; if (y < 110) y = 110; return y; }
 static const char *st_def(int cat) { return cat == C_LAYOUT ? "0" : settings_look_default(CAT_KEY[cat]); }
 static const char *st_kept(int cat) { if (!CAT_KEY[cat]) return ""; const char *v = store_kept(CAT_KEY[cat], st_def(cat));
-  if (cat == C_LAYOUT && strcmp(v, "1") && strcmp(v, "3")) return "0"; return v; } /* (a layout kept as Billboard's 2, or unknown: Classic, as Home shows it) */
+  if (cat == C_LAYOUT && strcmp(v, "1") && strcmp(v, "3") && strcmp(v, "4")) return "0"; return v; } /* (a layout kept as Billboard's 2, or unknown: Classic, as Home shows it) */
 /* the card's choices, as laid out (x across its 380, y from its top). Every label is measured in the language shown: a
    row whose words don't fit beside its control takes two lines (94 tall), a stepper whose word is longer than the room
    beside its control puts the control under it (100 tall), and the card grows with them; nothing is ever cut or ends in
@@ -2800,8 +2840,9 @@ static void hd_backdrop_of(const Item *it);
 static void hd_backdrop(Board *b) { hd_backdrop_of(focused_of(b)); }
 static void hd_backdrop_of(const Item *it) { /* Home's picture behind its rows (Classic: the focused title's, as the app's backdrop shows it) */
   char bu[512]; float asp = 0; GLuint t = it && sb_bg_mid(it, bu, sizeof bu)[0] ? img_get(bu, 1280, 720, &asp) : 0;
+  if (style_shown() == LY_NOIR) { bg_still(t, asp, BG_HERO); return; } /* (Noir: its hero box) */
   if (t && asp > 0) { float u0, v0, u1, v1; img_cover_uv(asp, SB_W / SB_H, 0, &u0, &v0, &u1, &v1); gfx_image(t, 0, 0, SB_W, SB_H, 0, WHITE_A(255), u0, v0, u1, v1); }
-  gfx_rrect_h(0, 0, SB_W * 0.7f, SB_H, 0, RGBA(12, 11, 17, 235), RGBA(12, 11, 17, 0)); gfx_rrect_v(0, SB_H * 0.45f, SB_W, SB_H * 0.55f, 0, RGBA(12, 11, 17, 0), RGBA(12, 11, 17, 240)); }
+  gfx_rrect_h(0, 0, SB_W * 0.7f, SB_H, 0, PAGE_A(235), PAGE_A(0)); gfx_rrect_v(0, SB_H * 0.45f, SB_W, SB_H * 0.55f, 0, PAGE_A(0), PAGE_A(240)); }
 /* Home's page in layout st, drawn into t, the real Home put back at once (it is not on screen under Settings): the
    demo's Layout card shows each choice it steps over, as the studio itself does on Home */
 static void hd_snap(Board *b, int st) { hsShown = st; tween_set(&hsA, 1); LS.snap = 1; LS.ciRow = LS.ufRow = -1; for (int i = 0; i < b->n; i++) { b->rows[i].ukSet = 0; slide_row(&b->rows[i]); tween_set(&b->rows[i].off, b->rows[i].off.to); } lay_tick(b, 0); } /* (lay_tick: the layout's own places, Cinema's hero row, Unfold's stage and open card, set at once) */
@@ -2821,7 +2862,7 @@ int homeedit_demo_draw(float x, float y, float w, float h, float r, float a) {
     gfx_target_begin(&hdGl[0], PAGE); gfx_image(hdHome.tex, 0, 0, SB_W, SB_H, 0, WHITE_A(255), 0, 1, 1, 0); gfx_rect(0, 0, SB_W, SB_H, BLACK_A(46)); gfx_target_end();
     gfx_target_begin(&hdGl[1], PAGE); gfx_image(hdGl[0].tex, 0, 0, SB_W, SB_H, 0, WHITE_A(255), 0, 1, 1, 0); gfx_target_end();
     gfx_blur_pass(&hdGl[2], hdGl[1].tex, 240, 135, 0, 1.0f); gfx_blur_pass(&hdGl[1], hdGl[2].tex, 240, 135, 1, 1.0f);
-    if (hdHomeN <= 2 && (hdAlt.fbo || gfx_target_create(&hdAlt, 960, 540))) { static const int L[3] = { 0, 1, 3 }; for (int i = 0; i < 3; i++) if (L[i] != style_shown()) hd_home_as(b, L[i], &hdAlt); hdAltSt = -1; } } /* (the other layouts drawn once, unseen: their pictures asked for, ready when the Layout card shows them) */
+    if (hdHomeN <= 2 && (hdAlt.fbo || gfx_target_create(&hdAlt, 960, 540))) { static const int L[4] = { 0, 1, 3, 4 }; for (int i = 0; i < 4; i++) if (L[i] != style_shown()) hd_home_as(b, L[i], &hdAlt); hdAltSt = -1; } } /* (the other layouts drawn once, unseen: their pictures asked for, ready when the Layout card shows them) */
   /* the studio's state swapped for the demo's */
   __typeof__(ED) keep = ED; SLay kSL = SL, kSLo = SLo; int kLast = lastCat;
   int c[NCATS], nc = st_cats(c); if (nc > 1) nc--; /* (Apply left out: nothing to show) */
@@ -2844,7 +2885,7 @@ int homeedit_demo_draw(float x, float y, float w, float h, float r, float a) {
      dipping out and back in as it changes, as on Home */
   int lay = -1; if (ED.cat == C_LAYOUT && ED.inCard && ED.sel < SL.n && SL.it[ED.sel].val) { int v = atoi(SL.it[ED.sel].val); if (v != style_shown()) lay = v; }
   if (lay >= 0 && (hdAlt.fbo || gfx_target_create(&hdAlt, 960, 540)) && (hdAltSt != lay || (hdAltN < 4 && now - hdAltAt > 1.0))) { hdAltN = hdAltSt == lay ? hdAltN + 1 : 1; hdAltSt = lay; hdAltAt = now; hd_home_as(b, lay, &hdAlt); }
-  int base = lay >= 0 && hdAlt.fbo ? lay : -1; if (base != hdBase && getenv("SB_HOMEDEMO_LOG")) fprintf(stderr, "[studio] demo: Home %s\n", base >= 0 ? (base == 1 ? "in Cinema" : base == 3 ? "in Unfold" : "in Classic") : "as it is"); /* (development) */
+  int base = lay >= 0 && hdAlt.fbo ? lay : -1; if (base != hdBase && getenv("SB_HOMEDEMO_LOG")) fprintf(stderr, "[studio] demo: Home %s\n", base >= 0 ? (base == 1 ? "in Cinema" : base == 3 ? "in Unfold" : base == 4 ? "in Noir" : "in Classic") : "as it is"); /* (development) */
   if (base != hdBase) { if (hdBase != -2) { tween_set(&hdDip, 0); tween_to(&hdDip, 1, 0.2f, EASE_SNAP); } else tween_set(&hdDip, 1); hdBase = base; } tween_tick(&hdDip, dt);
   int hn = hit_count(); hdGlass = hdGl[1].tex;
   gfx_target_begin(&hdT, PAGE | 0xff000000u); gfx_image(base >= 0 ? hdAlt.tex : hdHome.tex, 0, 24 * (1 - hdDip.v), SB_W, SB_H, 0, WHITE_A((int)(255 * hdDip.v)), 0, 1, 1, 0); hd_capsule(); studio_draw(b); gfx_target_end();
@@ -2869,7 +2910,7 @@ static float pic_card(const void *owner, int key, const Item *it, float x, float
   if (focused && rect) { rect[0] = x; rect[1] = y; rect[2] = w; rect[3] = h; } return w; }
 static void pic_disc(BoardPic *p) { /* Discover: the spotlight over the picture, its dots and filters, the first lines of the grid */
   const Item *hi = p->hero; int rtl = app_rtl(); float cx = SB_W / 2;
-  gfx_alpha_tex(scrim_tex(), 110, 96, SB_W - 220, 400, RGBA(12, 11, 17, 255));
+  gfx_alpha_tex(scrim_tex(), 110, 96, SB_W - 220, 400, PAGE_A(255));
   if (hi) { gfx_opacity_push(p->heroA);
     static float tw; static unsigned lg; if (lg != i18n_gen() || tw <= 0) { lg = i18n_gen(); tw = text_width(trending_up(), 25, 800, 5.0f); }
     float ly = TREND_Y + (text_line_height(22) - text_line_height(25)) / 2; text_draw(trending_up(), cx + 9, ly, 25, 800, WHITE_A(236), 5.0f, 0, ALIGN_CENTER);

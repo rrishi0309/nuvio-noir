@@ -5,8 +5,18 @@
    - no empty space in the room: the line covers it whenever it is at least as long, and never scrolls past an end;
    - once a glide has settled, the focused choice is whole in the room and clear of the faded ends (when there is room);
    - an end fades only where there is more beyond it: nothing there at its very edge, everything a zone inside;
-   - a step that already shows the focused choice clearly does not scroll. */
+   - a step that already shows the focused choice clearly does not scroll.
+   Then Nuvio Noir's left-anchored rows (strip_anchor, strip_span): rows of posters, 16:9 cards and badges, 1 to 80 cards,
+   the remote pressing and holding Right and Left with the board's own glides (core/anim.h: M_GLIDE on EASE_ROW, a held
+   key's M_GLIDE_HELD on EASE_OUT, each retargeted from where it is). At every frame:
+   - the scroll never past the first card's place nor beyond the last card's;
+   - every card with any part on the screen is in the span drawn, and the span is no more than a screen and two cards;
+   once settled:
+   - the focused card stands exactly at the row's start (the gutter), whole on the screen;
+   - the first card focused: the row as it came (no scroll);
+   - a card grown in place (Noir's 597-wide dwell) ends inside the far gutter. */
 #include "ui/strip.h"
+#include "core/anim.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -85,6 +95,31 @@ int main(void) {
       glide(&L, cur, to, full, f2, 24); float full2 = L.listW < f2 ? L.listW : f2; float to2 = strip_target(strip_drawn(to, L.listW, full2), L.ox[ni], L.ow[ni], L.listW, full2);
       sx = glide(&L, strip_drawn(to, L.listW, full2), to2, f2, f2, 20); settled_checks(&L, ni, strip_drawn(sx, L.listW, full2), full2); }
   }
-  printf("%d lines, %d checks, %d failed\n", lines, checks, fails);
+  /* ---- Noir's rows ---- */
+  const float X0 = 104, SCREEN = 1920, GAP = 24, GROWN = 597; const float CW[3] = { 224, 420, 178 };
+  int rows = 0;
+  for (int kind = 0; kind < 3; kind++) for (int n = 1; n <= 80; n += (n < 10 ? 1 : 7)) for (int rr = 0; rr < 6; rr++) {
+    float cw = CW[kind], step = cw + GAP; rows++;
+    snprintf(ctx, sizeof ctx, "Noir row: %d cards of %.0f", n, cw);
+    Tween off; tween_set(&off, strip_anchor(0, step)); int col = 0;
+    CHECK(off.v == 0, "a row as it came is scrolled (%.1f)", off.v);
+    for (int s = 0; s < n * 3 + 10; s++) {
+      int dir = s < n + 2 ? 1 : s < 2 * n + 4 ? -1 : rnd() < 0.6f ? 1 : -1, held = rnd() < 0.5f, nc = col + dir; if (nc < 0) nc = 0; if (nc > n - 1) nc = n - 1;
+      float prevTo = strip_anchor(col, step); col = nc; float to = strip_anchor(col, step);
+      CHECK(to >= prevTo - 0.01f || dir < 0, "Right scrolled back (%d)", col);
+      tween_to(&off, to, held ? 0.13f : 0.28f, held ? EASE_OUT : EASE_ROW);
+      int frames = held ? 3 + (int)(rnd() * 3) : 2 + (int)(rnd() * 30); /* (a held key repeats every few frames: retargeted mid-glide) */
+      if (s % 5 == 4) frames = 40; /* (now and then it settles) */
+      for (int f = 0; f < frames; f++) { tween_tick(&off, 1 / 60.0f); float o = off.v; int i0, i1; strip_span(o, step, cw, X0, SCREEN, n, &i0, &i1);
+        CHECK(o >= -0.01f && o <= strip_anchor(n - 1, step) + 0.01f, "scroll %.1f out of [0, %.1f]", o, strip_anchor(n - 1, step));
+        for (int i = 0; i < n; i++) { float x = X0 + i * step - o; if (x + cw > 0 && x < SCREEN) CHECK(i >= i0 && i <= i1, "card %d on screen (at %.0f) not drawn [%d, %d]", i, x, i0, i1); }
+        CHECK(i1 - i0 + 1 <= (int)ceilf((SCREEN + cw) / step) + 2, "span %d..%d too wide", i0, i1); } /* (what a screen can show, and one each side) */
+      if (!off.on) { float x = X0 + col * step - off.v;
+        CHECK(fabsf(x - X0) < 0.01f, "focused %d settled at %.2f, not the gutter", col, x);
+        CHECK(x >= 0 && x + cw <= SCREEN, "focused %d cut", col);
+        if (kind == 0) CHECK(x + GROWN <= SCREEN - X0 + 0.01f, "a grown card passes the far gutter");
+        if (col == 0) CHECK(fabsf(off.v) < 0.01f, "the first card focused but the row scrolled (%.1f)", off.v); } }
+  }
+  printf("%d lines, %d Noir rows, %d checks, %d failed\n", lines, rows, checks, fails);
   return fails ? 1 : 0;
 }

@@ -19,6 +19,8 @@
 #include "ui/sound.h"
 #include "screens/revpanel.h"
 #include "ui/glass.h"
+#include "ui/tokens.h"
+#include "ui/navpill.h"
 #include "screens/welcome.h"
 #include "screens/whos.h"
 #include "ui/face.h"
@@ -370,7 +372,7 @@ void app_clock_face_next(void) { clockFaceAsk = 1; }
 static int clock_face_on(void) { return (clockLiquid || clockFaceAsk) && profiles_on() && SCR != SCR_LOGIN; }
 static float clockW(void) { return text_width(app_clock_12() ? "00:00 PM" : "00:00", CLOCK_PX, 600, -0.6f); }
 static float clockNameW; /* the name's room as the glass opens (focused) */
-void app_clock_face_slot(float *cx, float *cy, float *d) { float W0 = text_width("00:00", CLOCK_PX, 600, -0.6f), right = app_rtl() ? CLOCK_R + W0 : SB_W - CLOCK_R, W = clockW(), ph = CLOCK_PH, py = 50 - ph / 2;
+void app_clock_face_slot(float *cx, float *cy, float *d) { if (navpill_on()) { navpill_face_slot(cx, cy, d); return; } /* (Noir's Home: in its pill) */ float W0 = text_width("00:00", CLOCK_PX, 600, -0.6f), right = app_rtl() ? CLOCK_R + W0 : SB_W - CLOCK_R, W = clockW(), ph = CLOCK_PH, py = 50 - ph / 2;
   *d = CLOCK_FACE; *cy = py + ph / 2; *cx = app_rtl() ? right + CLOCK_PAD + clockNameW + CLOCK_FACE / 2 : right - W - CLOCK_PAD - clockNameW - CLOCK_FACE / 2; } /* (as app_clock_draw puts it) */
 static void face_focus(int i, int b);
 static void face_act(int i, int b);
@@ -467,10 +469,13 @@ static void topnav_enter_content(void) {
   else if (t != SCR_SEARCH && t != SCR_SET && screens[SCR] && screens[SCR]->key) screens[SCR]->key(K_DOWN); /* Search and Settings keep their own top highlight */
   topnav_paint();
 }
+/* one of the bar's places, as its colour keys go there (Noir's drawer: ui/navpill.c) */
+void topnav_go(int i) { topnav_flush(1); if (chipScr(i) != SCR) { topNav.idx = -1; topnav_switch(i); } topNav.idx = i; topnav_enter_content(); }
 static void topnav_nudge(void) { nudge_start(&topNav.nudge, K_UP); }
 /* the pill leaves on the key press; the screen follows once the remote rests (150 ms): building a screen in
    the same moment starves the slide, and passing through a tab on the way to another one no longer builds it */
 static int topnav_key(int k) {
+  if (navpill_on()) return navpill_key(k); /* Noir's Home: the pill and its drawer */
   if (update_pill_key(k, topNav.idx == NAV_SET)) { topnav_paint(); return 1; }
   topnav_paint();
   /* the face (with profiles): in the clock's glass, after Library; OK opens the other faces, Down goes into the page */
@@ -499,6 +504,7 @@ static int topnav_key(int k) {
   return 1;
 }
 void topnav_tick(float dt) {
+  navpill_tick(dt);
   if (topNav.want >= 0 && NOW >= topNav.swAt) topnav_flush(0);
   tween_tick(&topNav.px, dt); tween_tick(&topNav.pw, dt); tween_tick(&topNav.pill, dt); for (int i = 0; i < 2; i++) { tween_tick(&topNav.cornerF[i], dt); tween_tick(&topNav.cornerS[i], dt); tween_tick(&topNav.dotK[i], dt); } tween_tick(&topNav.setRot, dt);
   nudge_tick(&topNav.nudge, dt); if (edKick > 0) { edKick -= dt / 0.9f; if (edKick < 0) edKick = 0; }
@@ -585,6 +591,7 @@ const char *topnav_edit_label = "Appearance"; /* the capsule's words while it is
 /* the tabs' capsule, from its left end to its right (right to left the tabs stand the other way round) */
 static void caps_span(float *x0, float *x1) { int a = app_rtl() ? NAV_LIB : NAV_DISC, b = app_rtl() ? NAV_DISC : NAV_LIB; *x0 = topNav.chipX[a] - 8; *x1 = topNav.chipX[b] + topNav.chipW[b] + 8; }
 void topnav_draw(void) {
+  if (navpill_on()) { navpill_draw(); return; } /* Noir's Home: its pill instead of the bar, and no clock */
   if (!topNav.laidOut) topnav_paint();
   int signin = SCR == SCR_LOGIN; float pg = revpanel_page_k(); /* the reviews risen into the title page: the bar goes up and away for its buttons */
   if (pg >= 0.999f) return;
@@ -663,13 +670,15 @@ typedef struct { char url[512]; GLuint tex; float aspect; GfxTarget baked; char 
 static BgLayer bgL[2]; static int bgTop;        /* bgL[bgTop] is above */
 static Timer1 bgFade; static int bgFadingIn, bgFadingOut;
 static char bgCur[512], bgWant[512], bgAlt[512]; static double bgNotBefore; static int bgWaiting;
-static int bgMode;                              /* 0 = the main pages' shading, 1 = a title page's */
+static int bgMode;                              /* BG_MAIN, BG_DETAIL or BG_HERO (app.h) */
 const char *bg_current(void) { return bgCur; }
 /* a change of shading is a crossfade of the same picture into a layer baked the new way (a mix of two shaded
    pictures is the mix of the shadings): no layer is baked again while the change runs (that was a full bake every
    frame for 0.3 s, the source picture reloaded for it) */
 void bg_set_mode(int detail) {
-  int m = detail ? 1 : 0; if (m == bgMode) return; bgMode = m;
+  int m = detail == BG_HERO ? BG_HERO : detail ? BG_DETAIL : BG_MAIN;
+  { static int dev = -1; if (dev < 0) dev = getenv("SB_HEROBOX") != NULL; if (dev && m == BG_MAIN) m = BG_HERO; } /* (development: the hero box on the main pages) */
+  if (m == bgMode) return; bgMode = m;
   if (bgWaiting || !bgL[bgTop].url[0]) return; /* the next picture comes with the new shading anyway */
   snprintf(bgWant, sizeof bgWant, "%s", bgL[bgTop].url); bgAlt[0] = 0; bgNotBefore = NOW; bgWaiting = 1;
 }
@@ -731,7 +740,18 @@ static const float mV[][2] = { { 0, .26f }, { .10f, 0 }, { .32f, 0 }, { .46f, .1
 static const float mH[][2] = { { 0, .84f }, { .32f, .5f }, { .62f, .12f }, { 1, 0 } };
 static const float dV[][2] = { { 0, .18f }, { .12f, 0 }, { .5f, 0 }, { .7f, .32f }, { .86f, .7f }, { 1, .92f } };
 static const float dH[][2] = { { 0, .78f }, { .34f, .42f }, { .6f, .06f }, { 1, 0 } };
+/* the hero box (Nuvio's stops, docs/design/SPEC.md 3.1): a left feather over the box's first 45% at 1 / .86 / .56 / .16 / 0
+   for 0 / 22 / 46 / 76 / 100%, a bottom feather over its last 18% at 0 / .25 / .67 / 1 for 0 / 45 / 78 / 100%; outside it the
+   page itself */
+static const float hbL[][2] = { { 0, 1 }, { .22f, .86f }, { .46f, .56f }, { .76f, .16f }, { 1, 0 } };
+static const float hbB[][2] = { { 0, 0 }, { .45f, .25f }, { .78f, .67f }, { 1, 1 } };
+#define HB_FL 0.45f /* the left feather's share of the box's width */
+#define HB_FB 0.18f /* the bottom feather's share of its height */
+static float hb_x(void) { return app_rtl() ? SB_W - NX_HERO_X - NX_HERO_W : NX_HERO_X; } /* the box's left, mirrored */
 static float vig_at(int detail, int rtl, float u, float v) {
+  if (detail == BG_HERO) { float x = (rtl ? 1 - u : u) * SB_W, y = v * SB_H; if (x < NX_HERO_X || y > NX_HERO_H) return 1;
+    float a1 = lin_at(hbL, 5, (x - NX_HERO_X) / (NX_HERO_W * HB_FL)), a2 = lin_at(hbB, 4, (y - NX_HERO_H * (1 - HB_FB)) / (NX_HERO_H * HB_FB));
+    return 1 - (1 - a1) * (1 - a2); }
   float hx = rtl ? 1 - u : u, a1, a2, a3 = 0;
   if (detail) { a1 = lin_at(dV, 6, v); a2 = lin_at(dH, 4, hx); }
   else { a1 = lin_at(mV, 9, v); a2 = lin_at(mH, 4, hx);
@@ -759,16 +779,27 @@ static void vig_draw(int mode, uint32_t c, float yMax) {
       gfx_alpha_tex_uv(t, x0, y0, x1 - x0, y1 - y0, c, x0 / SB_W, y0 / SB_H, x1 / SB_W, y1 / SB_H); tx = e; } }
 }
 static void bg_picture(const BgLayer *l, float alpha) {
-  float u0, v0, u1, v1; img_cover_uv(l->aspect, SB_W / SB_H, 1, &u0, &v0, &u1, &v1);
+  float u0, v0, u1, v1;
+  if (l->mode == BG_HERO) { img_cover_uv(l->aspect, NX_HERO_W / NX_HERO_H, 1, &u0, &v0, &u1, &v1); /* the hero box: the picture cover-cropped into it, at full strength (the feathers do the rest) */
+    gfx_image(l->tex, hb_x(), 0, NX_HERO_W, NX_HERO_H, 0, WHITE_A((int)(255 * alpha + 0.5f)), u0, v0, u1, v1); return; }
+  img_cover_uv(l->aspect, SB_W / SB_H, 1, &u0, &v0, &u1, &v1);
   gfx_image(l->tex, 0, 0, SB_W, SB_H, 0, WHITE_A((int)(255 * 0.86f * alpha + 0.5f)), u0, v0, u1, v1);
 }
-static void bg_shading(int mode, float alpha) { vig_draw(mode, RGBA(12, 11, 17, (int)(255 * alpha + .5f)), SB_H); }
+/* the hero box's feathers: each stop to the next one two-stop gradient (made once per picture, in its bake) */
+static void hb_shading(float alpha) {
+  int rtl = app_rtl(); float bx = hb_x(), fw = NX_HERO_W * HB_FL, fy = NX_HERO_H * (1 - HB_FB), fh = NX_HERO_H * HB_FB;
+  for (int i = 0; i + 1 < 5; i++) { float x0 = fw * hbL[i][0], x1 = fw * hbL[i + 1][0]; uint32_t a = PAGE_A((int)(255 * alpha * hbL[i][1] + .5f)), b = PAGE_A((int)(255 * alpha * hbL[i + 1][1] + .5f));
+    if (!rtl) gfx_rrect_h(bx + x0, 0, x1 - x0, NX_HERO_H, 0, a, b); else gfx_rrect_h(bx + NX_HERO_W - x1, 0, x1 - x0, NX_HERO_H, 0, b, a); }
+  for (int i = 0; i + 1 < 4; i++) { float y0 = fy + fh * hbB[i][0], y1 = fy + fh * hbB[i + 1][0];
+    gfx_rrect_v(bx, y0, NX_HERO_W, y1 - y0, 0, PAGE_A((int)(255 * alpha * hbB[i][1] + .5f)), PAGE_A((int)(255 * alpha * hbB[i + 1][1] + .5f))); }
+}
+static void bg_shading(int mode, float alpha) { if (mode == BG_HERO) { hb_shading(alpha); return; } vig_draw(mode, PAGE_A((int)(255 * alpha + .5f)), SB_H); } /* (in the page's own colour: it melts into it) */
 /* a still backdrop as the pages draw theirs (a picture of a page: the guide's): the page's colour, the picture at its
    strength, the shading of a main page (detail 0) or a title page (1) */
-void bg_still(unsigned tex, float aspect, int detail) {
-  gfx_rect(0, 0, SB_W, SB_H, PAGE); if (tex && aspect > 0) { BgLayer l; memset(&l, 0, sizeof l); l.tex = tex; l.aspect = aspect; bg_picture(&l, 1); }
-  bg_shading(detail ? 1 : 0, 1); }
-float bg_shade_at(int detail, float u, float v) { return vig_at(detail ? 1 : 0, app_rtl(), u, v); } /* how dark that shading is there, 0..1 */
+void bg_still(unsigned tex, float aspect, int detail) { int m = detail == BG_HERO ? BG_HERO : detail ? BG_DETAIL : BG_MAIN;
+  gfx_rect(0, 0, SB_W, SB_H, PAGE); if (tex && aspect > 0) { BgLayer l; memset(&l, 0, sizeof l); l.tex = tex; l.aspect = aspect; l.mode = m; bg_picture(&l, 1); }
+  bg_shading(m, 1); }
+float bg_shade_at(int detail, float u, float v) { return vig_at(detail == BG_HERO ? BG_HERO : detail ? BG_DETAIL : BG_MAIN, app_rtl(), u, v); } /* how dark that shading is there, 0..1 */
 /* the layer as one opaque picture: shading a mix of two pictures is the mix of the two shaded
    pictures, so each layer carries its own shading and the crossfade stays exact */
 static int bg_bake(BgLayer *l) {
@@ -778,6 +809,10 @@ static int bg_bake(BgLayer *l) {
   if (!l->baked.fbo && !gfx_target_create(&l->baked, BGW, BGH)) { bgBakeBroken = 1; return 0; }
   gfx_target_begin(&l->baked, PAGE);
   bg_picture(l, 1); bg_shading(l->mode, 1);
+  if (l->mode == BG_HERO) { /* the grain (as the glass has), baked in: the feathers' dark steps never band on the panel */
+    GLuint nt = glass_grain_tex(); float ts = 128.0f * SB_W / BGW, bx = hb_x(); /* (one texel of noise per texel of the bake) */
+    for (float ty = 0; ty < NX_HERO_H; ty += ts) for (float tx = bx; tx < bx + NX_HERO_W; tx += ts) { float w = fminf(ts, bx + NX_HERO_W - tx), h = fminf(ts, NX_HERO_H - ty);
+      gfx_alpha_tex_uv(nt, tx, ty, w, h, WHITE_A(5), 0, 0, w / ts, h / ts); gfx_alpha_tex_uv(nt, tx, ty, w, h, BLACK_A(6), 1, 1, 1 - w / ts, 1 - h / ts); } }
   gfx_target_end();
   snprintf(l->bakedUrl, sizeof l->bakedUrl, "%s", l->url); l->bakedMode = l->mode; l->bakedRtl = app_rtl(); l->bakedOk = 1;
   return 1;
@@ -788,17 +823,19 @@ static int bg_bake(BgLayer *l) {
 static float occX, occY, occW, occH, occNX, occNY, occNW, occNH; static int occOn, occNOn;
 void app_occluder(float x, float y, float w, float h) { occNX = x; occNY = y; occNW = w; occNH = h; occNOn = 1; }
 void app_occluder_drop(void) { occOn = 0; occNOn = 0; } /* a panel starting to move: the backdrop under it is drawn again from this frame */
-static void bg_baked_draw(GLuint tex, float alpha) {
+static void bg_baked_draw(GLuint tex, float alpha, int mode) {
   uint32_t c = WHITE_A((int)(255 * alpha + 0.5f));
-  if (!occOn) { gfx_image(tex, 0, 0, SB_W, SB_H, 0, c, 0, 1, 1, 0); return; }
+  float X0 = 0, Y0 = 0, X1 = SB_W, Y1 = SB_H; /* the part that shows: the whole page, or only the hero box (outside it the cleared black) */
+  if (mode == BG_HERO) { X0 = hb_x(); X1 = X0 + NX_HERO_W; Y1 = NX_HERO_H; }
+  if (!occOn) { gfx_image(tex, X0, Y0, X1 - X0, Y1 - Y0, 0, c, X0 / SB_W, 1 - Y0 / SB_H, X1 / SB_W, 1 - Y1 / SB_H); return; }
   float x0 = occX, y0 = occY, x1 = occX + occW, y1 = occY + occH; /* the four bands around it, the picture's own place in each */
-  float r[4][4] = { { 0, 0, SB_W, y0 }, { 0, y1, SB_W, SB_H }, { 0, y0, x0, y1 }, { x1, y0, SB_W, y1 } };
-  for (int i = 0; i < 4; i++) { float a = r[i][0], b = r[i][1], e = r[i][2], f = r[i][3]; if (e - a <= 0 || f - b <= 0) continue;
+  float r[4][4] = { { X0, Y0, X1, y0 }, { X0, y1, X1, Y1 }, { X0, y0, x0, y1 }, { x1, y0, X1, y1 } };
+  for (int i = 0; i < 4; i++) { float a = fmaxf(r[i][0], X0), b = fmaxf(r[i][1], Y0), e = fminf(r[i][2], X1), f = fminf(r[i][3], Y1); if (e - a <= 0 || f - b <= 0) continue;
     gfx_image(tex, a, b, e - a, f - b, 0, c, a / SB_W, 1 - b / SB_H, e / SB_W, 1 - f / SB_H); }
 }
 static void bg_layer_draw(BgLayer *l, float alpha) {
   if (!l->url[0]) return;
-  if (bg_bake(l)) { bg_baked_draw(l->baked.tex, alpha); return; }
+  if (bg_bake(l)) { bg_baked_draw(l->baked.tex, alpha, l->bakedMode); return; }
   if (l->tex) { bg_picture(l, alpha); bg_shading(l->mode, alpha); } /* no offscreen drawing: shaded as drawn */
 }
 /* Home's own face (board_bg_face, asked once a frame): Unfold puts its flat page over it */
@@ -825,8 +862,9 @@ void bg_draw(void) {
   /* the background trailer plays on the video plane under the window: its shading is drawn over it, the page colour
      below its box, and the picture over both fades off it while the whole background pushes in 2.5% */
   int under = btr_under(); float cov = under ? btr_cover() : 1, z = btr_zoom();
-  if (under) { gfx_rect(0, 809, SB_W, SB_H - 809, PAGE); vig_draw(0, PAGE, 809); } /* (the shading in the same colour over the opaque foot adds nothing: it stops there) */
-  if (under) { /* the trailer's edges blend away: most trailers carry black bars, a hard line once the page melts off them; a soft
+  if (under && bgMode == BG_HERO) gfx_rect(0, 0, SB_W, SB_H, PAGE); /* (Noir: its preview plays in a card, seen through its hole alone: the page round it stays opaque, no gap or corner shows the plane) */
+  else if (under) { gfx_rect(0, 809, SB_W, SB_H - 809, PAGE); vig_draw(0, PAGE, 809); } /* (the shading in the same colour over the opaque foot adds nothing: it stops there) */
+  if (under && bgMode != BG_HERO) { /* the trailer's edges blend away: most trailers carry black bars, a hard line once the page melts off them; a soft
        dark band from the top edge and one rising from the foot (two steps each: nearly a smoothstep) soften the bars' line
        and read as a quiet vignette on a trailer without them */
     gfx_rrect_v(0, 0, SB_W, 130, 0, BLACK_A(225), BLACK_A(120)); gfx_rrect_v(0, 130, SB_W, 190, 0, BLACK_A(120), BLACK_A(0));
@@ -891,8 +929,10 @@ void app_go(Scr s, const void *params, int noStack) {
 void app_back(void) {
   if (topNav.want >= 0) { topnav_flush(1); Scr cur = (SCR == SCR_DETAIL || SCR == SCR_SIM) ? SCR_HOME : SCR; for (int j = 0; j < 5; j++) if (chipScr(j) == cur) topNav.idx = j; topnav_paint(); return; } /* Back while the pill travels: it returns */
   if (app_overlay) { app_overlay->key(K_BACK); return; }
+  if (navpill_back()) return; /* Noir's drawer open: it closes */
   if (SCR == SCR_LOGIN) { if (screens[SCR] && screens[SCR]->key) screens[SCR]->key(K_BACK); return; }
   if (screens[SCR] && screens[SCR]->key && screens[SCR]->key(K_BACK)) return; /* the screen stepped back inside itself */
+  if (navpill_on() && !topNav.active) { exit_ask(); return; } /* Noir's Home at row 1, card 1: the exit question (not the pill) */
   int ci = -1; for (int j = 0; j < 5; j++) if (chipScr(j) == SCR) ci = j;
   if (topNav.active) { if (SCR != SCR_HOME) { nav_slide(NAV_HOME >= ci ? 1 : -1); topNav.idx = NAV_HOME; app_go(SCR_HOME, NULL, 1); topNav.active = 0; topnav_paint(); } else exit_ask(); return; }
   if (nback) { Scr prev = backStack[--nback]; navf.kind = NAV_BACKZ; navf.x = backX[nback]; navf.y = backY[nback]; app_go(prev, NULL, 1); return; }
@@ -1039,6 +1079,7 @@ void app_pointer_system(int show) { if (!show) { ptr_hide(); return; } if (playe
   ptr_show(); }
 void app_key(int k, int down, int repeat) {
   if (k == K_CURSOR_SHOW || k == K_CURSOR_HIDE) { if (down) app_pointer_system(k == K_CURSOR_SHOW); return; } /* a notice from the TV, not a key */
+  if (down && !repeat) { extern void nk_key_seen(int key); nk_key_seen(k); } /* (Noir's key hints: shown once this remote has sent that key, ui/noirkit.c) */
   if (k == K_INFO) { if (down && !repeat) { int on = strcmp(store_get("nerdStats", "false"), "true") != 0; store_set("nerdStats", on ? "true" : "false"); toast(on ? T("Stats for nerds on") : T("Stats for nerds off"), 1500, NULL); fprintf(stderr, "[app] Info: stats for nerds %s\n", on ? "on" : "off"); } return; } /* (the remote's Info key, wherever you are) */
   if (down && k == K_OK && !repeat) { if (PTR.eatOk || PTR.down || (PTR.clickAt && NOW - PTR.clickAt < PTR_DEDUPE)) { PTR.eatOk = 1; return; } PTR.okKeyAt = NOW; } /* the click of this same press came first */
   if (!down && k == K_OK && PTR.eatOk) { PTR.eatOk = 0; return; }
@@ -1224,6 +1265,7 @@ static GfxTarget lgF[3]; static int lgFOk, lgFWant; /* the same, the whole page 
 static void lg_layer(BgLayer *l, float a) {
   if (a <= 0.002f || !l->url[0]) return;
   if (l->bakedOk && !strcmp(l->bakedUrl, l->url)) { gfx_image(l->baked.tex, 0, 0, SB_W, LG_H, 0, WHITE_A((int)(255 * a + 0.5f)), 0, 1, 1, 1 - LG_H / SB_H); return; } /* the picture as it shows, shading and all: the glass is as dark as what is behind it */
+  if (l->tex && l->mode == BG_HERO) { bg_picture(l, a); return; } /* (the hero box: the picture where it shows) */
   if (l->tex && l->aspect > 0) { float u0, v0, u1, v1; img_cover_uv(l->aspect, SB_W / SB_H, 0, &u0, &v0, &u1, &v1); /* the picture itself, unshaded: the glass takes the backdrop's own colours (the page darkens its top for the words) */
     gfx_image(l->tex, 0, 0, SB_W, LG_H, 0, WHITE_A((int)(255 * a + 0.5f)), u0, v0, u1, v0 + (v1 - v0) * (LG_H / SB_H)); return; }
   if (!l->bakedOk || strcmp(l->bakedUrl, l->url)) return;

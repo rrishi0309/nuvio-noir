@@ -9,7 +9,7 @@
   "largeIcon": "largeIcon.png",
   "bgImage": "bgImage.png",
   "imageForRecents": "imageForRecents.png",
-  "bgColor": "#0c0b11",
+  "bgColor": "#000000",
   "iconColor": "#1a1430",
   "resolution": "1920x1080",
   "requiredPermissions": ["all", "settings.query", "systemconfig.query", "application.launcher", "physicaldevice.query"],

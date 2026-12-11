@@ -12,6 +12,7 @@
 #include "core/i18n.h"
 #include "core/live.h"
 #include "ui/livewall.h"
+#include "ui/tokens.h"
 #include <stdio.h>
 #include <time.h>
 #include <string.h>
@@ -302,14 +303,31 @@ int card_marks(const Item *it, float bx, float by, int dir) {
     icon_draw("check", bx + 9, by + 9, 24, ACC_FG); gfx_scale_pop(); }
   return watched + inLib; }
 /* the Live now band's last card: All channels, a quiet glass tile with the live mark and its words */
-static void allch_tile(float x, float y, float w, float h) { livewall_card(x, y, w, h, CARD_R, 0); }
+/* Nuvio Noir's cards (card_noir): corners of 24; a wide card's words inside it over a fade, a 4 px bar inset 12 */
+static int cardNoir;
+void card_noir(int on) { cardNoir = on; }
+#define CARD_RR (cardNoir ? RAD_CARD : CARD_R)
+static void allch_tile(float x, float y, float w, float h) { livewall_card(x, y, w, h, CARD_RR, 0); }
+/* Noir's wide card foot: the title, then its episode and time left ("S2 E4 · 23 min left") in the meta grey, over a fade
+   from its middle; the bar under them, 4 high, 12 in from the edges (white: what is watched, the rest a quiet track) */
+static void noir_wide_foot(const Item *it, const CardPrep *cp, float x, float y, float w, float h) {
+  int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT; float in = 16, tx = rtl ? x + w - in : x + in, bar = it->progress > 0 ? 12 + 4 + 10 : 14;
+  size_t nl = strlen(it->name); const char *ep = !strncmp(cp->lbl, it->name, nl) && cp->lbl[nl] == ' ' ? cp->lbl + nl + 2 : ""; /* (card_prep's label: the name, two spaces, "S2 E4") */
+  char sub[160]; snprintf(sub, sizeof sub, "%s%s%s", ep, ep[0] && cp->left[0] ? "  \xc2\xb7  " : "", cp->left);
+  float l1 = text_line_height(T_META.px), l2 = sub[0] ? text_line_height(T_CAPTION.px) : 0, gh = h * 0.62f;
+  gfx_rrect_v(x, y + h - gh, w, gh, RAD_CARD, BLACK_A(0), BLACK_A(224));
+  float ty = y + h - bar - l2 - l1;
+  text_draw(it->name, tx, ty, T_META.px, 600, C_TEXT1, 0, w - 2 * in, al);
+  if (sub[0]) text_draw(sub, tx, ty + l1, T_CAPTION.px, T_CAPTION.weight, C_TEXT2, 0, w - 2 * in, al);
+  if (it->progress > 0) { float bw = w - 24, pw = fmaxf(bw * (it->progress > 1 ? 1 : it->progress), 4); /* (as noirkit's bar, from the reading side) */
+    gfx_rrect(x + 12, y + h - 16, bw, 4, 2, WHITE_A(64)); gfx_rrect(rtl ? x + 12 + bw - pw : x + 12, y + h - 16, pw, 4, 2, C_TEXT1); } }
 static int card_body(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label, int loadArt) {
   int shown; CardPrep own;
   if (!strcmp(it->id, LIVE_ALL_ID)) { allch_tile(x, y, w, h); return 1; }
   if (!cp) { card_prep(&own, it, wide, NULL); cp = &own; } /* a card without its own: resolved here, as before */
-  card_art(cp->art, x, y, w, h, CARD_R, wide, loadArt, &shown);
+  card_art(cp->art, x, y, w, h, CARD_RR, wide, loadArt, &shown);
   gfx_clip_push(x, y, w, h);
-  if (shown < 0) { gfx_clip_pop(); card_standin(it, x, y, w, h, CARD_R, wide, 0); gfx_clip_push(x, y, w, h); } /* the art failed: its stand-in, never an empty card */
+  if (shown < 0) { gfx_clip_pop(); card_standin(it, x, y, w, h, CARD_RR, wide, 0); gfx_clip_push(x, y, w, h); } /* the art failed: its stand-in, never an empty card */
   int cat = wide && cp->cat; if (cat) wide = 0; /* (#116: a landscape catalog's card: 16:9, otherwise a poster's, its marks and no name over it) */
   if (label && !wide) { float lh = text_line_height(25), gh = 34 + lh + 13; gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), BLACK_A(235)); text_draw(it->name, app_rtl() ? x + w - 15 : x + 15, y + h - 13 - lh, 25, 600, WHITE_A(255), 0, w - 30, ALIGN_START); }
   /* on a poster: watched, a disc with a check, always in the top corner; saved to the Library (not on the Library's own
@@ -320,7 +338,8 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
     static float lw; static unsigned lg; if (!lw || lg != i18n_gen()) { lg = i18n_gen(); lw = text_width(T("LIVE"), 20, 800, 1.2f); }
     float cw = 12 + 10 + 8 + lw + 13, ch = 8 + text_line_height(20), cx = rtl ? x + w - 12 - cw : x + 12;
     gfx_rrect(cx, y + 12, cw, ch, ch / 2, RGBA(12, 11, 17, 199)); gfx_circle(cx + 12 + 5, y + 12 + ch / 2, 5, RGB(0xef, 0x3b, 0x3b)); text_draw(T("LIVE"), cx + 12 + 10 + 8, y + 12 + 4, 20, 800, WHITE_A(255), 1.2f, 0, ALIGN_LEFT); }
-  if (wide) {
+  if (wide && cardNoir) noir_wide_foot(it, cp, x, y, w, h);
+  else if (wide) {
     /* the name over a fade (12 15 26 padding: the inset progress line sits under it), the time left in a chip */
     float lh = text_line_height(26), gh = 12 + lh + 26;
     gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), BLACK_A(224));

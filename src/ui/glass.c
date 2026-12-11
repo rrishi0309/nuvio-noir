@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-#define SHEET RGB(0x16, 0x14, 0x1d)
+#define SHEET RGB(11, 11, 13) /* C_SURF1 (Noir: neutral; was RGB(0x16, 0x14, 0x1d)) */
 /* a texture drawn over the whole of a target (layout units cover its width; its height follows its aspect) */
 static void into(GfxTarget *dst, uint32_t clear, GLuint tex, float u0, float v0, float u1, float v1, uint32_t tint) {
   gfx_target_begin(dst, clear);
@@ -16,14 +16,24 @@ static GLuint grain_tex(void) {
   for (int i = 0; i < 128 * 128; i++) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; int a = (int)(s & 255), b = (int)((s >> 8) & 255); px[i] = (unsigned char)((a + b) / 2); } /* (two summed: softer than flat noise) */
   t = gfx_tex_create(px, 128, 128, 1, 0); return t;
 }
-void sglass_free(SGlass *g) { if (g->t.fbo) gfx_target_free(&g->t); memset(g, 0, sizeof *g); }
+GLuint glass_grain_tex(void) { return grain_tex(); }
+void sglass_free(SGlass *g) { if (g->t.fbo) gfx_target_free(&g->t); for (int i = 0; i < 3; i++) if (g->st[i].fbo) gfx_target_free(&g->st[i]); memset(g, 0, sizeof *g); }
 #include <stdio.h>
 #include <stdlib.h>
 #include <SDL2/SDL.h>
+/* a sheet's sizes: the blur works from a quarter of it in each direction (W, H); the glass is kept at half (FW, FH):
+   smooth when stretched, the grain fine */
+static void sg_sizes(float w, float h, int *W, int *H, int *FW, int *FH) { *W = (int)ceilf(w / 4); *H = (int)ceilf(h / 4); *FW = (int)ceilf(w / 2); *FH = (int)ceilf(h / 2); if (*FW > 1024) { *FH = *FH * 1024 / *FW; *FW = 1024; } }
+static GfxTarget sShared[3]; /* the blur's steps, shared by the sheets that have none of their own */
+int sglass_prepare(SGlass *g, float w, float h) {
+  int W, H, FW, FH; sg_sizes(w, h, &W, &H, &FW, &FH); g->own = 1;
+  if (!g->t.fbo) { gfx_target_create(&g->t, FW, FH); return 0; }
+  int bw = (W + 1) / 2, bh = (H + 1) / 2, sw[3] = { W, bw, bw }, sh[3] = { H, bh, bh };
+  for (int i = 0; i < 3; i++) if (!g->st[i].fbo) { gfx_target_create(&g->st[i], sw[i], sh[i]); return 0; }
+  return 1; }
 void sglass_bake(SGlass *g, float x, float y, float w, float h) {
   Uint32 tb0 = SDL_GetTicks();
-  int W = (int)ceilf(w / 4), H = (int)ceilf(h / 4); /* the blur works from a quarter of the sheet in each direction */
-  int FW = (int)ceilf(w / 2), FH = (int)ceilf(h / 2); if (FW > 1024) { FH = FH * 1024 / FW; FW = 1024; } /* the glass kept at half: smooth when stretched, the grain fine */
+  int W, H, FW, FH; sg_sizes(w, h, &W, &H, &FW, &FH);
   if (g->t.fbo && (g->t.w != FW || g->t.h != FH)) gfx_target_free(&g->t);
   g->ok = 0; tween_set(&g->a, 0);
   if (!g->t.fbo && !gfx_target_create(&g->t, FW, FH)) return;
@@ -32,7 +42,7 @@ void sglass_bake(SGlass *g, float x, float y, float w, float h) {
   /* frosted: the backdrop under the sheet taken down in two even steps (no stair-steps from skipping texels), then a
      gaussian three times over (wider each time: a soft, round blur, never blocky). The steps' targets are kept between
      bakes: making framebuffers cost a quarter of a second on the TV */
-  static GfxTarget s[3]; int ns = 0;
+  GfxTarget *s = g->own ? g->st : sShared; int ns = 0;
   if (src && alpha > 0.05f) {
     int bw = (W + 1) / 2, bh = (H + 1) / 2; /* blurred at an eighth of the sheet: frosted, not just softened */
     int sw[3] = { W, bw, bw }, sh[3] = { H, bh, bh };
@@ -51,12 +61,9 @@ void sglass_bake(SGlass *g, float x, float y, float w, float h) {
   float LH = FH * SB_W / FW; /* the target's height in layout units */
   gfx_target_begin(&g->t, SHEET);
   if (ns == 3) gfx_image(s[1].tex, 0, 0, SB_W, LH, 0, WHITE_A((int)(255 * alpha)), 0, 1, 1, 0);
-  /* a dark neutral tint, the accent faint at the edges, a light sheen at the top */
-  gfx_rect(0, 0, SB_W, LH, RGBA(18, 16, 24, 112)); /* (a little lighter than before: more of the page's colour comes through the finer glass) */
-  /* the page's radial accent (0 in the middle, .03 at 60%, .11 at its rim beyond the corners) as four edge bands */
-  float ex = SB_W * 0.3f, ey = LH * 0.3f;
-  gfx_rrect_h(0, 0, ex, LH, 0, acc_a(0.05f), acc_a(0)); gfx_rrect_h(SB_W - ex, 0, ex, LH, 0, acc_a(0), acc_a(0.05f));
-  gfx_rrect_v(0, 0, SB_W, ey, 0, acc_a(0.045f), acc_a(0)); gfx_rrect_v(0, LH - ey, SB_W, ey, 0, acc_a(0), acc_a(0.045f));
+  /* a dark neutral tint (Nuvio Noir: no colour cast, the art brings the colour; no accent at the edges), a light sheen
+     at the top */
+  gfx_rect(0, 0, SB_W, LH, RGBA(17, 17, 20, 112));
   gfx_rrect_v(0, 0, SB_W, LH * 0.35f, 0, WHITE_A(15), WHITE_A(0));
   /* a fine grain over it all (as frosted glass has): it also breaks the bands a smooth dark gradient shows on a TV panel */
   { GLuint nt = grain_tex(); float ts = 128.0f * SB_W / FW; /* one texel of noise per texel of glass */

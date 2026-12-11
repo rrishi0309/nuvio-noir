@@ -6,15 +6,19 @@
 #define SB_GLASS_H
 #include "ui/gfx.h"
 #include "core/anim.h"
-typedef struct { GfxTarget t; int ok; Tween a; } SGlass;
+typedef struct { GfxTarget t; int ok; Tween a; int own; GfxTarget st[3]; } SGlass; /* own: its blur's steps its own (sglass_prepare), else shared */
 /* bakes the page region (layout units) the sheet will cover; the glass then fades in over 0.3 s */
 void sglass_bake(SGlass *g, float x, float y, float w, float h);
+/* the targets a sheet of that size bakes into, made ahead and kept (its blur's steps its own), so its first bake makes
+   no framebuffer (slow on the TV). One a call: call it once a frame until it returns 1 (all four made). Nothing is drawn */
+int  sglass_prepare(SGlass *g, float w, float h);
 void sglass_tick(SGlass *g, float dt);
 /* the sheet's surface: its opaque base and the glass over it, corners rounded by r */
 void sglass_draw(const SGlass *g, float x, float y, float w, float h, float r);
 /* the same where the sheet changes size within the region baked (bx, by, bw, bh) */
 void sglass_draw_in(const SGlass *g, float bx, float by, float bw, float bh, float x, float y, float w, float h, float r);
 void sglass_free(SGlass *g);
+GLuint glass_grain_tex(void); /* the glass's 128x128 grain (alpha), made once: other bakes dither their dark gradients with it */
 /* liquid glass, drawn: a see-through shell (body: its colour, 0 none; k 1 at rest, more when lit), the lit accent one,
    its rim alone, and a moving pill's stretch (0..1, kept in s and last) */
 void  lglass_tint(float x, float y, float w, float h, float r, uint32_t col, float a); /* a selection's glass in any colour */

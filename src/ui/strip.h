@@ -1,8 +1,10 @@
 /* The maths of a line of choices that can be longer than its room (Discover's open pill): where it is scrolled to,
    which ends fade, how much a point fades. No drawing and no state: the board draws with it and tests/strip checks it
-   (no empty space in the room, the focused choice whole and clear of the fades, the scroll never past either end). */
+   (no empty space in the room, the focused choice whole and clear of the fades, the scroll never past either end).
+   Also Nuvio Noir's rows of cards, which scroll left-anchored (strip_anchor, strip_span). */
 #ifndef SB_STRIP_H
 #define SB_STRIP_H
+#include <math.h>
 
 #define STRIP_ZONE 110.0f    /* how far a fade reaches into the room from an end with more beyond it */
 #define STRIP_MARGIN 120.0f  /* the focused choice kept this far from an end that scrolls (clear of the fade) */
@@ -33,4 +35,14 @@ static inline float strip_fade_at(float x, float x0, float room, int fl, int fr)
   if (fr) { float t = strip_clampf((x0 + room - x) / z, 0, 1); a *= t * t * (3 - 2 * t); }
   return a;
 }
+/* Nuvio Noir's rows, left-anchored: once a row has moved, its focused card stands at the row's start, so the hero's words,
+   the row's title and the focused card share one edge and a card growing in place always grows right. Card i of a row
+   stands at x0 + i * step - off; the scroll that puts card col there (none for the first: the row as it came) */
+static inline float strip_anchor(int col, float step) { return col > 0 ? col * (step > 0 ? step : 0) : 0; }
+/* the cards to draw at scroll off on a screen [0, screen): every one with any part on it (cw wide), and one more each side
+   (it slides in or out, never pops); n cards, none when there are none (*i1 < *i0) */
+static inline void strip_span(float off, float step, float cw, float x0, float screen, int n, int *i0, int *i1) {
+  if (n <= 0 || step <= 0) { *i0 = 0; *i1 = -1; return; }
+  int a = (int)floorf((off - x0 - cw) / step), b = (int)ceilf((off + screen - x0) / step);
+  *i0 = a < 0 ? 0 : a > n - 1 ? n - 1 : a; *i1 = b < 0 ? 0 : b > n - 1 ? n - 1 : b; }
 #endif

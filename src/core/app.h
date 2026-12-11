@@ -115,6 +115,7 @@ void topnav_focus(void);
 void topnav_draw(void);
 void topnav_tick(float dt);
 void topnav_switch(int idx);
+void topnav_go(int idx);     /* one of its places, as the colour keys go there (Noir's drawer) */
 void topnav_release(void); /* the focus out of the top bar, its highlight fading */
 
 /* ---- the backdrop ---- */
@@ -122,7 +123,9 @@ void bg_set(const char *url, int delayMs, const char *alt);   /* crossfades to t
 void bg_clear(void);
 void bg_draw(void);
 void bg_tick(float dt);
-void bg_set_mode(int detail);                                  /* the shading: a title page shows more of the cover */
+enum { BG_MAIN = 0, BG_DETAIL = 1, BG_HERO = 2 };
+void bg_set_mode(int detail);                                  /* the shading: a title page shows more of the cover; BG_HERO: the picture only in
+                                                                  Nuvio Noir's hero box (1382x640 at the top right), feathered into the black page */
 const char *bg_current(void);
 void app_ambient_guide(int mode);                             /* the guide takes Settings' two glows for its page: 1 up, 2 fading out, 0 gone */
 unsigned int app_ambient_glass_tex(void); /* those glows, small, for glass over them (upside down, as targets are), 0 none */
@@ -154,6 +157,7 @@ void exit_ask(void);
 void app_quit(void);
 int  app_quitting(void);
 
-/* the page colour */
-#define PAGE RGB(12, 11, 17)
+/* the page colour: true black (Nuvio Noir: OLED pixels off; was RGB(12, 11, 17)) */
+#define PAGE RGB(0, 0, 0)
+#define PAGE_A(a) ((PAGE & 0x00ffffffu) | ((uint32_t)((a) & 255) << 24)) /* the page colour with an alpha (scrims that melt into it) */
 #endif
