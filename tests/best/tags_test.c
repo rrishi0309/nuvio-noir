@@ -1,6 +1,7 @@
 /* What a list row shows of a stream (best_stream_tags): the tags, the size, the seeds, the languages and the tidied
    release name, read from the three kinds of text addons send. tests/best/tags.sh builds and runs it. */
 #include "core/best.h"
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,10 +90,59 @@ static void decorative_labels(void) {
   eq("standalone audio reader", out, "EAC3 Atmos");
   best_audio_of("Release.DDPA5.1.mkv", out, sizeof out);
   eq("DDPA release shorthand", out, "EAC3 Atmos 5.1");
+  best_audio_of("DV 8.1 / TrueHD 7.1 / DD+ Atmos 5.1", out, sizeof out);
+  eq("Atmos belongs to its own DD+ track", out, "TrueHD 7.1");
+  assert(best_dv_profile("DV\nDolby.Vision P7 BDRemux") == 7);
+  assert(best_dv_profile("DV DVP8.1 DDP5.1") == 81);
+  assert(best_dv_profile("DV 5.1") == 0);
+}
+
+static void cross_addon_releases(void) {
+  Stream a = { .addon = "Comet", .name = "4K", .url = "https://comet.test/a",
+               .filename = "Fixture.2026.2160p.WEB-DL.DV.DDP5.1.Atmos-SAMPLE.mkv", .size = 18e9 };
+  Stream b = { .addon = "StremThru", .name = "⚡ [TB⚡]\n4K", .url = "https://stremthru.test/a",
+               .title = "🎬 Fixture 2026 2160p WEB-DL DV DDP5.1 Atmos-SAMPLE\n📦 18.0 GB" };
+  Stream remux = { .addon = "StremThru", .name = "⚡ [TB⚡]\n4K", .url = "https://stremthru.test/b",
+                   .filename = "Fixture.2026.2160p.BDRemux.DV.P7.TrueHD.Atmos-SAMPLE.mkv" };
+  Stream distinct = a;
+  snprintf(distinct.addon, sizeof distinct.addon, "StremThru");
+  snprintf(distinct.url, sizeof distinct.url, "https://stremthru.test/c");
+  snprintf(distinct.filename, sizeof distinct.filename, "Fixture.2026.2160p.WEB-DL.DV.DDP5.1.Atmos-OTHER.mkv");
+  Stream generic = a, generic2 = b;
+  snprintf(generic.filename, sizeof generic.filename, "video.mkv");
+  snprintf(generic2.title, sizeof generic2.title, "4K WEB-DL");
+  snprintf(generic2.url, sizeof generic2.url, "https://stremthru.test/unknown");
+  const Stream *rows[] = { &a, &b, &remux, &distinct, &generic, &generic2 };
+  unsigned char duplicate[sizeof rows / sizeof *rows];
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(duplicate[0] && !duplicate[1] && !duplicate[2] && !duplicate[3] && !duplicate[4] && !duplicate[5]);
+
+  b.size = 19e9;
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && !duplicate[1]); /* conflicting authoritative byte sizes */
+  b.size = a.size;
+  snprintf(b.filename, sizeof b.filename, "Fixture.2026.2160p.WEB-DL.DV.DDP5.1.Atmos-SAMPLE.mp4");
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && !duplicate[1]); /* containers can change playback */
+  snprintf(b.filename, sizeof b.filename, "Fixture.2026.2160p.WEB-DL.DV.DDP5.1.Atmos-SAMPLE.mkv");
+  snprintf(a.hash, sizeof a.hash, "0011223344556677");
+  snprintf(b.hash, sizeof b.hash, "0011223344556678");
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && !duplicate[1]);
+  snprintf(b.hash, sizeof b.hash, "%s", a.hash);
+  snprintf(b.filename, sizeof b.filename, "video.mkv");
+  a.debridVerified = 1;
+  a.cache = STREAM_CACHE_READY;
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && duplicate[1]); /* byte size + video hash with an explicitly cached representative */
+  a.addonKey = b.addonKey = 1;
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && !duplicate[1]); /* only cross-addon rows */
 }
 
 int main(void) {
   decorative_labels();
+  cross_addon_releases();
   StreamTags t;
   /* Torrentio: the quality in the name, the size and seeds in the second line, flags last */
   Stream a =

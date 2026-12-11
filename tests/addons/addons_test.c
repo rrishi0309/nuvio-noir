@@ -2,6 +2,7 @@
    setup in the address, often past 512 characters; addons with a ?query keep it on every request, as the official core)
  */
 #include "core/addons.h"
+#include "core/stremio.h"
 #include "core/url.h"
 #include <assert.h>
 #include <stdio.h>
@@ -38,8 +39,30 @@ static void log_hosts(void) {
   assert(!http_origin("ab/cd", &origin) && !origin.host[0]);
   assert(!http_origin("https://a.test:ab/cd", &origin) && !origin.host[0]);
 }
+static void stream_labels(void) {
+  Stream s = { 0 };
+  cJSON *j = cJSON_Parse("{\"name\":\"⚡ [TB⚡] Comet\\n4K\",\"title\":\"HDR10+ DV\","
+                        "\"description\":\"🎬 Sample release\\n💾 18.4 GB\","
+                        "\"filename\":\"fallback.mp4\","
+                        "\"behaviorHints\":{\"filename\":\"Sample.2160p.WEB-DL.DDP5.1.Atmos.mkv\"}}");
+  assert(j);
+  addon_stream_labels(j, &s);
+  eq("stream name", s.name, "⚡ [TB⚡] Comet\n4K");
+  eq("stream description", s.title, "🎬 Sample release\n💾 18.4 GB");
+  eq("separate stream title", s.labelTitle, "HDR10+ DV");
+  eq("behavior hints filename", s.filename, "Sample.2160p.WEB-DL.DDP5.1.Atmos.mkv");
+  cJSON_Delete(j);
+  j = cJSON_Parse("{\"title\":\"release\",\"description\":\"\",\"filename\":\"release.mp4\"}");
+  assert(j);
+  addon_stream_labels(j, &s);
+  eq("legacy stream title", s.title, "release");
+  eq("no repeated stream title", s.labelTitle, "");
+  eq("legacy stream filename", s.filename, "release.mp4");
+  cJSON_Delete(j);
+}
 int main(void) {
   log_hosts();
+  stream_labels();
   char b[ADDON_URL_MAX], u[ADDON_URL_MAX + 512];
   base_of("https://v3-cinemeta.strem.io/manifest.json", b, sizeof b);
   eq("plain base", b, "https://v3-cinemeta.strem.io");

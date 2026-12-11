@@ -4,6 +4,16 @@
 #include <stdio.h>
 #include <string.h>
 
+void addon_stream_labels(const cJSON *entry, Stream *out) {
+  const cJSON *hints = js_obj(entry, "behaviorHints");
+  const char *title = js_str(entry, "title", ""), *description = js_str(entry, "description", "");
+  const char *file = js_str(hints, "filename", "");
+  snprintf(out->name, sizeof out->name, "%s", js_str(entry, "name", ""));
+  snprintf(out->title, sizeof out->title, "%s", *description ? description : title);
+  snprintf(out->labelTitle, sizeof out->labelTitle, "%s", *description && strcmp(description, title) ? title : "");
+  snprintf(out->filename, sizeof out->filename, "%s", *file ? file : js_str(entry, "filename", ""));
+}
+
 /* as encodeURIComponent: what the addon SDK's router decodes */
 void addon_urlenc(const char *s, char *out, size_t cap) {
   size_t o = 0;

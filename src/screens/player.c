@@ -5074,7 +5074,7 @@ static void srcs_begin(const char *vid) {
 #define SD_LH 33.0f
 #define SRC_CACHE_ICO 24.0f
 static void src_measure(SourceLayout *row, const Stream *s, const FmtFactsInput *in) {
-  source_label(&row->label, s, in);
+  source_label(&row->label, s, in, 0);
   float cacheW = stream_cache_icon(s) ? SRC_CACHE_ICO + 10 : 0;
   int nl = text_wrap_count(row->label.name, SRC_RW - 44 - 150 - cacheW, 2, SN_PX, 700, 0);
   int lines = !!row->label.badges[0] + !!row->label.caption[0];

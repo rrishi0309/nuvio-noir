@@ -139,6 +139,20 @@ static void rebuild(void) {
         n++;
       }
     }
+  if (S.filter < 0 && n > first) {
+    unsigned char duplicate[MAXI];
+    best_stream_duplicates(S.items + first, n - first, duplicate);
+    int kept = first;
+    for (int i = first; i < n; i++) {
+      if (duplicate[i - first])
+        continue;
+      S.items[kept] = S.items[i];
+      S.kind[kept] = S.kind[i];
+      S.group[kept] = S.group[i];
+      kept++;
+    }
+    n = kept;
+  }
   if (best_on() && S.filter < 0 && n > first) {
     BestRate r;
     const Stream *b =
