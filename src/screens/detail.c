@@ -35,6 +35,13 @@
 #include "core/hit.h"
 #include "core/taste.h"
 #include "core/coll.h"
+#include "core/reviews.h"
+#include "screens/board.h"
+#include "ui/tokens.h"
+#include "ui/noirkit.h"
+#include "ui/fmtchips.h"
+#include "ui/strip.h"
+#include "ui/motion.h"
 
 #define EP_W 617.0f   /* episode card 589 + gap */
 #define MAXBTN 9 /* (Play, Trailer, Collection, Similar, Library, Reviews, the eye, the mark) */
@@ -165,6 +172,7 @@ static void play_best(void) {
   char vid[SB_VID]; cJSON *lb = lib_get(ID()); const cJSON *st = js_obj(lb, "state");
   if (!play_target(vid, sizeof vid)) return;
   Stream r; if (st && js_num(st, "timeOffset", 0) > 60000 && (!is_series() || !strcmp(js_str(st, "video_id", ""), vid)) && sb_resume_stream(ID(), vid, &r)) { app_play(&r, D.p.it.type, ID(), vid, 0); return; }
+  { WarmInfo w; if (board_noir() && warm_info(D.p.it.type, vid, &w) && w.pick && !w.checking) { r = *w.pick; app_play(&r, D.p.it.type, ID(), vid, 0); return; } } /* (Noir: the pick its page shows, already asked; no wait behind the art) */
   play_best_vid(vid);
 }
 
@@ -404,6 +412,7 @@ static void logo_pick(void) { const char *l = js_str(D.meta, "locLogo", NULL); i
   else if (!l && !D.logoUrl[0]) { const char *lg = js_str(D.meta, "logo", NULL); if (lg) snprintf(D.logoUrl, sizeof D.logoUrl, "%s", lg); } }
 static void play_best(void);
 static void render0(void);
+static int dn_on(void); static void dn_enter(void); static int dn_key(int k); static void dn_tick(float dt); static void dn_draw(void); static int dn_origin(float *x, float *y); /* Noir's page (detail_noir.inc) */
 static int homePlay; /* opened by Play from Home only to find the episode: 1 playing asked, 2 the player open; it closing, back to Home (never this page) */
 static void render(void) { int pn = D.p.playNow; D.p.playNow = 0; render0(); if (pn) { fprintf(stderr, "[detail] Play from Home: its Play, now its episode is known\n"); homePlay = 1; play_best(); } }
 static void render0(void) {
@@ -469,6 +478,7 @@ static void enter(const void *pp) { mkPopJ = -1; mkPopAt = -10; for (int j = 0; 
   else { D.moreWait = !D.p.it.description[0]; D.moreUntil = app_now() + 0.7; /* the card's words come in with the page (one motion); without them the synopsis waits for the details (0.7 s at most) */
     make_btns(); if (!D.bgKeep[0] && (D.p.it.background[0] || D.p.it.poster[0])) { char u[512], a[512]; bg_set(sb_bg_mid(&D.p.it, u, sizeof u), 0, sb_poster_of(&D.p.it, a, sizeof a)); } paint(); }
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
+  if (dn_on()) dn_enter();
 }
 static void leave(void) { warm_cancel(); homePlay = 0; streams_close(1); faces_cancel(); spoil_forget(); }
 static void ep_label(const char *vid, char *out, size_t cap) {
@@ -490,9 +500,10 @@ static const Item *focused(void) {
   return it;
 }
 static void not_aired(const char *vid);
+static void dn_play_vid(const char *vid);
 static void open_ep(const Item *it) { /* a short OK on an episode (the app's press path): as the key does */
   for (int i = 0; i < D.neps; i++) if (!strcmp(js_str(D.eps[i], "id", ""), it->videoId) && unreleased(D.eps[i])) { not_aired(it->videoId); return; }
-  if (best_on()) play_best_vid(it->videoId); else detail_open_streams(it->videoId); }
+  if (best_on()) { if (dn_on()) dn_play_vid(it->videoId); else play_best_vid(it->videoId); } else detail_open_streams(it->videoId); }
 static void nudge_btn(int k) { nudge_start(&D.nudge, k); }
 /* OK on an episode that has not aired: its streams open as usual, and where they would say none was found, the first time ever one light line (how many still come before it, its
    date, or that nobody knows yet); after that, just its date */
@@ -511,6 +522,7 @@ static void not_aired(const char *vid) {
 static int key_in(int k);
 int detail_page_btn_key(int k) { if (k != K_LEFT && k != K_RIGHT && k != K_OK) return 0; D.zone = 0; return key_in(k); }
 static int key_in(int k) {
+  if (dn_on()) return dn_key(k);
   if (D.zone == 0) { int b0 = D.btnIdx, onMk = D.btnIdx < D.nbtn && D.btn[D.btnIdx].kind == B_MARK;
     if (onMk && k == K_RIGHT && D.mkSel < NSEG - 1) { D.mkSel++; sound_focus(); paint(); return 1; }
     if (onMk && k == K_LEFT && D.mkSel > 0) { D.mkSel--; sound_focus(); paint(); return 1; }
@@ -613,9 +625,11 @@ static void tick(float dt) {
   if (D.sPending && app_now() >= D.sT) { D.sPending = 0; build_eps(); paint(); }
   if (D.bgPending && app_now() >= D.bgT) bg_apply();
   { int rk = D.zone == 2 ? D.seasonIdx * 10000 + D.epIdx + 1 : 0; if (rk != D.epRestKey) { D.epRestKey = rk; D.epRestAt = app_now(); } }
+  if (dn_on()) dn_tick(dt);
 }
 /* ---- drawing ---- */
 static void ptr_off(void) { if (topNav.active) { topNav.active = 0; } }
+#include "screens/detail_noir.inc"
 static void ppl_focus(int i, int b) { (void)b; ptr_off(); if (D.col >= 1) return; if (D.zone != 3 || D.pIdx != i) { flush_season(); if (D.zone != 3) { D.pRingEnter = 1; timer_start(&D.pRingPop, 0.2f); } D.zone = 3; D.pIdx = i; paint(); } }
 static void btn_focus(int i, int b) { (void)b; ptr_off(); if (D.col >= 2) return; if (D.zone != 0 || D.btnIdx != i) { flush_season(); D.btnIdx = i; D.zone = 0; paint(); } }
 static void season_focus(int i, int b) { (void)b; ptr_off(); if (D.zone != 1 || D.seasonIdx != i) { D.zone = 1; paint(); } (void)i; }
@@ -765,6 +779,7 @@ static void face_none(float x, float y) {
 }
 static float OUTK; /* Back: how far the page is through leaving (0 while it is the page) */
 static void draw(void) {
+  if (dn_on()) { dn_draw(); return; }
   int rtl = app_rtl(); float X0 = 48, X1 = SB_W - 48, W = X1 - X0; int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT; float lx = rtl ? X1 : X0;
   float y = 100; double now = app_now();
   float PK = revpanel_page_k(), pbY = 0; if (PK > 0.001f) { gfx_opacity_push(1 - PK); gfx_offset_push(0, -220 * PK); } /* the reviews rising: the page goes up and away, its buttons stay */
@@ -898,6 +913,7 @@ static void draw(void) {
 }
 /* where the next screen grows out of: the focused button, or the focused face */
 static int origin(float *x, float *y) {
+  if (dn_on()) return dn_origin(x, y);
   if (topNav.active) return 0;
   int rtl = app_rtl(); float lx = rtl ? SB_W - 48 : 48;
   if (D.zone == 3 && D.pIdx < D.nppl) { float cx = rtl ? lx - D.pIdx * PP_STEP - 140 + D.pScroll.v : lx + D.pIdx * PP_STEP - D.pScroll.v; *x = cx + 70; *y = D.pplY + 62; return 1; }
@@ -913,5 +929,5 @@ static int key(int k) { if (homePlay == 1 && !player_open()) homePlay = 0; /* (n
   if (z != D.zone || b != D.btnIdx || p != D.pIdx || se != D.seasonIdx || e != D.epIdx) sound_focus();
   return r;
 }
-static const Item *focused_menu(void) { return best_on() && D.zone == 2 ? NULL : focused(); } /* best stream on: holding an episode is its streams, not its menu */
+static const Item *focused_menu(void) { return !dn_on() && best_on() && D.zone == 2 ? NULL : focused(); } /* best stream on: holding an episode is its streams, not its menu (Noir: its menu, SPEC 3.2) */
 Screen detailScreen = { enter, leave, key, tick, draw, focused_menu, open_ep, NULL, origin, out };

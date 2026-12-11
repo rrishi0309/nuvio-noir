@@ -40,6 +40,7 @@
 #include "screens/livepeek.h"
 #include "screens/btrailer.h"
 #include "screens/board.h"
+#include "screens/detail.h"
 #include "screens/search.h"
 #include "screens/login.h"
 #include "screens/splash.h"
@@ -593,7 +594,7 @@ static void caps_span(float *x0, float *x1) { int a = app_rtl() ? NAV_LIB : NAV_
 void topnav_draw(void) {
   if (navpill_on()) { navpill_draw(); return; } /* Noir's Home: its pill instead of the bar, and no clock */
   if (!topNav.laidOut) topnav_paint();
-  int signin = SCR == SCR_LOGIN; float pg = revpanel_page_k(); /* the reviews risen into the title page: the bar goes up and away for its buttons */
+  int signin = SCR == SCR_LOGIN; float pg = fmaxf(revpanel_page_k(), detail_bar_away()); /* the reviews risen into the title page: the bar goes up and away for its buttons (Noir's episodes too) */
   if (pg >= 0.999f) return;
   if (!signin && pg < 0.3f) for (int i = 0; i < 5; i++) { float h = i < 2 ? CLOCK_PH : 66; hit_add_nav(topNav.chipX[i], 50 - h / 2, topNav.chipW[i], h, chip_focus, chip_act, i, 0); }
   static float barOut, barV; { float want = btr_melt() > 0.04f && !homeedit_on() ? 1.0f : 0.0f, /* (the studio's trailer preview: the bar stays, it says where one is) */ w = 11.0f, dt = DT > 0.05f ? 0.05f : DT; barV += (w * w * (want - barOut) - 2 * w * barV) * dt; barOut += barV * dt; if (fabsf(want - barOut) < 0.002f && fabsf(barV) < 0.01f) { barOut = want; barV = 0; } } /* its own motion: a spring that starts softly, travels and settles (half a second), turning back smoothly from wherever it is */
@@ -917,7 +918,7 @@ void app_go(Scr s, const void *params, int noStack) {
   SCR = s;
   if (s == SCR_HOME || s == SCR_LIB) sb_sync_soon(0);
   if (s != SCR_DETAIL) accent_scope(NULL, NULL, NULL); /* the title page sets its own cover colour */
-  bg_set_mode(s == SCR_DETAIL);
+  bg_set_mode(board_noir() && (s == SCR_DETAIL || s == SCR_HOME) ? BG_HERO : s == SCR_DETAIL); /* (Noir: Home's hero box carries on into the title page, never baked again between them) */
   if (s == SCR_LOGIN || s == SCR_SEARCH || s == SCR_SET) bg_clear(); /* a title's cover never stays behind them */
   if (getenv("SB_NAVLOG")) fprintf(stderr, "[nav] %d -> %d xf %d shared %d splash %d at %.3f\n", old, s, xf, shared, app_splash_done, NOW);
   if (xf) { xinLib = s == SCR_LIB; timer_start(&xin, s == SCR_LIB ? 0.45f : 0.38f); xmv = navf; if (xmv.kind) timer_start(&xmvT, xmv.kind == NAV_SLIDE ? 0.45f : 0.4f); else xmvT.on = 0; }
@@ -1331,6 +1332,7 @@ static void page_draw(void) {
   if (welcome_covers() && app_overlay && app_overlay->draw) { app_overlay->draw(); return; } /* the guide's page hides all of it */
   { extern int supportcard_covers(void), crashcard_covers(void); if ((supportcard_covers() || crashcard_covers()) && app_overlay && app_overlay->draw) { app_overlay->draw(); return; } }
   { extern int pstudio_covers(void); if (pstudio_covers() && app_overlay->draw) { app_overlay->draw(); return; } } /* the Player studio's still hides all of it */
+  if (streams_covers() && app_overlay && app_overlay->draw) { app_overlay->draw(); return; } /* Nuvio Noir's Sources: a page of its own */
   if (whos_covers() && app_overlay && app_overlay->draw) { app_overlay->draw(); return; } /* Who's watching's own page hides all of it */ /* the support card's frosted picture hides all of it */
   if (app_overlay && app_overlay->draw && hub_covers_page()) { /* All channels covers it all: only it, and what closes over it */
     for (int k = 0; k < nseenOv; k++) if (seenOv[k] != app_overlay && seenOv[k]->draw && !(ovOpener[k] == app_overlay)) seenOv[k]->draw();

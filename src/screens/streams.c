@@ -55,6 +55,8 @@ static struct {
   char nm[MAXITEMS][600]; int total, chipsLaid; char chLbl[MAXG + 1][120], chCnt[MAXG + 1][12]; float chW[MAXG + 1]; unsigned chLg;
 } S;
 int streams_open(void) { return S.open; }
+/* Nuvio Noir's Sources page (screens/streams_noir.inc, #included at the end): under Noir it has the keys, the tick and the drawing */
+static int sn_on(void); static void sn_open(const char *type, const char *id); static void sn_rebuild(void); static int sn_key(int k); static void sn_tick(float dt); static void sn_draw(void);
 static void count_redo(void) { int n = 0; for (int g = 0; g < S.ng; g++) if (!S.groups[g].resume) n += S.groups[g].n; S.total = n; S.chipsLaid = 0; }
 static int count(void) { return S.total; }
 static void groups_clear(void) { for (int g = 0; g < S.ng; g++) free(S.groups[g].items); memset(S.groups, 0, sizeof S.groups); S.ng = 0; count_redo(); }
@@ -65,6 +67,7 @@ static void render_chips(void) { S.chipsLaid = 0;
 }
 static int was_seen(const Stream *s) { for (int i = 0; i < S.nseen; i++) if (S.seen[i] == s) return 1; return 0; }
 static void rebuild(void) {
+  if (sn_on()) { sn_rebuild(); return; }
   const Stream *sel = S.idx < S.n ? S.items[S.idx] : NULL; int selKind = S.idx < S.n ? S.kind[S.idx] : 0; double now = app_now();
   int n = 0; double nw[MAXITEMS];
   for (int g = 0; g < S.ng && n < MAXITEMS - 1; g++) { if (!S.groups[g].n) continue; if (S.filter >= 0 && g != S.filter) continue;
@@ -111,10 +114,11 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   unsigned scope = sb_stream_scope();
   float cur = S.closing ? S.out.v : S.open ? S.op.v : 0; S.open = 1; S.closing = 0; S.zone = 0; if (app_overlay != &sheet) sUnder = app_overlay; app_overlay = &sheet; /* (over All channels: it has the keys again after) */
   /* from closed: it slides in once with its glass baked; reopened mid-close: the slide just turns back */
-  if (cur < 0.01f) { tween_set(&S.op, 0); tween_set(&S.x, 48); tween_set(&S.phA, 1); tween_set(&S.msgA, 0); tween_set(&S.spA, 1); Uint32 b0 = SDL_GetTicks(); sglass_bake(&S.glass, sheet_x(), 0, SW, SB_H); fpill_snap(&S.pill); S.enterAt = app_now() + (SDL_GetTicks() - b0) / 1000.0 + 0.06; }
+  if (cur < 0.01f) { tween_set(&S.op, 0); tween_set(&S.x, 48); tween_set(&S.phA, 1); tween_set(&S.msgA, 0); tween_set(&S.spA, 1); Uint32 b0 = SDL_GetTicks(); if (!sn_on()) sglass_bake(&S.glass, sheet_x(), 0, SW, SB_H); /* (Noir's page: opaque, no glass) */ fpill_snap(&S.pill); S.enterAt = app_now() + (SDL_GetTicks() - b0) / 1000.0 + 0.06; }
   else tween_set(&S.op, cur);
   tween_to(&S.op, 1, 0.2f, EASE_CSS_EASEOUT); tween_to(&S.x, 0, 0.26f, EASE_CSS_EASEOUT);
   snprintf(S.title, sizeof S.title, "%s", title ? title : ""); snprintf(S.ep, sizeof S.ep, "%s", epLabel ? epLabel : "");
+  if (sn_on()) sn_open(type, id);
   /* minimised and reopened: keep the results (and the focus) instead of asking every addon again */
   if (scope == S.scope && !strcmp(type, S.type) && !strcmp(id, S.id) && !strcmp(vid, S.vid) && (S.loading || S.ng) && app_now() - S.t < 600) { warm_cancel(); render_chips(); rebuild(); return; }
   S.scope = scope; S.t = app_now(); S.n = 0; S.idx = 0; S.nseen = 0; S.bestShown = 0; groups_clear(); snprintf(S.type, sizeof S.type, "%s", type); snprintf(S.id, sizeof S.id, "%s", id); snprintf(S.vid, sizeof S.vid, "%s", vid);
@@ -178,6 +182,7 @@ static int key(int k) {
      twice after a torrent episode, then every OK toggled the episode's Watched pill unseen and Back did nothing): it
      lets go, and the key goes on to the page */
   if (!S.open) { if (app_overlay == &sheet) app_overlay = sUnder; sUnder = NULL; S.zone = 0; fprintf(stderr, "[streams] closed but still given the keys: let go\n"); return -1; }
+  if (sn_on()) return sn_key(k);
   if (S.zone == 2) { /* the Watched pill */
     if (k == K_OK) ep_toggle(); else if (k == K_DOWN) { S.zone = S.nchips > 1 ? 1 : 0; sound_focus(); } else if (k == K_BACK || k == K_LEFT) streams_close(0); else nudge_start(&S.nudge, k);
     return 1; }
@@ -230,6 +235,7 @@ static void layout(void) {
     S.itemY[i] = y; S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + 20; y += S.itemH[i] + 8; }
 }
 static void tick(float dt) {
+  if (sn_on()) { sn_tick(dt); return; }
   tween_tick(&S.x, dt > 0.034f ? 0.034f : dt); tween_tick(&S.op, dt > 0.034f ? 0.034f : dt); tween_tick(&S.out, dt); if (S.closing && !S.out.on && S.out.v <= 0) S.closing = 0;
   nudge_tick(&S.nudge, dt); qt_tick(&S.chipsX, dt); qt_tick(&S.listY, dt); fpill_tick(&S.pill, dt); sglass_tick(&S.glass, dt);
   layout(); float y = S.idx > 0 && S.idx - 1 < S.n ? S.itemY[S.idx - 1] : 0; /* the card above the focus stays fully visible */
@@ -319,6 +325,7 @@ static void draw_info(float x0, int rtl) {
   if (mx > 1 && S.infoY.v < mx - 1) { gfx_opacity_push(ca); gfx_clip_push(px, py + ph - 56, pw, 56); gfx_rrect_v(px, py + ph - 76, pw, 76, 20, BLACK_A(0), BLACK_A(90)); gfx_clip_pop(); gfx_opacity_pop(); }
 }
 static void draw(void) {
+  if (sn_on()) { sn_draw(); return; }
   float a = S.closing ? S.out.v : S.open ? S.op.v : 0; if (a <= 0.001f) return;
   layout(); /* (the rows' words are made there; normally the tick already did) */
   int rtl = app_rtl(); float sx = sheet_x(), dx = S.x.v * (rtl ? -1 : 1);
@@ -385,4 +392,5 @@ static void draw(void) {
   if (S.infoK.v > 0.001f && S.infoS) draw_info(x0, rtl);
   gfx_offset_pop(); gfx_opacity_pop();
 }
+#include "screens/streams_noir.inc"
 /* movie streams minimised (opened, then closed with Left/Back): hint how to bring them back */
