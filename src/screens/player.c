@@ -116,7 +116,8 @@ typedef struct { char title[64], vl[32]; TItem *items; int n; } TCol;
 typedef struct { double s; char nm[96]; } PChap; /* a chapter: where it starts, its name ("" when only numbered) */
 static float fill_ease(double t);
 static void credits_pill(float x, float y, float w, const char *lb, const char *ic, int f, float fill, int i); static void marks_capsule(float right, float bottom);
-typedef struct { int k; /* 0 none 1 intro 2 recap 3 outro */ int big, nbtn, idx, autoN, nmk; double t0, adur; struct { const char *id; char lb[48]; double to; int main; } b[5]; } PPrompt; /* nmk: the credits card's marks (Love, Like, Not for me) first, b[0..2] */
+enum { PR_DV_ATMOS = 4 };
+typedef struct { int k; /* 0 none 1 intro 2 recap 3 outro 4 Dolby choice */ int big, nbtn, idx, autoN, nmk; double t0, adur; struct { const char *id; char lb[96]; double to; int main; } b[5]; } PPrompt; /* nmk: the credits card's marks (Love, Like, Not for me) first, b[0..2] */
 static struct {
   int open, closing, live, failed, started; double openedAt;
   char type[16], id[SB_ID], vid[SB_VID], name[256], logo[512], bg[512], poster[512], sname[600], saddon[96], url[SB_URL_MAX], alt[SB_URL_MAX], relay[SB_URL_MAX]; int altTried, p2pRetried, relayOff; char hdrNow[24], hdrTrail[120]; int hdrN; double hdrAt; /* (the HDR mode the TV reported through the film: its changes, for the reports) */ double lastPos; int quiet, adopt, isTrailer, isHls, liveStream, hlsVod; /* liveStream: its HLS playlist has no end (a live broadcast); hlsVod: it has an end (a replay) */
@@ -140,7 +141,7 @@ static struct {
   Mo focX, focY, focW, focH, focA, tipA; char tip[48]; double tipAt, focFadeAt; int focSeen;
   int ldd, exitFade; char trName[128], p2pLine[160], src[120]; int srcDl, stalls; double waited, stallAt, bufBefore; Mo p2pA, srcA; /* (stalls, waited: the film's stalls for its summary line) */ /* (srcDl: a download played from the phone: a check, not a dot) */ /* (src: where a stream that is not a torrent comes from, when it is worth saying: a link, the phone) */ struct { int on, held, target, shown, ns, etaShown, made, slips; double heldAt, holdT, repAt, t0, eta, gainAt, lastF, shownAt, shownF, sAt[40], sF[40]; } pw; /* shown: the wait known to be needed (its line, bar and Play now up); sAt/sF: the progress every 0.5 s, for the pace of the last 15 s */ struct { int on, v; double t0; } ps; /* ps: the seek previews from a lighter copy (core/prevsrc); v 0 not checked, 1 checking, 2 the same cut */ /* pw: previews first (the setting): the film loaded and held on its first frame behind the art while most of its previews are made */
   
-  /* prompts (shown: the one drawn, kept while it fades out) */ PPrompt prompt, shown; int dismissed[4];
+  /* prompts (shown: the one drawn, kept while it fades out) */ PPrompt prompt, shown; int dismissed[PR_DV_ATMOS + 1];
   struct { int has; double s, e; } intro, recap, outro; int skipsAsked, skipsOk;
   /* the skip sources being asked (merged by rank when they have answered) */
   struct { unsigned tok; int pending, sent, nsrc, isEp, se, en, chapWait; double quickAt, endAt, d; struct { char url[440]; int kind, tries, live; double retryAt; } job[3]; struct { int rank; struct { int has; double s, e; } g[3]; } src[4]; } sk;
@@ -186,6 +187,7 @@ static void close_player(int goNext, int goSim);
 static int closeColl; static Item closeCollIt; /* closing for the next film of a collection: its page */
 static void show_osd(int keepFocus);
 static void paint_prompt(void);
+static void dismiss_prompt(void);
 static void hide_osd(void);
 static void render_tray(int fresh);
 static void tray_origin(void);
@@ -1013,10 +1015,25 @@ static void auto_audio(void) {
    played from a local HLS stream through the same pipeline, from the same moment; the subtitles still read the file.
    Not for a stream that isn't a plain http file, nor HEVC where this TV showed it can't play it from HLS. tvIdx: the
    track in the TV's list (the same order as the file's), -1 the first DTS / TrueHD one. 1 started */
-enum { DV_AUTO, DV_DIRECT, DV_TS, DV_FMP4 };
+enum { DV_AUTO, DV_DIRECT, DV_TS, DV_FMP4, DV_DVH1, DV_MUXED, DV_SUPPLEMENTAL };
 static int dv_route(void) {
   const char *v = store_get("dvRoute", "auto");
-  return !strcmp(v, "direct") ? DV_DIRECT : !strcmp(v, "ts") ? DV_TS : !strcmp(v, "fmp4") ? DV_FMP4 : DV_AUTO;
+  if (!strcmp(v, "direct")) return DV_DIRECT;
+  if (!strcmp(v, "ts")) return DV_TS;
+  if (!strcmp(v, "fmp4")) return DV_FMP4;
+  if (!strcmp(v, "dvh1")) return DV_DVH1;
+  if (!strcmp(v, "muxed")) return DV_MUXED;
+  if (!strcmp(v, "supplemental")) return DV_SUPPLEMENTAL;
+  return DV_AUTO;
+}
+static const char *dv_route_label(int fmp4) {
+  switch (fmp4) {
+    case DV_DVH1: return "fMP4 (dvh1)";
+    case DV_MUXED: return "fMP4 (muxed audio)";
+    case DV_SUPPLEMENTAL: return "fMP4 (8.1 signalling)";
+    case DV_FMP4: return "fMP4 (dvhe)";
+    default: return "TS";
+  }
 }
 static int dv7_wanted(void);
 static void auto_sub(void);
@@ -1091,8 +1108,7 @@ static int dv_tv_decodes(void) {
 static int dv_has_hdr10(int profile) { return profile == 7 || (profile == 8 && mkv_dovi_compat(mkv) == 1); }
 static int dv_prefer_atmos(void) {
   if (dv_route() != DV_AUTO || P.dts.dvOverride || !dv_tv_decodes()) return 0;
-  const char *pref = store_get("dvAtmosPreference", "auto");
-  return !strcmp(pref, "atmos") || (!strcmp(pref, "auto") && !strcmp(store_get("dvAtmosFailed", ""), "true"));
+  return !strcmp(store_get("dvAtmosPreference", "auto"), "atmos");
 }
 static int dv_named_joc(int ord) {
   MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16);
@@ -1106,7 +1122,9 @@ static int dv_ts_allowed(int profile) {
 static int dv_fmp4_allowed(void) { return !dv_auto() || best_learned("dvFmp4") != 0; }
 static int conv_flags(int ord) { /* another audio track while converting */
   MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16), copy = ord >= 0 && ord < m && mkv_aud_action(&ma[ord]) == SOUND_COPY;
-  return (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0) | (copy && P.dts.fmp4 ? HC_FMP4 : 0);
+  int flags = (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0);
+  if (!copy || !P.dts.fmp4) return flags;
+  return flags | HC_FMP4 | (P.dts.fmp4 == DV_DVH1 ? HC_DVH1 : P.dts.fmp4 == DV_MUXED ? HC_MUXED : P.dts.fmp4 == DV_SUPPLEMENTAL ? HC_SUPPLEMENTAL : 0);
 }
 static int dv7_convert(const char *why) {
   int prof = P.dts.conv || P.dts.dvTried ? 0 : dv7_wanted(); if (!prof) return 0;
@@ -1118,7 +1136,7 @@ static int dv7_convert(const char *why) {
     return 0;
   }
   int route = P.dts.dvOverride ? P.dts.dvOverride : dv_route();
-  P.dts.fmp4 = copy && route != DV_TS && dv_fmp4_allowed();
+  P.dts.fmp4 = copy && route != DV_TS && dv_fmp4_allowed() ? (route == DV_AUTO ? DV_FMP4 : route) : 0;
   if (!P.dts.fmp4 && !dv_ts_allowed(prof)) return 0;
   P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = prof; P.dts.copyA = copy; P.dts.hevc = 1; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
   if (sub_pictures() && pics_ours_n(atoi(P.curSub + 4))) set_emb_sub(atoi(P.curSub + 4)); /* (pictures: drawn here from the file from now on) */
@@ -1126,7 +1144,7 @@ static int dv7_convert(const char *why) {
   else if (sub_pictures()) { P.txtAgain = 0; toast(T("Couldn\xe2\x80\x99t load these subtitles"), 3000, NULL); subs_off(); P.autoSubDone = 0; auto_sub(); } /* (a picture track on: the converted stream carries none; the usual choice instead (a text track, an addon\x27s), never a ticked row that shows nothing) */
   hls_conv_start(P.url, ord, conv_flags(ord));
   P.dts.dvLine[0] = 0; P.dts.dvNotice = 0;
-  fprintf(stderr, "[dv] trying %s for profile %d\n", P.dts.fmp4 ? "fMP4" : "TS", prof);
+  fprintf(stderr, "[dv] trying %s for profile %d\n", dv_route_label(P.dts.fmp4), prof);
   fprintf(stderr, "[dv] profile %d (%s): the picture %s, audio track %d %s, from %.0f s\n", prof, why, prof == 7 ? "as 8.1" : "as it is, its Dolby Vision kept", ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
   return 1;
 }
@@ -1147,6 +1165,7 @@ static int dv7_defer_wanted(void) {
 /* while converting: the stream once it is ready, then whether the TV plays it (HEVC in HLS: learned once) */
 static void audio_back_to_file(void) {
   double at = P.lastPos > 1 ? P.lastPos : P.dts.convAt;
+  if (P.prompt.k == PR_DV_ATMOS) dismiss_prompt();
   video_unload(); hls_conv_stop(); P.dts.dv = P.dts.conv = P.dts.fmp4 = 0; P.dts.dvTried = 1; P.dts.dvLine[0] = P.dts.copiedCodec[0] = 0; P.infoKey[0] = 0;
   P.startAt = at > 1 ? at : P.startAt; P.live = 0; P.liveT0 = 0; P.didResume = 0; P.curAud = -1;
   P.dts.directOrd = P.dts.convOrd + 1; P.autoAudDone = 0;
@@ -1154,9 +1173,10 @@ static void audio_back_to_file(void) {
 }
 static int dv_retry_ts(const char *why) {
   if (!P.dts.fmp4) return 0;
-  if (!dv_ts_allowed(P.dts.dv)) { fprintf(stderr, "[dv] fMP4 failed (%s), and MPEG-TS already failed on this TV\n", why); return 0; } /* (the caller goes on to the file) */
-  fprintf(stderr, "[dv] fMP4 failed (%s), trying MPEG-TS\n", why);
+  if (!dv_ts_allowed(P.dts.dv)) { fprintf(stderr, "[dv] %s failed (%s), and MPEG-TS already failed on this TV\n", dv_route_label(P.dts.fmp4), why); return 0; } /* (the caller goes on to the file) */
+  fprintf(stderr, "[dv] %s failed (%s), trying MPEG-TS\n", dv_route_label(P.dts.fmp4), why);
   double at = video_live() ? video_time() : P.dts.convAt;
+  if (P.prompt.k == PR_DV_ATMOS) dismiss_prompt();
   video_unload(); P.dts.fmp4 = 0; P.dts.conv = 1; P.dts.convT0 = now_(); P.dts.convAt = at;
   P.live = 0; P.liveT0 = 0; P.didResume = 0; P.dts.dvSeen = 0; P.dts.dvAt = 0;
   P.dts.dvLine[0] = P.dts.copiedCodec[0] = 0; P.infoKey[0] = 0;
@@ -1177,7 +1197,7 @@ static void conv_select_audio(int ord) {
   P.dts.dvLine[0] = P.infoKey[0] = 0;
   int action = mkv_aud_action(&ma[ord]);
   if (action == SOUND_DIRECT || (action == SOUND_COPY && !P.dts.dv)) { audio_back_to_file(); return; }
-  P.dts.conv = 1; P.dts.convT0 = now_(); int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO); P.dts.fmp4 = !!(fl & HC_FMP4);
+  P.dts.conv = 1; P.dts.convT0 = now_(); int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO); if (!(fl & HC_FMP4)) P.dts.fmp4 = 0;
   video_unload(); P.live = 0; P.liveT0 = 0; hls_conv_start(P.url, ord, fl);
   fprintf(stderr, "[dts] audio track %d instead (%s)\n", ord, P.dts.copyA ? "copied" : "converted");
 }
@@ -1236,8 +1256,9 @@ static void dts_conv_tick(void) {
 static void dts_conv_failed(const char *why) { /* the converted stream didn't play: today's reason, and HEVC from HLS is not tried again here */
   fprintf(stderr, "[dts] the converted stream didn't play (%s)\n", why);
   { int mk; double ln, wl, rd; hls_conv_pace(&mk, &ln, &wl, &rd); crashrep_ctx("conv", "failed: %s (%d piece(s) of %.0f s made in %.0f s, %.0f s waiting for the source)", why, mk, ln, wl, rd); crashrep_film_end(); }
-  if (P.dts.fmp4 && dv_auto() && best_learned("dvFmp4") != 1) { int mk; double ln, wl, rdd; hls_conv_pace(&mk, &ln, &wl, &rdd); /* (as below: only a converter that kept ahead teaches a "no") */
-    if (mk >= 2 && wl < ln * 0.8 && rdd < wl * 0.6) best_learn("dvFmp4", 0); }
+  if (P.dts.fmp4 && dv_auto() && best_learned("dvFmp4") != 1) { int mk; double ln, wl, rdd; hls_conv_pace(&mk, &ln, &wl, &rdd);
+    if (hls_conv_playlist_idle()) { fprintf(stderr, "[dv] the TV fetched the fMP4 playlist but asked for no segments\n"); best_learn("dvFmp4", 0); }
+    else if (mk >= 2 && wl < ln * 0.8 && rdd < wl * 0.6) best_learn("dvFmp4", 0); }
   if (dv_retry_ts(why)) return;
   if (P.dts.copyA) { audio_back_to_file(); return; }
   video_unload(); /* first: the TV let go of the stream, so what it still asks of it (gone once the run stops) is not taken for this attempt's error */
@@ -1604,15 +1625,30 @@ static int mk_title(void) { return P.prompt.k == 3 && !P.isTrailer && !live_titl
 static int mk_want(void) { if (!mk_title()) return 0; if (strcmp(MK.id, P.id)) { snprintf(MK.id, sizeof MK.id, "%s", P.id); snprintf(MK.type, sizeof MK.type, "%s", P.type); MK.picked = 0; MK.focus = 0; MK.sel = 2; }
   return (taste_mark(P.id) == TASTE_NONE && !MK.picked) || (MK.picked && now_() - MK.at < 1.9); }
 static void mk_pick(int k) { if (k < 0 || k > 2 || MK.picked || !MK.id[0]) return; MK.mark = CMK[k]; taste_set_mark(MK.id, MK.type, MK.mark); sound_play(SND_TOGGLE); MK.picked = 1; MK.at = now_(); MK.focus = 0; app_refresh_boards(); } /* (the focus back on the buttons while it answers) */
+static void dv_ask_preference(void) {
+  store_root_set("dvAtmosAsked", "true");
+  hide_osd();
+  P.prompt = (PPrompt){ .k = PR_DV_ATMOS, .big = 1, .nbtn = 2, .idx = 1 };
+  snprintf(P.prompt.b[0].lb, sizeof P.prompt.b[0].lb, "%s", T("Prefer Atmos (HDR10 picture)"));
+  snprintf(P.prompt.b[1].lb, sizeof P.prompt.b[1].lb, "%s", T("Prefer Dolby Vision (no Atmos)"));
+  P.mode = 3; paint_prompt();
+}
 static void prompt_go(int i) {
   prPressAt = now_(); prPressI = i; /* (the button presses, as the phone's does) */
-  if (!P.prompt.k || i >= P.prompt.nbtn) return; const char *id = P.prompt.b[i].id;
+  if (!P.prompt.k || i >= P.prompt.nbtn) return;
+  if (P.prompt.k == PR_DV_ATMOS) {
+    store_set("dvAtmosPreference", i == 0 ? "atmos" : "vision"); dismiss_prompt();
+    if (i == 0 && dv_auto() && P.dts.conv == 2 && dv_has_hdr10(P.dts.dv)) dv_other_route();
+    return;
+  }
+  const char *id = P.prompt.b[i].id;
   if (!strcmp(id, "skip")) { P.dismissed[P.prompt.k] = 1; double to = P.prompt.b[i].to; P.prompt.k = 0; if (P.mode == 3) P.mode = 0; paint_prompt(); video_seek(to); }
   else if (!strcmp(id, "credits")) dismiss_prompt();
   else if (!strcmp(id, "coll")) { mark_watched(); save_progress(1); closeColl = 1; close_player(0, 0); } /* the next film: its page, its streams open */
   else go_next();
 }
 static void check_prompt(void) {
+  if (P.prompt.k == PR_DV_ATMOS) return;
   double d = dur(); if (d <= 0 || P.seekT >= 0) return; double t = video_time(); int want = 0, big = 0;
   int skipOn = strcmp(skip_mode(), "off") != 0; /* Off: no intro / recap button at all (the next episode's card stays) */
   if (skipOn && in_seg(P.intro.has, P.intro.s, P.intro.e, t, 2) && !P.dismissed[1]) want = 1;
@@ -2209,6 +2245,14 @@ void player_key(int k, int down) {
   if (P.failed && P.canNext && k == K_OK) { try_next(); return; }
   if (!P.started || !P.live || P.failed) { if (k == K_BACK || k == K_EXIT) close_player(0, 0); return; } /* the art is up (resolving): only Back does anything */
   P.hvOn = 0;
+  if (P.prompt.k == PR_DV_ATMOS) {
+    k = app_mirror_key(k);
+    if (k == K_LEFT || k == K_RIGHT) P.prompt.idx = k == K_RIGHT;
+    else if (k == K_OK) prompt_go(P.prompt.idx);
+    else if (k == K_BACK) dismiss_prompt();
+    else if (k == K_STOP || k == K_EXIT) close_player(0, 0);
+    return;
+  }
   if (P.mode == 7) { if (k == K_STOP || k == K_EXIT) { pstudio_abort(); close_player(0, 0); } else pstudio_key(app_mirror_key(k)); return; } /* the Player studio over the film: every key is its own */
   if ((P.mode == 4 || P.mode == 5) && (k == K_PLAY || k == K_PAUSE || k == K_PLAYPAUSE)) { if (k == K_PLAYPAUSE || (k == K_PLAY) == paused()) toggle(); return; } /* the card stays: the controls don't come */
   if (k == K_PLAY) { if (paused()) play_on(); show_osd(1); return; }
@@ -2753,7 +2797,7 @@ static void dv_report_tick(void) {
   if (p <= 0) { char hdr[32]; if (!video_hdr(hdr, sizeof hdr) || (!strcasestr(hdr, "dolby") && strncasecmp(hdr, "DV", 2))) return; }
   int sel = video_audio_current(); VidTrack ts[16], t = {0}; int n = aud_list(ts, 16), have = 0;
   for (int i = 0; i < n; i++) if (ts[i].idx == sel) { t = ts[i]; have = 1; break; }
-  const char *route = P.dts.conv == 2 ? (P.dts.fmp4 ? "fMP4" : "TS") : "Direct";
+  const char *route = P.dts.conv == 2 ? dv_route_label(P.dts.fmp4) : "Direct";
   char profile[24], line[100];
   if (p == 7 && P.dts.dv == 7) snprintf(profile, sizeof profile, "7 → 8.1");
   else if (p == 8 && mkv_dovi_compat(mkv) == 1) snprintf(profile, sizeof profile, "8.1");
@@ -2762,22 +2806,26 @@ static void dv_report_tick(void) {
   const char *ac = P.dts.conv == 2 ? (P.dts.copyA ? P.dts.copiedCodec : "AC3") : t.codec;
   int kind = sound_codec(ac);
   if (kind == SOUND_EAC3) ac = "EAC3"; else if (kind == SOUND_AC3) ac = "AC3";
-  snprintf(line, sizeof line, "%s · DV %s · %s · Immersive %s", route, profile, *ac ? ac : "unknown", t.immersive[0] ? t.immersive : "unreported");
+  const char *picture = T2("{route} · DV {profile}", "route", T(route), "profile", profile);
+  const char *immersive = T1("Immersive {mode}", "mode", t.immersive[0] ? t.immersive : T("unreported"));
+  const char *sound = T2("{codec} · {immersive}", "codec", *ac ? ac : T("unknown"), "immersive", immersive);
+  snprintf(line, sizeof line, "%s", T2("{picture} · {sound}", "picture", picture, "sound", sound));
   if (strcmp(P.dts.dvLine, line)) {
     snprintf(P.dts.dvLine, sizeof P.dts.dvLine, "%s", line); P.infoKey[0] = 0;
-    fprintf(stderr, "[dv] %s\n", line);
+    fprintf(stderr, "[dv] %s · DV %s · %s · Immersive %s\n", route, profile, *ac ? ac : "unknown", t.immersive[0] ? t.immersive : "unreported");
   }
   if (!have || !P.liveT0 || now_() - P.liveT0 < 5 || !dv_tv_decodes()) return;
   int ord = P.dts.conv ? P.dts.convOrd : sel;
   int expect = (P.dts.joc && P.dts.jocOrd == ord) || dv_named_joc(ord);
   if (!expect || p <= 0 || (P.dts.conv && !P.dts.copyA)) return;
-  if (P.dts.fmp4 && t.atmos && !strcmp(store_get("dvAtmosFailed", ""), "true")) store_set("dvAtmosFailed", "false");
-  if (t.atmos || P.dts.dvNotice) return;
-  if (P.dts.conv && t.immersive[0] && (P.dts.fmp4 || dv_route() == DV_AUTO)) store_set("dvAtmosFailed", "true");
+  if (t.atmos || !t.immersive[0] || P.dts.dvNotice) return;
+  int ask = P.dts.conv == 2 && !strcmp(store_get("dvAtmosPreference", "auto"), "auto") && !store_root_get("dvAtmosAsked", NULL);
+  if (ask && (!P.live || P.mode > 1 || P.seekT >= 0 || P.ended)) return;
   P.dts.dvNotice = 1;
   if (P.dts.conv) {
     P.dts.dvOffer = 1; refresh_tray(3);
-    toast(T("TV didn’t report Atmos. Open Audio to try direct playback."), 6500, NULL);
+    if (ask) dv_ask_preference();
+    else toast(T("TV didn’t report Atmos. Open Audio to try direct playback."), 6500, NULL);
   } else if (!P.dts.conv && P.dts.dvOffer) {
     toast(T("TV didn’t report Atmos. Open Audio to try Dolby Vision."), 6500, NULL);
   } else toast(T("TV didn’t report Atmos."), 5000, NULL);
@@ -3543,7 +3591,18 @@ static void draw_osd(void) {
   /* the prompts: the skip pill, the credits buttons (and the marks, on a film's or a season's end), the next-up card */
   PG.prompt = 0; const PPrompt *pr = P.prompt.k ? &P.prompt : &P.shown;
   if (P.prA.v > 0.001f && pr->k) { float a = P.prA.v; gfx_opacity_push(a); gfx_offset_push(nudge_x(&P.nudge) * (P.mode == 3), P.prY.v); float pb = P.prB.v, rm = 72 + 40 * fminf(1, fmaxf(0, (440 - pb) / 336)); /* off the edges: further in alone, in line with the buttons when they show */ PG.prompt = a > 0.5f && P.prompt.k; PG.card = 0; PG.npr = 0; PG.nmk = 0;
-    if (pr->k == 3 && (P.next.has || P.coll.has)) { int nxC = !P.next.has; const char *nxOv = nxC ? "" : P.next.ov, *nxSe = nxC ? P.coll.part : P.next.se, *nxTi = nxC ? P.coll.name : P.next.title, *nxTh = nxC ? P.coll.bg : P.next.thumb, *nxLab = nxC ? T("Next in the collection") : T("Next episode"), *nxKey = nxC ? T("Next film") : T("Next episode"); /* (a film in a collection: the next one) */ int cmp = !strcmp(store_get("nextCard", "large"), "compact"); /* Settings > Playback: a smaller card, without the episode's summary */
+    if (pr->k == PR_DV_ATMOS) {
+      const char *title = T("Dolby Vision and Atmos can’t both play on this TV.");
+      float bw[2] = { ui_pill_width(1, pr->b[0].lb, NULL), ui_pill_width(1, pr->b[1].lb, NULL) };
+      float w = fmaxf(bw[0] + bw[1] + 16, text_width(title, 32, 700, 0)) + 88, y = H / 2 + 8;
+      lglass_shell((W - w) / 2, y - 88, w, 200, 32, RGBA(18, 16, 28, 245), 1);
+      text_draw(title, W / 2, y - 53, 32, 700, WHITE_A(255), 0, w - 88, ALIGN_CENTER);
+      int first = app_rtl(); float x = (W - bw[0] - bw[1] - 16) / 2;
+      for (int j = 0; j < 2; j++) { int i = j ^ first;
+        ui_pill(x, y, bw[i], 1, pr->b[i].lb, NULL, i == pr->idx, -1, -1);
+        PG.prX[i] = x; PG.prY[i] = y + P.prY.v; PG.prW[i] = bw[i]; PG.prH[i] = ui_pill_height(1); x += bw[i] + 16; }
+      PG.npr = 2;
+    } else if (pr->k == 3 && (P.next.has || P.coll.has)) { int nxC = !P.next.has; const char *nxOv = nxC ? "" : P.next.ov, *nxSe = nxC ? P.coll.part : P.next.se, *nxTi = nxC ? P.coll.name : P.next.title, *nxTh = nxC ? P.coll.bg : P.next.thumb, *nxLab = nxC ? T("Next in the collection") : T("Next episode"), *nxKey = nxC ? T("Next film") : T("Next episode"); /* (a film in a collection: the next one) */ int cmp = !strcmp(store_get("nextCard", "large"), "compact"); /* Settings > Playback: a smaller card, without the episode's summary */
       const char *th = nxTh[0] ? nxTh : P.bg; NextCardSpec nc = { nxLab, nxKey, nxSe, nxTi, nxOv, th, cmp ? 1.f : 0.f, -1, 0 };
       if (pr->autoN) { nc.autoK = fill_ease((now_() - pr->t0) / 10); nc.autoLeft = (int)(10 - (now_() - pr->t0) + 0.999); } /* (counting down to it: the bar under its picture, the seconds beside its name) */
       float cx, cy, cw, ch; ui_next_card(W - rm, H - pb, 1, &nc, &cx, &cy, &cw, &ch); /* ui/prompts.c: the same drawing Settings shows small */
@@ -4053,6 +4112,10 @@ void player_ptr(int type, float x, float y) {
   int onBar = y >= barTop && y <= barTop + L25, onBtns = y >= SB_H - 54 - 94 && y <= SB_H - 54;
   if (type == 2) { if (P.barDown && onBar) { ptr_hv(1, x); double d = dur(); if (d > 0) { P.seekT = P.hvP * d; P.seekScrub = 1; commit_seek(); } } P.barDown = 0; return; } /* the bar seeks on release, where the pointer is then */
   int down = type == 1;
+  if (P.prompt.k == PR_DV_ATMOS) {
+    if (PG.prompt) for (int i = 0; i < PG.npr; i++) if (in_box(x, y, PG.prX[i], PG.prY[i], PG.prW[i], PG.prH[i])) { P.prompt.idx = i; if (down) prompt_go(i); break; }
+    return;
+  }
   if (P.mode == 7) { pstudio_ptr(x, y, down); return; } /* (the Player studio: its stops and choices) */
   if (P.mode == 5 && P.styK) return; /* (the style card: the remote's keys) */
   if (P.mode == 5) { if (down && PZ.h > 0 && y >= PZ.y && y <= PZ.y + PZ.h) { if (x >= PZ.ux && x <= PZ.ux + PZ.uw) pos_change(y < PZ.y + PZ.h / 2 ? 1 : -1); else if (x >= PZ.ox && x <= PZ.ox + PZ.ow) pos_close(); } return; } /* the position card: its keys and Done */

@@ -19,9 +19,9 @@ void hproxy_tap_off(const char *localUrl);                    /* the tap let go 
 
 /* A file whose only sound the TV can't decode, or whose picture is Dolby Vision profile 7, converted on this device
    (libsbdts: video copied, a profile 7 picture as 8.1, the sound as Dolby Digital or as it is) and served as local HLS: /h/<id>/index.m3u8 and /h/<id>/<n>.ts, or, for a file without a keyframe index,
-   one stream /h/<id>/all.ts?t=<seconds>. Indexed Dolby Vision can use fMP4 HLS with separate renditions. One conversion at a time; calls for the main thread (the work is on threads) */
+   one stream /h/<id>/all.ts?t=<seconds>. Indexed Dolby Vision can use fMP4 HLS. One conversion at a time; calls for the main thread (the work is on threads) */
 typedef struct { int indexed, outCh, dvIn, dvOut, joc; double dur; char vcodec[16], acodec[16], path[96]; } HlsConvInfo;
-enum { HC_NOINDEX = 1, HC_DV81 = 2, HC_COPYAUDIO = 4, HC_FMP4 = 8 };          /* the file is known to have no Cues; profile 7 as 8.1; the audio track as it is */
+enum { HC_NOINDEX = 1, HC_DV81 = 2, HC_COPYAUDIO = 4, HC_FMP4 = 8, HC_DVH1 = 16, HC_MUXED = 32, HC_SUPPLEMENTAL = 64 };
 int  hls_conv_available(void);                                  /* the converter library is installed */
 void hls_conv_start(const char *url, int audioOrd, int flags);  /* audioOrd among the file's audio tracks (-1 the first DTS / TrueHD) */
 int  hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info); /* 0 opening, 1 ready (url to load), -1 failed (why) */
@@ -29,4 +29,5 @@ void hls_conv_stop(void);
 /* how the conversion kept pace since its start: segments made, their length, the time making them and the part of it
    spent waiting for the source's bytes (seconds) */
 void hls_conv_pace(int *made, double *len, double *wall, double *reading);
+int hls_conv_playlist_idle(void); /* the player fetched a playlist but asked for no media segment */
 #endif

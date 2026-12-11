@@ -3,6 +3,7 @@
 #include "core/net.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -22,9 +23,17 @@ int net_pipe_sync(const char *u, const char *h, int head, NetHdrSink hs, NetSink
 int plat_mem_free_mb(void) { return -1; }
 void plat_thread_background(int nice) { (void)nice; }
 int main(int argc, char **argv) {
-  if (argc < 2 || argc > 3) return 2;
+  if (argc < 2 || argc > 4) return 2;
+  int flags = HC_COPYAUDIO | HC_FMP4;
+  for (int i = 2; i < argc; i++) {
+    if (!strcmp(argv[i], "dv81")) flags |= HC_DV81;
+    else if (!strcmp(argv[i], "dvh1")) flags |= HC_DVH1;
+    else if (!strcmp(argv[i], "muxed")) flags |= HC_MUXED;
+    else if (!strcmp(argv[i], "supplemental")) flags |= HC_SUPPLEMENTAL;
+    else return 2;
+  }
   setenv("SB_DTS_ONE_LANE", "1", 1);
-  hls_conv_start(argv[1], 0, HC_COPYAUDIO | HC_FMP4 | (argc == 3 ? HC_DV81 : 0));
+  hls_conv_start(argv[1], 0, flags);
   char url[256], err[160]; int s = 0;
   for (int i = 0; !s && i < 500; i++) { s = hls_conv_poll(url, sizeof url, err, sizeof err, NULL); if (!s) usleep(10000); }
   if (s != 1) { fprintf(stderr, "conversion failed: %s\n", s ? err : "timed out"); return 1; }

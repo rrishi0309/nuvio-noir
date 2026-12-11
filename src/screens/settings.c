@@ -78,7 +78,8 @@ static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "
 static const Opt DTSM[] = { { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" } }; /* DTS sound: found out by playing, always converted, or left to the TV */
 static const Opt SNDM[] = { { "auto", "Auto" }, { "speakers", "TV speakers or LG wireless speakers (FlexConnect)" }, { "receiver", "Receiver or soundbar over eARC (TrueHD + Atmos passthrough)" } };
 static const Opt DVAM[] = { { "auto", "Auto" }, { "atmos", "Prefer Atmos" }, { "vision", "Prefer Dolby Vision" } };
-static const Opt DVA_ROUTE[] = { { "auto", "Auto" }, { "direct", "Direct file" }, { "ts", "Re-stream (TS)" }, { "fmp4", "Re-stream (fMP4)" } };
+static const Opt DVA_ROUTE[] = { { "auto", "Auto" }, { "direct", "Direct file" }, { "ts", "Re-stream (TS)" }, { "fmp4", "Re-stream (fMP4)" },
+  { "dvh1", "Re-stream (fMP4, dvh1)" }, { "muxed", "Re-stream (fMP4, muxed audio)" }, { "supplemental", "Re-stream (fMP4, 8.1 signalling)" } };
 static const Opt ASPECT[] = { { "fit", "Original" }, { "fill", "Fill the screen" }, { "zoom", "Zoom" } };
 static const Opt SIZES[] = { { "0", "72%" }, { "1", "80%" }, { "2", "100%" }, { "3", "120%" }, { "4", "140%" }, { "5", "160%" }, { "6", "180%" }, { "7", "200%" }, { "8", "225%" }, { "9", "250%" }, { "10", "300%" } };
 static const Opt COLORS[] = { { "#ffffff", "White" }, { "#ffe600", "Yellow" }, { "#00e5ff", "Cyan" } };
@@ -237,7 +238,7 @@ static int about_opts(void) {
   { extern int crashrep_available(void); if (crashrep_available()) { extern int crashrep_summaries_built(void); int sm = crashrep_summaries_built(); set_s(&supS[n++], "crashReports", sm ? "Send crash and device reports" : "Send crash reports", "", OO, 2, sm ? "true" : "false"); } /* (one switch for both: the owner, 2026-12-01) */ } /* (only a crash: sealed, kept 30 days; core/crashrep.c. Help improve playback: a short summary after a film, no title or address: crashrep_film_end. Both on by default, the owner 2026-12-01) */
   /* (no Discord row: that community is Stremio Origin's, not this fork's) */
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "", OO, 2, "false"); /* under it: the list scrolls to it */
-  set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Applies when you reopen a Dolby Vision MKV.", DVA_ROUTE, 4, "auto"); supS[n - 1].sub = 1;
+  set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Applies when you reopen a Dolby Vision MKV.", DVA_ROUTE, sizeof DVA_ROUTE / sizeof *DVA_ROUTE, "auto"); supS[n - 1].sub = 1;
   return n;
 }
 /* Cache torrents on USB: a switch for the drive there (kept per drive), greyed with "No drive" when there is none */
@@ -308,7 +309,7 @@ static void build(void) {
     set_s(&audS[0], "defaultAudioTrack", "Default audio language", "", AUDO, NLANGOPTS, "orig"); }
   set_s(&audS[3], "dtsMode", "DTS sound", "Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV", DTSM, 3, "auto");
   set_s(&audS[4], "soundSystem", "Sound system", "Auto follows the TV’s Sound Out. Choose an eARC receiver if the TV cannot report its capabilities.", SNDM, 3, "auto");
-  set_s(&audS[5], "dvAtmosPreference", "When Dolby Vision and Atmos can't both play",
+  set_s(&audS[5], "dvAtmosPreference", "When Dolby Vision and Atmos can’t both play",
     "Play the MKV for Atmos when it has an HDR10 picture, or re-stream for Dolby Vision.", DVAM, 3, "auto");
   set_s(&audS[6], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "true");
   { int v = atoi(store_get("uiSoundVol", "10")); if (v > 40) store_set("uiSoundVol", "40"); else if (v % 5 || v < 5) { char b[8]; snprintf(b, sizeof b, "%d", v < 5 ? 5 : (v + 2) / 5 * 5); store_set("uiSoundVol", b); } } /* (a level from before, or a phone's: the nearest one here, 40 at most) */
