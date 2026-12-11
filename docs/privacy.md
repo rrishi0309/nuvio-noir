@@ -6,6 +6,8 @@ The [README privacy section](../README.md#privacy) lists Nuvio Noir's external s
 
 On webOS, search input, key entry and collection import use local HTTP links with a random token. **Share logs** makes a scrubbed snapshot available through a token-protected link for 15 minutes. That link has its own deadline, even if another feature keeps the phone server running. The **This TV** report has a separate 15-minute link and stays outside the shared log bundle. The Mac preview's phone server listens on loopback so you can open its links in a browser on the same Mac.
 
+**Remote diagnostics** is off by default. When enabled for two or eight hours, its diagnostics traffic stays on the home network. [Remote diagnostics guide](DIAGNOSTICS.md)
+
 Casting on LG and Android responds to compatible applications on the local network. The discovery reply includes device name and network information, app version and pairing state. A paired phone can see the current title and position and control playback. This network traffic stays between local devices.
 
 ## Accounts and updates
