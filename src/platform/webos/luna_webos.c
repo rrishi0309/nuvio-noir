@@ -69,9 +69,8 @@ static int refused(const char *p) {
   return failed(p) && (strstr(p, "Denied") || strstr(p, "denied") || strstr(p, "not allowed") ||
                        strstr(p, "Not permitted") || strstr(p, "ermission"));
 }
-static void log_refused(const char *via, const char *uri, const char *p) {
-  const char *t = strstr(p, "\"errorText\"");
-  fprintf(stderr, "[luna] %s refused (%s): %.160s\n", uri, via, t ? t : p);
+static void log_refused(const char *via, const char *uri) {
+  fprintf(stderr, "[luna] permission denied through %s for %s\n", via, uri);
 }
 
 /* ---- the system helper library ---- */
@@ -187,7 +186,7 @@ static bool h_drop(LSHandle *sh, LSMessage *msg, void *u) {
   (void)sh;
   const char *p = hMsg(msg);
   if (refused(p))
-    log_refused("helper", "a sent call", p);
+    log_refused("helper", "a sent call");
   free(u);
   return true;
 }
@@ -247,8 +246,7 @@ static int setup(void) {
     if (lsRegister(tries[i], &h, &e) && h)
       bus = h;
     else
-      fprintf(stderr, "[luna] register %s refused: %d %s\n", tries[i] ? tries[i] : "(anonymous)", e.error_code,
-              e.message ? e.message : "?");
+      fprintf(stderr, "[luna] register refused (code %d)\n", e.error_code);
   }
   if (!bus) {
     err_reset(&e);
@@ -258,7 +256,7 @@ static int setup(void) {
   void *loop = gLoopNew(ctx, 0);
   err_reset(&e);
   if (!lsAttach(bus, loop, &e)) {
-    fprintf(stderr, "[luna] attach failed: %s\n", e.message ? e.message : "?");
+    fprintf(stderr, "[luna] attach failed (code %d)\n", e.error_code);
     err_reset(&e);
     bus = NULL;
     return 0;
@@ -281,7 +279,7 @@ static bool on_drop(LSHandle *h, LSMessage *m, void *u) {
   (void)u;
   const char *p = lsPayload(m);
   if (refused(p))
-    log_refused("own handle", "a sent call", p);
+    log_refused("own handle", "a sent call");
   return true;
 }
 static char *own_call(const char *uri, const char *payload, int timeoutMs) {
@@ -296,7 +294,7 @@ static char *own_call(const char *uri, const char *payload, int timeoutMs) {
   if (lsErrInit)
     lsErrInit(&e);
   if (!lsCallOne(bus, uri, payload, on_reply, (void *)reply.seq, &tok, &e)) {
-    fprintf(stderr, "[luna] %s failed: %s\n", uri, e.message ? e.message : "?");
+    fprintf(stderr, "[luna] call to %s failed (code %d)\n", uri, e.error_code);
     err_reset(&e);
     return NULL;
   }
@@ -340,14 +338,14 @@ char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
       return r;
     }
     if (st == 1)
-      log_refused("helper", uri, r);
+      log_refused("helper", uri);
   }
   int left = timeoutMs - (int)(SDL_GetTicks() - t0);
   if (left < 500)
     left = 500;
   char *o = own_call(uri, payload, left);
   if (o && refused(o))
-    log_refused("own handle", uri, o);
+    log_refused("own handle", uri);
   if (o && (!r || !refused(o))) {
     free(r);
     r = o;
@@ -377,7 +375,7 @@ int plat_luna_send(const char *uri, const char *payload) {
     unsigned long tok = 0;
     ok = lsCallOne(bus, uri, payload, on_drop, NULL, &tok, &e);
     if (!ok)
-      fprintf(stderr, "[luna] %s failed: %s\n", uri, e.message ? e.message : "?");
+      fprintf(stderr, "[luna] call to %s failed (code %d)\n", uri, e.error_code);
     err_reset(&e);
   }
   pthread_mutex_unlock(&callMu);
@@ -484,7 +482,7 @@ unsigned long plat_luna_subscribe(const char *uri, const char *payload, PlatLuna
     lsErrInit(&e);
   unsigned long tok = 0;
   if (!lsCall(bus, uri, payload, on_sub, (void *)(uintptr_t)handle, &tok, &e) || !tok) {
-    fprintf(stderr, "[luna] %s failed: %s\n", uri, e.message ? e.message : "?");
+    fprintf(stderr, "[luna] call to %s failed (code %d)\n", uri, e.error_code);
     err_reset(&e);
     pthread_mutex_unlock(&callMu);
     return 0;

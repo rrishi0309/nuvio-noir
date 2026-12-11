@@ -133,9 +133,9 @@ static const char *path_end(const char *text, const char *p) {
   /* Quoted paths may contain spaces and apostrophes. For other paths, the rest of the line is ambiguous. */
   const char *end = p + strcspn(p, "\n\r");
   if (p != text && p[-1] == '"') {
-    const char *quote = memchr(p, '"', (size_t)(end - p));
-    if (quote)
-      return quote;
+    for (const char *quote = end; quote > p; quote--)
+      if (quote[-1] == '"')
+        return quote - 1;
   }
   return end;
 }
@@ -545,8 +545,42 @@ static char *pass_tokens(const char *s) {
   }
   return b_done(&b);
 }
+/* Logs kept across an upgrade may still contain the old producers' raw text. */
+static char *pass_service_lines(const char *text) {
+  static const char *const privatePrefixes[] = {
+    "[nuvio] addon waiting for its manifest:", "[nuvio] manifest failed ", "[addon] streams from ",
+    "[btr] rate limit from ", "[best] first in the addon's list:", "[video] ev {", "[video] reply {",
+    "[video] load {", "[video] volume 0 {", "[video] screen saver request not answered:",
+    "[video] screen saver request refused"
+  };
+  Buf b = { 0 };
+  for (const char *p = text; *p;) {
+    const char *end = p + strcspn(p, "\n");
+    const char *tag = *p == '[' ? p : memchr(p, ' ', (size_t)(end - p));
+    if (tag && *tag == ' ')
+      tag++;
+    int redact = 0;
+    if (tag && tag < end) {
+      for (size_t i = 0; i < sizeof privatePrefixes / sizeof *privatePrefixes; i++)
+        redact |= !strncmp(tag, privatePrefixes[i], strlen(privatePrefixes[i]));
+      if (!strncmp(tag, "[luna] ", 7)) {
+        const char *failure = strstr(tag, " failed: "), *refusal = strstr(tag, " refused");
+        redact |= (failure && failure < end) || (refusal && refusal < end);
+      }
+    }
+    if (redact) {
+      b_put(&b, p, (size_t)(tag - p));
+      b_str(&b, "[private service data]");
+    } else
+      b_put(&b, p, (size_t)(end - p));
+    if (*end)
+      b_put(&b, end++, 1);
+    p = end;
+  }
+  return b_done(&b);
+}
 char *logscrub_share(const char *text) {
-  char *(*passes[])(const char *) = { pass_keys, pass_links, NULL, pass_ip, pass_hash, pass_tokens };
+  char *(*passes[])(const char *) = { pass_service_lines, pass_keys, pass_links, NULL, pass_ip, pass_hash, pass_tokens };
   char *s = unescape_log(text);
   for (size_t p = 0; p < sizeof passes / sizeof passes[0]; p++) {
     char *t = passes[p] ? passes[p](s) : pass_email(s, "[email]");
@@ -562,7 +596,7 @@ static size_t diag_private_field(const char *s) {
     "profileName", "email", "authorization", "cookie", "auth", "authKey", "auth_key", "apikey", "api_key",
     "token", "access_token", "accessToken", "refresh_token", "refreshToken", "debridToken", "debrid_token",
     "rd_token", "password", "passwd", "secret", "bearer", "serial", "serialNumber", "mac", "macAddress",
-    "device_name", "hardware_id", "mediaId", "sessionId"
+    "device_name", "hardware_id", "mediaId", "sessionId", "errorText"
   };
   for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
     size_t n = strlen(keys[i]);
@@ -616,26 +650,12 @@ static size_t diag_dash_mac(const char *s) {
 }
 char *logscrub_diag(const char *text) {
   Buf b = { 0 };
-  char *decoded = unescape_log(text);
+  char *unescaped = unescape_log(text);
+  char *decoded = pass_service_lines(unescaped);
+  free(unescaped);
   text = decoded;
   const char *p = text;
   while (*p) {
-    const char *end = strchr(p, '\n');
-    const char *tag = *p == '[' ? p : strchr(p, ' ');
-    if (tag && *tag == ' ')
-      tag++;
-    /* Some producers log a truncated addon address without its scheme, or an arbitrary service payload. */
-    if (tag && (!end || tag < end) &&
-        (!strncmp(tag, "[nuvio] addon waiting for its manifest:", sizeof "[nuvio] addon waiting for its manifest:" - 1) ||
-         !strncmp(tag, "[nuvio] manifest failed ", sizeof "[nuvio] manifest failed " - 1) ||
-         !strncmp(tag, "[video] ev {", sizeof "[video] ev {" - 1) ||
-         !strncmp(tag, "[video] reply {", sizeof "[video] reply {" - 1) ||
-         !strncmp(tag, "[video] load {", sizeof "[video] load {" - 1))) {
-      if (tag > p)
-        b_put(&b, p, (size_t)(tag - p));
-      b_str(&b, "[private service data]");
-      p = end ? end : p + strlen(p);
-    }
     while (*p && *p != '\n') {
       int n;
       size_t key = p == text || !is_word((unsigned char)p[-1]) ? diag_private_field(p) : 0;
@@ -648,8 +668,13 @@ char *logscrub_diag(const char *text) {
         b_str(&b, "=[redacted]");
         p += strcspn(p, "\n");
       } else if (diag_url(p)) {
-        while (link_ch((const unsigned char *)p, NULL, &n))
-          p += n;
+        if (p != text && p[-1] == '"')
+          p = path_end(text, p);
+        else {
+          uint32_t cp;
+          while (*p && (n = u8((const unsigned char *)p, &cp)) && !js_space(cp))
+            p += n;
+        }
         b_str(&b, "[link]");
       } else if (path_start(text, p)) {
         p = path_end(text, p);

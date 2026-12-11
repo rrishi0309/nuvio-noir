@@ -93,6 +93,7 @@ static void assert_scrubbed(const char *s, const char *ip) {
   assert(!strstr(s, ip) && !strstr(s, "example.test") && !strstr(s, "Example Person"));
   assert(!strstr(s, "db8::1") && !strstr(s, "a1:b2:c3:d4:e5:f6"));
   assert(!strstr(s, "url-tail") && !strstr(s, "path-tail") && !strstr(s, "names with spaces"));
+  assert(!strstr(s, "ViewerAlias") && !strstr(s, "ShortServiceAlias"));
 }
 static void routes(void) {
   char key[DIAG_TOKEN_LEN + 1] = { 0 }, wrong[DIAG_TOKEN_LEN + 1];
@@ -122,7 +123,9 @@ static void routes(void) {
            "error: https:\\/\\/example.invalid/O'Connor,(test)!/url-tail;param=7\n"
            "error: https\\u003a\\u002f\\u002fexample.invalid/a'k/url-tail\n"
            "path \\\"\\/tmp\\/O'Connor (names with spaces)\\/path-tail\\\"\n"
-           "path C:\\temp\\O'Connor (names with spaces)\\path-tail",
+           "path C:\\temp\\O'Connor (names with spaces)\\path-tail\n"
+           "[addon] streams from ViewerAlias: HTTP error\n"
+           "[luna] call refused (helper): ShortServiceAlias",
            ip, "2001" ":db8::1", "a1:b2:c3:d4:e5:f6");
   cJSON *status = cJSON_CreateObject();
   diag_error(status, DIAG_ERROR_NATIVE, 702);
@@ -150,7 +153,7 @@ static void routes(void) {
   for (int i = 0; i < 610; i++)
     fprintf(stderr, "[fixture] message %d\n", i);
   fprintf(stderr, "[dv] summary route=Direct\n");
-  enum { PRIVATE_LINES = 7, LAST = 611 + PRIVATE_LINES };
+  enum { PRIVATE_LINES = 9, LAST = 611 + PRIVATE_LINES };
   log_ready(LAST);
   cJSON *first = json_body(request(LOOPBACK, "GET", key, "log", "since=0", 200));
   const cJSON *lines = js_arr(first, "lines");
@@ -207,9 +210,9 @@ static void restored(void) {
   for (size_t i = 0; i < DIAG_TOKEN_LEN; i++)
     assert(key[i] == (i % 2 == 0 ? '0' : '3'));
   applog_start(dataDir);
-  cJSON *page = json_body(request(LOOPBACK, "GET", key, "log", "since=1417", 200));
-  assert(js_num(page, "next", -1) >= 1418);
-  assert(js_num(cJSON_GetArrayItem(js_arr(page, "lines"), 0), "seq", -1) == 1418);
+  cJSON *page = json_body(request(LOOPBACK, "GET", key, "log", "since=1419", 200));
+  assert(js_num(page, "next", -1) >= 1420);
+  assert(js_num(cJSON_GetArrayItem(js_arr(page, "lines"), 0), "seq", -1) == 1420);
   cJSON_Delete(page);
   assert(diag_set(0));
 }

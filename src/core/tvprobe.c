@@ -298,8 +298,12 @@ static void missing(Report *r, const char *label, const cJSON *reply) {
     return;
   }
   add(r, "%s: requested data absent or unavailable\n", label);
-  const char *keys[] = { "returnValue", "errorCode", "errorText" };
-  PROPS(r, reply, keys);
+  const cJSON *returned = cJSON_GetObjectItemCaseSensitive(reply, "returnValue");
+  const cJSON *code = cJSON_GetObjectItemCaseSensitive(reply, "errorCode");
+  if (cJSON_IsBool(returned))
+    prop(r, returned);
+  if (cJSON_IsNumber(code))
+    prop(r, code);
 }
 
 static void tv_identity(Report *r, TvProbeIdentity *id) {

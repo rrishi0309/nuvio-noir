@@ -101,7 +101,7 @@ void bgt_addons_limited(int index, const char *how) {
   limitUntil = t + LIMIT_PAUSE;
   if (was || strcmp(store_get("bgPreview", ""), "title"))
     return;
-  fprintf(stderr, "[btr] rate limit from addon %d (%s): addon previews paused for %d min, IMDb instead\n", index + 1, how,
+  fprintf(stderr, "[btr] addon %d rate limited (%s): addon previews paused for %d min, IMDb instead\n", index + 1, how,
           LIMIT_PAUSE / 60);
   toast(T("Your addon reached its rate limit. Previews use IMDb for the next 30 minutes"), 5000, NULL);
 }

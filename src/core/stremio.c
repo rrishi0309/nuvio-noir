@@ -3374,7 +3374,7 @@ static void on_streams(int st, const unsigned char *b, size_t n, void *ud) {
   if (!r->cancelled) {
     cJSON *j = st == 200 ? net_json(b) : NULL;
     if (st != 200 || !j)
-      fprintf(stderr, "[addon] streams from addon %d: %s%s\n", p->idx + 1,
+      fprintf(stderr, "[addon] addon %d stream request: %s%s\n", p->idx + 1,
               st == 200 ? "not JSON"
               : st > 0  ? "HTTP error"
                         : "no answer",
