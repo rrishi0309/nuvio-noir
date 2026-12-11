@@ -52,7 +52,7 @@ def app_icons(scratch):
 
 def concept_sheet(scratch):
     concepts = [
-        ("Play mark · selected", "A play symbol cut through a blue-violet N.", None),
+        ("Refraction · selected", "A glass N catches the light along its folds.", None),
         ("Aperture · previous", "A lens with a tilted widescreen opening.", "aperture.svg"),
         ("Fold", "A continuous N with cut ends.", "fold.svg"),
         ("Frame cut", "A wide film frame cut on the diagonal.", "frame-cut.svg"),
