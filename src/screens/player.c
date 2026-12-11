@@ -3197,7 +3197,7 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
 }
 #if SB_WEBOS
 static int dv_immersive_stable(const VidTrack *track, unsigned gen, double now) {
-  if (!track->immersive[0]) {
+  if (sound_immersive(track->immersive) == SOUND_IMMERSIVE_UNKNOWN) {
     P.dts.immersiveAt = 0;
     return 0; /* An absent field says nothing about what the TV rendered. */
   }
@@ -3227,9 +3227,10 @@ static void dv_immersive_tick(void) {
   int profile5 = P.dts.dv == 5;
   const char *lesson =
       P.dts.fmp4 ? (profile5 ? "dv5Fmp4Atmos" : "dv81Fmp4Atmos") : (profile5 ? "dv5TsAtmos" : "dv81TsAtmos");
-  if (best_learned(lesson) != track.atmos)
-    best_learn(lesson, track.atmos);
-  if (track.atmos || profile5 || P.mode > 1 || P.seekT >= 0 || P.ended || P.prompt.k || P.ssOn)
+  int atmos = sound_immersive(track.immersive) == SOUND_IMMERSIVE_ATMOS;
+  if (best_learned(lesson) != atmos)
+    best_learn(lesson, atmos);
+  if (atmos || profile5 || P.mode > 1 || P.seekT >= 0 || P.ended || P.prompt.k || P.ssOn)
     return;
   const char *pref = store_get("dvAtmosPreference", "auto");
   if (!strcmp(pref, "atmos"))

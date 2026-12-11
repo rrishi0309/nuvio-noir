@@ -56,8 +56,12 @@ static void dolby_tv_readings(void) {
   assert(!dv_immersive_stable(&track, 2, 15)); /* same value from a different load */
   strcpy(track.immersive, "unknown");
   assert(!dv_immersive_stable(&track, 2, 18));
+  assert(!dv_immersive_stable(&track, 2, 24)); /* a sustained unknown still teaches nothing */
+  assert(sound_immersive("Dolby_Atmos_JOC") == SOUND_IMMERSIVE_ATMOS);
+  assert(sound_immersive("NOT_ATMOS") == SOUND_IMMERSIVE_NONE);
+  assert(sound_immersive("ATMOS_UNKNOWN") == SOUND_IMMERSIVE_UNKNOWN);
   track.immersive[0] = 0;
-  assert(!dv_immersive_stable(&track, 2, 19));
+  assert(!dv_immersive_stable(&track, 2, 25));
   P.dts.fmp4 = DV_FMP4;
   assert(!hls_video_refused("source failed to read codec parameters", 1));
   assert(!hls_video_refused("unsupported video codec", 0));
