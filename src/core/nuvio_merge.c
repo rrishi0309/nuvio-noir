@@ -2,6 +2,7 @@
    thousand rows must stay linear on a TV's CPU. */
 #include "core/nuvio_merge.h"
 #include "core/json.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -234,23 +235,73 @@ static cJSON *ensure_item(Cx *c, const char *id, const char *type, const char *n
   return l;
 }
 /* "tt123:2:5" -> season 2, episode 5 */
-static int vid_se(const char *vid, int *se, int *ep) {
-  const char *b = strrchr(vid, ':');
-  if (!b || b == vid)
+static int vid_se(const char *id, const char *vid, int *se, int *ep) {
+  size_t n = strlen(id);
+  if (strncmp(vid, id, n) || vid[n] != ':')
     return 0;
-  const char *a = b - 1;
-  while (a > vid && *a != ':')
-    a--;
-  if (*a != ':')
+  const char *start = vid + n + 1;
+  char *end;
+  long s = strtol(start, &end, 10);
+  if (end == start || *end != ':' || s < 0 || s > INT_MAX)
     return 0;
-  char *e1, *e2;
-  long s = strtol(a + 1, &e1, 10), e = strtol(b + 1, &e2, 10);
-  if (e1 != b || *e2)
+  start = end + 1;
+  long e = strtol(start, &end, 10);
+  if (end == start || *end || e < 0 || e > INT_MAX)
     return 0;
   *se = (int)s;
   *ep = (int)e;
   return 1;
 }
+
+static int episode_coords(const cJSON *row, const char *season, const char *episode, int *se, int *ep) {
+  const cJSON *s = fld(row, season), *e = fld(row, episode);
+  if (!cJSON_IsNumber(s) || !cJSON_IsNumber(e) || s->valueint != s->valuedouble || e->valueint != e->valuedouble ||
+      s->valueint < 0 || e->valueint < 0)
+    return 0;
+  *se = s->valueint;
+  *ep = e->valueint;
+  return 1;
+}
+
+static int set_progress_identity(cJSON *state, const char *serverKey, int se, int ep) {
+  int same = js_num(state, "nvSeason", -1) == se && js_num(state, "nvEpisode", -1) == ep &&
+             !strcmp(js_str(state, "nvProgressKey", ""), serverKey);
+  if (same)
+    return 0;
+  if (se >= 0 && ep >= 0) {
+    set_n(state, "nvSeason", se);
+    set_n(state, "nvEpisode", ep);
+  } else {
+    cJSON_DeleteItemFromObjectCaseSensitive(state, "nvSeason");
+    cJSON_DeleteItemFromObjectCaseSensitive(state, "nvEpisode");
+  }
+  if (*serverKey)
+    set_s(state, "nvProgressKey", serverKey);
+  else
+    cJSON_DeleteItemFromObjectCaseSensitive(state, "nvProgressKey");
+  return 1;
+}
+
+int nm_progress_playback(cJSON *state, const char *id, const char *video, int season, int episode) {
+  int oldSeason = -1, oldEpisode = -1;
+  int old = episode_coords(state, "nvSeason", "nvEpisode", &oldSeason, &oldEpisode);
+  const char *previous = js_str(state, "video_id", ""), *key = js_str(state, "nvProgressKey", "");
+  if (!strcmp(previous, video) && old)
+    return 0; /* keep the pulled coordinates and any opaque key for this video */
+  if (season < 0 || episode < 0) {
+    season = episode = -1;
+    vid_se(id, video, &season, &episode);
+  }
+  if (!strcmp(previous, video) || (old && oldSeason == season && oldEpisode == episode)) {
+    if (*key && !old && season >= 0)
+      key = ""; /* the prior row had no episode coordinates */
+  } else
+    key = "";
+  char preserved[260];
+  snprintf(preserved, sizeof preserved, "%s", key);
+  return set_progress_identity(state, preserved, season, episode);
+}
+
 static int eps_has(const cJSON *s, int se, int ep) {
   char k[24];
   snprintf(k, sizeof k, "%d:%d", se, ep);
@@ -488,9 +539,9 @@ static double prog_conflict_t(const cJSON *row) {
   return watched > updated ? watched : updated;
 }
 static void prog_identity(const cJSON *row, char *key, size_t cap) {
-  const cJSON *se = fld(row, "season"), *ep = fld(row, "episode");
-  int isEp = cJSON_IsNumber(se) && cJSON_IsNumber(ep);
-  prog_key(js_str(row, "content_id", ""), isEp, isEp ? se->valueint : 0, isEp ? ep->valueint : 0, key, cap);
+  int se = -1, ep = -1;
+  int isEp = episode_coords(row, "season", "episode", &se, &ep);
+  prog_key(js_str(row, "content_id", ""), isEp, se, ep, key, cap);
 }
 static void merge_prog(Cx *c) {
   const NmIn *in = c->in;
@@ -499,9 +550,10 @@ static void merge_prog(Cx *c) {
   const cJSON *row;
   cJSON *it, *keys = c->out->pKeys, *lookupKeys = cJSON_CreateArray();
   unsigned n = (unsigned)cJSON_GetArraySize(in->rProg);
-  Map newest, logical, seen;
+  Map newest, logical, seen, server;
   map_init(&newest, n);
   map_init(&logical, n);
+  map_init(&server, n);
   map_init(&seen, (unsigned)cJSON_GetArraySize(in->prevP));
   set_of(&seen, in->prevP);
   cJSON_ArrayForEach(row, in->rProg) {
@@ -511,6 +563,9 @@ static void merge_prog(Cx *c) {
     const cJSON *b = map_get(&newest, id);
     if (!b || prog_t(row) > prog_t(b))
       map_put(&newest, id, (void *)row);
+    const char *serverKey = js_str(row, "progress_key", "");
+    if (*serverKey)
+      map_put(&server, serverKey, (void *)row);
     char key[260];
     prog_identity(row, key, sizeof key);
     b = map_get(&logical, key);
@@ -530,13 +585,43 @@ static void merge_prog(Cx *c) {
     const char *id = js_str(it, "_id", ""), *vid = js_str(s, "video_id", "");
     if (!*id || !*vid)
       continue;
-    int se = 0, ep = 0, isEp = strcmp(vid, id) && vid_se(vid, &se, &ep);
+    const char *storedKey = js_str(s, "nvProgressKey", "");
+    int se = -1, ep = -1, isEp = episode_coords(s, "nvSeason", "nvEpisode", &se, &ep) ||
+                                 vid_se(id, vid, &se, &ep);
+    int isSeries = !strcmp(js_str(it, "type", ""), "series");
+    if (isSeries && !isEp && !in->progCapped) {
+      /* Older builds did not save the coordinates of opaque videos. Recover a unique exact match from the pull. */
+      int season = -1, episode = -1;
+      cJSON_ArrayForEach(row, in->rProg) {
+        int rs, re;
+        if (strcmp(id, js_str(row, "content_id", "")) || strcmp(vid, js_str(row, "video_id", "")) ||
+            !episode_coords(row, "season", "episode", &rs, &re))
+          continue;
+        if (season >= 0 && (rs != season || re != episode)) {
+          season = episode = -1;
+          break;
+        }
+        season = rs;
+        episode = re;
+      }
+      isEp = season >= 0;
+      se = season;
+      ep = episode;
+    }
     char key[260];
     prog_key(id, isEp, se, ep, key, sizeof key);
     const cJSON *remote = map_get(&logical, key);
+    const cJSON *exact = *storedKey ? map_get(&server, storedKey) : NULL;
+    if (exact && !strcmp(id, js_str(exact, "content_id", ""))) {
+      char exactKey[260];
+      prog_identity(exact, exactKey, sizeof exactKey);
+      if (!strcmp(exactKey, key))
+        remote = exact;
+    }
     if (in->progCapped || !cJSON_IsArray(in->rProg))
       continue;
-    if (!remote && (map_get(&seen, key) || (!in->prevP && !stamp))) {
+    if (!remote && (((!isSeries || isEp) && map_get(&seen, key)) ||
+                    (*storedKey && map_get(&seen, storedKey)) || (!in->prevP && !stamp))) {
       if (stamp)
         cJSON_DeleteItemFromObjectCaseSensitive(it, NM_PROGRESS_EDIT);
       if (js_num(s, "timeOffset", 0) > 0) {
@@ -544,13 +629,14 @@ static void merge_prog(Cx *c) {
         set_n(s, "duration", 0);
         set_s(s, "video_id", "");
         set_s(s, "lastWatched", "");
+        set_progress_identity(s, "", -1, -1);
         mark(c, it);
       } else if (stamp)
         mark(c, it);
       continue;
     }
-    if (!stamp)
-      continue;
+    if (!stamp || (isSeries && !isEp))
+      continue; /* a series video with no reliable coordinates stays local */
     double edit = stamp < 0 ? -stamp : stamp, dur = js_num(s, "duration", 0);
     if ((dur > 0 && dur < 60000) || (stamp < 0 && !remote) ||
         (remote && prog_conflict_t(remote) >= edit)) {
@@ -561,6 +647,8 @@ static void merge_prog(Cx *c) {
     const char *pk = js_str(remote, "progress_key", "");
     if (!*pk)
       pk = key;
+    if (remote && set_progress_identity(s, pk, se, ep))
+      mark(c, it);
     if (stamp < 0) {
       add_write(c, &deletes, cJSON_CreateString(pk), id, NULL, stamp, NULL);
       continue;
@@ -603,6 +691,11 @@ static void merge_prog(Cx *c) {
       snprintf(v, sizeof v, "%s", id);
     double pos = js_num(row, "position_ms", js_num(row, "position", 0)),
            dur = js_num(row, "duration_ms", js_num(row, "duration", 0));
+    int se = -1, ep = -1;
+    episode_coords(row, "season", "episode", &se, &ep);
+    int identityChanged = set_progress_identity(s, js_str(row, "progress_key", ""), se, ep);
+    if (identityChanged)
+      mark(c, l);
     if (t == t_of(s, "lastWatched") && !strcmp(v, js_str(s, "video_id", "")) &&
         pos == js_num(s, "timeOffset", 0) && dur == js_num(s, "duration", 0))
       continue;
@@ -619,6 +712,7 @@ static void merge_prog(Cx *c) {
   keep_seen(keys, in->prevP, &logical);
   map_free(&seen);
   map_free(&logical);
+  map_free(&server);
   map_free(&newest);
   cJSON_Delete(lookupKeys);
   flush_writes(c, &deletes);

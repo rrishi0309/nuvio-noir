@@ -238,6 +238,44 @@ static void t_progress_newer_phone(void) {
   cJSON_Delete(e);
   cJSON_Delete(rp);
 }
+static void t_opaque_episode(void) {
+  cJSON *lib = J("{}"), *empty = J("[]");
+  cJSON *rows = J("[{\"content_id\":\"show\",\"content_type\":\"series\",\"video_id\":\"provider-video\","
+                  "\"season\":0,\"episode\":5,\"position\":9000,\"duration\":120000,"
+                  "\"last_watched\":1795000000000,\"progress_key\":\"row-key\"},"
+                  "{\"content_id\":\"show\",\"video_id\":\"show\",\"position\":1000,"
+                  "\"duration\":120000,\"last_watched\":1794000000000,\"progress_key\":\"show\"}]");
+  NmIn in = base(lib, empty, rows, empty);
+  NmOut out;
+  nm_merge(&in, &out);
+  cJSON *l = cJSON_GetObjectItem(lib, "show"), *state = cJSON_GetObjectItem(l, "state");
+  CHECK(!strcmp(js_str(state, "nvProgressKey", ""), "row-key"), "pull stores the server key apart from the video ID");
+  nm_out_free(&out);
+
+  nm_progress_playback(state, "show", "provider-video", -1, -1);
+  cJSON_AddNumberToObject(l, NM_PROGRESS_EDIT, NOW);
+  nm_merge(&in, &out);
+  CHECK(out.writes && strstr(out.writes->body, "\"progress_key\":\"row-key\"") &&
+        strstr(out.writes->body, "\"season\":0,\"episode\":5"), "resume preserves the original key and coordinates");
+  nm_out_free(&out);
+
+  nm_progress_playback(state, "show", "another-provider-video", 1, 8);
+  cJSON_ReplaceItemInObject(state, "video_id", cJSON_CreateString("another-provider-video"));
+  nm_merge(&in, &out);
+  CHECK(out.writes && strstr(out.writes->body, "\"progress_key\":\"show_s1e8\"") &&
+        strstr(out.writes->body, "\"season\":1,\"episode\":8"), "a new opaque video uses its metadata");
+  nm_out_free(&out);
+
+  nm_progress_playback(state, "show", "provider:123:99", -1, -1);
+  cJSON_ReplaceItemInObject(state, "video_id", cJSON_CreateString("provider:123:99"));
+  nm_merge(&in, &out);
+  CHECK(!out.writes, "an unresolved series video writes neither the series key nor guessed coordinates");
+  nm_out_free(&out);
+  cJSON_Delete(rows);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+}
+
 static void t_progress_batches(void) {
   cJSON *lib = cJSON_CreateObject(), *e = J("[]");
   for (int i = 0; i < 2 * NM_PROGRESS_WRITE_LIMIT + 1; i++) {
@@ -445,6 +483,7 @@ int main(void) {
   t_progress_up();
   t_progress_finished();
   t_progress_newer_phone();
+  t_opaque_episode();
   t_progress_batches();
   t_watched();
   t_watched_up();

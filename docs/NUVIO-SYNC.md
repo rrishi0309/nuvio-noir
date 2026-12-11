@@ -14,7 +14,10 @@ It remembers the keys it has seen on the server, including confirmed TV writes, 
 A pending TV edit can go up if its key is still present or if the title or episode is new to the server as far as
 the TV knows. When a complete pull omits a key the TV has seen, the phone's removal wins. Noir discards the TV
 edit and clears the matching saved title, resume position or watched mark locally. Progress and watched edits use
-the episode's identity, so clearing one episode does not clear the others.
+the episode's identity, so clearing one episode does not clear the others. Progress retains the server key and the
+season and episode numbers separately from the playback ID. Noir uses episode metadata for a new provider video.
+If it cannot establish a series video's episode coordinates, it keeps that position on the TV.
+[NuvioMobile progress identity](https://github.com/NuvioMedia/NuvioMobile/blob/d0241f2b5651b0dfd00f497f03a7faa158ba72ca/composeApp/src/commonMain/kotlin/com/nuvio/app/features/watchprogress/WatchProgressIdentity.kt#L6-L53)
 
 Noir gets a cursor before the first snapshot and replays changes after that cursor. Later syncs resume from the
 last applied cursor for each collection. A delete event can catch a phone removal that occurred while the

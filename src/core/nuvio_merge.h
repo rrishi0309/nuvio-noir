@@ -47,6 +47,9 @@ typedef enum { NM_LIBRARY, NM_PROGRESS, NM_WATCHED, NM_COLLECTIONS } NmCollectio
 /* Overlay the latest delta event for each row on a snapshot and add observed keys to the profile's history. */
 cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history);
 
+/* Update the identity of a local playback position. Returns whether the identity changed. */
+int nm_progress_playback(cJSON *state, const char *id, const char *video, int season, int episode);
+
 void nm_merge(const NmIn *in, NmOut *out);
 void nm_out_free(NmOut *out);
 double nm_now_ms(void);

@@ -1013,7 +1013,17 @@ static void save_progress(int push) {
   if (P.r81.on && !(at >= 0))
     return; /* (buffering: no clock this moment) */
   Item it = lib_item();
-  lib_set_progress(P.id, &it, P.vid, at * 1000, d * 1000, push);
+  int season = -1, episode = -1;
+  if (acct_is_nuvio() && episodic()) {
+    const cJSON *video;
+    cJSON_ArrayForEach(video, js_arr(P.meta, "videos"))
+      if (!strcmp(js_str(video, "id", ""), P.vid)) {
+        season = (int)js_num(video, "season", -1);
+        episode = (int)js_num(video, "episode", -1);
+        break;
+      }
+  }
+  lib_set_progress(P.id, &it, P.vid, at * 1000, d * 1000, push, season, episode);
   P.lastSave = now_();
 }
 static void mark_watched(void) {

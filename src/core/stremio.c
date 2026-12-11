@@ -2131,7 +2131,8 @@ int lib_cw_info(const Item *it, CwInfo *out) {
 }
 static char progId[64];
 static Uint32 progPushT;
-void lib_set_progress(const char *id, const Item *it, const char *vid, double to, double dur, int force) {
+void lib_set_progress(const char *id, const Item *it, const char *vid, double to, double dur, int force,
+                      int season, int episode) {
   cJSON *l = lib_get(id);
   if (!l)
     l = lib_new_item(it);
@@ -2158,7 +2159,8 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
   if (acct_is_nuvio()) {
     double old = js_num(s, "timeOffset", 0);
     int same = !strcmp(vid ? vid : "", js_str(s, "video_id", ""));
-    if (to > 0 && (!same || old != to || js_num(s, "duration", 0) != dur))
+    int identityChanged = nm_progress_playback(s, id, vid ? vid : "", season, episode);
+    if (to > 0 && (!same || identityChanged || old != to || js_num(s, "duration", 0) != dur))
       nv_stamp(l, NM_PROGRESS_EDIT, 1);
     else if (to <= 0 && same && old > 0)
       nv_stamp(l, NM_PROGRESS_EDIT, 0);
