@@ -116,6 +116,9 @@ void text_stats(double *lineMs, double *widthMs, int *raster, int *shape, int *l
 }
 
 static Font *font_get(int fam, int weight) {
+  /* Reuse the existing Arabic faces for the two Onest optical roles. */
+  if (fam == FAM_ARABIC)
+    weight = weight == TEXT_DISPLAY ? 700 : weight == TEXT_READING ? 500 : weight;
   int i;
   for (i = 0; i < nfonts; i++)
     if (fonts[i].fam == fam && fonts[i].weight == weight)
@@ -784,7 +787,23 @@ static float shape_run(Shaped *out, Font *f, const uint32_t *cps, int a, int b, 
   } else
     hb_buffer_set_script(buf, f->fam == FAM_ARABIC ? HB_SCRIPT_ARABIC : HB_SCRIPT_LATIN);
   hb_buffer_set_language(buf, hb_language_get_default());
-  hb_shape(f->hb, buf, NULL, 0); /* Onest as drawn: no stylistic sets */
+  static const hb_feature_t display = { HB_TAG('s', 's', '0', '1'), 1, 0, (unsigned)-1 };
+  static const hb_feature_t tabular = { HB_TAG('t', 'n', 'u', 'm'), 1, 0, (unsigned)-1 };
+  const hb_feature_t *feature = NULL;
+  if (f->fam == FAM_LATIN) {
+    if (f->weight == TEXT_DISPLAY)
+      feature = &display;
+    else if (b - a >= 4 && b - a <= 10 && cps[b - 3] == ':') {
+      /* Keep clocks and remaining time still when their digits change. */
+      feature = &tabular;
+      for (int i = a; i < b; i++)
+        if ((cps[i] < '0' || cps[i] > '9') && cps[i] != ':' && cps[i] != '-' && cps[i] != 0x2212) {
+          feature = NULL;
+          break;
+        }
+    }
+  }
+  hb_shape(f->hb, buf, feature, feature ? 1 : 0);
   unsigned n = hb_buffer_get_length(buf);
   hb_glyph_info_t *gi = hb_buffer_get_glyph_infos(buf, NULL);
   hb_glyph_position_t *gp = hb_buffer_get_glyph_positions(buf, NULL);

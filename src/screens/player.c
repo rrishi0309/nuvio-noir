@@ -8916,7 +8916,7 @@ static void draw_art(void) {
     int nm = name_shown(t), nl = 0;
     static TMemo nmW;
     if (nm) {
-      nl = tm_wrap(&nmW, P.name, SB_W * 0.8f, 3, 78, 800, -1.5f);
+      nl = tm_wrap(&nmW, P.name, SB_W * 0.8f, 3, 78, TEXT_DISPLAY, TITLE_TRACK);
       lh = nl * 78 * 1.05f;
     }
     int tag = P.isTrailer || !strcmp(P.type, "other"), ln = !ss && !P.failed;
@@ -8941,7 +8941,7 @@ static void draw_art(void) {
       {
         char sk[80];
         snprintf(sk, sizeof sk, "logo:%s", P.id);
-        sx_text_wrapped(sk, P.name, SB_W * 0.1f, y, SB_W * 0.8f, 3, 78, 800, WHITE_A((int)(255 * o * k)), -1.5f,
+        sx_text_wrapped(sk, P.name, SB_W * 0.1f, y, SB_W * 0.8f, 3, 78, TEXT_DISPLAY, WHITE_A((int)(255 * o * k)), TITLE_TRACK,
                         ALIGN_CENTER, 78 * 1.05f);
       }
     }
@@ -9523,7 +9523,7 @@ static void draw_osd(void) {
     int nm = name_shown(t), nl = 0;
     static TMemo nmW;
     if (nm) {
-      nl = tm_wrap(&nmW, P.name, 1100, 3, 60, 800, -1);
+      nl = tm_wrap(&nmW, P.name, 1100, 3, 60, TEXT_DISPLAY, -1.8f);
       lh = nl * 60 * 1.05f;
     }
     float lgTop = y - lh;
@@ -9538,7 +9538,7 @@ static void draw_osd(void) {
       snprintf(sk, sizeof sk, "logo:%s", P.id);
       sx_image(sk, t, bx, lgTop, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
     } else if (nm)
-      text_draw_wrapped(P.name, bx, lgTop, 1100, 3, 60, 800, WHITE_A((int)(255 * kf(P.nameAt, .45f, C_LGIN, 0))), -1,
+      text_draw_wrapped(P.name, bx, lgTop, 1100, 3, 60, TEXT_DISPLAY, WHITE_A((int)(255 * kf(P.nameAt, .45f, C_LGIN, 0))), -1.8f,
                         ALIGN_LEFT, 60 * 1.05f);
     if (hasSe) {
       float ty = seTop + (36 - L30) / 2;
@@ -10228,7 +10228,7 @@ static void draw_srcs(float ix, float top, float W) {
       ty += SD_LH;
     }
     if (row->caption[0])
-      text_draw(row->caption, 22, ty, SD_PX, 400, WHITE_A(199), 0, RW - 44, ALIGN_LEFT);
+      text_draw(row->caption, 22, ty, SD_PX, TEXT_READING, WHITE_A(202), 0, RW - 44, ALIGN_LEFT);
     if (on) {
       float nw;
       const char *now = playing_tag(&nw);

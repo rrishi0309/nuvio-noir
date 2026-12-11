@@ -3701,7 +3701,7 @@ static void draw(void) {
       gfx_opacity_push(oe);
       gfx_offset_push(0, 14 * S.optsDir * (1 - oe));
     }
-    line(T(c->lb), rtl ? clx + CLW - 24 : clx + 24, 0, HEADH, 44, 700, SET_CURRENT, -1.0f, CLW - 48, al);
+    line(T(c->lb), rtl ? clx + CLW - 24 : clx + 24, 0, HEADH, 44, TEXT_DISPLAY, SET_CURRENT, -1.25f, CLW - 48, al);
     float y = HEADH + 18;
     if (c->prev) {
       if (!strcmp(c->prev, "about"))

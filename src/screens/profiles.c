@@ -481,7 +481,7 @@ static void draw(void) {
     int n = tile_count();
     float D = n <= 5 ? 190 : 140, G = n <= 5 ? 64 : 40, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
           y = SB_H / 2 - D / 2 - 30;
-    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 164, 62, 700, WHITE_A(255), -1.1f, SB_W - 180, ALIGN_CENTER);
+    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 164, 62, TEXT_DISPLAY, WHITE_A(255), -1.8f, SB_W - 180, ALIGN_CENTER);
     for (int i = 0; i < n; i++) {
       NvProfile p;
       int real = prof_get(i, &p);

@@ -957,8 +957,8 @@ static const char *row_desc(int i) {
 }
 #define NM_PX 27
 #define NM_LH 35.0f /* 27px at 1.3 */
-#define DS_PX 26
-#define DS_LH 37.0f /* 26px at 1.42 */
+#define DS_PX 24
+#define DS_LH 34.0f
 #define ICO 26.0f /* the play mark before the best and resume names, and its room */
 #define CACHE_ICO 24.0f
 static float head_h(void) {
@@ -1008,8 +1008,8 @@ static void layout(void) {
     const char *ds = row_desc(i);
     int ico = S.kind[i] != R_PLAIN;
     float cacheW = stream_cache_icon(S.items[i]) ? CACHE_ICO + 12 : 0;
-    int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 600, 0.2f),
-        dl = ds[0] ? text_wrap_count(ds, LW - 48, DS_MAX, DS_PX, 400, 0) : 0;
+    int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 700, -0.25f),
+        dl = ds[0] ? text_wrap_count(ds, LW - 48, DS_MAX, DS_PX, TEXT_READING, 0) : 0;
     S.itemY[i] = y;
     S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + (S.rows[i].badges[0] ? DS_LH : 0) + 20;
     y += S.itemH[i] + 8;
@@ -1332,7 +1332,7 @@ static void draw(void) {
     }
   }
   y += 30 + 6;
-  text_draw(S.title, lx, y + (44 - text_line_height(36)) / 2, 36, 700, WHITE_A(255), -0.4f, LW, al);
+  text_draw(S.title, lx, y + (44 - text_line_height(36)) / 2, 36, TEXT_DISPLAY, WHITE_A(255), -0.9f, LW, al);
   y += 44;
   if (S.ep[0]) {
     y += 4;
@@ -1445,7 +1445,7 @@ a name line and two lines of words in the waiting look), fading down the list */
     float cacheW = cache ? CACHE_ICO + 12 : 0;
     int ico = S.kind[i] != R_PLAIN;
     float tx = rtl ? lx - 24 + nx : x0 + 24 + nx, ty = iy + 18 + ny;
-    uint32_t nc = f ? ACC_FG : ACC3;
+    uint32_t nc = f ? ACC_FG : WHITE_A(248);
     if (cache)
       icon_draw(cache, rtl ? x0 + 24 + nx : x0 + LW - 24 - CACHE_ICO + nx, ty + (NM_LH - CACHE_ICO) / 2, CACHE_ICO, nc);
     if (ico) {
@@ -1453,16 +1453,16 @@ a name line and two lines of words in the waiting look), fading down the list */
       tx += rtl ? -(ICO + 10) : ICO + 10;
     }
     int nl = text_draw_wrapped(nm, tx, ty + (NM_LH - text_line_height(NM_PX)) / 2,
-                               LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 600, nc, 0.2f, al, NM_LH);
+                               LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 700, nc, -0.25f, al, NM_LH);
     ty += nl * NM_LH + 8;
     if (S.rows[i].badges[0]) {
-      text_draw(S.rows[i].badges, rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? ACC_FG : WHITE_A(232), 0,
+      text_draw(S.rows[i].badges, rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? ACC_FG : ACC3, 0,
                 LW - 48, al);
       ty += DS_LH;
     }
     if (ds[0])
       text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48,
-                        DS_MAX, DS_PX, 400, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);
+                        DS_MAX, DS_PX, TEXT_READING, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);
     if (f) {
       float hk = S.holding ? app_hold_k(S.holdAt) : 0;
       if (hk > 0)

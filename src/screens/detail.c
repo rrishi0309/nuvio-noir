@@ -967,13 +967,13 @@ static const char *desc_text(void) {
 /* the synopsis has more lines than the page shows (3) */
 static int desc_cut(void) {
   const char *d = desc_text();
-  return *d && text_wrap_count(d, SYNOPSIS_W, 4, 28, 400, 0) > 3;
+  return *d && text_wrap_count(d, SYNOPSIS_W, 4, 28, TEXT_READING, 0) > 3;
 }
 static float desc_h_now(void) {
   const char *d = desc_text();
   if (!*d)
     return 0;
-  float h = text_wrap_count(d, SYNOPSIS_W, 3, 28, 400, 0) * DESC_LH;
+  float h = text_wrap_count(d, SYNOPSIS_W, 3, 28, TEXT_READING, 0) * DESC_LH;
   return h > 122 ? 122 : h;
 }
 static float names_h_now(void) {
@@ -1046,7 +1046,7 @@ static void dc_check(void) {
   }
   float W = TITLE_WIDTH;
   DC.name = mname();
-  DC.nameN = text_wrap_count(DC.name, W * 0.7f, 2, 78, 800, -1.6f);
+  DC.nameN = text_wrap_count(DC.name, W * 0.7f, 2, 78, TEXT_DISPLAY, TITLE_TRACK);
   {
     char ml[200];
     const char *rel = js_str(D.meta, "releaseInfo", js_str(D.meta, "year", ""));
@@ -2419,7 +2419,7 @@ static void draw(void) {
   if (!drewLogo) {
     char sk[80];
     snprintf(sk, sizeof sk, "logo:%s", ID());
-    int n = sx_text_wrapped(sk, DC.name, lx, y, W * 0.7f, 2, 78, 800, WHITE_A(255), -1.6f, al, 78 * 1.04f);
+    int n = sx_text_wrapped(sk, DC.name, lx, y, W * 0.7f, 2, 78, TEXT_DISPLAY, WHITE_A(255), TITLE_TRACK, al, 78 * 1.04f);
     y += n * 78 * 1.04f;
   }
   y += 22;
@@ -2464,7 +2464,7 @@ static void draw(void) {
     const char *desc = DC.desc;
     float dh = DC.descH;
     if (*desc) {
-      text_draw_wrapped(desc, lx, yy + 22 + (DESC_LH - text_line_height(28)) / 2, SYNOPSIS_W, 3, 28, 400, WHITE_A(232),
+      text_draw_wrapped(desc, lx, yy + 22 + (DESC_LH - text_line_height(28)) / 2, SYNOPSIS_W, 3, 28, TEXT_READING, WHITE_A(232),
                         0, al, DESC_LH);
       yy += 22 + dh;
     }

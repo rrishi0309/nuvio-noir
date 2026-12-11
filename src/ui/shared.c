@@ -17,7 +17,7 @@
 #define SXN 48
 typedef struct {
   char key[80];
-  float x, y, w, h;
+  float x, y, w, h, textPx, anchor;
   GLuint tex;
   int layer;
 } Mark;
@@ -132,6 +132,7 @@ static int sx_image_(const char *key, GLuint tex, float x, float y, float w, flo
     m->y = y0;
     m->w = x1 - x0;
     m->h = y1 - y0;
+    m->textPx = 0;
     m->tex = tex;
     m->layer = layer;
   }
@@ -187,7 +188,7 @@ unsigned sx_from_tex(const char *key) {
    new page's size and width (what it wraps to there), after the page, at full strength while it moves */
 typedef struct {
   char *s;
-  float x, y, maxW, lh, tracking;
+  float x, y, maxW, lh, tracking, scale;
   int lines, px, weight, align;
   uint32_t color;
 } LateText;
@@ -216,6 +217,8 @@ int sx_text_wrapped(const char *key, const char *utf8, float x, float y, float m
     m->w = x1 - x0;
     m->h = y1 - y0;
     m->tex = 0;
+    m->textPx = px;
+    m->anchor = align == ALIGN_CENTER ? .5f : align == ALIGN_RIGHT ? 1 : 0;
     m->layer = layer;
   }
   Mark *f = active && key ? find(from, nfrom, key) : NULL;
@@ -224,13 +227,27 @@ int sx_text_wrapped(const char *key, const char *utf8, float x, float y, float m
   if (!f || nlateT >= 4)
     return text_draw_wrapped(utf8, x, y, maxW, maxLines, px, weight, color, tracking, align, lh);
   float k = sx_k(f, x0, y0, x1 - x0, y1 - y0);
-  LateText *t = &lateT[nlateT++];
-  free(t->s);
-  t->s = strdup(utf8);
-  /* the anchor x as the page gave it (left, centre or right edge): moved by as much as the block's left edge moves */
+  LateText *t = &lateT[nlateT];
+  if (!t->s || strcmp(t->s, utf8)) {
+    char *copy = strdup(utf8);
+    if (!copy)
+      return text_draw_wrapped(utf8, x, y, maxW, maxLines, px, weight, color, tracking, align, lh);
+    free(t->s);
+    t->s = copy;
+  }
+  nlateT++;
+  /* Scale the final glyph texture, never ask the rasterizer for every
+     intermediate size. Interpolate the anchor when the player centres it. */
   float ax0 = x, ay0 = y;
   gfx_xform_point(&ax0, &ay0);
-  t->x = ax0 + (f->x - x0) * (1 - k);
+  t->scale = f->textPx && px ? lerpf(f->textPx / px, 1, k) : 1;
+  float start = f->textPx ? f->x + f->w * f->anchor : ax0 + f->x - x0;
+  float anchor = align == ALIGN_CENTER ? .5f : align == ALIGN_RIGHT ? 1 : 0;
+  if (f->textPx && px && anchor != f->anchor) {
+    float width = fminf(maxW, text_width(utf8, px, weight, tracking)) * f->textPx / px;
+    start += (anchor - f->anchor) * width;
+  }
+  t->x = lerpf(start, ax0, k);
   t->y = ay0 + (f->y - y0) * (1 - k);
   t->maxW = maxW;
   t->lines = maxLines;
@@ -246,7 +263,9 @@ int sx_text_wrapped(const char *key, const char *utf8, float x, float y, float m
 static void flush_text(void) {
   for (int i = 0; i < nlateT; i++) {
     LateText *t = &lateT[i];
+    gfx_scale_push(t->scale, t->scale, t->x, t->y);
     text_draw_wrapped(t->s, t->x, t->y, t->maxW, t->lines, t->px, t->weight, t->color, t->tracking, t->align, t->lh);
+    gfx_scale_pop();
   }
   nlateT = 0;
 }

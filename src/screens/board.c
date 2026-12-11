@@ -1657,9 +1657,9 @@ static void hero_view(Board *b, HeroView *v) {
 }
 /* the description's lines all rasterised, as each face draws it (the missing ones are asked for) */
 static int desc_ready(Board *b, const char *d) {
-  return !d[0] || (spot1(b)  ? text_wrapped_ready(d, 1080, 2, DESC_PX, 400, 0)
-                   : b->cine ? text_wrapped_ready(d, CINE_DESC_W, 2, DESC_PX, 400, 0)
-                             : text_wrapped_ready(d, HERO_W, 3, DESC_PX, 400, 0));
+  return !d[0] || (spot1(b)  ? text_wrapped_ready(d, 1080, 2, DESC_PX, TEXT_READING, 0)
+                   : b->cine ? text_wrapped_ready(d, CINE_DESC_W, 2, DESC_PX, TEXT_READING, 0)
+                             : text_wrapped_ready(d, HERO_W, 3, DESC_PX, TEXT_READING, 0));
 }
 static const char *hero_key(const Board *b) {
   static char k[80];
@@ -1934,8 +1934,8 @@ static HeroLay *hero_lay(Board *b) {
   l->lg = i18n_gen();
   l->spot = b->heroSpot;
   l->discName = text_wrap_count(v->name, 1500, 2, b->heroSpot ? 92 : 76, 700, -1.2f);
-  l->discDesc = v->desc[0] ? text_wrap_count(v->desc, 1080, 2, DESC_PX, 400, 0) : 0;
-  l->homeName = text_wrap_count(v->name, HERO_W, 2, 76, 700, -1.2f);
+  l->discDesc = v->desc[0] ? text_wrap_count(v->desc, 1080, 2, DESC_PX, TEXT_READING, 0) : 0;
+  l->homeName = text_wrap_count(v->name, HERO_W, 2, 76, TEXT_DISPLAY, TITLE_TRACK);
   meta_prep(&l->mp, v->metaLine, NULL, v->metaName, META_PX);
   return l;
 }
@@ -1972,7 +1972,7 @@ static void hero_draw_disc(Board *b, float a) {
   meta_draw_p(&hl->mp, cx, y, WHITE_A(255), ALIGN_CENTER);
   y += metaH;
   if (dl)
-    text_draw_wrapped(v->desc, cx, y + 16, 1080, 2, DESC_PX, 400, WHITE_A(204), 0, ALIGN_CENTER, DESC_LH);
+    text_draw_wrapped(v->desc, cx, y + 16, 1080, 2, DESC_PX, TEXT_READING, WHITE_A(204), 0, ALIGN_CENTER, DESC_LH);
   gfx_opacity_pop();
 }
 static void dots_draw(Board *b) {
@@ -2160,9 +2160,9 @@ static void bill_draw(Board *b) {
       sx_image(hero_key(b), lt, rtl ? x - lw : x, my - 26 - lh, lw, lh, 0,
                WHITE_A((int)(255 * b->logoIn.v)), 0, 0, 1, 1);
     else if (!v->wait) {
-      int lines = text_wrap_count(v->name, 900, 2, 76, 800, -1.4f);
-      sx_text_wrapped(hero_key(b), v->name, x, my - 26 - lines * 80, 900, 2, 76, 800,
-                      WHITE_A(255), -1.4f, align, 80);
+      int lines = text_wrap_count(v->name, 900, 2, 76, TEXT_DISPLAY, TITLE_TRACK);
+      sx_text_wrapped(hero_key(b), v->name, x, my - 26 - lines * 80, 900, 2, 76, TEXT_DISPLAY,
+                      WHITE_A(255), TITLE_TRACK, align, 80);
     }
     meta_draw_p(&hl->mp, x, my, WHITE_A(235), align);
     gfx_opacity_pop();
@@ -2197,7 +2197,7 @@ static void cine_details(Board *b, float x, float y, int rtl) {
   gfx_opacity_push(b->heroA.v);
   meta_draw_p(&hl->mp, x, y, WHITE_A(230), align);
   if (v->desc[0])
-    text_draw_wrapped(v->desc, x, y + 44, CINE_DESC_W, 2, DESC_PX, 400, WHITE_A(210), 0, align, DESC_LH);
+    text_draw_wrapped(v->desc, x, y + 44, CINE_DESC_W, 2, DESC_PX, TEXT_READING, WHITE_A(210), 0, align, DESC_LH);
   gfx_opacity_pop();
 }
 #define CROP_LOGO_W 260
@@ -2273,7 +2273,7 @@ static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch
              WHITE_A((int)(255 * ek)), 0, 0, 1, 1);
   else if ((!lu[0] || img_failed(lu)) && it->name[0])
     sx_text_wrapped(key, it->name, rtl ? ox + ow - 28 : ox + 28, cy + ch - 28 - 2 * 44, ow - 56, 2, 40,
-                    700, WHITE_A((int)(255 * ek)), -0.4f, rtl ? ALIGN_RIGHT : ALIGN_LEFT, 44);
+                    TEXT_DISPLAY, WHITE_A((int)(255 * ek)), -1.0f, rtl ? ALIGN_RIGHT : ALIGN_LEFT, 44);
   int bd = recs_badges(it);
   float bx = rtl ? ox + 22 : ox + ow - 22, byy = cy + ch - 22 - 42;
   for (int k = 0; k < 2; k++) {
@@ -2378,7 +2378,7 @@ static void hero_draw(Board *b) {
   } /* a little smaller: the rows get room */
   else {
     int lines = v->wait ? hl->homeName
-                        : sx_text_wrapped(hero_key(b), v->name, x, y, HERO_W, 2, 76, 700, WHITE_A(255), -1.2f, align,
+                        : sx_text_wrapped(hero_key(b), v->name, x, y, HERO_W, 2, 76, TEXT_DISPLAY, WHITE_A(255), TITLE_TRACK, align,
                                           76 * 1.04f);
     y += lines * 76 * 1.04f;
   } /* text art on its way: the name waits unseen */
@@ -2386,7 +2386,7 @@ static void hero_draw(Board *b) {
   meta_draw_p(&hl->mp, x, y, WHITE_A(255), align);
   y += text_line_height(META_PX) > 34 ? text_line_height(META_PX) : 34;
   y += 16;
-  text_draw_wrapped(v->desc, x, y, b->cine ? CINE_DESC_W : HERO_W, b->cine ? 2 : 3, DESC_PX, 400,
+  text_draw_wrapped(v->desc, x, y, b->cine ? CINE_DESC_W : HERO_W, b->cine ? 2 : 3, DESC_PX, TEXT_READING,
                     WHITE_A(223), 0, align, DESC_LH);
   gfx_offset_pop();
   gfx_opacity_pop();
