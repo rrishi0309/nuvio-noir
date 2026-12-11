@@ -2275,18 +2275,56 @@ static int aud_main_name(const char *name) {
          !has_word(s, "director") && !has_word(s, "ad") && !has_word(s, "visually impaired");
 }
 #if SB_WEBOS
+static int audio_label_language(const MkvAudio *tracks, int n, int ord) {
+  const char *lang = tracks[ord].lang;
+  const char *name = subs_lang_name(lang);
+  if (!name || !*name || !strcasecmp(lang, "und"))
+    return 0;
+  for (int i = 0; i < n; i++)
+    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 && aud_main_name(tracks[i].name) &&
+        (!tracks[i].lang[0] || !strcasecmp(tracks[i].lang, "und") || lang_match(lang, tracks[i].lang)))
+      return 0;
+  char language[64];
+  lower(name, language, sizeof language);
+  const char *fields[] = { P.st.name, P.st.addon, P.st.title, P.st.filename };
+  for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; i++) {
+    char label[1200], *save;
+    lower(fields[i], label, sizeof label);
+    for (char *part = strtok_r(label, "/|;\n[]", &save); part; part = strtok_r(NULL, "/|;\n[]", &save)) {
+      part += strspn(part, " \t");
+      size_t len = strlen(language);
+      if (strncmp(part, language, len) || !strchr(" \t:", part[len]) || !part[len])
+        continue;
+      char fmt[48];
+      best_audio_of(part + len, fmt, sizeof fmt);
+      if (sound_codec(fmt) != SOUND_EAC3 || !strstr(fmt, "Atmos"))
+        continue;
+      int ambiguous = 0;
+      for (int j = 0; j < n; j++) {
+        const char *other = subs_lang_name(tracks[j].lang);
+        if (j == ord || !other || !*other || lang_match(lang, tracks[j].lang))
+          continue;
+        char folded[64];
+        lower(other, folded, sizeof folded);
+        ambiguous |= has_word(part + len, folded);
+      }
+      if (!ambiguous)
+        return 1;
+    }
+  }
+  return 0;
+}
+
 static int audio_file_atmos(const MkvAudio *tracks, int n, int ord) {
   if (ord < 0 || ord >= n || sound_codec(tracks[ord].codec) != SOUND_EAC3)
     return VID_ATMOS_UNPROVEN;
   if (aud_atmos_named(tracks[ord].name))
     return VID_ATMOS_NAME;
-  const char *lang = tracks[ord].lang;
-  for (int i = 0; i < n; i++) {
-    const char *other = tracks[i].lang;
-    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 &&
-        (!*lang || !*other || !strcasecmp(lang, "und") || !strcasecmp(other, "und") || lang_match(lang, other)))
-      return VID_ATMOS_UNPROVEN;
-  }
+  if (!aud_main_name(tracks[ord].name))
+    return VID_ATMOS_UNPROVEN;
+  for (int i = 0; i < n; i++)
+    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 && aud_main_name(tracks[i].name))
+      return audio_label_language(tracks, n, ord) ? VID_ATMOS_LABEL : VID_ATMOS_UNPROVEN;
   char label[1200], fmt[48];
   snprintf(label, sizeof label, "%s %s %s %s", P.st.name, P.st.addon, P.st.title, P.st.filename);
   best_audio_of(label, fmt, sizeof fmt);

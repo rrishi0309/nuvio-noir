@@ -25,8 +25,13 @@ static void atmos_source_evidence(void) {
   static const char *const names[] = { "DDP5.1 Atmos", "DD+ Atmos", "DDPA5.1", "EAC3 JOC", "ᴬᵀᴹᴼˢ", "Atmos" };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     snprintf(P.st.filename, sizeof P.st.filename, "Release.%s.mkv", names[i]);
-    assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_LABEL);
+    assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_LABEL);
+    assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_UNPROVEN);
+    assert(audio_file_atmos(tracks, 2, 1) == VID_ATMOS_UNPROVEN);
   }
+  strcpy(P.st.title, "[English: DD+ Atmos] / [Spanish: DD+]");
+  assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_LABEL);
+  assert(audio_file_atmos(tracks, 2, 1) == VID_ATMOS_UNPROVEN);
   strcpy(tracks[1].lang, "en");
   assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_UNPROVEN);
   tracks[1].lang[0] = 0;
@@ -34,6 +39,7 @@ static void atmos_source_evidence(void) {
   strcpy(tracks[0].name, "English JOC");
   assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_NAME);
   tracks[0].name[0] = 0;
+  P.st.title[0] = 0;
   strcpy(P.st.filename, "Release.TrueHD Atmos / DD+ 5.1.mkv");
   assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_UNPROVEN);
   strcpy(P.st.filename, "Release.TrueHD Atmos / DD+ JOC 5.1.mkv");
