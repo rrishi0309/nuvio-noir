@@ -28,6 +28,7 @@ typedef struct {
 typedef struct {
   FmtChip res, range, audio, video; /* video is for codec warnings and Info, empty when unlabelled */
   char size[24], bitrate[24], service[24], release[256], addon[96], why[128];
+  char labelRange[32], labelAudio[32]; /* formats named by the addon */
   int out, needsDownload, instant;
   int dvHere, atmosHere;
 } FmtFacts;
@@ -37,6 +38,8 @@ typedef struct {
 void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio);
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out);
 void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap);
+/* Source rows also show named formats while a playback route is unknown. */
+void fmtfacts_source_badges(const FmtFacts *f, char *out, size_t cap);
 const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
                            int preferDvAtmos);
 

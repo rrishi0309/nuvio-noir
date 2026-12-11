@@ -3122,8 +3122,7 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
   else
     return 0;
   copy_str(o->addon, sizeof o->addon, addon);
-  copy_str(o->name, sizeof o->name, js_str(s, "name", ""));
-  copy_str(o->title, sizeof o->title, js_str(s, "description", js_str(s, "title", "")));
+  addon_stream_labels(s, o);
   const cJSON *bh = js_obj(s, "behaviorHints");
   const cJSON *cached = cJSON_GetObjectItemCaseSensitive(bh, "cached");
   if (sb_stream_is_debrid_link(o)) {
@@ -3131,9 +3130,8 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
       o->cache = cJSON_IsTrue(cached) ? STREAM_CACHE_READY : STREAM_CACHE_PENDING;
       o->debridVerified = 1;
     } else
-      o->cache = best_stream_cache_label(o->name, o->title);
+      o->cache = best_stream_cache(o, NULL, 0);
   }
-  copy_str(o->filename, sizeof o->filename, js_str(bh, "filename", ""));
   copy_str(o->binge, sizeof o->binge, js_str(bh, "bingeGroup", ""));
   o->notWeb = js_bool(bh, "notWebReady", 0);
   o->size = sane_size(js_numstr(bh, "videoSize", 0));
@@ -3235,6 +3233,7 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   copy_str(out->name, sizeof out->name, js_str(s, "name", ""));
   copy_str(out->addon, sizeof out->addon, js_str(s, "addon", ""));
   copy_str(out->title, sizeof out->title, js_str(s, "title", ""));
+  copy_str(out->labelTitle, sizeof out->labelTitle, js_str(s, "labelTitle", ""));
   out->p2p = !strncmp(out->url, "p2p://", 6);
   out->addonKey = strtoull(js_str(s, "addonKey", ""), NULL, 16);
   out->debridVerified = js_bool(s, "debrid", 0);
@@ -3242,7 +3241,7 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   if (cache == STREAM_CACHE_READY || cache == STREAM_CACHE_PENDING)
     out->cache = cache;
   else if (sb_stream_is_debrid_link(out))
-    out->cache = best_stream_cache_label(out->name, out->title);
+    out->cache = best_stream_cache(out, NULL, 0);
   copy_str(out->hdrs, sizeof out->hdrs, js_str(s, "hdrs", ""));
   copy_str(out->rhdrs, sizeof out->rhdrs, js_str(s, "rhdrs", ""));
   copy_str(out->binge, sizeof out->binge, js_str(s, "binge", ""));
@@ -3255,6 +3254,8 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
   cJSON_AddStringToObject(o, "name", s->name);
   cJSON_AddStringToObject(o, "addon", s->addon);
   cJSON_AddStringToObject(o, "title", s->title);
+  if (s->labelTitle[0])
+    cJSON_AddStringToObject(o, "labelTitle", s->labelTitle);
   if (s->addonKey) {
     char key[17];
     snprintf(key, sizeof key, "%llx", s->addonKey);
@@ -3666,10 +3667,7 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
   return r->tok;
 }
 void sb_stream_info(const Stream *s, char *out, size_t cap) {
-  snprintf(out, cap, "%s %s %s", s->name[0] ? s->name : s->addon, s->title, s->filename);
-  for (char *p = out; *p; p++)
-    if (*p == '\n' || *p == '\r' || *p == '\t')
-      *p = ' ';
+  best_stream_info(s, out, cap);
 }
 /* a remembered stream is only offered again to the account that played it, and only while the addon it came from is
    still installed and on (another account's, an older one's or a removed addon's streams never come back) */

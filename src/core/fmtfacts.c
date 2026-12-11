@@ -36,7 +36,7 @@ FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
 static void chip(FmtChip *c, FmtChipState state, const char *word, const char *plays) {
   c->state = state;
   if (state == FMT_FALLBACK)
-    snprintf(c->text, sizeof c->text, "%s > %s", word, plays);
+    snprintf(c->text, sizeof c->text, "%.30s > %.30s", word, plays);
   else if (state == FMT_UNKNOWN && *word)
     snprintf(c->text, sizeof c->text, "%s ?", word);
   else
@@ -55,37 +55,21 @@ static const char *word_at(const char *s, const char *w) {
       return p;
   return NULL;
 }
-/* Read a named profile next to the DV tag. Mask it for the audio parser so 8.1 isn't a channel count. */
-static const char *dv_profile(char *label) {
-  static const char *const tags[] = { "dolby vision", "dolby.vision", "dolbyvision", "dovi", "dvp", "dv" };
-  static const char *const profiles[] = { "8.1", "8.4", "7", "5", "8" };
-  for (size_t i = 0; i < sizeof tags / sizeof *tags; i++) {
-    const char *p = word_at(label, tags[i]);
-    if (!p && i == 4) {
-      for (const char *q = label; (q = strcasestr(q, "dvp")); q += 3)
-        if ((q == label || !token_char(q[-1])) && isdigit((unsigned char)q[3])) {
-          p = q;
-          break;
-        }
-    }
-    if (!p)
-      continue;
-    p += strlen(tags[i]);
-    p += strspn(p, " ._-:(");
-    if (!strncasecmp(p, "profile", 7))
-      p += 7;
-    if (*p == 'p' || *p == 'P')
-      p++;
-    p += strspn(p, " ._-:(");
-    for (size_t j = 0; j < sizeof profiles / sizeof *profiles; j++) {
-      size_t n = strlen(profiles[j]);
-      if (strncmp(p, profiles[j], n) || token_char(p[n]))
-        continue;
-      memset(label + (p - label), ' ', n);
-      return profiles[j];
-    }
+static const char *dv_profile_name(int profile) {
+  switch (profile) {
+  case 5:
+    return "5";
+  case 7:
+    return "7";
+  case 8:
+    return "8";
+  case 81:
+    return "8.1";
+  case 84:
+    return "8.4";
+  default:
+    return "";
   }
-  return "";
 }
 static int extension(const char *s, const char *ext, int url) {
   size_t n = url ? strcspn(s, "?#") : strlen(s), e = strlen(ext);
@@ -259,28 +243,6 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
   chip(c, *name && strncmp(name, "Atmos", 5) && verify == 1 ? FMT_EXACT : FMT_UNKNOWN, name, NULL);
   return codec == SOUND_TRUEHD && atmos && c->state == FMT_EXACT;
 }
-static int instant_service(const Stream *s, char *out, size_t cap) {
-  static const char *const codes[] = { "RD", "AD", "PM", "TB", "DL", "ED", "OC" };
-  for (size_t i = 0; i < sizeof codes / sizeof *codes; i++) {
-    const char *p = word_at(s->name, codes[i]);
-    if (!p)
-      p = word_at(s->title, codes[i]);
-    if (!p)
-      continue;
-    p += strlen(codes[i]);
-    p += strspn(p, " ");
-    if (*p == '+' || !strncmp(p, "⚡", strlen("⚡"))) {
-      snprintf(out, cap, "%s+", codes[i]);
-      return 1;
-    }
-  }
-  if (word_at(s->name, "instant") || word_at(s->title, "instant") || word_at(s->name, "cached") ||
-      word_at(s->title, "cached")) {
-    snprintf(out, cap, "Instant");
-    return 1;
-  }
-  return 0;
-}
 static void why_line(char *out, size_t cap, int dv, int atmos, int direct, int instant, int fits, int lang) {
   const char *words[] = { dv ? "Dolby Vision here" : NULL,        atmos ? "Atmos here" : NULL,
                           direct ? "Plays direct" : NULL,         instant ? "Instant" : NULL,
@@ -310,12 +272,17 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     snprintf(langs.pri, sizeof langs.pri, "%s", in->audioLang);
   StreamTags tags;
   best_stream_tags(s, &langs, in->title, &tags);
-  const char *prof = !strncmp(hdr, "DV", 2) ? dv_profile(label) : "";
+  const char *prof = dv_profile_name(best_dv_profile(label));
   best_audio_of(label, audio, sizeof audio);
   if (!audio[0] && word_at(label, "LPCM"))
     snprintf(audio, sizeof audio, "LPCM");
   if (!audio[0] && word_at(label, "Vorbis"))
     snprintf(audio, sizeof audio, "Vorbis");
+  if (*prof && !strncmp(hdr, "DV", 2))
+    snprintf(out->labelRange, sizeof out->labelRange, "DV %s%.16s", prof, hdr + 2);
+  else
+    snprintf(out->labelRange, sizeof out->labelRange, "%s", hdr);
+  dolby_word(audio, out->labelAudio, sizeof out->labelAudio, 0);
   int codec = sound_codec(audio), receiver = !!(in->pass & SOUND_PASS_TRUEHD);
   int dts = codec == SOUND_DTS || codec == SOUND_DTSHD, dl = dts ? lesson(in, "dts") : -1;
   int nativeDts = !receiver && (dl == 1 || (dl < 0 && in->caps && in->caps->dts));
@@ -354,8 +321,9 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
       (!strcmp(tags.codec, "AVC") && (word_at(label, "10bit") || word_at(label, "10-bit") || word_at(label, "10 bit")));
   if (av1 || hi10)
     chip(&out->video, av1 && in->caps && in->caps->av1 ? FMT_EXACT : FMT_UNKNOWN, hi10 ? "H.264 10-bit" : "AV1", NULL);
-  StreamCache cache = s->cache != STREAM_CACHE_UNKNOWN ? s->cache : best_stream_cache_label(s->name, s->title);
+  StreamCache cache = best_stream_cache(s, out->service, sizeof out->service);
   out->needsDownload = !s->p2p && cache == STREAM_CACHE_PENDING;
+  out->instant = cache == STREAM_CACHE_READY;
   const TvCaps anyPanel = { .maxRes = 2160, .hdr = 1, .dv = 1, .av1 = 1, .dts = 1, .truehd = 1 };
   BestRate rate;
   int eligible = best_rate(s, in->caps ? in->caps : &anyPanel, in->mbps, in->durMin, &rate);
@@ -373,40 +341,36 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     snprintf(out->bitrate, sizeof out->bitrate, "%.0f Mb/s", need);
   if (s->p2p && tags.seeds >= 0)
     snprintf(out->service, sizeof out->service, "%d", tags.seeds);
-  else if (s->url[0] && !s->p2p && !out->needsDownload) {
-    out->instant = instant_service(s, out->service, sizeof out->service);
-    if (cache == STREAM_CACHE_READY && !out->instant) {
-      out->instant = 1;
-      snprintf(out->service, sizeof out->service, "Instant");
-    }
-  }
   if (!out->out && !out->needsDownload && s->url[0])
     why_line(out->why, sizeof out->why, dvHere, atmosHere, route == FMT_ROUTE_DIRECT, out->instant,
              eligible && in->mbps > 0 && need > 0 && best_rate_fits(&rate),
              langs.pri[0] && best_lang_tier(s, &langs) == 0);
 }
 
-/* Format names describe named media and the route it can use. Unknown chips are omitted. */
-void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap) {
+static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
   if (!cap)
     return;
   out[0] = 0;
-  if (f->out)
+  if (f->out && !source)
     return;
   const FmtChip *chips[] = { &f->range, &f->audio, &f->res };
+  const char *labels[] = { f->labelRange, f->labelAudio, f->res.state == FMT_EXACT ? f->res.text : "" };
   size_t used = 0;
   for (size_t i = 0; i < sizeof chips / sizeof *chips; i++) {
     const FmtChip *c = chips[i];
-    if (c->state == FMT_UNKNOWN || !strcmp(c->text, "HDR"))
+    int named = source && (f->out || c->state == FMT_UNKNOWN);
+    const char *word = named ? labels[i] : c->text;
+    if (!*word || (c->state == FMT_UNKNOWN && !named) || (!source && !strcmp(word, "HDR")))
       continue;
-    const char *word = c->text, *sep = used ? " · " : "";
+    const char *sep = used ? " · " : "";
     const char *arrow = strstr(word, " > ");
     int n;
-    if (i == 0 && f->dvHere)
+    if (!named && i == 0 && f->dvHere)
       n = snprintf(out + used, cap - used, "%sDolby Vision%s", sep, arrow ? " (8.1)" : "");
     else if (arrow) {
       const char *from = strstr(word, " Atmos");
-      n = snprintf(out + used, cap - used, "%s%.*s → %s", sep, (int)((from && from < arrow ? from : arrow) - word),
+      n = snprintf(out + used, cap - used, "%s%.*s → %s", sep,
+                   (int)((!source && from && from < arrow ? from : arrow) - word),
                    word, arrow + 3);
     } else
       n = snprintf(out + used, cap - used, "%s%s", sep, word);
@@ -416,6 +380,12 @@ void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap) {
     }
     used += (size_t)n;
   }
+}
+void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap) {
+  badges(f, out, cap, 0);
+}
+void fmtfacts_source_badges(const FmtFacts *f, char *out, size_t cap) {
+  badges(f, out, cap, 1);
 }
 
 const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,

@@ -47,4 +47,7 @@ typedef struct {
   long maxAge, staleRevalidate, staleError;
 } AddonCache;
 void addon_cache_hints(const cJSON *answer, AddonCache *out);
+struct Stream;
+/* Keep the label fields used by the format parser, including title when description is also supplied. */
+void addon_stream_labels(const cJSON *entry, struct Stream *out);
 #endif

@@ -65,6 +65,7 @@ typedef struct {
   const Stream *s;
   double sc, need, cap;
   int mute, res, weak, sized, tier, rank, place;
+  StreamCache cache;
   char sum[192];
 } BestRate; /* mute: its text names only DTS / TrueHD and this TV can't decode it; res: the resolution read from its
                text (0 none); weak: it plays, but on a stand-in (the sound is another track), or not at all (AV1, or
@@ -76,6 +77,11 @@ typedef struct {
 int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out);
 int best_rate_fits(const BestRate *r); /* the same bandwidth headroom used by the picker */
 StreamCache best_stream_cache_label(const char *name, const char *description);
+/* Explicit cache state wins over text. service, when supplied, receives a ready service badge such as "TB+". */
+StreamCache best_stream_cache(const Stream *s, char *service, size_t cap);
+/* Mark redundant HTTP(S) rows from different addons, in the supplied display order. Cached copies win ties in
+   release identity. The caller supplies n bytes for duplicate and may keep the original rows in addon views. */
+void best_stream_duplicates(const Stream *const *list, int n, unsigned char *duplicate);
 /* the pick among n streams: the panel's own resolution first, then lower ones, each only among streams the line
    carries, and in each the ones whose sound plays here before the DTS / TrueHD-only ones; NULL when nothing is left. c
    NULL = the kept caps (or a 1080p panel), mbps < 0 = the measured speed */
@@ -196,6 +202,8 @@ void best_stream_info(const Stream *s, char *out, size_t cap);
 /* the tags read from that text, as the player's info chips read them ("4K", "DV · HDR10", "EAC3 Atmos 5.1") */
 const char *best_res_of(const char *label);
 void best_hdr_of(const char *label, char *out, size_t cap);
+/* A named Dolby Vision profile, 81 for 8.1, 84 for 8.4, 0 if unspecified. */
+int best_dv_profile(const char *label);
 void best_audio_of(const char *label, char *out, size_t cap);
 int best_dolby_companion(const char *label, char *out, size_t cap);
 const char *best_converted_audio(const char *audio);

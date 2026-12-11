@@ -75,7 +75,7 @@ static void picked(const Stream *s, const BestRate *r, void *ud) {
     return;
   }
   assert(r && r->s == s);
-  snprintf(lastTitle, sizeof lastTitle, "%s", s->title);
+  snprintf(lastTitle, sizeof lastTitle, "%.*s", (int)sizeof lastTitle - 1, s->title);
   calls++;
 }
 static void start(const char *mbps) {
@@ -179,8 +179,24 @@ static void dolby_lessons(void) {
   settings = NULL;
 }
 
+static void dolby_addon_flow(void) {
+  start("300");
+  caps.maxRes = 2160;
+  caps.hdr = caps.dv = 1;
+  want_order("picture", "");
+  want_lang("eng", 0);
+  offer_as("⚡ [TB⚡] 4K\nFixture.2160p.DV.P7.BDRemux.TrueHD.Atmos.7.1\n💾 48 GB\n🌐 English", 0);
+  now = 2;
+  tick();
+  assert(calls == 0);
+  offer_as("⚡ [TB⚡] 4K\nFixture.2160p.WEB-DL.DDP5.1.Atmos.HDR10+.DV\n💾 18 GB\n🌐 English", 1);
+  on_done(2, (void *)(uintptr_t)1);
+  assert(calls == 1 && strstr(lastTitle, "WEB-DL.DDP5.1.Atmos"));
+}
+
 int main(void) {
   dolby_lessons();
+  dolby_addon_flow();
   next_episode_flow();
   start("0");
   offer();
