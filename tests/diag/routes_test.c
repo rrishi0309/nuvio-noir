@@ -13,7 +13,8 @@
 #include <unistd.h>
 
 static const char *dataDir;
-static time_t jump;
+static time_t jump, monoJump;
+static int newBoot;
 static unsigned randomCalls;
 static int randomFails;
 
@@ -32,6 +33,19 @@ char *tvprobe_read(unsigned *rev, int *busy) {
   (void)rev;
   (void)busy;
   return strdup("This TV\ndevice_name = \"Example custom label\"\n");
+}
+void diag_test_boot_id(char *out) {
+  snprintf(out, 37, "11111111-1111-1111-1111-11111111111%d", newBoot);
+}
+
+#undef clock_gettime
+extern int clock_gettime(clockid_t, struct timespec *);
+
+int diag_test_clock(clockid_t clock, struct timespec *ts) {
+  int r = clock_gettime(clock, ts);
+  if (!r && clock != CLOCK_REALTIME)
+    ts->tv_sec += monoJump;
+  return r;
 }
 time_t diag_test_time(time_t *out) {
   struct timespec ts;
@@ -199,12 +213,25 @@ static void restored(void) {
   cJSON_Delete(page);
   assert(diag_set(0));
 }
+static void invalid_restore(int reboot) {
+  monoJump = 3600; /* an hour elapsed while the wall clock rolled back to the issue time */
+  newBoot = reboot;
+  if (reboot)
+    monoJump = 0; /* timestamps overlap, but the boot identity differs */
+  diag_restore();
+  assert(!diag_left());
+  char file[1200];
+  snprintf(file, sizeof file, "%s/remote-diagnostics", dataDir);
+  assert(access(file, F_OK) != 0);
+}
 int main(int argc, char **argv) {
   assert(argc == 3);
   dataDir = argv[1];
   if (!strcmp(argv[2], "first"))
     routes();
-  else
+  else if (!strcmp(argv[2], "restart"))
     restored();
+  else
+    invalid_restore(!strcmp(argv[2], "reboot"));
   return 0;
 }

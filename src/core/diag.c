@@ -16,10 +16,14 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__) && !defined(SB_DIAG_TEST)
+#include <sys/sysctl.h>
+#endif
 
 #define DIAG_MAX_SECONDS (8 * 3600)
 #define DIAG_RATE 12
 #define DIAG_PAGE 500
+#define BOOT_ID_LEN 36
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static char token[DIAG_TOKEN_LEN + 1], path[1200];
@@ -29,8 +33,34 @@ static char *snapshot;
 
 static time_t mono(void) {
   struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+  if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+    return ts.tv_sec;
+#endif
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return ts.tv_sec;
+}
+
+static int boot_id(char id[BOOT_ID_LEN + 1]) {
+  id[0] = 0;
+#ifdef SB_DIAG_TEST
+  extern void diag_test_boot_id(char *out);
+  diag_test_boot_id(id);
+#elif defined(__APPLE__)
+  size_t size = BOOT_ID_LEN + 1;
+  if (sysctlbyname("kern.bootsessionuuid", id, &size, NULL, 0))
+    return 0;
+#elif defined(__linux__)
+  FILE *file = fopen("/proc/sys/kernel/random/boot_id", "r");
+  if (!file)
+    return 0;
+  int ok = fgets(id, BOOT_ID_LEN + 1, file) != NULL;
+  fclose(file);
+  if (!ok)
+    return 0;
+#endif
+  id[BOOT_ID_LEN] = 0;
+  return strspn(id, "0123456789abcdefABCDEF-") == BOOT_ID_LEN;
 }
 
 static int left_locked(void) {
@@ -55,23 +85,24 @@ int diag_token(char out[DIAG_TOKEN_LEN + 1]) {
   return on != 0;
 }
 
-static void session(const char *key, time_t until) {
+static void session(const char *key, time_t until, time_t monoUntil) {
   pthread_mutex_lock(&mu);
   snprintf(token, sizeof token, "%s", key);
   deadline = until;
-  monoDeadline = key[0] ? mono() + until - time(NULL) : 0;
+  monoDeadline = monoUntil;
   requests = 0;
   free(snapshot);
   snapshot = NULL;
   pthread_mutex_unlock(&mu);
 }
-static int save(const char *key, time_t until) {
-  char tmp[sizeof path + 8], line[80];
+static int save(const char *key, time_t issued, int duration, time_t monoUntil, const char *boot) {
+  char tmp[sizeof path + 8], line[160];
   snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
   int fd = mkstemp(tmp);
   if (fd < 0)
     return 0;
-  int n = snprintf(line, sizeof line, "%s %jd\n", key, (intmax_t)until);
+  int n = snprintf(line, sizeof line, "%s %jd %d %jd %s\n", key, (intmax_t)issued, duration,
+                   (intmax_t)monoUntil, boot);
   int ok = write(fd, line, (size_t)n) == n && fsync(fd) == 0;
   ok = close(fd) == 0 && ok;
   if (ok && !rename(tmp, path))
@@ -88,23 +119,32 @@ void diag_restore(void) {
   FILE *f = fopen(path, "r");
   if (!f)
     return;
-  char key[DIAG_TOKEN_LEN + 1], extra;
-  intmax_t until = 0;
-  int n = fscanf(f, "%32[0-9a-f] %jd %c", key, &until, &extra);
+  char key[DIAG_TOKEN_LEN + 1], savedBoot[BOOT_ID_LEN + 1], currentBoot[BOOT_ID_LEN + 1], extra;
+  int duration = 0;
+  intmax_t issued = 0, monoUntil = 0;
+  int n = fscanf(f, "%32[0-9a-f] %16jd %5d %16jd %36[0-9a-fA-F-] %c", key, &issued, &duration, &monoUntil,
+                 savedBoot, &extra);
   fclose(f);
-  time_t now = time(NULL);
-  if (n == 2 && strlen(key) == DIAG_TOKEN_LEN && until > now && until <= now + DIAG_MAX_SECONDS) {
-    session(key, (time_t)until);
+  intmax_t wallNow = time(NULL), monoNow = mono();
+  intmax_t wallLeft = issued + duration - wallNow, monoLeft = monoUntil - monoNow;
+  if (n == 5 && strlen(key) == DIAG_TOKEN_LEN && (duration == 2 * 3600 || duration == DIAG_MAX_SECONDS) &&
+      boot_id(currentBoot) && !strcmp(savedBoot, currentBoot) &&
+      issued > 0 && issued <= wallNow && (intmax_t)(time_t)(issued + duration) == issued + duration &&
+      monoUntil >= duration && (intmax_t)(time_t)monoUntil == monoUntil && monoLeft > 0 && monoLeft <= duration &&
+      wallLeft > 0 && wallLeft <= monoLeft + 2) {
+    session(key, (time_t)(issued + duration), (time_t)monoUntil);
     httpd_diag_start();
-  } else
+  } else {
+    session("", 0, 0);
     unlink(path);
+  }
 }
 static int diag_clear_session(void) {
-  session("", 0);
+  session("", 0, 0);
   if (!unlink(path) || errno == ENOENT)
     return 1;
   /* A private tombstone also prevents a relaunch from restoring a session. */
-  return save("", 0);
+  return save("", 0, 0, 0, "-");
 }
 
 int diag_set(int hours) {
@@ -122,10 +162,12 @@ int diag_set(int hours) {
   char key[DIAG_TOKEN_LEN + 1];
   for (size_t i = 0; i < sizeof bytes; i++)
     snprintf(key + 2 * i, 3, "%02x", bytes[i]);
-  time_t until = time(NULL) + hours * 3600;
-  if (!save(key, until))
+  int duration = hours * 3600;
+  time_t issued = time(NULL), monoUntil = mono() + duration;
+  char boot[BOOT_ID_LEN + 1];
+  if (!save(key, issued, duration, monoUntil, boot_id(boot) ? boot : "-"))
     return 0;
-  session(key, until);
+  session(key, issued + duration, monoUntil);
   if (httpd_diag_start())
     return 1;
   diag_clear_session();
