@@ -107,7 +107,7 @@ static int lookList, openLookList; /* Appearance as the plain list (else two row
 #define NCAT 12
 #define MAXROWS 48
 static Setting profS[PROF_MAX + 2]; /* Profiles: each one (its editor), Add, Ask at start (screens/whos.c) */
-static Setting lookAcc, lookB[4], playBase[17], playS[13], audS[8], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
+static Setting lookAcc, lookB[5], playBase[17], playS[13], audS[8], lookS[10], langS[44], langOpt, keyS[4], traktS[6], addonS[40], acctS[1], supS[10];
 static Cat cats[NCAT]; static int ncat;
 static int cat_of(const Setting *opts) { for (int i = 0; i < ncat; i++) if (cats[i].opts == opts) return i; return -1; } /* a page by its rows (its place moves as pages come and go) */ /* (Keys leaves when this build carries every key) */
 
@@ -264,6 +264,7 @@ static void play_layout(void) {
     for (int i = 0; i < ncat; i++) if (cats[i].opts == lookS) cats[i].prev = NULL; set_count(lookS, n); }
   else { n = 1; lookS[0] = lookAcc; for (int i = 0; i < 3; i++) lookS[n++] = lookB[i];
     lookS[n++] = playBase[3]; if (on) { if (!home_rows_only()) lookS[n++] = lookB[3]; lookS[n++] = playBase[6]; } /* (Where: the LG face's own; a rows-only face's trailer plays behind Home) */ /* (where they play and their volume, right under them while they are on) */
+    lookS[n++] = lookB[4]; /* Reduce motion, last (Home Studio has it too, with Noir) */
     for (int i = 0; i < ncat; i++) if (cats[i].opts == lookS) cats[i].prev = "look"; set_count(lookS, n); }
   set_count(traktS, trakt_opts());
   set_count(supS, about_opts());
@@ -317,6 +318,7 @@ static void build(void) {
   set_s(&lookAcc, "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20, look_def("accent")); /* first, right under its picture */
   set_s(&lookB[1], "clockFormat", "Clock", "24-hour or 12-hour time, everywhere the app shows it", CLOCKO, 2, look_def("clockFormat"));
   set_s(&lookB[2], "spoilers", "Spoilers", "", SPOILO, 3, look_def("spoilers")); /* the episodes not watched yet: their stills blurred, and their descriptions too if asked */
+  set_s(&lookB[4], "reduceMotion", "Reduce motion", "Pictures and words cut or fade instead of moving; cards don't grow or play previews", OO, 2, "false"); /* (ui/motion.c, SPEC 1.5) */
   set_s(&lookB[0], "ssDelay", "Screensaver", "After a while without a key, the titles of the moment fill the screen", SS_OPTS, 5, look_def("ssDelay"));
   /* language names are shown in their own language, never translated */
   set_s(&langOpt, "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");

@@ -60,4 +60,14 @@ void tmdb_apply_meta(cJSON *meta, const TmdbLoc *L);
    0 when there is no key. path: "/movie/123/release_dates" */
 #include "core/net.h"
 unsigned tmdb_request(const char *path, NetCb cb, void *ud);
+
+/* Nuvio Noir's Top 10 rows (docs/design/SPEC.md 4.1): TMDB's trending films (tv 0) or series (tv 1) of the day. The
+   list is asked at most every 6 h (a call each), and a title new to it costs one call for its IMDb id, once. Answers
+   what is known now (asking when it's stale): the titles with an IMDb id, each with its place in TMDB's list (rank,
+   1-10: a title left out keeps the others' numbers true). Its pictures are TMDB's (poster w342, backdrop w1280) */
+typedef struct { char imdb[16], name[128], poster[160], bg[160], desc[600]; int rank, year; } TmdbTop;
+int      tmdb_top10(int tv, TmdbTop *out, int max);
+unsigned tmdb_top10_gen(void);         /* changes when either list changes */
+int      tmdb_top10_offered(void);     /* the lists can be had: a key (or the development fixture, SB_TMDB_FIXTURE) */
+int      tmdb_noir_calls(void);        /* Noir's own TMDB calls today (the Top 10s, their IMDb ids), as counted */
 #endif

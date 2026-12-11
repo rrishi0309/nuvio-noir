@@ -2,6 +2,7 @@
 #include "core/taste.h"
 #include "core/tastegraph.h"
 #include "core/tastectx.h"
+#include "core/rowplan.h"
 #include "core/store.h"
 #include "core/tmdb.h"
 #include "core/net.h"
@@ -90,9 +91,10 @@ static int starts_load(TcStart *out, int max) {
   }
   for (int i = 1; i < n; i++) { TcStart v = out[i]; int k = i - 1; while (k >= 0 && out[k].t > v.t) { out[k + 1] = out[k]; k--; } out[k + 1] = v; } return n; }
 /* the facts of a title the graph knows (kind, length, genres): the pool's, kept by the main thread */
-typedef struct { char imdb[16], ty; int code; char name[160], poster[64], back[64]; char *ov; float vote, score; int votes, year, runtime, ng; unsigned short gen[6]; char lang[4]; int src; unsigned md; } Pick; /* src: 0 For you, 1-2 Because, 3 gems, 4 new; md: its moods (1 << TMD_*) */
+typedef struct { char imdb[16], ty; int code; char name[160], poster[64], back[64]; char *ov; float vote, score; int votes, year, runtime, ng; unsigned short gen[6]; char lang[4]; int src; unsigned md; unsigned in; float sc[TL_N]; char rel[12]; } Pick; /* src: 0 For you, 1-2 Because, 3 gems, 4 new; md: its moods (1 << TMD_*); in: every list it is in (1 << TL_*), sc its score in each; rel: out then ("2026-11-14") */
 static int chosenMood = -1, moodFromMore = -1, timeMoment = TM_UNWIND; /* (the pill taken, TMD_*, -1 For you: kept for the visit, a profile's switch clears it; a mood taken from More stays in the line; the time's moment, unseen) */
-static Pick *pool; static int npool; static int poolCold, poolBaseline, poolQuick; static double poolAt; static char poolFor[16]; /* (poolQuick: a first pool made at once, the full build still to come) */
+static Pick *cold; static int ncold; /* (Noir's cold start: the titles of the week a cold build saw, kept apart from the picks) */
+static Pick *pool; static int npool; static int poolCold, poolBaseline, poolQuick; static double poolAt; static char poolFor[16]; static char poolBec[2][16], poolBecName[2][160]; /* (poolBec: the titles the two Because lists are about) */ /* (poolQuick: a first pool made at once, the full build still to come) */
 static const Pick *pool_find(const char *imdb) { for (int i = 0; i < npool; i++) if (!strcmp(pool[i].imdb, imdb)) return &pool[i]; return NULL; }
 void taste_started(const char *type, const char *id, const char *vid, int runtimeMin) {
   if (!id || !*id) return; lastAct = app_now(); char sid[24]; show_of(id, sid, sizeof sid); double now = wall(); TcCtx c; ctx_now(&c, now);
@@ -129,7 +131,7 @@ int taste_end_offer(const char *type, const char *id, int lastOfSeason) {
 static int tier(void) { int mb = plat_mem_total_mb(); return mb <= 0 || mb <= 1600 ? 0 : mb <= 3200 ? 1 : 2; }
 
 /* ---- the build: a snapshot of this profile on the main thread, the work on a worker ---- */
-typedef struct { TgInput in; TasteSeed *seeds, *quiet; char (*excl)[16]; char pid[16]; int baseline, quick; unsigned libv; TgOut out; Pick *picks; int npicks; TasteStats st; int ok; char xid[60][16]; int xcode[60], nx, xwait; double xAt; } Job;
+typedef struct { TgInput in; TasteSeed *seeds, *quiet; char (*excl)[16]; char pid[16]; int baseline, quick; unsigned libv; TgOut out; Pick *picks; int npicks; TasteStats st; int ok; char xid[60][16]; int xcode[60], nx, xwait; double xAt; char becId[2][16], becName[2][160]; Pick *cpicks; int ncpicks; } Job;
 static Job *job; static pthread_t th; static volatile int jobDone, stopNow, running;
 static double buildAfter; static int buildDay;
 static float lib_signal(const cJSON *l, double *t) {
@@ -223,6 +225,9 @@ static unsigned mood_bits(char ty, const unsigned short *gen, int ng, int runtim
   if (imdb && !strncmp(imdb, "tt", 2) && (aw_has(awW, nawW, atoi(imdb + 2)) || aw_has(awN, nawN, atoi(imdb + 2)))) m |= 1u << TMD_AWARD;
   #undef G
   return m; }
+static void pick_fill(Pick *q, const TgNode *x) { /* (a node's facts as a pick: the worker, never the drawing thread) */
+  snprintf(q->rel, sizeof q->rel, "%s", x->rel); snprintf(q->imdb, sizeof q->imdb, "%s", x->imdb); q->ty = (x->code & 1) ? 's' : 'm'; q->code = x->code; snprintf(q->name, sizeof q->name, "%s", x->name ? x->name : ""); snprintf(q->poster, sizeof q->poster, "%s", x->poster ? x->poster : ""); snprintf(q->back, sizeof q->back, "%s", x->back ? x->back : "");
+  q->ov = x->ov ? strdup(x->ov) : NULL; q->vote = x->vote; q->votes = x->votes; q->year = x->year; q->runtime = x->runtime; q->ng = x->ng; memcpy(q->gen, x->gen, sizeof q->gen); snprintf(q->lang, sizeof q->lang, "%s", x->lang); q->md = mood_bits(q->ty, x->gen, x->ng, x->runtime, x->vote, x->kw, x->nkw, x->imdb); }
 static void *worker(void *arg) {
   plat_thread_background(15); Job *j = arg; awards_load(); j->in.awW = awW; j->in.nawW = nawW; j->in.awN = awN; j->in.nawN = nawN; Uint32 t0 = SDL_GetTicks(); TgGraph g; tg_init(&g);
   if (!getenv("SB_TASTE_NOGRAPH")) { size_t n = 0; unsigned char *b = cache_read(graph_key(), 180 * 86400L, &n); if (b) { cJSON *x = cJSON_Parse((const char *)b); free(b); if (x) { tg_load(&g, x); cJSON_Delete(x); } } } /* (development: SB_TASTE_NOGRAPH, as a new device) */
@@ -231,36 +236,58 @@ static void *worker(void *arg) {
   /* the picks with their facts, for the main thread (it never touches the graph) */
   int cap = j->out.n; for (int L = 0; L < 4; L++) cap += j->out.nl[L]; j->picks = calloc((size_t)cap + 1, sizeof(Pick)); int n = 0;
   for (int L = -1; L < 4; L++) { int cnt = L < 0 ? j->out.n : j->out.nl[L]; for (int i = 0; i < cnt; i++) { const TgPick *p = L < 0 ? &j->out.p[i] : &j->out.lst[L][i]; TgNode *x = tg_get(&g, p->code); if (!x || !x->imdb[0]) continue;
-      int dup = 0; for (int k = 0; k < n && !dup; k++) dup = !strcmp(j->picks[k].imdb, x->imdb); if (dup) continue; Pick *q = &j->picks[n++];
-      snprintf(q->imdb, sizeof q->imdb, "%s", x->imdb); q->ty = (x->code & 1) ? 's' : 'm'; q->code = x->code; snprintf(q->name, sizeof q->name, "%s", x->name ? x->name : ""); snprintf(q->poster, sizeof q->poster, "%s", x->poster ? x->poster : ""); snprintf(q->back, sizeof q->back, "%s", x->back ? x->back : "");
-      q->ov = x->ov ? strdup(x->ov) : NULL; q->vote = x->vote; q->votes = x->votes; q->year = x->year; q->runtime = x->runtime; q->ng = x->ng; memcpy(q->gen, x->gen, sizeof q->gen); snprintf(q->lang, sizeof q->lang, "%s", x->lang); q->src = L + 1; q->score = p->score; q->md = mood_bits(q->ty, x->gen, x->ng, x->runtime, x->vote, x->kw, x->nkw, x->imdb); } }
+      int dup = -1; for (int k = 0; k < n && dup < 0; k++) if (!strcmp(j->picks[k].imdb, x->imdb)) dup = k;
+      if (dup >= 0) { j->picks[dup].in |= 1u << (L + 1); j->picks[dup].sc[L + 1] = p->score; continue; } /* (in another list too: kept as one pick, each list's place remembered) */
+      Pick *q = &j->picks[n++]; pick_fill(q, x); q->in = 1u << (L + 1); q->sc[L + 1] = p->score; q->src = L + 1; q->score = p->score; } }
   j->npicks = n; j->ok = ok && n > 0;
+  if (j->out.ntrend > 0 && (j->cpicks = calloc((size_t)j->out.ntrend, sizeof(Pick)))) for (int i = 0; i < j->out.ntrend; i++) { TgNode *x = tg_get(&g, j->out.trend[i]); if (!x || !x->imdb[0] || !x->poster || !x->poster[0]) continue; /* (the cold start's row: TMDB's order, watched ones too) */
+    Pick *q = &j->cpicks[j->ncpicks++]; pick_fill(q, x); q->src = -1; q->score = 1 - (float)i / 20; }
+  for (int k = 0; k < 2; k++) { TgNode *x = j->out.because[k] ? tg_get(&g, j->out.because[k]) : NULL; if (x && x->imdb[0]) { snprintf(j->becId[k], sizeof j->becId[k], "%s", x->imdb); snprintf(j->becName[k], sizeof j->becName[k], "%s", x->name ? x->name : ""); } } /* (what each Because list is about) */
   if (fc.n || g.nn != known) { cJSON *sv = tg_save(&g, j->in.factsMax); char *t = cJSON_PrintUnformatted(sv); cJSON_Delete(sv); if (t) { cache_write(graph_key(), (const unsigned char *)t, strlen(t)); free(t); } } /* (nothing new learnt: the kept graph as it is) */
   j->st.requests = fc.n; j->st.nodes = g.nn; j->st.picks = n; j->st.seconds = (SDL_GetTicks() - t0) / 1000.0; j->st.baseline = j->baseline; tg_free(&g);
   __sync_synchronize(); jobDone = 1; return NULL; }
 static TasteStats last;
+/* the TMDB requests Taste's builds made today, kept for the whole TV ("tasteReqDay" {"d", "n"} in the store's root:
+   not "tasteCalls", a person's own) and logged with Noir's (SPEC 4.4): counts only. The builds keep their own limits;
+   Noir's calls are capped in core/tmdb.c */
+static void calls_day(int k) { char d[16]; time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); strftime(d, sizeof d, "%Y-%m-%d", &tm);
+  const cJSON *o = store_root_node("tasteReqDay"); int n = rowplan_calls_used(d, js_str(o, "d", ""), (int)js_num(o, "n", 0)) + (k > 0 ? k : 0);
+  if (k > 0) { cJSON *c = cJSON_CreateObject(); cJSON_AddStringToObject(c, "d", d); cJSON_AddNumberToObject(c, "n", n); store_root_set_node("tasteReqDay", c); }
+  fprintf(stderr, "[taste] TMDB requests today: %d by Taste's builds, %d of %d by Noir's rows\n", n, tmdb_noir_calls(), RP_CALLS_DAY); }
 void taste_stats(TasteStats *s) { *s = last; }
 
 /* ---- the pool: kept per profile a day (it is cheap to make again) ---- */
 static void pool_free(void) { for (int i = 0; i < npool; i++) free(pool[i].ov); free(pool); pool = NULL; npool = 0; }
+static void cold_free(void) { for (int i = 0; i < ncold; i++) free(cold[i].ov); free(cold); cold = NULL; ncold = 0; }
+/* a pick kept: [imdb, "m"|"s", name, poster, back, overview, vote, votes, year, runtime, src, score, code, [genres], lang, moods, lists, [each list's score], released] */
+static cJSON *pick_json(const Pick *p) { cJSON *o = cJSON_CreateArray(); cJSON_AddItemToArray(o, cJSON_CreateString(p->imdb)); cJSON_AddItemToArray(o, cJSON_CreateString(p->ty == 's' ? "s" : "m")); cJSON_AddItemToArray(o, cJSON_CreateString(p->name));
+  cJSON_AddItemToArray(o, cJSON_CreateString(p->poster)); cJSON_AddItemToArray(o, cJSON_CreateString(p->back)); cJSON_AddItemToArray(o, cJSON_CreateString(p->ov ? p->ov : "")); double v[] = { p->vote, p->votes, p->year, p->runtime, p->src, p->score, p->code };
+  for (unsigned k = 0; k < sizeof v / sizeof *v; k++) cJSON_AddItemToArray(o, cJSON_CreateNumber(v[k])); cJSON *gg = cJSON_CreateArray(); for (int k = 0; k < p->ng; k++) cJSON_AddItemToArray(gg, cJSON_CreateNumber(p->gen[k])); cJSON_AddItemToArray(o, gg); cJSON_AddItemToArray(o, cJSON_CreateString(p->lang)); cJSON_AddItemToArray(o, cJSON_CreateNumber(p->md));
+  cJSON_AddItemToArray(o, cJSON_CreateNumber(p->in)); cJSON *sc = cJSON_CreateArray(); for (int k = 0; k < TL_N; k++) cJSON_AddItemToArray(sc, cJSON_CreateNumber(p->sc[k])); cJSON_AddItemToArray(o, sc); cJSON_AddItemToArray(o, cJSON_CreateString(p->rel)); return o; }
+static int pick_read(Pick *p, const cJSON *o) { if (cJSON_GetArraySize(o) < 15) return 0; memset(p, 0, sizeof *p);
+  #define S(i) (cJSON_IsString(cJSON_GetArrayItem(o, i)) ? cJSON_GetArrayItem(o, i)->valuestring : "")
+  #define N(i) (cJSON_GetArrayItem(o, i)->valuedouble)
+  snprintf(p->imdb, sizeof p->imdb, "%s", S(0)); p->ty = S(1)[0]; snprintf(p->name, sizeof p->name, "%s", S(2)); snprintf(p->poster, sizeof p->poster, "%s", S(3)); snprintf(p->back, sizeof p->back, "%s", S(4)); p->ov = *S(5) ? strdup(S(5)) : NULL;
+  p->vote = (float)N(6); p->votes = (int)N(7); p->year = (int)N(8); p->runtime = (int)N(9); p->src = (int)N(10); p->score = (float)N(11); p->code = (int)N(12); const cJSON *g; p->ng = 0; cJSON_ArrayForEach(g, cJSON_GetArrayItem(o, 13)) if (p->ng < 6) p->gen[p->ng++] = (unsigned short)g->valueint; snprintf(p->lang, sizeof p->lang, "%s", S(14));
+  p->md = cJSON_GetArraySize(o) > 15 ? (unsigned)N(15) : mood_bits(p->ty, p->gen, p->ng, p->runtime, p->vote, NULL, 0, p->imdb); /* (a pool kept before the moods: from its genres) */
+  if (cJSON_GetArraySize(o) > 18) { p->in = (unsigned)N(16); const cJSON *sc; int k = 0; cJSON_ArrayForEach(sc, cJSON_GetArrayItem(o, 17)) if (k < TL_N) p->sc[k++] = (float)sc->valuedouble; snprintf(p->rel, sizeof p->rel, "%s", S(18)); }
+  else if (p->src >= 0 && p->src < TL_N) { p->in = 1u << p->src; p->sc[p->src] = p->score; } /* (a pool kept before the lists were: its own list only) */
+  #undef S
+  #undef N
+  return 1; }
 static void pool_save(void) {
   cJSON *j = cJSON_CreateObject(); cJSON_AddNumberToObject(j, "at", poolAt); cJSON_AddNumberToObject(j, "cold", poolCold); cJSON_AddNumberToObject(j, "base", poolBaseline); cJSON_AddNumberToObject(j, "q", poolQuick); cJSON *a = cJSON_AddArrayToObject(j, "p");
-  for (int i = 0; i < npool; i++) { const Pick *p = &pool[i]; cJSON *o = cJSON_CreateArray(); cJSON_AddItemToArray(o, cJSON_CreateString(p->imdb)); cJSON_AddItemToArray(o, cJSON_CreateString(p->ty == 's' ? "s" : "m")); cJSON_AddItemToArray(o, cJSON_CreateString(p->name));
-    cJSON_AddItemToArray(o, cJSON_CreateString(p->poster)); cJSON_AddItemToArray(o, cJSON_CreateString(p->back)); cJSON_AddItemToArray(o, cJSON_CreateString(p->ov ? p->ov : "")); double v[] = { p->vote, p->votes, p->year, p->runtime, p->src, p->score, p->code };
-    for (unsigned k = 0; k < sizeof v / sizeof *v; k++) cJSON_AddItemToArray(o, cJSON_CreateNumber(v[k])); cJSON *gg = cJSON_CreateArray(); for (int k = 0; k < p->ng; k++) cJSON_AddItemToArray(gg, cJSON_CreateNumber(p->gen[k])); cJSON_AddItemToArray(o, gg); cJSON_AddItemToArray(o, cJSON_CreateString(p->lang)); cJSON_AddItemToArray(o, cJSON_CreateNumber(p->md)); cJSON_AddItemToArray(a, o); }
+  for (int i = 0; i < npool; i++) cJSON_AddItemToArray(a, pick_json(&pool[i]));
+  { cJSON *c = cJSON_AddArrayToObject(j, "c"); for (int i = 0; i < ncold; i++) cJSON_AddItemToArray(c, pick_json(&cold[i])); } /* (the cold start's titles of the week) */
+  { cJSON *b = cJSON_AddArrayToObject(j, "b"); for (int k = 0; k < 2; k++) { cJSON *e = cJSON_CreateArray(); cJSON_AddItemToArray(e, cJSON_CreateString(poolBec[k])); cJSON_AddItemToArray(e, cJSON_CreateString(poolBecName[k])); cJSON_AddItemToArray(b, e); } }
   char k[64]; pool_key(poolFor, k, sizeof k); char *t = cJSON_PrintUnformatted(j); cJSON_Delete(j); if (t) { cache_write(k, (const unsigned char *)t, strlen(t)); free(t); } }
 static void pool_load(void) {
-  pool_free(); poolQuick = 0; snprintf(poolFor, sizeof poolFor, "%s", profiles_active()); char k[64]; pool_key(poolFor, k, sizeof k); size_t n = 0; unsigned char *b = cache_read(k, 3 * 86400L, &n); if (!b) return;
+  pool_free(); cold_free(); poolQuick = 0; memset(poolBec, 0, sizeof poolBec); memset(poolBecName, 0, sizeof poolBecName); snprintf(poolFor, sizeof poolFor, "%s", profiles_active()); char k[64]; pool_key(poolFor, k, sizeof k); size_t n = 0; unsigned char *b = cache_read(k, 3 * 86400L, &n); if (!b) return;
   cJSON *j = cJSON_Parse((const char *)b); free(b); if (!j) return; poolAt = js_num(j, "at", 0); poolCold = (int)js_num(j, "cold", 0); poolBaseline = (int)js_num(j, "base", 0); poolQuick = (int)js_num(j, "q", 0); const cJSON *a = js_arr(j, "p"), *o; int c = cJSON_GetArraySize(a);
-  pool = calloc((size_t)c + 1, sizeof(Pick)); cJSON_ArrayForEach(o, a) { if (cJSON_GetArraySize(o) < 15) continue; Pick *p = &pool[npool++];
-    #define S(i) (cJSON_IsString(cJSON_GetArrayItem(o, i)) ? cJSON_GetArrayItem(o, i)->valuestring : "")
-    #define N(i) (cJSON_GetArrayItem(o, i)->valuedouble)
-    snprintf(p->imdb, sizeof p->imdb, "%s", S(0)); p->ty = S(1)[0]; snprintf(p->name, sizeof p->name, "%s", S(2)); snprintf(p->poster, sizeof p->poster, "%s", S(3)); snprintf(p->back, sizeof p->back, "%s", S(4)); p->ov = *S(5) ? strdup(S(5)) : NULL;
-    p->vote = (float)N(6); p->votes = (int)N(7); p->year = (int)N(8); p->runtime = (int)N(9); p->src = (int)N(10); p->score = (float)N(11); p->code = (int)N(12); const cJSON *g; p->ng = 0; cJSON_ArrayForEach(g, cJSON_GetArrayItem(o, 13)) if (p->ng < 6) p->gen[p->ng++] = (unsigned short)g->valueint; snprintf(p->lang, sizeof p->lang, "%s", S(14));
-    p->md = cJSON_GetArraySize(o) > 15 ? (unsigned)N(15) : mood_bits(p->ty, p->gen, p->ng, p->runtime, p->vote, NULL, 0, p->imdb); /* (a pool kept before the moods: from its genres) */
-    #undef S
-    #undef N
-  }
+  pool = calloc((size_t)c + 1, sizeof(Pick)); cJSON_ArrayForEach(o, a) if (pick_read(&pool[npool], o)) npool++;
+  { const cJSON *cl = js_arr(j, "c"); int cc = cJSON_GetArraySize(cl); if (cc > 0 && (cold = calloc((size_t)cc, sizeof(Pick)))) cJSON_ArrayForEach(o, cl) if (pick_read(&cold[ncold], o)) ncold++; }
+  { memset(poolBec, 0, sizeof poolBec); memset(poolBecName, 0, sizeof poolBecName); const cJSON *b = js_arr(j, "b"), *e; int k = 0; cJSON_ArrayForEach(e, b) { if (k >= 2) break; const cJSON *a0 = cJSON_GetArrayItem(e, 0), *a1 = cJSON_GetArrayItem(e, 1);
+    if (cJSON_IsString(a0)) snprintf(poolBec[k], sizeof poolBec[k], "%s", a0->valuestring); if (cJSON_IsString(a1)) snprintf(poolBecName[k], sizeof poolBecName[k], "%s", a1->valuestring); k++; } }
   cJSON_Delete(j); ver++; }
 int taste_ready(void) { return npool ? (poolCold ? 2 : 1) : 0; }
 
@@ -279,9 +306,11 @@ void taste_tick(int playing) {
   if (!SB_TASTE_ROW && !SB_TASTE_MORE) return;
   running = running ? (playing ? 2 : 1) : 0;
   if (job && jobDone) { pthread_join(th, NULL); running = 0; jobDone = 0;
-    if (job->ok && !strcmp(job->pid, profiles_active())) { pool_free(); pool = job->picks; npool = job->npicks; job->picks = NULL; poolCold = job->out.cold; poolBaseline = job->baseline; poolQuick = job->quick != 0; poolAt = wall(); if (poolCold) coldLib = job->libv; snprintf(poolFor, sizeof poolFor, "%s", job->pid); pool_save(); ver++; }
+    if (job->ok && !strcmp(job->pid, profiles_active())) { pool_free(); pool = job->picks; npool = job->npicks; job->picks = NULL; if (job->in.extras) memcpy(poolBec, job->becId, sizeof poolBec), memcpy(poolBecName, job->becName, sizeof poolBecName); /* (a small first build has no Because lists: the last ones kept) */ poolCold = job->out.cold; poolBaseline = job->baseline; poolQuick = job->quick != 0; poolAt = wall(); if (poolCold) coldLib = job->libv; snprintf(poolFor, sizeof poolFor, "%s", job->pid); if (job->ncpicks) { cold_free(); cold = job->cpicks; ncold = job->ncpicks; job->cpicks = NULL; } /* (a build that was not cold: the last week's titles kept) */ pool_save(); ver++; }
     last = job->st; fprintf(stderr, "[taste] built%s: %d requests, %d seeds (%d positive), %d titles known, %d picks%s%s, %.1f s (tier %d)\n", job->quick == 1 ? " at once from what is kept" : job->quick == 2 ? " first, small" : "", last.requests, job->out.seeds, job->out.positive, last.nodes, last.picks, job->out.cold ? ", cold start" : "", job->baseline ? ", simpler ordering" : "", last.seconds, last.tier);
+    calls_day(last.requests);
     if (job->picks) { for (int i = 0; i < job->npicks; i++) free(job->picks[i].ov); free(job->picks); }
+    if (job->cpicks) { for (int i = 0; i < job->ncpicks; i++) free(job->cpicks[i].ov); free(job->cpicks); }
     if (getenv("SB_TASTE_AUDIT")) taste_audit(); /* (development: every moment's row checked, counts only) */
     if (job->quick == 1 && !npool) quickNet = 1; /* (nothing kept to make picks from: a small build over the network next) */
     if (!job->quick) buildDay = today(); free(job->seeds); free(job->excl); free(job->quiet); free(job); job = NULL; }
@@ -417,7 +446,7 @@ static void fill_item(Item *it, const Pick *p) {
   if (p->runtime) { char r[24]; snprintf(r, sizeof r, "%d min", p->runtime); cJSON_AddStringToObject(m, "runtime", r); } if (p->vote > 0) cJSON_AddNumberToObject(m, "imdbRating", roundf(p->vote * 10) / 10);
   sb_fill_item(it, m, p->ty == 's' ? "series" : "movie"); cJSON_Delete(m); }
 static int lib_watched_now(const char *id) { cJSON *l = lib_get(id); const cJSON *s = js_obj(l, "state"); return js_num(s, "overallTimeWatched", 0) > 5 * 60000.0 || js_num(s, "timesWatched", 0) > 0; }
-int taste_row(ItemList *out, int max) {
+static int row_make(ItemList *out, int max, int own) {
   memset(out, 0, sizeof *out); if (!SB_TASTE_ROW) return 0; TasteMoment M; taste_moment(&M); out->items = calloc((size_t)max + 1, sizeof(Item)); if (!out->items) return 0;
   int mood = M.chosen > TMD_FORYOU && M.chosen < TMD_MORE ? M.chosen : 0;
   /* For you: a specific call's title first */
@@ -427,7 +456,7 @@ int taste_row(ItemList *out, int max) {
   if (!npool) return out->n;
   /* the pool: For you's own picks and the reasons that rise inside it (Because, gems, new); a mood: only its own */
   TcItem *ti = calloc((size_t)npool + 1, sizeof *ti); int m = 0; double now = wall(); const cJSON *rest = store_node("tasteRest");
-  for (int i = 0; i < npool; i++) { const Pick *p = &pool[i]; if (!pick_ok(p, now, rest)) continue; if (mood && !(p->md & (1u << mood))) continue;
+  for (int i = 0; i < npool; i++) { const Pick *p = &pool[i]; if (!pick_ok(p, now, rest)) continue; if (mood && !(p->md & (1u << mood))) continue; if (own && !mood && !(p->in & 1)) continue; /* (Noir: the reasons have rows of their own) */
     int dup = 0; for (int k = 0; k < out->n && !dup; k++) dup = !strcmp(out->items[k].id, p->imdb); if (dup) continue;
     TcItem *t = &ti[m++]; t->idx = i; t->series = p->ty == 's'; t->runtime = p->runtime; t->ng = p->ng; memcpy(t->gen, p->gen, sizeof t->gen); t->score = pick_score(p); }
   if (mood == TMD_SURPRISE) for (int i = 0; i < m; i++) { const Pick *p = &pool[ti[i].idx]; ti[i].score = (p->vote - 6) / 4 + ((unsigned)(p->code * 2654435761u >> 20) % 100) / 100.0f; } /* (confident, off the usual order) */
@@ -439,6 +468,45 @@ int taste_row(ItemList *out, int max) {
       const cJSON *mk; cJSON_ArrayForEach(mk, marks()) { if (js_num(mk, "m", 0) != TASTE_LOVE || strcmp(js_str(mk, "ty", ""), "movie")) continue; cJSON *l = lib_get(mk->string); double t; if (!l || !js_str(l, "poster", "")[0] || lib_signal(l, &t) == 0 || !t || now - t < 730 * 86400.0) continue;
         Item it; memset(&it, 0, sizeof it); snprintf(it.id, sizeof it.id, "%s", mk->string); snprintf(it.type, sizeof it.type, "movie"); snprintf(it.name, sizeof it.name, "%s", js_str(l, "name", "")); snprintf(it.poster, sizeof it.poster, "%s", js_str(l, "poster", "")); out->items[out->n++] = it; break; } } }
   free(ti); out->total = out->n; return out->n; }
+int taste_row(ItemList *out, int max) { return row_make(out, max, 0); }
+int taste_row_own(ItemList *out, int max) { return row_make(out, max, 1); }
+/* ---- Noir's rows from the picks (core/rowplan.c places them, screens/board_noir.inc shows them): each list in its own
+   order, a pick's score in it over the list's best (0..1, for this profile) ---- */
+static float list_max(int L) { static float mx[TL_N]; static unsigned mv; if (mv != ver) { mv = ver; for (int k = 0; k < TL_N; k++) { mx[k] = 0; for (int i = 0; i < npool; i++) if ((pool[i].in >> k & 1) && pool[i].sc[k] > mx[k]) mx[k] = pool[i].sc[k]; } }
+  return L >= 0 && L < TL_N && mx[L] > 0 ? mx[L] : 1; }
+int taste_list(int L, ItemList *out, float *s, int max) {
+  memset(out, 0, sizeof *out); if (!SB_TASTE_ROW || L < 0 || L >= TL_N || !npool || max <= 0) return 0; out->items = calloc((size_t)max + 1, sizeof(Item)); int *ix = malloc(sizeof(int) * (size_t)npool), m = 0;
+  if (!out->items || !ix) { free(ix); free(out->items); out->items = NULL; return 0; } double now = wall(); const cJSON *rest = store_node("tasteRest");
+  for (int i = 0; i < npool; i++) if ((pool[i].in >> L & 1) && pick_ok(&pool[i], now, rest)) ix[m++] = i; /* (Not for me, watched, in the library, resting: never) */
+  for (int a = 1; a < m; a++) for (int c = a; c > 0 && pool[ix[c]].sc[L] > pool[ix[c - 1]].sc[L]; c--) { int t = ix[c]; ix[c] = ix[c - 1]; ix[c - 1] = t; }
+  float mx = list_max(L); for (int k = 0; k < m && out->n < max; k++) { if (s) s[out->n] = pool[ix[k]].sc[L] / mx; fill_item(&out->items[out->n++], &pool[ix[k]]); }
+  free(ix); out->total = out->n; return out->n; }
+const char *taste_because(int k) { return k >= 0 && k < 2 && poolBec[k][0] ? poolBecName[k] : ""; }
+float taste_score(const char *id) { const Pick *p = id && npool ? pool_find(id) : NULL; if (!p) return -1; float best = 0;
+  for (int L = 0; L < TL_N; L++) if (p->in >> L & 1) { float v = p->sc[L] / list_max(L); if (v > best) best = v; } return best > 1 ? 1 : best; }
+int taste_pick_facts(const char *id, float *vote, char *rel, size_t cap) { const Pick *p = id ? pool_find(id) : NULL; if (!p) return 0; if (vote) *vote = p->vote; if (rel && cap) snprintf(rel, cap, "%s", p->rel); return 1; }
+/* ---- Noir's cold start (SPEC 4.6): "Pick a few you love" until a profile has finished 2 titles or loved 3, unless
+   Trakt is linked (its history seeds the graph) or the row was put away ("noirColdOff" {profile: 1}, the store's root) ---- */
+static int lib_finished(const cJSON *l) { const cJSON *s = js_obj(l, "state"); double ow = js_num(s, "overallTimeWatched", 0), du = js_num(s, "duration", 0);
+  if (js_num(s, "timesWatched", 0) > 0 || js_num(s, "flaggedWatched", 0) > 0) return 1; return strcmp(js_str(l, "type", ""), "movie") ? ow >= 90 * 60000.0 : du > 0 && ow >= 0.9 * du; } /* (a series: an hour and a half of it) */
+int taste_cold_due(void) {
+  if (!SB_TASTE_ROW || !SB_TASTE_MARKS || js_num(store_root_node("noirColdOff"), profiles_active(), 0) > 0 || scrobble_state() == TRAKT_LINKED) return 0;
+  int love = 0, fin = 0; const cJSON *e; cJSON_ArrayForEach(e, marks()) if (js_num(e, "m", 0) == TASTE_LOVE && ++love >= 3) return 0;
+  cJSON_ArrayForEach(e, store_node("lib")) if (lib_finished(e) && ++fin >= 2) return 0;
+  return 1; }
+void taste_cold_off(void) { const char *pid = profiles_active(); const cJSON *o = store_root_node("noirColdOff"); cJSON *n = cJSON_IsObject(o) ? cJSON_Duplicate(o, 1) : cJSON_CreateObject();
+  cJSON_DeleteItemFromObjectCaseSensitive(n, pid); cJSON_AddNumberToObject(n, pid, 1); store_root_set_node("noirColdOff", n); ver++; fprintf(stderr, "[taste] the cold start's row put away\n"); }
+/* the row's titles: the week's a cold build saw (watched ones too: they are the easiest to love), else For you's own;
+   Not for me never; one of each genre first (core/rowplan.h rowplan_spread) */
+int taste_cold_list(ItemList *out, int max) {
+  memset(out, 0, sizeof *out); const Pick *src = ncold ? cold : pool; int n = ncold ? ncold : npool, own = !ncold, m = 0; if (!SB_TASTE_ROW || n <= 0 || max <= 0) return 0;
+  int *ix = malloc(sizeof(int) * (size_t)n), *g = malloc(sizeof(int) * (size_t)n), *o = malloc(sizeof(int) * (size_t)n); double now = wall(); const cJSON *rest = store_node("tasteRest");
+  if (!ix || !g || !o) { free(ix); free(g); free(o); return 0; }
+  for (int i = 0; i < n; i++) { const Pick *p = &src[i]; if (!p->name[0] || !p->poster[0] || taste_hidden(p->imdb) || (own && (!(p->in & 1) || !pick_ok(p, now, rest)))) continue; ix[m++] = i; }
+  if (own) for (int a = 1; a < m; a++) for (int c = a; c > 0 && src[ix[c]].sc[TL_FORYOU] > src[ix[c - 1]].sc[TL_FORYOU]; c--) { int t = ix[c]; ix[c] = ix[c - 1]; ix[c - 1] = t; } /* (For you's own: best first) */
+  for (int i = 0; i < m; i++) g[i] = src[ix[i]].ng ? src[ix[i]].gen[0] : 0;
+  int k = rowplan_spread(g, m, o, max); out->items = k > 0 ? calloc((size_t)k + 1, sizeof(Item)) : NULL; for (int q = 0; q < k && out->items; q++) fill_item(&out->items[out->n++], &src[ix[o[q]]]);
+  free(ix); free(g); free(o); out->total = out->n; return out->n; }
 /* resting and the fallback's count: a pick shown counts once a day */
 void taste_row_shown(const Item *it, int place) {
   if (!it || place > 8 || !imdb_id(it->id)) return; static char seenToday[64][16]; static int nSeen, seenDay; int d = today(); if (d != seenDay) { seenDay = d; nSeen = 0; }

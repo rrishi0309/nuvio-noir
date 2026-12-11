@@ -41,6 +41,7 @@ void app_tick(float dt);
 void app_tick_behind(float dt);       /* behind another app (core/away.c): only what must go on, nothing drawn */
 void app_draw(void);
 void app_draw_under(void);            /* the page under the sheets (for their glass): backdrop, screen, top bar */
+int  app_drawing_under(void);         /* 1 while that page is being drawn into a sheet's glass (nothing see-through belongs in it) */
 float app_screen_alpha(void);         /* the entrance fade of the current screen (0..1) */
 int  app_is_board(Scr s);
 void app_open_item(const Item *it);   /* resume where it was left, or the title page */

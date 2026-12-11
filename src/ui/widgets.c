@@ -50,16 +50,16 @@ static void meta_parse(const char *ml, const char *genres, const char *name, Met
 #define MDOT 38.0f  /* 16 + 6 + 16 */
 static float meta_draw_at(const MetaParts *p, float x, float y, int px, uint32_t color, int draw) {
   float cx = x, badgePx = px * 0.74f; int first = 1;
-  float lh = text_line_height(px);
+  float lh = text_line_height(px); int nx = p->noir, wv = nx ? 500 : 600; float tr = nx ? 0 : 0.2f; uint32_t hi = nx ? C_TEXT1 : WHITE_A(255), gc = nx ? color : WHITE_A(179); /* (Noir's: meta_prep_noir) */
   #define SEP() do { if (!first) { if (draw) gfx_circle(cx + 16 + 3, y + lh / 2 - 2, 3, WHITE_A(107)); cx += MDOT; } first = 0; } while (0)
-  if (p->name[0]) { SEP(); float w = draw ? text_draw(p->name, cx, y, px, 800, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->name, px, 800, 0); cx += w; }
+  if (p->name[0]) { SEP(); int nw = nx ? 600 : 800; float w = draw ? text_draw(p->name, cx, y, px, nw, hi, 0, 0, ALIGN_LEFT) : text_width(p->name, px, nw, 0); cx += w; }
   if (p->imdb[0]) { SEP(); float bw = text_width("IMDb", (int)badgePx, 800, -0.4f) + 14, bh = badgePx + 9;
     if (draw) { gfx_rrect(cx, y + lh / 2 - bh / 2 - 2, bw, bh, 5, RGB(0xf5, 0xc5, 0x18)); text_draw("IMDb", cx + 7, y + lh / 2 - bh / 2 - 2 + 4 - (text_line_height((int)badgePx) - badgePx) / 2, (int)badgePx, 800, RGB(0, 0, 0), -0.4f, 0, ALIGN_LEFT); }
-    cx += bw + 10; float w = draw ? text_draw(p->imdb, cx, y, px, 700, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->imdb, px, 700, 0); cx += w; }
-  if (p->year[0]) { SEP(); float w = draw ? text_draw(p->year, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->year, px, 600, 0.2f); cx += w; }
-  if (p->rt[0]) { SEP(); float w = draw ? text_draw(p->rt, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->rt, px, 600, 0.2f); cx += w; }
-  if (p->rest[0]) { SEP(); float w = draw ? text_draw(p->rest, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->rest, px, 600, 0.2f); cx += w; }
-  if (p->genres[0]) { SEP(); float w = draw ? text_draw(p->genres, cx, y, px, 600, WHITE_A(179), 0.2f, 0, ALIGN_LEFT) : text_width(p->genres, px, 600, 0.2f); cx += w; }
+    cx += bw + 10; int iw = nx ? 500 : 700; float w = draw ? text_draw(p->imdb, cx, y, px, iw, hi, 0, 0, ALIGN_LEFT) : text_width(p->imdb, px, iw, 0); cx += w; }
+  if (p->year[0]) { SEP(); float w = draw ? text_draw(p->year, cx, y, px, wv, color, tr, 0, ALIGN_LEFT) : text_width(p->year, px, wv, tr); cx += w; }
+  if (p->rt[0]) { SEP(); float w = draw ? text_draw(p->rt, cx, y, px, wv, color, tr, 0, ALIGN_LEFT) : text_width(p->rt, px, wv, tr); cx += w; }
+  if (p->rest[0]) { SEP(); float w = draw ? text_draw(p->rest, cx, y, px, wv, color, tr, 0, ALIGN_LEFT) : text_width(p->rest, px, wv, tr); cx += w; }
+  if (p->genres[0]) { SEP(); float w = draw ? text_draw(p->genres, cx, y, px, wv, gc, tr, 0, ALIGN_LEFT) : text_width(p->genres, px, wv, tr); cx += w; }
   #undef SEP
   return cx - x;
 }
@@ -73,6 +73,7 @@ float meta_draw(const char *ml, const char *genres, const char *name, float x, f
   return meta_place(&p, meta_draw_at(&p, 0, 0, px, 0, 0), x, y, px, color, align);
 }
 void meta_prep(MetaParts *p, const char *ml, const char *genres, const char *name, int px) { meta_parse(ml, genres, name, p); p->px = px; p->lg = i18n_gen(); p->w = meta_draw_at(p, 0, 0, px, 0, 0); }
+void meta_prep_noir(MetaParts *p, const char *ml, const char *genres, const char *name, int px) { meta_parse(ml, genres, name, p); p->noir = 1; p->px = px; p->lg = i18n_gen(); p->w = meta_draw_at(p, 0, 0, px, 0, 0); }
 int meta_stale(const MetaParts *p) { return p->lg != i18n_gen(); }
 float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int align) { return meta_place(p, p->w, x, y, p->px, color, align); }
 
@@ -96,7 +97,8 @@ float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int alig
 #define PH_SPEED 760.0f /* units a second: a light crosses a poster in about a third of a second, one every 1.8 s */
 #define PH_PEAK 0.085f  /* the light's strength at its middle: low, a gleam on frosted glass, never a white band */
 #define PH_HALF 440.0f  /* half the light's width */
-#define PH_TINT RGB(0xdc, 0xd8, 0xf2) /* a cool lavender white: the light takes the surface's hue */
+static int cardNoir; /* Nuvio Noir's cards (card_noir, below) */
+#define PH_TINT (cardNoir ? C_TEXT1 : RGB(0xdc, 0xd8, 0xf2)) /* a cool lavender white: the light takes the surface's hue (Noir's: neutral, as its surfaces) */
 void gfx_xform_point(float *x, float *y); /* layout -> screen with the current transform (gfx.c) */
 static float ph_profile(float d) { float x = 1 - fabsf(d) / PH_HALF; if (x <= 0) return 0; return x * x * x * (x * (x * 6 - 15) + 10); } /* one wide soft swell: an S-curve (smootherstep) from the middle out, no core, no edge */
 /* the light's value (0..1) at a point of the tile (X in 0..PH_P, Y in 0..PH_VH); periodic in X */
@@ -169,7 +171,7 @@ static float ph_at(float ph, int rtl, float x, float y) {
   gfx_xform_point(&x, &y); float X = ph_lx(x, rtl) - ph; X = fmodf(X, PH_P); if (X < 0) X += PH_P;
   return ph_tile(X, clampf(y - PH_Y0, 0, PH_VH));
 }
-#define PH_SURF RGB(0x1e, 0x1c, 0x27)
+#define PH_SURF (cardNoir ? C_SURF2 : RGB(0x1e, 0x1c, 0x27)) /* (Noir: SPEC 2's neutral surface, never the purple) */
 void ph_surface(float x, float y, float w, float h, float r) { gfx_rrect_v(x, y, w, h, r, col_mix(PH_SURF, 0xffffffffu, 0.062f), col_mix(PH_SURF, 0xffffffffu, 0.014f)); if (w > 8 && h > 8) gfx_ring(x, y, w, h, r, 1, WHITE_A(12)); }
 void ph_box(float x, float y, float w, float h, float r) {
   if (w <= 0 || h <= 0) return;
@@ -304,7 +306,6 @@ int card_marks(const Item *it, float bx, float by, int dir) {
   return watched + inLib; }
 /* the Live now band's last card: All channels, a quiet glass tile with the live mark and its words */
 /* Nuvio Noir's cards (card_noir): corners of 24; a wide card's words inside it over a fade, a 4 px bar inset 12 */
-static int cardNoir;
 void card_noir(int on) { cardNoir = on; }
 #define CARD_RR (cardNoir ? RAD_CARD : CARD_R)
 static void allch_tile(float x, float y, float w, float h) { livewall_card(x, y, w, h, CARD_RR, 0); }
@@ -312,13 +313,13 @@ static void allch_tile(float x, float y, float w, float h) { livewall_card(x, y,
    from its middle; the bar under them, 4 high, 12 in from the edges (white: what is watched, the rest a quiet track) */
 static void noir_wide_foot(const Item *it, const CardPrep *cp, float x, float y, float w, float h) {
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT; float in = 16, tx = rtl ? x + w - in : x + in, bar = it->progress > 0 ? 12 + 4 + 10 : 14;
-  size_t nl = strlen(it->name); const char *ep = !strncmp(cp->lbl, it->name, nl) && cp->lbl[nl] == ' ' ? cp->lbl + nl + 2 : ""; /* (card_prep's label: the name, two spaces, "S2 E4") */
+  size_t nl = strlen(it->name); const char *ep = !strncmp(cp->lbl, it->name, nl) && cp->lbl[nl] == ' ' && cp->lbl[nl + 1] == ' ' ? cp->lbl + nl + 2 : ""; /* (both spaces there: never read past a label cut after the first) */ /* (card_prep's label: the name, two spaces, "S2 E4") */
   char sub[160]; snprintf(sub, sizeof sub, "%s%s%s", ep, ep[0] && cp->left[0] ? "  \xc2\xb7  " : "", cp->left);
   float l1 = text_line_height(T_META.px), l2 = sub[0] ? text_line_height(T_CAPTION.px) : 0, gh = h * 0.62f;
   gfx_rrect_v(x, y + h - gh, w, gh, RAD_CARD, BLACK_A(0), BLACK_A(224));
   float ty = y + h - bar - l2 - l1;
   text_draw(it->name, tx, ty, T_META.px, 600, C_TEXT1, 0, w - 2 * in, al);
-  if (sub[0]) text_draw(sub, tx, ty + l1, T_CAPTION.px, T_CAPTION.weight, C_TEXT2, 0, w - 2 * in, al);
+  if (sub[0]) text_draw(sub, tx, ty + l1, T_CAPTION.px, T_CAPTION.weight | TEXT_TNUM, C_TEXT2, 0, w - 2 * in, al); /* (its time left changes in place: tabular figures) */
   if (it->progress > 0) { float bw = w - 24, pw = fmaxf(bw * (it->progress > 1 ? 1 : it->progress), 4); /* (as noirkit's bar, from the reading side) */
     gfx_rrect(x + 12, y + h - 16, bw, 4, 2, WHITE_A(64)); gfx_rrect(rtl ? x + 12 + bw - pw : x + 12, y + h - 16, pw, 4, 2, C_TEXT1); } }
 static int card_body(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label, int loadArt) {
