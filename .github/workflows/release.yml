@@ -90,13 +90,21 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # The release notes come from docs/releases/<version>.md when it exists.
-          notes="docs/releases/${GITHUB_REF_NAME#v}.md"
-          if [ -f "$notes" ]; then notes_args=(--notes-file "$notes"); else notes_args=(--generate-notes); fi
+          # Relative ../ links in that file are rewritten to the tagged docs so they work on the release page.
+          src="docs/releases/${GITHUB_REF_NAME#v}.md"
+          notes="$RUNNER_TEMP/notes.md"
+          title="Nuvio Noir ${GITHUB_REF_NAME#v}"
+          if [ -f "$src" ]; then
+            sed "s#](\.\./#](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/#g" "$src" > "$notes"
+            notes_args=(--notes-file "$notes")
+          else
+            notes_args=(--generate-notes)
+          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --clobber
-            if [ -f "$notes" ]; then gh release edit "$GITHUB_REF_NAME" --notes-file "$notes"; fi
+            if [ -f "$src" ]; then gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes"; fi
           else
-            gh release create "$GITHUB_REF_NAME" release/* --verify-tag "${notes_args[@]}"
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "$title" "${notes_args[@]}"
           fi
 
   pages:
