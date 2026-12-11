@@ -332,7 +332,7 @@ static int hst_slot(const char *h) { /* under mu */
    its requests fail at once instead of holding the quick lane's slots. In memory only.
    The hosts after the TMDB ones (Share logs' relay and Trakt) are tried once, so their first failed connection already starts
    the lookup; net_host_blocked() speaks of TMDB's alone. ---- */
-static const char *const FIX_HOSTS[] = { "api.themoviedb.org", "image.tmdb.org", "api.telegra.ph", "api.trakt.tv" };
+static const char *const FIX_HOSTS[] = { "api.themoviedb.org", "image.tmdb.org", "api.trakt.tv" };
 #define NTMDB 2 /* FIX_HOSTS[0..NTMDB) are TMDB's */
 #define NFIX ((int)(sizeof FIX_HOSTS / sizeof FIX_HOSTS[0]))
 static pthread_mutex_t fxMu = PTHREAD_MUTEX_INITIALIZER;

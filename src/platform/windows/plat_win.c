@@ -120,7 +120,7 @@ static void crash_write(const CONTEXT *ctx, unsigned long code) {
   DWORD w;
   if (crashErr && crashErr != INVALID_HANDLE_VALUE)
     WriteFile(crashErr, b, (DWORD)n, &w, NULL);
-  for (int k = 0; k < 2; k++) { /* crash.log, and the kept log (Share logs sends it) */
+  for (int k = 0; k < 2; k++) { /* crash.log, and the kept log (available from Share logs) */
     HANDLE h = CreateFileW(k ? crashLog : crashPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, 0, NULL);
     if (h != INVALID_HANDLE_VALUE) {

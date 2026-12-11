@@ -936,8 +936,6 @@ int main(int argc, char **argv) {
 #if SB_MAC_MENU
   plat_menu_init(); /* the menu bar, in the app's language */
 #endif
-  if (!strcmp(store_get("netLogs", "false"), "true"))
-    httpd_net_logs(1); /* "Logs over the network": the server is up from the start */
   if (!text_init(plat_asset_dir(), gfx_scale()))
     return 1;
   boot_mark("text");
@@ -1423,20 +1421,21 @@ int main(int argc, char **argv) {
         crash_deep(3);
       static int bundleAt = -2;
       if (bundleAt == -2)
-        bundleAt = getenv("SB_BUNDLE_OUT") ? 400 : -1; /* development: what Share logs would send, written to a file */
+        bundleAt = getenv("SB_BUNDLE_OUT") ? 400 : -1; /* development: the Share logs bundle before the sharing scrub */
       {
         static int shareAt = -2, said;
         if (shareAt == -2)
           shareAt = getenv("SB_SHARE_AT") ? atoi(getenv("SB_SHARE_AT"))
-                                          : -1; /* development: Share logs at that frame, its code in the log */
+                                          : -1; /* development: Share logs at that frame */
         if (shareAt >= 0 && frame == shareAt)
           applog_share_start();
         if (shareAt >= 0 && frame > shareAt && !said) {
-          char o[64];
-          int st = applog_share_state(o, sizeof o);
+          int st = applog_share_state();
           if (st != 0) {
+            char url[300];
             said = 1;
-            fprintf(stderr, "[dev] share %s: %s\n", st > 0 ? "code" : "failed", o);
+            int ready = st > 0 && httpd_url("/logs", url, sizeof url);
+            fprintf(stderr, "[dev] local share %s\n", ready ? "ready" : "failed");
           }
         }
       }

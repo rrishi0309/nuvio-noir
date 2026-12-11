@@ -224,32 +224,8 @@ namespace StremioOrigin.Start
             return p + Math.Max(0, k) * 10;
         }
 
-        // ---- what the code says: a link that opens a new issue with the report already written ----
-        public const string IssuesUrl = "https://github.com/rrishi0309/nuvio-noir/issues/new";
-
-        // the code as the title, the lines as the text; shortened from the end until it fits maxBytes of link
-        public static string ReportUrl(string code, IList<string> lines, int maxBytes)
-        {
-            var body = new List<string>(lines ?? new string[0]);
-            for (;;)
-            {
-                string url = IssuesUrl + "?title=" + Esc("Start code " + code) + "&body=" + Esc(string.Join("\n", body.ToArray()) + "\n\nWhat happened: ");
-                if (Encoding.UTF8.GetByteCount(url) <= maxBytes || body.Count == 0) return url;
-                int last = body.Count - 1;
-                if (body[last].Length > 60) body[last] = body[last].Substring(0, body[last].Length / 2); else body.RemoveAt(last);
-            }
-        }
-        static string Esc(string s)
-        {
-            var sb = new StringBuilder();
-            foreach (byte b in Encoding.UTF8.GetBytes(s ?? ""))
-            {
-                char c = (char)b;
-                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') sb.Append(c);
-                else sb.Append('%').Append(b.ToString("X2"));
-            }
-            return sb.ToString();
-        }
+        // The QR opens the issues page without sending any of the TV's diagnostic text.
+        public const string IssuesUrl = "https://github.com/rrishi0309/nuvio-noir/issues";
 
         // the code as a picture file's bytes (24-bit BMP, bottom row first), each module `scale` pixels, a light margin of 4 modules
         public static byte[] Bmp(bool[,] m, int scale)

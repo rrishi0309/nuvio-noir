@@ -528,7 +528,7 @@ static void settings_page(float a, int focus, float usbOn, int about) {
   text_draw(T(about ? "About" : "Playback"), px + 54, py + 40, 38, 700, WHITE_A(255), -0.5f, 900, ALIGN_LEFT);
   if (about) {
     static const char *AL[3] = { "Check for updates", "Share logs", "Report a problem" },
-                      *AD[3] = { "You have the latest version", "Share the code and describe the issue",
+                      *AD[3] = { "You have the latest version", "Open recent logs on your phone over Wi-Fi",
                                  "Open this project's GitHub issues" };
     float ry = py + 120;
     for (int i = 0; i < 3; i++) {
@@ -1828,13 +1828,12 @@ static void logs_card(float t, float a) {
   gfx_rrect_v(x, y, CW, CH, 36, WHITE_A(18), WHITE_A(0));
   gfx_ring(x, y, CW, CH, 36, 1, WHITE_A(26));
   text_draw(T("Share logs"), x + P, y + P, 56, 800, WHITE_A(255), -1, 0, ALIGN_LEFT);
-  text_draw_wrapped(T("Scan the code and describe the issue."), x + P, y + P + 90, CW - 3 * P - QS, 4, 30, 500,
+  text_draw_wrapped(T("Scan with your phone on the same Wi-Fi. The link expires in 15 minutes."), x + P, y + P + 90, CW - 3 * P - QS, 4, 30, 500,
                     WHITE_A(215), 0, ALIGN_LEFT, 42);
-  text_draw(T("Log code"), x + P, y + CH - P - 160, 26, 700, WHITE_A(160), 0.6f, 0, ALIGN_LEFT);
   float k = eo(0.5f, 0.9f, t);
   gfx_opacity_push(k);
-  text_draw("K7Q2", x + P, y + CH - P - 120 + 10 * (1 - k), 110, 800, WHITE_A(255), 22, 0, ALIGN_LEFT);
-  qr_draw("https://github.com/rrishi0309/nuvio-noir/issues", x + CW - P - QS, y + CH / 2 - QS / 2, QS, 32, 28);
+  gfx_rrect(x + CW - P - QS, y + CH / 2 - QS / 2, QS, QS, 32, WHITE_A(22));
+  icon_draw("g_phone", x + CW - P - QS / 2 - 45, y + CH / 2 - 45, 90, WHITE_A(155));
   gfx_opacity_pop();
   gfx_scale_pop();
   gfx_opacity_pop();

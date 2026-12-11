@@ -91,16 +91,10 @@ static class Tests
         { var q = StremioOrigin.Start.Qr.Encode(System.Text.Encoding.ASCII.GetBytes("HELLO")); int n = q.GetLength(0);
           Eq(q[0, 0] && q[6, 6] && !q[1, 1] && q[3, 3] && q[0, n - 1] && q[n - 1, 0] && !q[7, 7] ? 1 : 0, 1, "the three corner marks");
           Eq(q[n - 8, 8] ? 1 : 0, 1, "the always-dark module"); }
-        { var many = new List<string>(); for (int i = 0; i < 60; i++) many.Add("a line of the start record, number " + i + ", with a path /opt/usr/apps/x");
-          string u = StremioOrigin.Start.Qr.ReportUrl("A2-20", many, 900);
-          Eq(System.Text.Encoding.UTF8.GetByteCount(u) <= 900 ? 1 : 0, 1, "a long report is cut to the limit");
-          Eq(u.StartsWith(StremioOrigin.Start.Qr.IssuesUrl + "?title=Start%20code%20A2-20&body=a%20line") ? 1 : 0, 1, "the link's start");
-          Eq(StremioOrigin.Start.Qr.ReportUrl("B4-14", new List<string> { "x y", "é/&" }, 900).Contains("body=x%20y%0A%C3%A9%2F%26") ? 1 : 0, 1, "text made safe for a link"); }
-
         // every failed start's screen: laid out once, the text clear of the code's square, a picture of the screen's size
         { var ls = StremioOrigin.Start.FailLayout.Lines("A2-20", "what failed", "TV X / Tizen 5.5", new[] { new string('d', 400) }, new[] { "picker tizen 5.5", "fail 20 what failed" });
           Eq(ls.Count, 7, "the lines: code, title, TV, detail, two stages, the way out"); Eq(ls[0].Value, 18, "the code is the largest");
-          var f = StremioOrigin.Start.FailLayout.Make(ls, 1920, 1080, StremioOrigin.Start.FailLayout.Report("A2-20", ls));
+          var f = StremioOrigin.Start.FailLayout.Make(ls, 1920, 1080, StremioOrigin.Start.FailLayout.Report());
           Eq(f.QSide > 300 && f.Qx + f.QSide <= 1920 && f.Qy + f.QSide <= 1080 ? 1 : 0, 1, "the code's square is on the screen, bottom right");
           int over = 0; for (int i = 0; i + 3 < f.Light.Length; i += 4) if (f.Light[i] + f.Light[i + 2] > f.Qx && f.Light[i + 1] + f.Light[i + 3] > f.Qy) over++;
           Eq(over, 0, "no letter under the code's square");

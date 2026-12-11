@@ -34,7 +34,7 @@ namespace StremioOrigin.Start
             {
                 if (dataDir == null) return null;
                 var lines = FailLayout.Lines(code, null, "TV " + model + " / Tizen " + tizen, null, stages);
-                byte[] png = FailLayout.Make(lines, 1920, 1080, FailLayout.Report(code, lines)).Png();
+                byte[] png = FailLayout.Make(lines, 1920, 1080, FailLayout.Report()).Png();
                 string file = System.IO.Path.Combine(dataDir, "start-screen.png");
                 System.IO.File.WriteAllBytes(file, png);
                 return file;

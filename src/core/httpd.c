@@ -3,7 +3,6 @@
 #include "core/app.h"
 #include "core/i18n.h"
 #include "core/applog.h"
-#include "core/logseal.h"
 #include "platform/plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,9 +30,8 @@
 #define MAX_CONN 8
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static int alive, stopReq, nconn, netLogs;
-static double deadline; /* netLogs: the "Logs over the network" setting, pushed by the main thread (store_get is not for
-                           this thread) */
+static int alive, nconn;
+static double deadline, logsDeadline;
 static char tok[17];
 static struct {
   int seq;
@@ -534,21 +532,26 @@ static void handle(int fd) {
     rest = target + 19;
     if (!strcmp(rest, "/logs")) {
       pthread_mutex_lock(&mu);
-      int on = netLogs;
+      int enabled = mono() < logsDeadline;
       pthread_mutex_unlock(&mu);
-      if (!on)
-        rest = NULL;
-    } else if (*rest && strcmp(rest, "/q") && strcmp(rest, "/tmdb") && strcmp(rest, "/tmdb/set") &&
-               strcmp(rest, "/trakt") && strcmp(rest, "/trakt/set") && strcmp(rest, "/collections") &&
-               strcmp(rest, "/collections/set") && strcmp(rest, "/collections/clear"))
+      if (post || !enabled) {
+        reply(fd, 404, NULL, NULL, 0);
+        return;
+      }
+      char *text = applog_share_read();
+      const char *body = text ? text : "Share logs again on the TV, then reload this page.\n";
+      reply(fd, 200, "Content-Type: text/plain; charset=utf-8\r\n"
+                     "X-Content-Type-Options: nosniff\r\n"
+                     "Content-Disposition: inline; filename=\"nuvio-noir-logs.txt\"\r\n",
+            body, strlen(body));
+      free(text);
+      return;
+    }
+    if (*rest && strcmp(rest, "/q") && strcmp(rest, "/tmdb") && strcmp(rest, "/tmdb/set") &&
+        strcmp(rest, "/trakt") && strcmp(rest, "/trakt/set") && strcmp(rest, "/collections") &&
+        strcmp(rest, "/collections/set") && strcmp(rest, "/collections/clear"))
       rest = NULL;
   }
-  if (!rest && !post && !strcmp(target, "/logs")) {
-    pthread_mutex_lock(&mu);
-    if (netLogs)
-      rest = "/logs";
-    pthread_mutex_unlock(&mu);
-  } /* the log has a plain address too: the token changes at every launch, and a test script must find it by itself */
   if (!rest || post != (!strcmp(rest, "/collections/set") || !strcmp(rest, "/collections/clear"))) {
     reply(fd, 404, NULL, NULL, 0);
     return;
@@ -564,15 +567,6 @@ static void handle(int fd) {
     colPend = e;
     pthread_mutex_unlock(&mu);
     reply(fd, 204, NULL, NULL, 0);
-    return;
-  }
-  if (!strcmp(rest, "/logs")) { /* the kept log, scrubbed as Share logs scrubs it; ?tail=N for the last N lines */
-    char n[16];
-    qparam(q, "tail", n, sizeof n);
-    char *raw = applog_text(atoi(n)), *txt = raw ? logscrub_share(raw) : NULL;
-    free(raw);
-    reply(fd, 200, "Content-Type: text/plain; charset=utf-8\r\n", txt ? txt : "", txt ? strlen(txt) : 0);
-    free(txt);
     return;
   }
   if (strcmp(rest, "/q") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt/set")) {
@@ -660,7 +654,7 @@ static void *srv_main(void *arg) {
   int lfd = (int)(size_t)arg;
   for (;;) {
     pthread_mutex_lock(&mu);
-    if (stopReq || (!netLogs && mono() > deadline)) {
+    if (mono() > deadline) {
       close(lfd);
       alive = 0;
       pthread_mutex_unlock(&mu);
@@ -705,7 +699,6 @@ int httpd_start(void) {
   take_strings();
   pthread_mutex_lock(&mu);
   deadline = mono() + IDLE_SEC;
-  stopReq = 0;
   if (alive) {
     pthread_mutex_unlock(&mu);
     return 1;
@@ -735,15 +728,6 @@ int httpd_start(void) {
   }
   return 1;
 }
-/* the setting changed (or the app just started with it on): while on, the server stays up and answers /logs, with no
- * idle end */
-void httpd_net_logs(int on) {
-  pthread_mutex_lock(&mu);
-  netLogs = on != 0;
-  pthread_mutex_unlock(&mu);
-  if (on)
-    httpd_start();
-}
 /* the first IPv4 address that is up and not the loopback (nor a self-assigned 169.254 one) */
 static int lan_ip(char *out, size_t cap) {
   struct ifaddrs *ifs = NULL, *i;
@@ -765,8 +749,13 @@ static int lan_ip(char *out, size_t cap) {
 int httpd_url(const char *suffix, char *out, size_t cap) {
   char ip[64];
   out[0] = 0;
-  if (!httpd_start() || !lan_ip(ip, sizeof ip))
+  if (!lan_ip(ip, sizeof ip) || !httpd_start())
     return 0;
+  if (suffix && !strcmp(suffix, "/logs")) {
+    pthread_mutex_lock(&mu);
+    logsDeadline = deadline;
+    pthread_mutex_unlock(&mu);
+  }
   snprintf(out, cap, "http://%s:%d/t/%s%s", ip, HTTPD_PORT, tok, suffix ? suffix : "");
   return 1;
 }

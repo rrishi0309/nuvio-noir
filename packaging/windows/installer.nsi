@@ -87,7 +87,7 @@ Function PrivacyPage
   ${If} $0 == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 0 100% 84u "Origin has no analytics and no telemetry. It uploads nothing to its developer unless you choose Share logs.$\r$\n$\r$\nIt connects to the services you use with it: your Stremio or Nuvio account, the addons you install, and the sites that supply pictures, details and subtitles (TMDB, IMDb, Cinemeta and others). They see your IP address.$\r$\n$\r$\nTo check for updates, Origin asks the project's website on GitHub for the newest version, when it starts and every 6 hours while it is open. GitHub sees your IP address and Origin's version, but nothing about your account or what you watch."
+  ${NSD_CreateLabel} 0 0 100% 84u "Nuvio Noir has no analytics or telemetry. Share logs opens a temporary page on your home network.$\r$\n$\r$\nIt connects to the services you use with it: your Stremio or Nuvio account, the addons you install, and the sites that supply pictures, details and subtitles (TMDB, IMDb, Cinemeta and others). They see your IP address.$\r$\n$\r$\nTo check for updates, Origin asks the project's website on GitHub for the newest version, when it starts and every 6 hours while it is open. GitHub sees your IP address and Origin's version, but nothing about your account or what you watch."
   Pop $0
   ${NSD_CreateCheckbox} 0 90u 100% 12u "&Check for updates automatically (you can change this later in Settings > About)"
   Pop $privBox

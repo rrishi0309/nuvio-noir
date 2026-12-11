@@ -5,10 +5,8 @@
    thread never sees it. */
 #include "core/applog.h"
 #include "core/logseal.h"
-#include "core/net.h"
 #include "core/update.h"
 #include "platform/plat.h"
-#include "cJSON.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -640,434 +638,66 @@ char *applog_bundle(void) {
   return b.p;
 }
 
-/* Logs over the network: the header, then the whole kept file, each line scrubbed again (a line the file took before a
-   scrub rule existed), the last `tail` lines when tail > 0. Runs on the HTTP thread: it only reads the file (the writer
-   appends whole lines and rotate() renames over it, so a read sees an old or a new file, never a torn one) and takes no
-   lock. */
-char *applog_text(int tail) {
-  Buf b = { 0 };
-  bundle_head(&b);
-  b_add(&b, "\n\n== app ==\n");
-  char *f = filePath[0] ? read_file(filePath, APPLOG_MAX + 65536) : NULL, *p = f;
-  if (f && tail > 0) {
-    size_t n = strlen(f);
-    int lines = 0;
-    p = f + n;
-    if (p > f && p[-1] == '\n')
-      p--;
-    while (p > f && lines < tail) {
-      p--;
-      if (*p == '\n')
-        lines++;
-    }
-    if (*p == '\n')
-      p++;
-  }
-  if (f)
-    for (char *s = p; *s;) {
-      char *e = strchr(s, '\n');
-      if (e)
-        *e = 0;
-      if (*s) {
-        char *c = logscrub_line(s);
-        b_add(&b, c);
-        b_add(&b, "\n");
-        free(c);
-      }
-      if (!e)
-        break;
-      s = e + 1;
-    }
-  else {
-    pthread_mutex_lock(&mu);
-    for (int i = 0; i < ringN; i++) {
-      b_add(&b, ring[(ringHead + i) % RING]);
-      b_add(&b, "\n");
-    }
-    pthread_mutex_unlock(&mu);
-  }
-  free(f);
-  return b.p;
-}
-
-/* ---- Share logs: the bundle without secrets, sealed to the developer's public key below (only the matching
-   private key, which never leaves the developer's computer, opens it) and left on telegra.ph (a free public pages
-   service, no account) as a page named after a 4-character code and the day. The code finds the page and works for
-   a week; opened again within 10 minutes, the same code. Where telegra.ph does not take it (some networks block it,
-   and its handshakes are often reset: #43), its address is first looked up over DNS-over-HTTPS (net.c, "ISP
-   blocks"); still nothing, the same sealed text goes to paste.rs, then to bpa.st (no account either), whose address
-   the card shows with the code. Each service has its own share of the time, so the next one always gets a turn, and
-   each request is tried again while that can help (share_post). When none took it, the card says what each one
-   answered (SH.why), so a photo of it tells why. All of it on one worker, within SHARE_SECS. ---- */
-static const char *LS_PUB = "BBLuqjwSeO5hnM6w9cOJ5fu1LaoLYGZwGQmg8Y4NMgjzowM43piFkpUO/vwD+aIE/RAGWDaIbeXNIwgVS3Wig34=";
-#define SHARE_SECS 78.0 /* (the card waits 90 s from opening and starts the share 0.6 s in) */
-#define TG_SECS 36.0 /* telegra.ph's part: until then; paste.rs's until PR_SECS; bpa.st's until SHARE_SECS */
-#define PR_SECS 57.0
-static struct {
-  int running, state;
-  double at;
-  char out[64], code[5], where[48], why[200];
-} SH; /* state: 0 working, 1 ok, -1 failed; touched under mu */
-static void share_set(int st, const char *out, const char *where, const char *why) {
-  pthread_mutex_lock(&mu);
-  SH.state = st;
-  snprintf(SH.out, sizeof SH.out, "%s", out);
-  snprintf(SH.where, sizeof SH.where, "%s", where ? where : "");
-  snprintf(SH.why, sizeof SH.why, "%s", why ? why : "");
-  SH.running = 0;
-  pthread_mutex_unlock(&mu);
-}
-static const char *api_base(void) {
-  const char *r = getenv("SB_LOGS_RELAY");
-  return r ? r : "https://api.telegra.ph";
-} /* development: a local stand-in */
-static const char *paste_base(void) {
-  const char *r = getenv("SB_LOGS_RELAY2");
-  return r ? r : "https://paste.rs";
-} /* (the same for the second one) */
-static const char *bpa_base(void) {
-  const char *r = getenv("SB_LOGS_RELAY3");
-  return r ? r : "https://bpa.st";
-} /* (and the third) */
-/* application/x-www-form-urlencoded, as querystring.stringify */
-static void form_add(Buf *b, const char *k, const char *v) {
-  if (b->n)
-    b_add(b, "&");
-  b_add(b, k);
-  b_add(b, "=");
-  char e[4];
-  for (const unsigned char *p = (const unsigned char *)v; *p; p++) {
-    if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || strchr("-_.!~*'()", *p)) {
-      e[0] = (char)*p;
-      e[1] = 0;
-    } else
-      snprintf(e, sizeof e, "%%%02X", *p);
-    b_add(b, e);
-  }
-}
-static double now_s(void) {
-  return SDL_GetTicks() / 1000.0;
-}
-static void sleep_s(double s) {
-  struct timespec ts = { (time_t)s, (long)((s - (double)(time_t)s) * 1e9) };
-  nanosleep(&ts, NULL);
-}
-/* an id the services give: letters and digits, 1..24 of them */
-static int plain_id(const char *id) {
-  size_t n = strlen(id);
-  return n >= 1 && n <= 24 && strspn(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") == n;
-}
-/* one POST to a log service, sent again while that can still help, within `until` (each send 15 s at most):
-   - nothing was sent (no address, no connection, the handshake reset): again at once when a newer address came over
-     DNS-over-HTTPS (net.c, "ISP blocks"), else after a pause
-   - sent, but no answer came (lost, or the time ran out): again after a pause. A second copy may then be left on the
-     service: harmless, the text is sealed and the code finds either
-   - 429, 500, 502, 503, 504 (busy, or down for a moment, as paste.rs and bpa.st often are): again after a pause, or
-     after the Retry-After it gave when that fits the time (else the next service has its turn at once)
-   - a 2xx whose body was cut off on the way (the paste's address lost with it): as no answer
-   - any other answer is the service's own: its body goes back to the caller as it is
-   After a failed name lookup, and wherever libcurl's lookups can outlast the timeout (a system libcurl:
-   net_dns_async), nothing is sent again by the same name (only by the DoH address, which needs no lookup): a lookup
-   that hangs can hold the request past its timeout (libcurl waits for it), and two of them would eat the next
-   service's time. TRIES sends at most. *answered: an HTTP answer came. *cut: the last was a 2xx cut off. why: what the
-   last one came to, for the card. The body, malloc'd (NULL for a whole but empty answer too) */
-#define TRIES 3
-static void *shareCache; /* the running share's own name cache (net_post_cache_new; one share runs at a time) */
-static char *share_post(const char *url, const char *ctype, const char *body, size_t blen0, double until, int *status,
-                        size_t *blen, int *answered, int *cut, char *why, size_t wcap) {
-  char h[96], *b = NULL;
-  snprintf(h, sizeof h, "Content-Type: %s", ctype);
-  *status = 0;
-  *blen = 0;
-  *cut = 0;
-  snprintf(why, wcap, "no time left");
-  for (int n = 0; n < TRIES; n++) {
-    double left = until - now_s();
-    if (left < 2)
-      break;
-    if (net_host_skipped(url)) { /* (it kept failing: net.c skips it for a while) */
-      snprintf(why, wcap, "unreachable");
-      break;
-    }
-    size_t len = 0;
-    int unsent = 1, gen = -1;
-    NetPost np = { shareCache, 0, 0, 0 };
-    free(b);
-    b = (char *)net_post_sync(url, h, body, blen0, &len, status, (int)((left < 15 ? left : 15) * 1000), &unsent, &gen,
-                              &np);
-    int ra = np.retryAfter, whole = np.complete, nameFailed = np.nameFailed;
-    *blen = b ? len : 0;
-    int st = *status;
-    *answered |= st > 0;
-    int ok2xx = st >= 200 && st <= 299;
-    *cut = ok2xx && !whole;
-    if (ok2xx && !*cut)
-      return b; /* (the caller judges what it says) */
-    if (*cut)
-      snprintf(why, wcap, "http %d, answer cut off", st);
-    else if (st)
-      snprintf(why, wcap, "http %d", st);
-    else
-      snprintf(why, wcap, "%s", nameFailed ? "name lookup failed" : unsent ? "no connection" : "no answer");
-    if ((st && !ok2xx && st != 429 && st != 500 && st != 502 && st != 503 && st != 504) || n + 1 >= TRIES)
-      break;
-    left = until - now_s();
-    if (!st && unsent && left >= 4 && net_dns_retry(url, (int)((left - 2) * 1000), gen)) {
-      fprintf(stderr, "[logs] trying again by the address DNS-over-HTTPS gave\n");
-      continue;
-    }
-    if (nameFailed || !net_dns_async())
-      break;
-    double pause = ra > 0 ? ra : n ? 3 : 1.5;
-    if (until - now_s() < pause + 3) {
-      if (ra > 0)
-        snprintf(why, wcap, "http %d, asked to wait %d s", st, ra);
-      break;
-    }
-    fprintf(stderr, "[logs] trying again after %s\n", why);
-    sleep_s(pause);
-  }
-  return b;
-}
-/* one telegra.ph method: j.result when j.ok. Not ok: its error says why ("FLOOD_WAIT_7": asked to wait 7 s, which
-   is done once when that fits the time) */
-static cJSON *tg_call(const char *method, const char *form, double until, int *answered, char *why, size_t wcap) {
-  char url[256];
-  snprintf(url, sizeof url, "%s/%s", api_base(), method);
-  for (int waited = 0;; waited = 1) {
-    size_t bl;
-    int st, cut;
-    char *b = share_post(url, "application/x-www-form-urlencoded", form, strlen(form), until, &st, &bl, answered, &cut,
-                         why, wcap);
-    cJSON *j = st == 200 && b ? cJSON_ParseWithLength(b, bl) : NULL;
-    free(b);
-    if (!j) {
-      if (st >= 200 && st <= 299 && !cut) /* (a 2xx cut off already says so) */
-        snprintf(why, wcap, "http %d, not its answer", st);
-      return NULL;
-    }
-    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "ok"))) {
-      cJSON *r = cJSON_DetachItemFromObjectCaseSensitive(j, "result");
-      cJSON_Delete(j);
-      if (!r)
-        snprintf(why, wcap, "no result");
-      return r;
-    }
-    const cJSON *e = cJSON_GetObjectItemCaseSensitive(j, "error");
-    char err[40] = "refused";
-    if (cJSON_IsString(e) && *e->valuestring) { /* (its words, kept to letters, digits and _ for the card) */
-      size_t k = 0;
-      for (const char *q = e->valuestring; *q && k + 1 < sizeof err; q++)
-        err[k++] = (*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || (*q >= '0' && *q <= '9') ? *q : '_';
-      err[k] = 0;
-    }
-    cJSON_Delete(j);
-    snprintf(why, wcap, "%s", err);
-    const char *ws = !strncmp(err, "FLOOD_WAIT_", 11) ? err + 11 : ""; /* (1 to 3 digits, else not a wait) */
-    size_t wn = strlen(ws);
-    int wait = wn >= 1 && wn <= 3 && strspn(ws, "0123456789") == wn ? atoi(ws) : -1;
-    if (waited || wait < 0 || now_s() + wait + 4 > until || !net_dns_async()) /* (no new lookup where it may hang) */
-      return NULL;
-    fprintf(stderr, "[logs] telegra.ph asks to wait %d s\n", wait);
-    sleep_s(wait + 0.2);
-  }
-}
-/* the page on telegra.ph: a throwaway author, then the page. 1 when it is there. The author's tries and waits leave
-   the page TG_PAGE_SECS of the time at least */
-#define TG_PAGE_SECS 12.0
-static int to_telegraph(const char *page, double until, int *answered, char *why, size_t wcap) {
-  char w[64];
-  Buf f = { 0 };
-  form_add(&f, "short_name", "Origin");
-  cJSON *r = tg_call("createAccount", f.p, until - TG_PAGE_SECS, answered, w, sizeof w);
-  free(f.p);
-  const cJSON *t = cJSON_GetObjectItemCaseSensitive(r, "access_token");
-  if (!cJSON_IsString(t) || !*t->valuestring) {
-    if (r)
-      snprintf(w, sizeof w, "no token");
-    snprintf(why, wcap, "telegra.ph account: %s", w);
-    fprintf(stderr, "[logs] %s\n", why);
-    cJSON_Delete(r);
-    return 0;
-  }
-  char title[16], *content;
-  snprintf(title, sizeof title, "sbl %s", SH.code);
-  size_t cl = strlen(page) + 64;
-  content = malloc(cl);
-  snprintf(content, cl, "[{\"tag\":\"p\",\"children\":[\"%s\"]}]", page); /* base64 needs no JSON escaping */
-  f = (Buf){ 0 };
-  form_add(&f, "access_token", t->valuestring);
-  form_add(&f, "title", title);
-  form_add(&f, "content", content);
-  free(content);
-  cJSON_Delete(r);
-  r = tg_call("createPage", f.p, until, answered, w, sizeof w);
-  free(f.p);
-  const cJSON *p = cJSON_GetObjectItemCaseSensitive(r, "path");
-  int ok = cJSON_IsString(p) && *p->valuestring;
-  if (ok) /* (a page sent twice, its first answer lost, is "-2": the code finds either) */
-    fprintf(stderr, "[logs] telegra.ph page %.40s\n", p->valuestring);
-  else {
-    if (r)
-      snprintf(w, sizeof w, "no path");
-    snprintf(why, wcap, "telegra.ph page: %s", w);
-    fprintf(stderr, "[logs] %s\n", why);
-  }
-  cJSON_Delete(r);
-  return ok;
-}
-/* the same text on paste.rs: where (e.g. "paste.rs/AbC1") when it is there whole (201; 206 = cut short) */
-static int to_paste(const char *page, double until, int *answered, char *where, size_t cap, char *why, size_t wcap) {
-  char url[256], w[64];
-  int st, cut;
-  snprintf(url, sizeof url, "%s/", paste_base());
-  size_t bl;
-  char *b =
-      share_post(url, "text/plain; charset=utf-8", page, strlen(page), until, &st, &bl, answered, &cut, w, sizeof w);
-  int ok = 0;
-  if (st == 201 && b && strlen(b) == bl) { /* the answer: the paste's address (text alone) */
-    char *e = b + strlen(b);
-    while (e > b && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '))
-      *--e = 0;
-    char *id = !strncmp(b, "https://paste.rs/", 17) ? b + 17 : NULL; /* (its own address, nothing else) */
-    if (id && plain_id(id)) {
-      snprintf(where, cap, "paste.rs/%s", id);
-      ok = 1;
-    }
-  }
-  if (!ok) {
-    if (st == 206)
-      snprintf(w, sizeof w, "cut short (206)");
-    else if (st >= 200 && st <= 299 && !cut)
-      snprintf(w, sizeof w, "http %d, no address", st);
-    snprintf(why, wcap, "paste.rs: %s", w);
-    fprintf(stderr, "[logs] %s\n", why);
-  }
-  free(b);
-  return ok;
-}
-/* the same text on bpa.st (pinnwand's API: POST /api/v1/paste, JSON in and out; kept a week): where (e.g.
-   "bpa.st/AB3CD"; its text at bpa.st/raw/AB3CD) when it answers with its own address */
-static int to_bpa(const char *page, double until, int *answered, char *where, size_t cap, char *why, size_t wcap) {
-  char url[256], w[64];
-  int st = 0, ok = 0, cut = 0;
-  snprintf(url, sizeof url, "%s/api/v1/paste", bpa_base());
-  /* the request by hand: the sealed page is base64, which a JSON string takes as it is */
-  size_t pl = strlen(page);
-  char *b = NULL, *body = NULL;
-  size_t bl = 0;
-  if (strspn(page, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != pl)
-    snprintf(w, sizeof w, "not base64");
-  else if (!(body = malloc(pl + 96)))
-    snprintf(w, sizeof w, "no memory");
-  else {
-    snprintf(body, pl + 96, "{\"expiry\":\"1week\",\"files\":[{\"lexer\":\"text\",\"content\":\"%s\"}]}", page);
-    b = share_post(url, "application/json", body, strlen(body), until, &st, &bl, answered, &cut, w, sizeof w);
-    free(body);
-  }
-  cJSON *a = st >= 200 && st <= 299 && b ? cJSON_ParseWithLength(b, bl) : NULL;
-  const cJSON *l = cJSON_GetObjectItemCaseSensitive(a, "link");
-  const char *id = cJSON_IsString(l) && !strncmp(l->valuestring, "https://bpa.st/", 15) ? l->valuestring + 15 : NULL;
-  if (id && plain_id(id)) {
-    snprintf(where, cap, "bpa.st/%s", id);
-    ok = 1;
-  }
-  cJSON_Delete(a);
-  if (!ok) {
-    if (st >= 200 && st <= 299 && !cut)
-      snprintf(w, sizeof w, "http %d, no address", st);
-    snprintf(why, wcap, "bpa.st: %s", w);
-    fprintf(stderr, "[logs] %s\n", why);
-  }
-  free(b);
-  return ok;
-}
+/* A complete scrubbed snapshot, written atomically for the phone page. */
+static int shareState, shareRunning;
 static void *share_job(void *arg) {
-  (void)arg;
-  double t0 = now_s();
-  {
-    char u[256]; /* asked for again by hand: telegra.ph is tried, even when net.c had given up on it for a while */
-    snprintf(u, sizeof u, "%s/createAccount", api_base());
-    net_host_retry_now(u);
+  char *raw = applog_bundle();
+  char *text = raw ? logscrub_share(raw) : NULL;
+  free(raw);
+  char path[1200], tmp[1200];
+  const char *dir = plat_data_dir();
+  int ok = 0;
+  if (dir && *dir && text) {
+    snprintf(path, sizeof path, "%s/applog-share.txt", dir);
+    snprintf(tmp, sizeof tmp, "%s/applog-share.XXXXXX", dir);
+    int fd = mkstemp(tmp);
+    if (fd >= 0) {
+      FILE *f = fdopen(fd, "w");
+      if (f) {
+        ok = fputs(text, f) >= 0;
+        if (fclose(f))
+          ok = 0;
+      } else
+        close(fd);
+      ok = ok && !rename(tmp, path);
+      if (!ok)
+        unlink(tmp);
+    }
   }
-  char *b = applog_bundle(), *t = logscrub_share(b);
-  free(b);
-  unsigned char pub[65];
-  char *page = logseal_unb64(LS_PUB, pub, sizeof pub) == 65 ? logseal_seal(SH.code, pub, t, strlen(t)) : NULL;
-  free(t);
-  if (!page) {
-    share_set(-1, "seal", NULL, NULL);
-    return NULL;
-  }
-  int answered = 0;
-  char where[48] = "", w1[64] = "", w2[64] = "", w3[64] = "";
-  shareCache = net_post_cache_new(); /* (a name looked up once serves the whole share, and leaves with it) */
-  int done = to_telegraph(page, t0 + TG_SECS, &answered, w1, sizeof w1)                     ? 1
-             : to_paste(page, t0 + PR_SECS, &answered, where, sizeof where, w2, sizeof w2)  ? 2
-             : to_bpa(page, t0 + SHARE_SECS, &answered, where, sizeof where, w3, sizeof w3) ? 3
-                                                                                            : 0;
-  net_post_cache_free(shareCache); /* (before the result is out: a new share may start right after it) */
-  shareCache = NULL;
-  if (done == 1) {
-    fprintf(stderr, "[logs] shared\n");
-    share_set(1, SH.code, NULL, NULL);
-  } else if (done) {
-    fprintf(stderr, "[logs] shared on %s\n", where);
-    share_set(1, SH.code, where, NULL);
-  } else {
-    char why[200];
-    snprintf(why, sizeof why, "%s · %s · %s", w1, w2, w3);
-    fprintf(stderr, "[logs] share failed: %s (%s)\n", answered ? "relay" : "net", why);
-    share_set(-1, answered ? "relay" : "net", NULL, why);
-  }
-  free(page);
+  free(text);
+  pthread_mutex_lock(&mu);
+  shareState = ok ? 1 : -1;
+  shareRunning = 0;
+  pthread_mutex_unlock(&mu);
   return NULL;
 }
-int applog_share_start(void) {
+
+void applog_share_start(void) {
   pthread_mutex_lock(&mu);
-  int busy = SH.running, fresh = SH.state == 1 && SDL_GetTicks() / 1000.0 - SH.at < 600;
-  pthread_mutex_unlock(&mu);
-  if (busy || fresh)
-    return 1; /* the running share answers this one too; opened again soon after: the same code */
-  char code[5];
-  if (!logseal_code(code)) {
-    share_set(-1, "seal", NULL, NULL);
-    return 1;
+  if (!shareRunning) {
+    pthread_t th;
+    shareState = 0;
+    shareRunning = 1;
+    if (!pthread_create(&th, NULL, share_job, NULL))
+      pthread_detach(th);
+    else {
+      shareState = -1;
+      shareRunning = 0;
+    }
   }
-  pthread_mutex_lock(&mu);
-  SH.running = 1;
-  SH.state = 0;
-  SH.out[0] = 0;
-  SH.where[0] = 0;
-  SH.why[0] = 0;
-  memcpy(SH.code, code, 5);
-  SH.at = SDL_GetTicks() / 1000.0;
-  pthread_mutex_unlock(&mu);
-  fprintf(stderr, "[logs] sharing\n");
-  fflush(stderr); /* the latest lines reach the kept file first */
-  pthread_t th;
-  if (pthread_create(&th, NULL, share_job, NULL)) {
-    share_set(-1, "seal", NULL, NULL);
-    return 1;
-  }
-  pthread_detach(th);
-  return 1;
-}
-int applog_share_state(char *out, size_t cap) {
-  pthread_mutex_lock(&mu);
-  int st = SH.state;
-  if (out)
-    snprintf(out, cap, "%s", SH.out);
-  pthread_mutex_unlock(&mu);
-  return st;
-}
-void applog_share_why(char *out, size_t cap) {
-  pthread_mutex_lock(&mu);
-  snprintf(out, cap, "%s", SH.state == -1 ? SH.why : "");
   pthread_mutex_unlock(&mu);
 }
-void applog_share_where(char *out, size_t cap) {
+int applog_share_state(void) {
   pthread_mutex_lock(&mu);
-  snprintf(out, cap, "%s", SH.state == 1 ? SH.where : "");
+  int state = shareState;
   pthread_mutex_unlock(&mu);
+  return state;
+}
+char *applog_share_read(void) {
+  char path[1200];
+  const char *dir = plat_data_dir();
+  if (!dir || !*dir)
+    return NULL;
+  snprintf(path, sizeof path, "%s/applog-share.txt", dir);
+  return read_file(path, 4 * 1024 * 1024);
 }

@@ -780,34 +780,11 @@ static int about_opts(void) {
   }
   set_s(&supS[n++], "updAuto", "Check for updates automatically",
         "When the app starts and every 6 hours. Off: only when you choose Check for updates", OO, 2, "true");
-  set_act(&supS[n++], "__logs", "Share logs", "Share the code and describe the issue");
+  set_act(&supS[n++], "__logs", "Share logs", "Open recent logs on your phone over Wi-Fi");
   set_act(&supS[n++], "__report", "Report a problem", "Open this project's GitHub issues");
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
         "false"); /* under it: the list scrolls to it */
-  {
-    Setting *s = &supS[n++];
-    char u[300]; /* on: the address to open, right in the description (the row is rebuilt when it changes) */
-    set_s(s, "netLogs", "Logs over the network",
-          "For debugging: this TV's log can be read from your home network while this is on", OO, 2, "false");
-    if (!strcmp(store_get("netLogs", "false"), "true") && httpd_url("/logs", u, sizeof u)) {
-      s->raw = 1;
-      snprintf(s->lb, sizeof s->lb, "%s", T("Logs over the network"));
-      snprintf(s->ds, sizeof s->ds, "%s  %s",
-               T("For debugging: this TV's log can be read from your home network while this is on"), u);
-    }
-  }
   return n;
-}
-/* Logs over the network: the server follows the switch, and About's rows are rebuilt (the address shows or goes) */
-static void net_logs_set(const char *v) {
-  httpd_net_logs(!strcmp(v, "true"));
-  for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == supS) {
-      cats[i].n = about_opts();
-      if (S.cat == i && S.idx >= cats[i].n)
-        S.idx = cats[i].n - 1;
-    }
-  S.dirty = 1;
 }
 /* Check for updates automatically: update_tick reads it when a check is due; on Windows the setup shows the same
    box, so the choice is kept where the setup reads it too */
@@ -1690,8 +1667,6 @@ int settings_apply_pref(const char *k, const char *v) {
     catalogue_tab_changed();
   if (!strcmp(k, "animeTab"))
     anime_tab_changed();
-  if (!strcmp(k, "netLogs"))
-    net_logs_set(v);
   if (!strcmp(k, "updAuto"))
     upd_auto_set();
   if (!strncmp(k, "recsLang", 8) && k[8] >= '1' && k[8] <= '8' && !k[9]) {
@@ -1828,8 +1803,6 @@ static void set_val(Setting *o, const char *v, int dir) {
     catalogue_tab_changed();
   if (!strcmp(o->k, "animeTab"))
     anime_tab_changed();
-  if (!strcmp(o->k, "netLogs"))
-    net_logs_set(v);
   if (!strcmp(o->k, "updAuto"))
     upd_auto_set();
   if (!strncmp(o->k, "recsLang", 8) && o->k[8] >= '1' && o->k[8] <= '8' && !o->k[9]) {

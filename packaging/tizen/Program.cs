@@ -133,7 +133,7 @@ namespace StremioOrigin
                     var su = StremioOrigin.Start.StartCode.Summarise(anterior);
                     string codigo = StremioOrigin.Start.StartCode.Format(su.Host, su.Stage, StremioOrigin.Start.StartCode.NoPicture);
                     var linhas = StremioOrigin.Start.FailLayout.Lines(codigo, "The last start showed no picture", $"TV {md0 ?? "?"} / Tizen {tv0 ?? "?"} / {RuntimeInformation.FrameworkDescription}", null, anterior, "Press OK to start");
-                    FailText.Show(linhas, W, H, StremioOrigin.Start.FailLayout.Report(codigo, linhas));
+                    FailText.Show(linhas, W, H, StremioOrigin.Start.FailLayout.Report());
                     emAviso = true; arranque = () => Arranca(dir, dados);
                     return;
                 }
@@ -756,7 +756,7 @@ namespace StremioOrigin
             // drawn in this host's own window (FailText), laid out as every failed start's screen is (FailLayout): the code
             // first (host, last stage reached, reason), what failed, the TV, the stages; bottom right the code to scan
             var linhas = StremioOrigin.Start.FailLayout.Lines(codigo, titulo, $"TV {modelo ?? "?"} / Tizen {versao ?? "?"} / {RuntimeInformation.FrameworkDescription}", detalhes, StartTrace.ThisStart());
-            try { FailText.Show(linhas, W, H, StremioOrigin.Start.FailLayout.Report(codigo, linhas)); } catch (Exception e) { Log("fail screen: " + e.Message); }
+            try { FailText.Show(linhas, W, H, StremioOrigin.Start.FailLayout.Report()); } catch (Exception e) { Log("fail screen: " + e.Message); }
             emErro = true;
         }
 

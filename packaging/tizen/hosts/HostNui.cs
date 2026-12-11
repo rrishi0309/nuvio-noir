@@ -225,7 +225,7 @@ namespace StremioOrigin.Host
                     string code = StremioOrigin.Start.StartCode.Format(su.Host, su.Stage, StremioOrigin.Start.StartCode.NoPicture);
                     var lines = StremioOrigin.Start.FailLayout.Lines(code, "The last start showed no picture", "TV " + model + " / Tizen " + tizen, null, before, "Press OK to start");
                     string file = Path.Combine(dataDir, "start-screen.png");
-                    File.WriteAllBytes(file, StremioOrigin.Start.FailLayout.Make(lines, Build.W, Build.H, StremioOrigin.Start.FailLayout.Report(code, lines)).Png());
+                    File.WriteAllBytes(file, StremioOrigin.Start.FailLayout.Make(lines, Build.W, Build.H, StremioOrigin.Start.FailLayout.Report()).Png());
                     notice = new ImageView(file) { Size2D = new Size2D(Build.W, Build.H), Position2D = new Position2D(0, 0) };
                     main.BackgroundColor = Color.Black; main.GetDefaultLayer().Add(notice);
                     return;   // (a key goes on with StartRest)
@@ -533,7 +533,7 @@ namespace StremioOrigin.Host
                     if (dataDir != null)
                     {
                         var lines = StremioOrigin.Start.FailLayout.Lines(code, null, "TV " + model + " / Tizen " + tizen, null, stages);
-                        byte[] png = StremioOrigin.Start.FailLayout.Make(lines, Build.W, Build.H, StremioOrigin.Start.FailLayout.Report(code, lines)).Png();
+                        byte[] png = StremioOrigin.Start.FailLayout.Make(lines, Build.W, Build.H, StremioOrigin.Start.FailLayout.Report()).Png();
                         string whole = Path.Combine(dataDir, "start-screen.png");
                         File.WriteAllBytes(whole, png);
                         root.Add(new ImageView(whole) { Size2D = new Size2D(Build.W, Build.H), Position2D = new Position2D(0, 0) });
@@ -544,8 +544,7 @@ namespace StremioOrigin.Host
                 int perLine = 110;
                 try
                 {
-                    var text = new List<string> { "TV " + model + " / Tizen " + tizen }; text.AddRange(stages);
-                    bool[,] m = dataDir == null ? null : StremioOrigin.Start.Qr.Encode(System.Text.Encoding.UTF8.GetBytes(StremioOrigin.Start.Qr.ReportUrl(code, text, 900)));
+                    bool[,] m = dataDir == null ? null : StremioOrigin.Start.FailLayout.Report();
                     if (m != null)
                     {
                         int scale = Math.Max(3, Math.Min(6, 540 / (m.GetLength(0) + 8))), side = (m.GetLength(0) + 8) * scale;
