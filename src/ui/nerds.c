@@ -23,7 +23,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
-#define NL 18
+#define NL 28
 static char lines[NL][2][120];
 static int nlines;
 static double cpuSum;
@@ -177,8 +177,8 @@ static void refresh(void) {
   Uint32 up = SDL_GetTicks() / 1000;
   add("app", "%s · up %u:%02u:%02u", update_current(), up / 3600, up / 60 % 60, up % 60);
   if (player_open()) {
-    char pl[6][120];
-    int n = player_nerd_lines(pl, 6);
+    char pl[18][120];
+    int n = player_nerd_lines(pl, (int)(sizeof pl / sizeof *pl));
     for (int i = 0; i < n; i++) {
       char *sp = strstr(pl[i], "  ");
       if (sp) {
@@ -207,7 +207,12 @@ void nerds_draw(void) {
     readAt = now;
     refresh();
   }
-  const float W = 560, LW = 120, PAD = 18, LH = 30;
+#if SB_WEBOS
+  const float W = player_open() ? 960 : 560;
+#else
+  const float W = 560;
+#endif
+  const float LW = 132, PAD = 18, LH = 30;
   float h = PAD * 2 + 34 + nlines * LH, x = SB_W - 40 - W, y = 104;
   int rtl = app_rtl();
   if (rtl)

@@ -11,6 +11,7 @@ enum { SOUND_DIRECT, SOUND_COPY, SOUND_CONVERT };
 typedef struct {
   int out, digital, earc, link, formatsKnown;
   unsigned formats;
+  char rawOutput[48], rawDigital[32], rawEarc[16];
 } SoundPath;
 /* An omitted value in a settings notification leaves the previous value in place. earc: 1 on, -1 off, 0 omitted. */
 int sound_path_settings(SoundPath *p, const char *out, const char *digital, int earc);

@@ -87,6 +87,8 @@ static void decorative_labels(void) {
   eq("standalone HDR reader", out, "DV");
   best_audio_of("ＤＤＰ ᴀᴛᴍᴏꜱ", out, sizeof out);
   eq("standalone audio reader", out, "EAC3 Atmos");
+  best_audio_of("Release.DDPA5.1.mkv", out, sizeof out);
+  eq("DDPA release shorthand", out, "EAC3 Atmos 5.1");
 }
 
 int main(void) {

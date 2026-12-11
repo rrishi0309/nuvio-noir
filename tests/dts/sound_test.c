@@ -1,5 +1,6 @@
 #include "core/soundpath.h"
 #include <assert.h>
+#include <string.h>
 #include <stdio.h>
 
 int main(void) {
@@ -14,6 +15,8 @@ int main(void) {
           "{\"settings\":{\"soundOutput\":\"external_arc\",\"soundOutputDigital\":\"passThrough\",\"eArcSupport\":true}}") ==
       1);
   assert(sound_path_caps(&p, SOUND_AUTO) == SOUND_PASS_TRUEHD);
+  assert(!strcmp(p.rawOutput, "external_arc") && !strcmp(p.rawDigital, "passThrough") &&
+         !strcmp(p.rawEarc, "true"));
   assert(!sound_path_caps(&p, SOUND_SPEAKERS));
 
   sound_path_receiver(
@@ -44,6 +47,7 @@ int main(void) {
   assert(sound_path_caps(&p, SOUND_RECEIVER) == (SOUND_PASS_DTS | SOUND_PASS_TRUEHD));
 
   assert(sound_path_notification(&p, "{\"settings\":{\"digitalSoundOutput\":\"auto\"}}") == 1);
+  assert(!strcmp(p.rawOutput, "external_arc") && !strcmp(p.rawDigital, "auto") && !strcmp(p.rawEarc, "true"));
   sound_path_receiver(&p, "{\"arcActivation\":\"eARC\",\"earcCapability\":[\"DD+\"]}");
   assert(sound_path_caps(&p, SOUND_AUTO) == 0);
   sound_path_receiver(&p, "{\"arcActivation\":\"eARC\"}");

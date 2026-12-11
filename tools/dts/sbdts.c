@@ -419,7 +419,7 @@ static void video_out(SbdSrc *s, AVPacket *p) {
     }
   }
   double t = p->pts * av_q2d(s->vtb);
-  if (s->runSeg >= 0 && (p->flags & AV_PKT_FLAG_KEY))
+  if (!s->prime && s->runSeg >= 0 && (p->flags & AV_PKT_FLAG_KEY))
     while (s->curVSeg + 1 < s->nseg && t >= s->seg[s->curVSeg + 1] - EPS)
       s->curVSeg++; /* a keyframe opening the next segment */
   p->dts = AV_NOPTS_VALUE;
@@ -529,7 +529,7 @@ static int encode_frame(SbdSrc *s, AVFrame *f) {
     }
     double t = o->pts / (double)s->outRate;
     o->dts = o->pts;
-    int sg = s->runSeg >= 0 ? seg_at(s, t) : 0;
+    int sg = !s->prime && s->runSeg >= 0 ? seg_at(s, t) : 0;
     if (sg < s->runSeg)
       sg = s->runSeg;
     q_push(s, &s->aq, o, t, sg, 1);
@@ -623,7 +623,7 @@ static int audio_copy(SbdSrc *s, AVPacket *pk) { /* SBD_COPYAUDIO: the packet as
   }
   av_packet_move_ref(o, pk);
   o->dts = o->pts;
-  int sg = s->runSeg >= 0 ? seg_at(s, t) : 0;
+  int sg = !s->prime && s->runSeg >= 0 ? seg_at(s, t) : 0;
   if (sg < s->runSeg)
     sg = s->runSeg;
   q_push(s, &s->aq, o, t, sg, 1);
@@ -834,6 +834,9 @@ static int mux_open(SbdSrc *s, char *err, int errn) {
                          : "+cmaf+delay_moov+frag_custom+frag_discont+skip_sidx+separate_moof",
                 0);
     av_dict_set(&o, "use_editlist", "0", 0);
+    /* A seek uses the init already published by mp4_prepare, even when one track has no packets here. */
+    if (!s->prime)
+      av_dict_set(&o, "sb_media_only", "1", 0);
     av_dict_set_int(&o, "fragment_index", (int64_t)s->runSeg * (s->muxed ? 1 : 2) + 1, 0);
   } else {
     /* Keep the same offset even when the TS muxer opens again after a seek. */
@@ -1564,6 +1567,17 @@ static int sbd_run(SbdSrc *s, int seg, double from, sbd_write w, void *ud, volat
     int vDone = (vh && vh->seg > cs) || (!vh && s->vEof), aDone = (ah && ah->seg > cs) || (!ah && s->aEof);
     int over = s->vq.bytes + s->aq.bytes > QMAX; /* the other stream is not coming: what is there goes out */
     int vOk = vh && vh->seg == cs && vh->has, aOk = ah && ah->seg == cs;
+    if (s->prime && vOk && s->wroteV) {
+      /* Init needs only enough packets to describe each track, even when the first audio starts much later. */
+      AVPacket *p = q_pop(&s->vq);
+      av_packet_free(&p);
+      continue;
+    }
+    if (s->prime && aOk && s->wroteA >= 6) {
+      AVPacket *p = q_pop(&s->aq);
+      av_packet_free(&p);
+      continue;
+    }
     if (vOk && (aOk ? vh->t <= ah->t : (aDone || over))) {
       if ((r = write_pkt(s, q_pop(&s->vq), 1)) < 0)
         break;
@@ -1585,10 +1599,8 @@ static int sbd_run(SbdSrc *s, int seg, double from, sbd_write w, void *ud, volat
     if ((r = read_one(s, err, errn)) < 0)
       break;
   }
-  if (r >= 0 || r == AVERROR(EPIPE)) { /* delayed moov comes out on the first flush of each new MOV muxer */
+  if (r >= 0 || r == AVERROR(EPIPE)) { /* the prime emits init, later MOV runs emit only the requested fragment */
     r = av_write_frame(s->oc, NULL);
-    if (r >= 0 && s->mp4 && !cont && !s->prime)
-      r = av_write_frame(s->oc, NULL);
     avio_flush(s->oc->pb);
     if (s->oc->pb->error < 0)
       r = s->oc->pb->error;
@@ -1614,6 +1626,27 @@ static const unsigned char *sbd_init(SbdSrc *s, int track, size_t *n) {
   *n = s->initLen[track];
   return s->init[track];
 }
+static int empty_audio_fragment(SbdSrc *s, int seg, sbd_write write, void *ud, sbd_stats *st) {
+  /* MOV omits an empty track. A split HLS rendition still needs its own fragment on the same timeline. */
+  uint8_t b[] = {
+    0, 0, 0, 84, 'm', 'o', 'o', 'f',
+    0, 0, 0, 16, 'm', 'f', 'h', 'd', 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 60, 't', 'r', 'a', 'f',
+    0, 0, 0, 16, 't', 'f', 'h', 'd', 0, 3, 0, 0, 0, 0, 0, 2, /* empty, default base is moof, audio track 2 */
+    0, 0, 0, 20, 't', 'f', 'd', 't', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 16, 't', 'r', 'u', 'n', 0, 0, 0, 0, 0, 0, 0, 0, /* zero samples */
+    0, 0, 0, 8, 'm', 'd', 'a', 't',
+  };
+  int64_t us = llround(s->seg[seg] * AV_TIME_BASE) + s->oc->output_ts_offset;
+  int64_t dts = av_rescale_q(us, AV_TIME_BASE_Q, s->oc->streams[1]->time_base);
+  AV_WB32(b + 20, seg + 1);
+  AV_WB64(b + 60, dts > 0 ? dts : 0);
+  if (write(ud, b, sizeof b) < 0)
+    return -2;
+  if (st)
+    st->bytes += sizeof b;
+  return 0;
+}
 static int sbd_split(SbdSrc *s, int seg, sbd_write video, void *vud, sbd_write audio, void *aud, volatile int *stop,
                      sbd_stats *st, char *err, int errn) {
   s->audioWrite = audio;
@@ -1621,11 +1654,13 @@ static int sbd_split(SbdSrc *s, int seg, sbd_write video, void *vud, sbd_write a
   int r = sbd_run(s, seg, 0, video, vud, stop, st, err, errn);
   s->audioWrite = NULL;
   s->audioUd = NULL;
-  if (r == 0 && s->fragmentTracks != 3) {
-    snprintf(err, errn, "an MP4 segment has no %s fragment", s->fragmentTracks == 1 ? "audio" : "video");
+  if (r || s->fragmentTracks == 3)
+    return r;
+  if (!(s->fragmentTracks & 1)) {
+    snprintf(err, errn, "an MP4 segment has no video fragment");
     return -1;
   }
-  return r;
+  return empty_audio_fragment(s, seg, audio, aud, st);
 }
 static void sbd_close(SbdSrc *s) {
   if (s)

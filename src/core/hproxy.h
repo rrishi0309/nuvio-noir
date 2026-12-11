@@ -18,6 +18,10 @@ typedef struct {
   double dur;
   char vcodec[16], acodec[16], path[96];
 } HlsConvInfo;
+typedef struct {
+  unsigned playlists, inits, video, audio, cuts;
+  char packError[160];
+} HlsConvStats;
 enum {
   HC_NOINDEX = 1,
   HC_DV81 = 2,
@@ -37,7 +41,7 @@ int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap,
                   HlsConvInfo *info); /* 0 opening, 1 ready (url to load), -1 failed (why) */
 void hls_conv_stop(void);
 int hls_conv_pack_failure(char *why, size_t cap);
-int hls_conv_lesson_ready(void);
+HlsConvStats hls_conv_stats(void);
 #else
 static inline int hls_conv_available(void) {
   return 0;
@@ -61,8 +65,8 @@ static inline int hls_conv_pack_failure(char *why, size_t cap) {
   (void)cap;
   return 0;
 }
-static inline int hls_conv_lesson_ready(void) {
-  return 0;
+static inline HlsConvStats hls_conv_stats(void) {
+  return (HlsConvStats){ 0 };
 }
 #endif
 #endif

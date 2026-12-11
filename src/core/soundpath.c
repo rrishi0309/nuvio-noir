@@ -1,6 +1,7 @@
 #include "core/soundpath.h"
 #include "cJSON.h"
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -47,8 +48,15 @@ int sound_path_notification(SoundPath *p, const char *payload) {
                                                                                                          : 0;
   int result = -1;
   if (!cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "returnValue")) &&
-      !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "subscribed")) && (out || digital || earc))
+      !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "subscribed")) && (out || digital || value || earc)) {
     result = sound_path_settings(p, out, digital, earc);
+    if (out)
+      snprintf(p->rawOutput, sizeof p->rawOutput, "%s", out);
+    if (digital)
+      snprintf(p->rawDigital, sizeof p->rawDigital, "%s", digital);
+    if (value || cJSON_IsBool(e))
+      snprintf(p->rawEarc, sizeof p->rawEarc, "%s", value ? value : cJSON_IsTrue(e) ? "true" : "false");
+  }
   cJSON_Delete(j);
   return result;
 }

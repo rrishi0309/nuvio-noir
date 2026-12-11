@@ -556,9 +556,14 @@ static struct {
     VidTrack original[AUDIO_MAX]; /* platform inventory when Matroska metadata is unavailable */
     int dv, copyA, dvTried, dvSeen; /* dv: the Dolby Vision profile sent through the local stream (7 or 5), else 0 */
     int dvOut; /* the profile the local stream signals (0 none) */
-    int fmp4, joc; /* CMAF route, and JOC from the copied audio packets */
+    int fmp4, fmp4Refused, joc, jocComplexity, jocNamed;
     char copiedCodec[16], dvInfo[104];
     double dvAt;
+    double immersiveAt;
+    unsigned immersiveGen;
+    int immersiveTrack;
+    char immersive[48];
+    HlsConvStats priorProxy;
     int fellBack; /* the sound couldn't be converted: the original stream plays the TV's own way, no conversion again */
     int prevPick; /* the file track the TV was playing before one picked in Audio was converted, plus one */
     int pickAlt; /* after a fallback: a track the TV plays is to be chosen once its tracks are known */
@@ -2235,9 +2240,39 @@ static int aud_atmos_named(const char *name) {
   lower(name, label, sizeof label);
   return has_word(label, "atmos") || has_word(label, "joc");
 }
+static int aud_main_name(const char *name) {
+  char s[128];
+  lower(name, s, sizeof s);
+  return !strstr(s, "comment") && !strstr(s, "descrip") && !strstr(s, "described") &&
+         !has_word(s, "director") && !has_word(s, "ad") && !has_word(s, "visually impaired");
+}
 #if SB_WEBOS
-static void audio_hint_file(int idx, const MkvAudio *track) {
-  video_audio_atmos_hint(idx, track && sound_codec(track->codec) == SOUND_EAC3 && aud_atmos_named(track->name));
+static int audio_file_atmos(const MkvAudio *tracks, int n, int ord) {
+  if (ord < 0 || ord >= n || sound_codec(tracks[ord].codec) != SOUND_EAC3)
+    return VID_ATMOS_UNPROVEN;
+  if (aud_atmos_named(tracks[ord].name))
+    return VID_ATMOS_NAME;
+  const char *lang = tracks[ord].lang;
+  for (int i = 0; i < n; i++) {
+    const char *other = tracks[i].lang;
+    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 &&
+        (!*lang || !*other || !strcasecmp(lang, "und") || !strcasecmp(other, "und") || lang_match(lang, other)))
+      return VID_ATMOS_UNPROVEN;
+  }
+  char label[1200], fmt[48];
+  snprintf(label, sizeof label, "%s %s %s %s", P.st.name, P.st.addon, P.st.title, P.st.filename);
+  best_audio_of(label, fmt, sizeof fmt);
+  if (strstr(fmt, "Atmos") && (!strcmp(fmt, "Atmos") || !strncmp(fmt, "Atmos ", 6) || sound_codec(fmt) == SOUND_EAC3))
+    return VID_ATMOS_LABEL;
+  if (best_dolby_companion(label, fmt, sizeof fmt) && sound_codec(fmt) == SOUND_EAC3 && strstr(fmt, "Atmos"))
+    return VID_ATMOS_LABEL;
+  return VID_ATMOS_UNPROVEN;
+}
+static void audio_hint_file(int idx, const MkvAudio *tracks, int n, int ord) {
+  if (ord < 0 || ord >= n)
+    video_audio_atmos_hint(-1, 0, VID_ATMOS_UNPROVEN);
+  else
+    video_audio_atmos_hint(idx, sound_codec(tracks[ord].codec) == SOUND_EAC3, audio_file_atmos(tracks, n, ord));
 }
 #endif
 static void set_audio(int i, int fileOrd) {
@@ -2249,7 +2284,7 @@ static void set_audio(int i, int fileOrd) {
 #if SB_WEBOS
   MkvAudio tracks[AUDIO_MAX];
   int n = fileOrd >= 0 ? mkv_audio_tracks(mkv, tracks, AUDIO_MAX) : 0;
-  audio_hint_file(i, fileOrd >= 0 && fileOrd < n ? &tracks[fileOrd] : NULL);
+  audio_hint_file(i, tracks, n, fileOrd);
 #endif
   video_select_audio(i);
   if (P.dts.nativeOrd) {
@@ -2414,11 +2449,19 @@ static int audio_file_default(const AudioTracks *a) {
   int preferCompanion = aud_convert_needed(a->file[pick].codec);
   unsigned pass = best_audio_passthrough();
   const char *lang = a->file[pick].lang;
+  int minChannels = a->file[pick].channels < 6 ? a->file[pick].channels : 6;
+  if (preferCompanion)
+    for (int i = 0; i < a->nFile; i++)
+      if (a->file[i].channels > minChannels && lang_match(a->file[i].lang, lang) &&
+          aud_main_name(a->file[i].name) && !aud_convert_needed(a->file[i].codec))
+        minChannels = a->file[i].channels;
   for (int i = 0; i < a->nFile; i++) {
-    if (i != pick && (!lang[0] || !lang_match(a->file[i].lang, lang)))
+    if (i != pick && (!lang_match(a->file[i].lang, lang) || !aud_main_name(a->file[i].name) ||
+                      (preferCompanion && a->file[i].channels < minChannels)))
       continue;
     int j = a->map[i], codec = sound_codec(a->file[i].codec);
-    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name);
+    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name) ||
+                (codec == SOUND_TRUEHD && a->file[i].channels >= 8 && sound_codec_passes(codec, pass));
     int quality = aud_convert_needed(a->file[i].codec) ? -1 : 4 * sound_atmos_priority(codec, atmos, pass, 0);
     if (quality >= 0 && preferCompanion)
       quality += codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3;
@@ -2469,6 +2512,42 @@ static int audio_file_current(const AudioTracks *a) {
       return i;
   return -1;
 }
+#if SB_WEBOS
+static const char *dv_named_audio(void) {
+  if (P.dts.conv == 2)
+    return P.dts.jocNamed ? "yes" : "no";
+  MkvAudio tracks[AUDIO_MAX];
+  int ord = P.audioFilePick - 1;
+  int n = ord >= 0 ? mkv_audio_tracks(mkv, tracks, AUDIO_MAX) : 0;
+  return ord >= 0 && ord < n ? (aud_atmos_named(tracks[ord].name) ? "yes" : "no") : "?";
+}
+static const char *dv_sound_path(void) {
+  return best_tv_decodes_audio()                     ? "TV decodes"
+         : best_audio_passthrough() & SOUND_PASS_TRUEHD ? "TrueHD passes"
+                                                        : "receiver";
+}
+static const char *dv_value(const char *s) {
+  return *s ? s : "unreported";
+}
+static const char *dv_lesson_value(const char *key) {
+  int v = best_learned(key);
+  return v < 0 ? "?" : v ? "yes" : "no";
+}
+static void dv_lesson_lines(char video[120], char audio[120]) {
+  snprintf(video, 120, "dv81Fmp4=%s dv5Fmp4=%s dv81Hls=%s dv5Hls=%s hlsHevcOk=%s",
+           dv_lesson_value("dv81Fmp4"), dv_lesson_value("dv5Fmp4"), dv_lesson_value("dv81Hls"),
+           dv_lesson_value("dv5Hls"), dv_lesson_value("hlsHevcOk"));
+  snprintf(audio, 120, "dv81Fmp4Atmos=%s dv5Fmp4Atmos=%s dv81TsAtmos=%s dv5TsAtmos=%s",
+           dv_lesson_value("dv81Fmp4Atmos"), dv_lesson_value("dv5Fmp4Atmos"), dv_lesson_value("dv81TsAtmos"),
+           dv_lesson_value("dv5TsAtmos"));
+}
+static const char *dv_observed_at(double seconds, char out[24]) {
+  if (seconds < 0)
+    return "unreported";
+  snprintf(out, 24, "%.1f s", seconds);
+  return out;
+}
+#endif
 static void aud_format(const char *codec, int channels, char *out, size_t cap) {
   char c[32], ch[16] = "";
   snprintf(c, sizeof c, "%s", aud_codec_name(codec));
@@ -2541,6 +2620,15 @@ static int dv_route(void) {
     if (!strcmp(v, names[i]))
       return i;
   return DV_AUTO;
+}
+static int dv_auto_learns(void) {
+  return dv_route() == DV_AUTO && !strcmp(store_get("atmosDeclaration", "auto"), "auto");
+}
+static void dv_fmp4_result(int yes) {
+  if (P.dts.fmp4 != DV_FMP4 || !dv_auto_learns() || (!yes && P.dts.fmp4Refused))
+    return;
+  P.dts.fmp4Refused |= !yes;
+  best_fmp4_result(P.dts.dv, yes);
 }
 static const char *dv_route_label(int route) {
   switch (route) {
@@ -2627,7 +2715,19 @@ static void audio_reload_at(double at) {
   P.dts.dvInfo[0] = 0;
   P.infoKey[0] = 0;
 }
+static HlsConvStats dv_proxy_stats(void) {
+  HlsConvStats s = hls_conv_stats();
+  s.playlists += P.dts.priorProxy.playlists;
+  s.inits += P.dts.priorProxy.inits;
+  s.video += P.dts.priorProxy.video;
+  s.audio += P.dts.priorProxy.audio;
+  s.cuts += P.dts.priorProxy.cuts;
+  if (!s.packError[0])
+    snprintf(s.packError, sizeof s.packError, "%s", P.dts.priorProxy.packError);
+  return s;
+}
 static void audio_open_conversion(void) {
+  P.dts.priorProxy = dv_proxy_stats();
   if (P.r81.on) { /* (#81: the file has Cues, only out of LG's reach; one stream, never segments) */
     hls_conv_start(P.url, P.dts.convOrd, HC_CONTINUOUS | (P.dts.copyA ? HC_COPYAUDIO : 0));
     return;
@@ -2791,8 +2891,9 @@ static int dv7_defer_wanted(void) {
   if (!p7 && (has_word(l, "p7") || has_word(l, "dvp7")))
     return 0;
   int dv = has_word(l, "dv") || has_word(l, "dovi") || strstr(l, "dolby vision") || has_word(l, "dolbyvision");
-  int profile7 = has_word(l, "p7") || has_word(l, "dvp7") || has_word(l, "fel") || has_word(l, "mel") ||
-                 (dv && (strstr(l, "remux") || strstr(l, "bluray") || strstr(l, "blu-ray") || has_word(l, "bdmv")));
+  int profile7 = has_word(l, "p7") || has_word(l, "dvp7") ||
+                 (dv && (has_word(l, "fel") || has_word(l, "mel") || strstr(l, "remux") || strstr(l, "bluray") ||
+                         strstr(l, "blu-ray") || has_word(l, "bdmv")));
   if (route == DV_AUTO && modern)
     return p7 && profile7;
   return (p7 && profile7) || (p5 && (has_word(l, "p5") || has_word(l, "dvp5")));
@@ -2802,6 +2903,7 @@ static void audio_restore_native(int ord, double at) {
     r81_fail("the converted stream did not play");
     return;
   }
+  P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop();
   if (P.prompt.k == PR_DV_ATMOS)
     dismiss_prompt();
@@ -2848,6 +2950,7 @@ static void dts_fallback_native(int reload, double at, const char *why) {
   }
   if (P.dts.fellBack)
     return; /* (once: nothing converts after a fallback, so nothing calls it again) */
+  P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop(); /* (a converter's late answer is dropped with it) */
   P.dts.conv = 0;
   P.dts.dv = P.dts.fmp4 = P.dts.joc = 0;
@@ -3006,28 +3109,46 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
   }
   return file ? FILE_AUDIO_ID + i : v->idx;
 }
+#if SB_WEBOS
+static int dv_immersive_stable(const VidTrack *track, unsigned gen, double now) {
+  if (!track->immersive[0]) {
+    P.dts.immersiveAt = 0;
+    return 0; /* An absent field says nothing about what the TV rendered. */
+  }
+  if (!P.dts.immersiveAt || gen != P.dts.immersiveGen || track->idx != P.dts.immersiveTrack ||
+      strcasecmp(P.dts.immersive, track->immersive)) {
+    P.dts.immersiveAt = now;
+    P.dts.immersiveGen = gen;
+    P.dts.immersiveTrack = track->idx;
+    snprintf(P.dts.immersive, sizeof P.dts.immersive, "%s", track->immersive);
+    return 0;
+  }
+  return now - P.dts.immersiveAt >= 3;
+}
+#endif
 static void dv_immersive_tick(void) {
 #if SB_WEBOS
-  if (!P.dts.dv || !P.dts.copyA || !P.liveT0 || now_() - P.liveT0 < 5 || !best_tv_decodes_audio())
+  if (!dv_auto_learns() || !P.dts.dv || !P.dts.copyA || !P.liveT0 || now_() - P.liveT0 < 5 ||
+      !best_tv_decodes_audio())
     return;
   if (!P.dts.joc || video_state() != VID_PLAYING || !video_live())
     return;
   VidTrack track;
-  if (!video_audio_report(&track) || !track.immersive[0])
-    return; /* An absent field says nothing about what the TV rendered. */
+  if (!video_audio_report(&track))
+    track.immersive[0] = 0;
+  if (!dv_immersive_stable(&track, video_load_generation(), now_()))
+    return;
   int profile5 = P.dts.dv == 5;
-  if (dv_route() == DV_AUTO) {
-    const char *lesson =
-        P.dts.fmp4 ? (profile5 ? "dv5Fmp4Atmos" : "dv81Fmp4Atmos") : (profile5 ? "dv5TsAtmos" : "dv81TsAtmos");
-    if (best_learned(lesson) != track.atmos)
-      best_learn(lesson, track.atmos);
-  }
+  const char *lesson =
+      P.dts.fmp4 ? (profile5 ? "dv5Fmp4Atmos" : "dv81Fmp4Atmos") : (profile5 ? "dv5TsAtmos" : "dv81TsAtmos");
+  if (best_learned(lesson) != track.atmos)
+    best_learn(lesson, track.atmos);
   if (track.atmos || profile5 || P.mode > 1 || P.seekT >= 0 || P.ended || P.prompt.k || P.ssOn)
     return;
   const char *pref = store_get("dvAtmosPreference", "auto");
-  if (dv_route() == DV_AUTO && !strcmp(pref, "atmos"))
+  if (!strcmp(pref, "atmos"))
     audio_restore_native(P.dts.convOrd, audio_position());
-  else if (!strcmp(pref, "auto") && !strcmp(store_get("dvAtmosAsked", "false"), "false"))
+  else if (!strcmp(pref, "auto") && !P.dismissed[PR_DV_ATMOS])
     dv_ask_preference();
 #endif
 }
@@ -3074,12 +3195,15 @@ static void dts_conv_tick(void) {
       return;
     }
     P.dts.conv = 2;
+    P.dts.joc = P.dts.jocNamed = P.dts.jocComplexity = 0;
     if (P.dts.copyA) {
       snprintf(P.dts.copiedCodec, sizeof P.dts.copiedCodec, "%s", ci.acodec);
       MkvAudio tracks[AUDIO_MAX];
       int n = mkv_audio_tracks(mkv, tracks, AUDIO_MAX);
-      P.dts.joc = ci.joc || (sound_codec(ci.acodec) == SOUND_EAC3 && P.dts.convOrd >= 0 && P.dts.convOrd < n &&
-                             aud_atmos_named(tracks[P.dts.convOrd].name));
+      P.dts.jocNamed = sound_codec(ci.acodec) == SOUND_EAC3 && P.dts.convOrd >= 0 && P.dts.convOrd < n &&
+                      aud_atmos_named(tracks[P.dts.convOrd].name);
+      P.dts.jocComplexity = ci.joc;
+      P.dts.joc = P.dts.jocComplexity || P.dts.jocNamed;
     }
     P.dts.outCh = ci.outCh;
     P.dts.indexed = ci.indexed && !ci.continuous; /* (HLS segments) */
@@ -3111,8 +3235,8 @@ static void dts_conv_tick(void) {
     else
       pl_load_timed(url, ci.dur);
 #if SB_WEBOS
-    if (P.dts.joc)
-      video_audio_atmos_hint(0, 1);
+    video_audio_atmos_hint(0, P.dts.copyA && sound_codec(ci.acodec) == SOUND_EAC3,
+                           ci.joc ? VID_ATMOS_PACKET : P.dts.joc ? VID_ATMOS_NAME : VID_ATMOS_UNPROVEN);
 #endif
     return;
   }
@@ -3123,7 +3247,7 @@ static void dts_conv_tick(void) {
     dts_conv_failed(why, 0);
     return;
   }
-  if (P.dts.conv == 2 && !P.dts.fmp4 && P.dts.hevc && P.dts.indexed &&
+  if (P.dts.conv == 2 && !P.dts.fmp4 && P.dts.hevc && P.dts.indexed && dv_auto_learns() &&
       best_learned("hlsHevcOk") != 1) { /* HEVC in local HLS: plays here or not, learned once (a conversion that
                                            plays replaces the "no") */
     if (video_state() == VID_PLAYING && video_live()) {
@@ -3150,14 +3274,13 @@ static void dts_conv_tick(void) {
           /* (profile 5 is learned only when the stream went out signalled as profile 5; shown as anything but Dolby
              Vision, "none" too, it brings nothing on this TV) */
           if (P.dts.fmp4) {
-            if (P.dts.fmp4 == DV_FMP4)
-              best_learn(dv_fmp4_lesson(P.dts.dv), yes);
+            dv_fmp4_result(yes);
             if (!yes && dv_route() == DV_AUTO) {
               if (!dv_retry_ts("TV reported a different picture mode"))
                 audio_restore_native(P.dts.convOrd, audio_position());
               return;
             }
-          } else if (P.dts.dv == 5 ? P.dts.dvOut == 5 : (yes || strcasestr(h, "hdr")))
+          } else if (dv_auto_learns() && (P.dts.dv == 5 ? P.dts.dvOut == 5 : (yes || strcasestr(h, "hdr"))))
             best_learn(dv_lesson(P.dts.dv), yes);
           if (!P.dts.fmp4 && !yes && P.dts.copyA && (P.dts.dv == 5 || dv_route() == DV_AUTO))
             audio_restore_native(P.dts.convOrd, audio_position());
@@ -3173,9 +3296,14 @@ static void dts_conv_tick(void) {
 /* the TV's player refused the HLS segments' video format (webOS: 201, or a codec named); any other error says nothing
    about the TV. videoErr: the TV's player gave an error (not a timeout, not the sound refused) */
 static int hls_video_refused(const char *why, int videoErr) {
-  return videoErr && !video_audio_unsupported() &&
-         (tv_code(why, 201, 201) || (P.dts.dv == 5 ? strcasestr(why, "video codec or format not supported") != NULL
-                                                   : (strstr(why, "Codec") || strstr(why, "codec"))));
+  if (!videoErr || video_audio_unsupported())
+    return 0;
+  if (tv_code(why, 201, 201))
+    return 1;
+  if (P.dts.fmp4 || P.dts.dv == 5)
+    return strcasestr(why, "video codec or format not supported") || strcasestr(why, "unsupported video codec") ||
+           strcasestr(why, "video codec not supported");
+  return strcasestr(why, "codec") != NULL;
 }
 static void dts_conv_failed(const char *why, int videoErr) {
   if (P.r81.on) { /* (#81: no retry, no original stream) */
@@ -3184,20 +3312,21 @@ static void dts_conv_failed(const char *why, int videoErr) {
   }
   fprintf(stderr, "[dts] audio track %d did not play (%s)\n", P.dts.convOrd, why);
   double at = audio_position();
+  char packError[160];
+  int refused = dv_auto_learns() && hls_video_refused(why, videoErr) &&
+                !hls_conv_pack_failure(packError, sizeof packError);
   if (P.dts.fmp4) {
-    const char *lesson = dv_fmp4_lesson(P.dts.dv);
-    if (P.dts.fmp4 == DV_FMP4 && best_learned(lesson) != 1 &&
-        (hls_conv_lesson_ready() || hls_video_refused(why, videoErr)))
-      best_learn(lesson, 0);
+    if (refused)
+      dv_fmp4_result(0);
     if (!dv_retry_ts(why))
       audio_restore_native(P.dts.convOrd, at);
     return;
   }
-  if (P.dts.dv == 7 && hls_video_refused(why, videoErr))
+  if (P.dts.dv == 7 && refused)
     best_learn("dv81Hls", 0);
   /* (profile 5 only when the TV refused the picture before any: a sound refused, another error or a timeout is this
      film's trouble, not the TV's) */
-  else if (P.dts.dv == 5 && P.dts.dvOut == 5 && !P.dts.played && hls_video_refused(why, videoErr) &&
+  else if (P.dts.dv == 5 && P.dts.dvOut == 5 && !P.dts.played && refused &&
            best_learned("dv5Hls") != 1)
     best_learn("dv5Hls", 0);
   if (P.dts.copyA) {
@@ -3217,7 +3346,7 @@ static void dts_conv_failed(const char *why, int videoErr) {
   /* HEVC from local HLS doesn't play here: learned only when the TV's player refused the HLS segments' video format
      before any picture (webOS: 201, or a codec named). Any other error (a source that broke off, a file it couldn't
      open, a timeout) says nothing about the TV */
-  if (P.dts.hevc && P.dts.indexed && !P.dts.played && !P.dts.dv && hls_video_refused(why, videoErr))
+  if (P.dts.hevc && P.dts.indexed && !P.dts.played && !P.dts.dv && refused)
     best_learn("hlsHevcOk", 0);
   dts_fallback_native(1, at, why);
 }
@@ -3308,7 +3437,7 @@ static void dts_tick(void) {
   int rejected = !P.dts.nativeOrd && unsup && (hidden || (j >= 0 && audio_native_current() == a.native[j].idx));
   if (SB_HAS_DTS && !P.dts.fellBack && dts_allowed(kind) &&
       (aud_convert_needed(codec) || (hidden && !pass) || rejected)) {
-    if (kind == 1 && !pass && !best_dts_mode() && rejected && dts_native_sure(&a, j))
+    if (kind == 1 && !pass && !best_dts_mode() && rejected && dts_native_sure(&a, j) && dv_auto_learns())
       best_learn("dts", 0); /* (only the TV's own DTS track, surely the one playing, refused) */
     if (ord < 0 && !a.nFile) {
       ord = j; /* the platform supplied the complete list for this container */
@@ -3328,7 +3457,7 @@ static void dts_tick(void) {
       return;
     }
 #if SB_WEBOS
-    audio_hint_file(a.native[j].idx, &a.file[ord]);
+    audio_hint_file(a.native[j].idx, a.file, a.nFile, ord);
 #endif
     P.autoAudDone = 1;
     P.audioFilePick = ord + 1;
@@ -4095,7 +4224,6 @@ static void dismiss_prompt(void) {
 }
 #if SB_WEBOS
 static void dv_ask_preference(void) {
-  store_set("dvAtmosAsked", "true");
   hide_osd();
   P.prompt = (PPrompt){ .k = PR_DV_ATMOS, .big = 1, .nbtn = 2, .idx = 1 };
   snprintf(P.prompt.b[0].lb, sizeof P.prompt.b[0].lb, "%s", T("Prefer Atmos"));
@@ -6382,6 +6510,7 @@ static int r81_start(void) {
 }
 static void r81_fail(const char *why) {
   fprintf(stderr, "[player] #81: the converted stream failed (%s): the TV's error stands\n", why);
+  P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop();
   P.r81.on = P.r81.armed = P.r81.holding = 0;
   P.dts.conv = 0;
@@ -7308,6 +7437,34 @@ static double closeAt,
 static void close_player(int goNext, int goSim) {
   if (!P.open || P.closing)
     return;
+#if SB_WEBOS
+  if (P.started && !P.isTrailer) {
+    VidDolbyReport v;
+    video_dolby_report(&v);
+    HlsConvStats proxy = dv_proxy_stats();
+    const SoundPath *sound = best_sound_path();
+    const char *dev = plat_device_name();
+    char rc[16] = "unreported", joc[16] = "unreported", picture[120], audio[120], so[24], au[24], hdr[24];
+    if (v.hasResult)
+      snprintf(rc, sizeof rc, "%d", v.result);
+    if (P.dts.jocComplexity)
+      snprintf(joc, sizeof joc, "%d", P.dts.jocComplexity);
+    dv_lesson_lines(picture, audio);
+    fprintf(stderr,
+            "[dv] summary route=%s routeSetting=%s AtmosDeclaration=%s declared=%s evidence=\"%s\" rc=%s "
+            "sourceInfo.immersive=\"%s\" at=%s audioInfo.immersive=\"%s\" at=%s JOC=%s namedAtmos=%s "
+            "soundOutput=\"%s\" digitalSoundOutput=\"%s\" eArcSupport=\"%s\" path=\"%s\" "
+            "release=\"%s\" mkvDolbyVision=%s hdrType=\"%s\" firstDV=%s "
+            "playlists=%u inits=%u video=%u audio=%u cuts=%u packFailure=\"%s\" lessons={%s %s}\n",
+            P.dts.conv == 2 ? dv_route_label(P.dts.fmp4) : "Direct", store_get("dvRoute", "auto"),
+            store_get("atmosDeclaration", "auto"), v.declared, v.evidence, rc, dv_value(v.sourceImmersive),
+            dv_observed_at(v.sourceAt, so), dv_value(v.audioImmersive), dv_observed_at(v.audioAt, au), joc,
+            dv_named_audio(), dv_value(sound->rawOutput), dv_value(sound->rawDigital), dv_value(sound->rawEarc),
+            dv_sound_path(), dev, best_native_dv_mkv(dev) ? "yes" : "no", dv_value(v.hdr),
+            dv_observed_at(v.firstDolbyAt, hdr), proxy.playlists, proxy.inits, proxy.video, proxy.audio, proxy.cuts,
+            proxy.packError, picture, audio);
+  }
+#endif
   if (bestTok) {
     best_choose_cancel(bestTok);
     bestTok = 0;
@@ -11703,6 +11860,46 @@ int player_nerd_lines(char (*out)[120], int max) {
   }
   if (n < max && P.dts.dvInfo[0])
     snprintf(out[n++], 120, "dolby  %s", P.dts.dvInfo);
+#if SB_WEBOS
+  if (P.started && !P.isTrailer) {
+    VidDolbyReport v;
+    video_dolby_report(&v);
+    HlsConvStats proxy = dv_proxy_stats();
+    const SoundPath *sound = best_sound_path();
+    const char *dev = plat_device_name();
+    char rc[24] = "", joc[16] = "unreported", picture[120], audio[120], stamp[24];
+    if (v.hasResult)
+      snprintf(rc, sizeof rc, " · rc %d", v.result);
+    if (P.dts.jocComplexity)
+      snprintf(joc, sizeof joc, "%d", P.dts.jocComplexity);
+    if (n < max)
+      snprintf(out[n++], 120, "declared  %s · %s%s", v.declared, v.evidence, rc);
+    if (n < max)
+      snprintf(out[n++], 120, "sourceInfo  %s · %s", dv_value(v.sourceImmersive), dv_observed_at(v.sourceAt, stamp));
+    if (n < max)
+      snprintf(out[n++], 120, "audioInfo  %s · %s", dv_value(v.audioImmersive), dv_observed_at(v.audioAt, stamp));
+    if (n < max)
+      snprintf(out[n++], 120, "Atmos  JOC %s · named %s", joc, dv_named_audio());
+    if (n < max)
+      snprintf(out[n++], 120, "sound output  %s · %s", dv_value(sound->rawOutput), dv_sound_path());
+    if (n < max)
+      snprintf(out[n++], 120, "digital output  %s · eARC %s", dv_value(sound->rawDigital), dv_value(sound->rawEarc));
+    if (n < max)
+      snprintf(out[n++], 120, "release  %s · DV from MKV %s", dev, best_native_dv_mkv(dev) ? "yes" : "no");
+    if (n < max)
+      snprintf(out[n++], 120, "HDR type  %s · first DV %s", dv_value(v.hdr), dv_observed_at(v.firstDolbyAt, stamp));
+    if (n < max && (P.dts.conv || proxy.playlists || proxy.video || proxy.audio))
+      snprintf(out[n++], 120, "HLS proxy  playlists %u · inits %u · video %u · audio %u · cuts %u",
+               proxy.playlists, proxy.inits, proxy.video, proxy.audio, proxy.cuts);
+    if (n < max && proxy.packError[0])
+      snprintf(out[n++], 120, "pack error  %.107s", proxy.packError);
+    dv_lesson_lines(picture, audio);
+    if (n < max)
+      snprintf(out[n++], 120, "DV lessons  %.107s", picture);
+    if (n < max)
+      snprintf(out[n++], 120, "Atmos lessons  %.104s", audio);
+  }
+#endif
   if (n < max)
     snprintf(out[n++], 120, "buffer  %.0f s ahead  ·  %s", buf > 0 ? buf : 0,
              P.isP2p   ? "P2P"
