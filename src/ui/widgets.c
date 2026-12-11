@@ -50,16 +50,16 @@ static void meta_parse(const char *ml, const char *genres, const char *name, Met
 #define MDOT 38.0f  /* 16 + 6 + 16 */
 static float meta_draw_at(const MetaParts *p, float x, float y, int px, uint32_t color, int draw) {
   float cx = x, badgePx = px * 0.74f; int first = 1;
-  float lh = text_line_height(px);
+  float lh = text_line_height(px); int nx = p->noir, wv = nx ? 500 : 600; float tr = nx ? 0 : 0.2f; uint32_t hi = nx ? C_TEXT1 : WHITE_A(255), gc = nx ? color : WHITE_A(179); /* (Noir's: meta_prep_noir) */
   #define SEP() do { if (!first) { if (draw) gfx_circle(cx + 16 + 3, y + lh / 2 - 2, 3, WHITE_A(107)); cx += MDOT; } first = 0; } while (0)
-  if (p->name[0]) { SEP(); float w = draw ? text_draw(p->name, cx, y, px, 800, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->name, px, 800, 0); cx += w; }
+  if (p->name[0]) { SEP(); int nw = nx ? 600 : 800; float w = draw ? text_draw(p->name, cx, y, px, nw, hi, 0, 0, ALIGN_LEFT) : text_width(p->name, px, nw, 0); cx += w; }
   if (p->imdb[0]) { SEP(); float bw = text_width("IMDb", (int)badgePx, 800, -0.4f) + 14, bh = badgePx + 9;
     if (draw) { gfx_rrect(cx, y + lh / 2 - bh / 2 - 2, bw, bh, 5, RGB(0xf5, 0xc5, 0x18)); text_draw("IMDb", cx + 7, y + lh / 2 - bh / 2 - 2 + 4 - (text_line_height((int)badgePx) - badgePx) / 2, (int)badgePx, 800, RGB(0, 0, 0), -0.4f, 0, ALIGN_LEFT); }
-    cx += bw + 10; float w = draw ? text_draw(p->imdb, cx, y, px, 700, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->imdb, px, 700, 0); cx += w; }
-  if (p->year[0]) { SEP(); float w = draw ? text_draw(p->year, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->year, px, 600, 0.2f); cx += w; }
-  if (p->rt[0]) { SEP(); float w = draw ? text_draw(p->rt, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->rt, px, 600, 0.2f); cx += w; }
-  if (p->rest[0]) { SEP(); float w = draw ? text_draw(p->rest, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->rest, px, 600, 0.2f); cx += w; }
-  if (p->genres[0]) { SEP(); float w = draw ? text_draw(p->genres, cx, y, px, 600, WHITE_A(179), 0.2f, 0, ALIGN_LEFT) : text_width(p->genres, px, 600, 0.2f); cx += w; }
+    cx += bw + 10; int iw = nx ? 500 : 700; float w = draw ? text_draw(p->imdb, cx, y, px, iw, hi, 0, 0, ALIGN_LEFT) : text_width(p->imdb, px, iw, 0); cx += w; }
+  if (p->year[0]) { SEP(); float w = draw ? text_draw(p->year, cx, y, px, wv, color, tr, 0, ALIGN_LEFT) : text_width(p->year, px, wv, tr); cx += w; }
+  if (p->rt[0]) { SEP(); float w = draw ? text_draw(p->rt, cx, y, px, wv, color, tr, 0, ALIGN_LEFT) : text_width(p->rt, px, wv, tr); cx += w; }
+  if (p->rest[0]) { SEP(); float w = draw ? text_draw(p->rest, cx, y, px, wv, color, tr, 0, ALIGN_LEFT) : text_width(p->rest, px, wv, tr); cx += w; }
+  if (p->genres[0]) { SEP(); float w = draw ? text_draw(p->genres, cx, y, px, wv, gc, tr, 0, ALIGN_LEFT) : text_width(p->genres, px, wv, tr); cx += w; }
   #undef SEP
   return cx - x;
 }
@@ -73,6 +73,7 @@ float meta_draw(const char *ml, const char *genres, const char *name, float x, f
   return meta_place(&p, meta_draw_at(&p, 0, 0, px, 0, 0), x, y, px, color, align);
 }
 void meta_prep(MetaParts *p, const char *ml, const char *genres, const char *name, int px) { meta_parse(ml, genres, name, p); p->px = px; p->lg = i18n_gen(); p->w = meta_draw_at(p, 0, 0, px, 0, 0); }
+void meta_prep_noir(MetaParts *p, const char *ml, const char *genres, const char *name, int px) { meta_parse(ml, genres, name, p); p->noir = 1; p->px = px; p->lg = i18n_gen(); p->w = meta_draw_at(p, 0, 0, px, 0, 0); }
 int meta_stale(const MetaParts *p) { return p->lg != i18n_gen(); }
 float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int align) { return meta_place(p, p->w, x, y, p->px, color, align); }
 

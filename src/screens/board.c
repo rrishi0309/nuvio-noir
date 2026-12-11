@@ -68,9 +68,9 @@ typedef struct { char title[96]; ItemList items; int col, wide, lcat, label, hid
   unsigned char shape, answered, cpLand, home, ukSet, dim; Tween uk, fc; } Row; /* (dim: hidden by the person, made and shown dimmed only while Arrange rows is open) */ /* shape: a layout's own (SH_*); answered: its catalog has answered; cpLand: its cards prepared with landscape art; home: one of Home's rows (its layout applies); uk: Unfold's opening (0 compact, 1 the stage); fc: the column its unit is at, as drawn (gliding from card to card) */ /* skipAlt: the offset to try instead when the first next page brought nothing new (an addon that pages only by its page size) */
 #define NFEAT 12 /* (For you's picks, or the trending titles when there are none yet) */
 /* what the hero shows: put in while it is invisible, all together */
-typedef struct { char id[SB_ID], type[24], name[256], metaName[256], metaLine[96], desc[1024], logo[512]; int wait; unsigned sig; } HeroView;
+typedef struct { char id[SB_ID], type[24], name[256], metaName[256], metaLine[96], desc[1024], logo[512], genres[96]; int wait; unsigned sig; } HeroView; /* (genres: Noir's facts show two) */
 /* what the drawing measures in the view, made once per view (and language): wrap counts, the meta line */
-typedef struct { unsigned ver, lg; int spot, discName, discDesc, homeName, st, lyName; MetaParts mp, mpL; } HeroLay; /* (lyName, mpL: the layout's name lines and facts) */
+typedef struct { unsigned ver, lg; int spot, discName, discDesc, homeName, st, lyName; MetaParts mp, mpL, mpS; } HeroLay; /* (lyName, mpL: the layout's name lines and facts; mpS: Noir's without the genres, for a grown card too narrow for them) */
 typedef struct {
   int kind;                       /* 0 home, 1 disc */
   Row rows[MAXROWS]; int n, rowIdx, built; unsigned gen, libVer, adSig; /* (adSig: the addons on, for the profile in use, when its rows were asked for: core/stremio.c sb_addons_sig) */
@@ -767,9 +767,21 @@ static Item *item_at(Board *b, int row, int col) {
   if (row == FEAT_ROW) return col < b->nfeat ? &b->feat[col] : NULL; /* a spotlight title */
   if (row >= b->n || col >= b->rows[row].items.n) return NULL; return &b->rows[row].items.items[col];
 }
+/* the first two genres the details gave each of the last few titles asked (in English: shown through T); TMDB's, in the
+   app's language, are preferred when it has them (genres_of) */
+static struct { char id[SB_ID], g[2][40]; } GENC[8]; static int genNext;
+static void gen_keep(const char *id, const cJSON *m) {
+  const cJSON *gs = cJSON_GetObjectItem(m, "genres"); if (!cJSON_IsArray(gs) || !id[0]) return; int s = -1;
+  for (int i = 0; i < 8; i++) if (!strcmp(GENC[i].id, id)) { s = i; break; } if (s < 0) { s = genNext; genNext = (genNext + 1) % 8; }
+  memset(&GENC[s], 0, sizeof GENC[s]); snprintf(GENC[s].id, sizeof GENC[s].id, "%s", id); int n = 0; const cJSON *e;
+  cJSON_ArrayForEach(e, gs) { if (n >= 2) break; if (cJSON_IsString(e) && e->valuestring[0]) snprintf(GENC[s].g[n++], sizeof GENC[s].g[0], "%s", e->valuestring); } }
+static void genres_of(const Item *it, char *out, size_t cap) { out[0] = 0; const TmdbLoc *L = tmdb_loc(it->type, it->id, 1);
+  if (L && L->ngenres > 0) { for (int i = 0; i < 2 && i < L->ngenres; i++) if (L->genres[i] && L->genres[i][0]) { size_t l = strlen(out); snprintf(out + l, cap - l, "%s%s", l ? T(", ") : "", L->genres[i]); } return; }
+  for (int i = 0; i < 8; i++) if (GENC[i].id[0] && !strcmp(GENC[i].id, it->id)) { for (int k = 0; k < 2; k++) if (GENC[i].g[k][0]) { size_t l = strlen(out); snprintf(out + l, cap - l, "%s%s", l ? T(", ") : "", T(GENC[i].g[k])); } return; } }
 static void on_meta(cJSON *m, void *ud) {
   uintptr_t t = (uintptr_t)ud; Board *b = &boards[(t >> 31) & 1]; int row = (t >> 20) & 127, col = (t >> 8) & 0xfff; unsigned gen = t & 0xff;
   if (!m || (row != FEAT_ROW && (b->gen & 0xff) != gen)) return; Item *it = item_at(b, row, col); if (!it) return;
+  gen_keep(it->id, m);
   if (!it->description[0]) { const char *d = cJSON_GetStringValue(cJSON_GetObjectItem(m, "description")); if (d) snprintf(it->description, sizeof it->description, "%s", d); }
   /* the details' facts are what the title page shows (a catalog can list a series' total running time where the
      details give an episode's): the line follows them, keeping the catalog's rating when the details have none */
@@ -805,8 +817,9 @@ static void hero_view(Board *b, HeroView *v) {
   snprintf(v->metaName, sizeof v->metaName, "%s", L && L->name && L->name[0] && !(L->logo && L->logo[0]) && strcmp(L->name, it->name) ? L->name : "");
   snprintf(v->metaLine, sizeof v->metaLine, "%s", it->metaLine);
   snprintf(v->desc, sizeof v->desc, "%s", L && L->overview && L->overview[0] ? L->overview : it->description);
-  unsigned h = 2166136261u; const char *parts[6] = { v->logo, v->wait ? "W" : "T", v->logo[0] ? "" : v->name, v->metaName, v->metaLine, hero_live(it) ? "" : v->desc }; /* (a channel's words arriving late never fade it again) */
-  for (int i = 0; i < 6; i++) { for (const char *p = parts[i]; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u; h = (h ^ 0x1f) * 16777619u; }
+  if (b->kind == 0 && style_shown() == LY_NOIR && !hero_live(it)) genres_of(it, v->genres, sizeof v->genres); else v->genres[0] = 0;
+  unsigned h = 2166136261u; const char *parts[7] = { v->logo, v->wait ? "W" : "T", v->logo[0] ? "" : v->name, v->metaName, v->metaLine, hero_live(it) ? "" : v->desc, v->genres }; /* (a channel's words arriving late never fade it again) */
+  for (int i = 0; i < 7; i++) { for (const char *p = parts[i]; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u; h = (h ^ 0x1f) * 16777619u; }
   v->sig = h;
 }
 /* a description fitted to at most maxL lines of w (px, weight 400), never cut inside a word: whole when it fits; else as
@@ -976,7 +989,8 @@ static HeroLay *hero_lay(Board *b) {
   l->homeName = text_wrap_count(v->name, HERO_W, 2, 76, 800, -1.6f);
   l->lyName = st == LY_CINEMA ? text_wrap_count(v->name, 720, 2, 80, 800, -1.6f) : st == LY_NOIR ? text_wrap_count(v->name, NR_DESC_W, 2, T_HERO.px, T_HERO.weight, T_HERO.track) : 1; /* (Cinema and Noir: the name in two lines at most; Unfold one) */
   meta_prep(&l->mp, v->metaLine, NULL, v->metaName, META_PX);
-  if (st) meta_prep(&l->mpL, v->metaLine, NULL, v->metaName, st == LY_UNFOLD || st == LY_NOIR ? T_META.px : 28);
+  if (st == LY_NOIR) { meta_prep_noir(&l->mpL, v->metaLine, v->genres, v->metaName, T_META.px); meta_prep_noir(&l->mpS, v->metaLine, NULL, v->metaName, T_META.px); } /* (Gemini's M7: the genres, T_META's weight, no #FFF) */
+  else if (st) meta_prep(&l->mpL, v->metaLine, NULL, v->metaName, st == LY_UNFOLD ? T_META.px : 28);
   return l;
 }
 /* the spotlight's label, upper-cased once per language */

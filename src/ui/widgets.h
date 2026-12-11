@@ -14,8 +14,11 @@ void glass_rrect(float x, float y, float w, float h, float r, uint32_t base, flo
 float meta_draw(const char *metaLine, const char *genres, const char *name, float x, float y, int px, uint32_t color, int align);
 /* the same taken apart and measured once, when its words change (the parse and the measuring are not for every frame):
    screens keep one in their view and prepare it again when meta_stale() says the language moved */
-typedef struct { char name[128], imdb[16], year[24], rt[32], rest[96], genres[128]; int px; float w; unsigned lg; } MetaParts;
+typedef struct { char name[128], imdb[16], year[24], rt[32], rest[96], genres[128]; int px; float w; unsigned lg; int noir; } MetaParts;
 void  meta_prep(MetaParts *p, const char *metaLine, const char *genres, const char *name, int px);
+/* Noir's facts (SPEC 3.1): all of it in T_META's weight 500, no tracking; the rating's number in C_TEXT1, the rest in the
+   colour it's drawn with (C_TEXT2); nothing in #FFF, which is the focus's */
+void  meta_prep_noir(MetaParts *p, const char *metaLine, const char *genres, const char *name, int px);
 int   meta_stale(const MetaParts *p);
 float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int align);
 

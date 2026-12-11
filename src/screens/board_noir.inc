@@ -68,7 +68,7 @@ static void nr_grown(Board *b, Row *r, int i, float x, float cy, float cw, float
     float tx = rtl ? gx + w - in : gx + in, fy = cy + ch - in - text_line_height(T_META.px); HeroView *v = &b->view; int same = !strcmp(v->id, it->id); /* (the hero has its art and facts by now: the same title) */
     float lw, lh; GLuint lt; if (same && logo_fit(v->logo, 360 * RK(r), 110 * RK(r), &lw, &lh, &lt)) gfx_image(lt, rtl ? tx - lw : tx, fy - 10 - lh, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
     else text_draw(it->name, tx, fy - 10 - text_line_height(T_ROW.px), T_ROW.px, 700, C_TEXT1, 0, w - 2 * in, al);
-    if (same) meta_draw_p(&hero_lay(b)->mpL, tx, fy, C_TEXT2, al);
+    if (same) { HeroLay *hl = hero_lay(b); meta_draw_p(hl->mpL.w <= GW - 2 * in ? &hl->mpL : &hl->mpS, tx, fy, C_TEXT2, al); } /* (the genres when they fit the grown card) */
     gfx_clip_pop(); gfx_opacity_pop(); }
   nk_focus_end(k, gx, cy, w, ch, cr, 1); }
 /* where the preview plays: the dwelled poster as it stands grown, its lift included (none before it grows) */
