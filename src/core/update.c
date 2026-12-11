@@ -410,7 +410,7 @@ void update_check(int manual) {
   const char *mf =
       getenv("SB_UPD_MAN"); /* development: another manifest; SB_UPD_GH alone tests the release list by itself */
   static char pkgMan[256];
-  snprintf(pkgMan, sizeof pkgMan, UPD_PKG, PKG_KIND + 1);
+  snprintf(pkgMan, sizeof pkgMan, UPD_PKG, &PKG_KIND[1]);
   if (mf || !gh) /* the website first (webOS: the Homebrew manifest; the others: their package's own file) */
     net_get_timeout(mf ? mf : !strcmp(PKG_KIND, "_arm.ipk") ? UPD_MAN : pkgMan, 15000, on_manifest,
                     (void *)(size_t)manual);
