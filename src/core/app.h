@@ -154,6 +154,7 @@ void exit_ask(void);
 void app_quit(void);
 int  app_quitting(void);
 
-/* the page colour */
-#define PAGE RGB(12, 11, 17)
+/* the page colour: true black (Nuvio Noir: OLED pixels off; was RGB(12, 11, 17)) */
+#define PAGE RGB(0, 0, 0)
+#define PAGE_A(a) ((PAGE & 0x00ffffffu) | ((uint32_t)((a) & 255) << 24)) /* the page colour with an alpha (scrims that melt into it) */
 #endif

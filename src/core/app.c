@@ -762,7 +762,7 @@ static void bg_picture(const BgLayer *l, float alpha) {
   float u0, v0, u1, v1; img_cover_uv(l->aspect, SB_W / SB_H, 1, &u0, &v0, &u1, &v1);
   gfx_image(l->tex, 0, 0, SB_W, SB_H, 0, WHITE_A((int)(255 * 0.86f * alpha + 0.5f)), u0, v0, u1, v1);
 }
-static void bg_shading(int mode, float alpha) { vig_draw(mode, RGBA(12, 11, 17, (int)(255 * alpha + .5f)), SB_H); }
+static void bg_shading(int mode, float alpha) { vig_draw(mode, PAGE_A((int)(255 * alpha + .5f)), SB_H); } /* (in the page's own colour: it melts into it) */
 /* a still backdrop as the pages draw theirs (a picture of a page: the guide's): the page's colour, the picture at its
    strength, the shading of a main page (detail 0) or a title page (1) */
 void bg_still(unsigned tex, float aspect, int detail) {

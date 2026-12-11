@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-#define SHEET RGB(0x16, 0x14, 0x1d)
+#define SHEET RGB(11, 11, 13) /* C_SURF1 (Noir: neutral; was RGB(0x16, 0x14, 0x1d)) */
 /* a texture drawn over the whole of a target (layout units cover its width; its height follows its aspect) */
 static void into(GfxTarget *dst, uint32_t clear, GLuint tex, float u0, float v0, float u1, float v1, uint32_t tint) {
   gfx_target_begin(dst, clear);
@@ -51,12 +51,9 @@ void sglass_bake(SGlass *g, float x, float y, float w, float h) {
   float LH = FH * SB_W / FW; /* the target's height in layout units */
   gfx_target_begin(&g->t, SHEET);
   if (ns == 3) gfx_image(s[1].tex, 0, 0, SB_W, LH, 0, WHITE_A((int)(255 * alpha)), 0, 1, 1, 0);
-  /* a dark neutral tint, the accent faint at the edges, a light sheen at the top */
-  gfx_rect(0, 0, SB_W, LH, RGBA(18, 16, 24, 112)); /* (a little lighter than before: more of the page's colour comes through the finer glass) */
-  /* the page's radial accent (0 in the middle, .03 at 60%, .11 at its rim beyond the corners) as four edge bands */
-  float ex = SB_W * 0.3f, ey = LH * 0.3f;
-  gfx_rrect_h(0, 0, ex, LH, 0, acc_a(0.05f), acc_a(0)); gfx_rrect_h(SB_W - ex, 0, ex, LH, 0, acc_a(0), acc_a(0.05f));
-  gfx_rrect_v(0, 0, SB_W, ey, 0, acc_a(0.045f), acc_a(0)); gfx_rrect_v(0, LH - ey, SB_W, ey, 0, acc_a(0), acc_a(0.045f));
+  /* a dark neutral tint (Nuvio Noir: no colour cast, the art brings the colour; no accent at the edges), a light sheen
+     at the top */
+  gfx_rect(0, 0, SB_W, LH, RGBA(17, 17, 20, 112));
   gfx_rrect_v(0, 0, SB_W, LH * 0.35f, 0, WHITE_A(15), WHITE_A(0));
   /* a fine grain over it all (as frosted glass has): it also breaks the bands a smooth dark gradient shows on a TV panel */
   { GLuint nt = grain_tex(); float ts = 128.0f * SB_W / FW; /* one texel of noise per texel of glass */
