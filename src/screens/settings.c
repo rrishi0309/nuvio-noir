@@ -308,7 +308,7 @@ static void build(void) {
     set_s(&audS[0], "defaultAudioTrack", "Default audio language", "", AUDO, NLANGOPTS, "orig"); }
   set_s(&audS[3], "dtsMode", "DTS sound", "Auto finds out what this TV plays. Convert if you are not sure. Off leaves it to the TV", DTSM, 3, "auto");
   set_s(&audS[4], "soundSystem", "Sound system", "Auto follows the TV’s Sound Out. Choose an eARC receiver if the TV cannot report its capabilities.", SNDM, 3, "auto");
-  set_s(&audS[5], "dvAtmosPreference", "When Dolby Vision and Atmos can't both play",
+  set_s(&audS[5], "dvAtmosPreference", "When Dolby Vision and Atmos can’t both play",
     "Play the MKV for Atmos when it has an HDR10 picture, or re-stream for Dolby Vision.", DVAM, 3, "auto");
   set_s(&audS[6], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "true");
   { int v = atoi(store_get("uiSoundVol", "10")); if (v > 40) store_set("uiSoundVol", "40"); else if (v % 5 || v < 5) { char b[8]; snprintf(b, sizeof b, "%d", v < 5 ? 5 : (v + 2) / 5 * 5); store_set("uiSoundVol", b); } } /* (a level from before, or a phone's: the nearest one here, 40 at most) */

@@ -2789,10 +2789,13 @@ static void dv_report_tick(void) {
   const char *ac = P.dts.conv == 2 ? (P.dts.copyA ? P.dts.copiedCodec : "AC3") : t.codec;
   int kind = sound_codec(ac);
   if (kind == SOUND_EAC3) ac = "EAC3"; else if (kind == SOUND_AC3) ac = "AC3";
-  snprintf(line, sizeof line, "%s · DV %s · %s · Immersive %s", route, profile, *ac ? ac : "unknown", t.immersive[0] ? t.immersive : "unreported");
+  const char *picture = T2("{route} · DV {profile}", "route", T(route), "profile", profile);
+  const char *immersive = T1("Immersive {mode}", "mode", t.immersive[0] ? t.immersive : T("unreported"));
+  const char *sound = T2("{codec} · {immersive}", "codec", *ac ? ac : T("unknown"), "immersive", immersive);
+  snprintf(line, sizeof line, "%s", T2("{picture} · {sound}", "picture", picture, "sound", sound));
   if (strcmp(P.dts.dvLine, line)) {
     snprintf(P.dts.dvLine, sizeof P.dts.dvLine, "%s", line); P.infoKey[0] = 0;
-    fprintf(stderr, "[dv] %s\n", line);
+    fprintf(stderr, "[dv] %s · DV %s · %s · Immersive %s\n", route, profile, *ac ? ac : "unknown", t.immersive[0] ? t.immersive : "unreported");
   }
   if (!have || !P.liveT0 || now_() - P.liveT0 < 5 || !dv_tv_decodes()) return;
   int ord = P.dts.conv ? P.dts.convOrd : sel;
