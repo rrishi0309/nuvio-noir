@@ -26,6 +26,19 @@ int main(void) {
   assert(pace_refresh(20) == 50);
   assert(pace_refresh(16.67f) == 60);
   assert(pace_refresh(1) == 0);
+  float probe[60];
+  for (int i = 0; i < 60; ++i)
+    probe[i] = i < 18 ? 16.67f : 20;
+  assert(pace_probe_rate(probe, 60) == 50);
+  for (int i = 18; i < 29; ++i)
+    probe[i] = 16.67f;
+  assert(pace_probe_rate(probe, 60) == 0); /* mixed cadence */
+  for (int i = 29; i < 43; ++i)
+    probe[i] = 16.67f;
+  assert(pace_probe_rate(probe, 60) == 60);
+  for (int i = 0; i < 60; ++i)
+    probe[i] = i < 55 ? 20.833f : 95.4f;
+  assert(pace_probe_rate(probe, 60) == 48);
 
   assert(img_policy_pressure(-1, -1, 2048) == 0);
   assert(img_policy_pressure(34, -1, 2048) == 2);

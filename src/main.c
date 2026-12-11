@@ -1847,7 +1847,7 @@ int main(int argc, char **argv) {
             hzIv[j + 1] = x;
           }
           float fast = hzIv[hzN / 4];
-          int hz = pace_refresh(fast);
+          int hz = pace_probe_rate(hzIv, hzN);
           fprintf(stderr, "[pace] idle swap probe p25=%.2f p50=%.2f p90=%.2f ms candidate=%d\n",
                   fast, hzIv[hzN / 2], hzIv[hzN * 9 / 10], hz);
           if (hz) {
@@ -1870,7 +1870,15 @@ int main(int argc, char **argv) {
       /* a 25 or 50 fps clip makes a 60 Hz TV run its screen at 50: the app follows it while the clip is loaded (the
          other rates leave the screen at 60); one comparison a frame, pace only hears of a change */
       if (follow) {
-        float vf = video_state() == VID_IDLE ? 0 : video_frame_rate();
+        static int hadVideo;
+        int playing = video_state() != VID_IDLE;
+        if (hadVideo && !playing && hzState == 2 && baseHz < 60) {
+          /* A previously stable 50 Hz environment may change on unload. */
+          hzState = slowChecks = hzTries = 0;
+          hzNext = SDL_GetTicks() + 20000;
+        }
+        hadVideo = playing;
+        float vf = playing ? video_frame_rate() : 0;
         int want = pace_for_video(baseHz, vf);
         if (want != curHz) {
           curHz = want;
