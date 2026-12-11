@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "third_party/harfbuzz/util/gpu/web/shell.html"
+        ],
+        "createdAt": "2026-12-11T11:26:14.869Z",
+        "reason": "Claude: vendored upstream HarfBuzz 15.2.0 demo page, unmodified and never shipped in the app"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "third_party/harfbuzz/util/gpu/web/dom.html"
+        ],
+        "createdAt": "2026-12-11T11:26:14.883Z",
+        "reason": "Claude: vendored upstream HarfBuzz 15.2.0 demo page, unmodified and never shipped in the app"
+      }
+    ]
+  }
+}
