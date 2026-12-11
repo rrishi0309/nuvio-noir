@@ -22,7 +22,7 @@ static void on_done(int status, const unsigned char *body, size_t len, void *ud)
   cb(status, body, len, owner);
 }
 
-int prefetch_get(const char *url, size_t maxBody, NetCb cb, void *ud) {
+static int request(const char *url, size_t maxBody, NetCb cb, void *ud, int addon) {
   double now = app_now();
   if (nSent == PREFETCH_REQUESTS && now - sent[nextSent] < 12)
     return 0;
@@ -36,7 +36,9 @@ int prefetch_get(const char *url, size_t maxBody, NetCb cb, void *ud) {
   jobs[i].cb = cb;
   jobs[i].ud = ud;
   unsigned token = generation * PREFETCH_REQUESTS + i;
-  jobs[i].id = net_get_bg_max(url, 5000, maxBody, on_done, (void *)(uintptr_t)token);
+  void *tag = (void *)(uintptr_t)token;
+  jobs[i].id = addon ? net_addon_get(url, 5000, 1, maxBody, on_done, tag)
+                     : net_get_bg_max(url, 5000, maxBody, on_done, tag);
   if (!jobs[i].id)
     return 0;
   sent[nextSent] = now;
@@ -44,6 +46,13 @@ int prefetch_get(const char *url, size_t maxBody, NetCb cb, void *ud) {
   if (nSent < PREFETCH_REQUESTS)
     nSent++;
   return 1;
+}
+
+int prefetch_get(const char *url, size_t maxBody, NetCb cb, void *ud) {
+  return request(url, maxBody, cb, ud, 0);
+}
+int prefetch_addon(const char *url, size_t maxBody, NetCb cb, void *ud) {
+  return request(url, maxBody, cb, ud, 1);
 }
 
 void prefetch_cancel(void) {

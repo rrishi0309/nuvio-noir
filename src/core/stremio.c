@@ -3484,7 +3484,7 @@ void sb_streams_warm(const char *type, const char *vid) {
     char base[ADDON_URL_MAX], url[ADDON_URL_MAX + 512];
     addon_base(ad, base, sizeof base);
     addon_url(url, sizeof url, base, "stream", type, vid, NULL);
-    if (!prefetch_get(url, 512 * 1024, on_warm_stream, (void *)(uintptr_t)n))
+    if (!prefetch_addon(url, 512 * 1024, on_warm_stream, (void *)(uintptr_t)n))
       break;
     warmStreams.group[n].urlKey = str_hash(url);
     copy_str(warmStreams.group[n].addon, sizeof warmStreams.group[n].addon, addon_name(ad));
@@ -3656,11 +3656,20 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
       char base[ADDON_URL_MAX], url[ADDON_URL_MAX + 512];
       addon_base(ad, base, sizeof base);
       addon_url(url, sizeof url, base, "stream", type, vid, NULL);
-      r->pending++;
-      p->warm = !r->bg && only < 0 ? warm_answer(type, vid, url) : NULL;
+      p->warm = !r->bg ? warm_answer(type, vid, url) : NULL;
+      /* Retry stream listings, never a media request or an addon that
+         explicitly says the lookup can have side effects. */
+      int lookup = js_bool(js_obj(js_obj(ad, "manifest"), "behaviorHints"), "streamLookupOnly", 1);
       unsigned id = p->warm ? net_file("", on_warm_cached, p)
+                    : lookup ? net_addon_get(url, r->bg ? 5000 : 45000, r->bg, 0, on_streams, p)
                     : r->bg ? net_get_bg(url, 5000, on_streams, p)
                             : net_get_timeout(url, 45000, on_streams, p);
+      if (!id) {
+        cJSON_Delete(p->warm);
+        free(p);
+        continue;
+      }
+      r->pending++;
       r->ids[r->nids++] = id;
     }
   r->count = r->pending;

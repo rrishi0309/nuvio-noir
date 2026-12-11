@@ -36,6 +36,10 @@ unsigned net_get_bg_max(const char *url, int timeout, size_t maxBody, NetCb cb, 
   fake[issued].ud = ud;
   return ++issued;
 }
+unsigned net_addon_get(const char *url, int timeout, int bg, size_t maxBody, NetCb cb, void *ud) {
+  assert(bg && !strcmp(url, "listing"));
+  return net_get_bg_max("fixture", timeout, maxBody, cb, ud);
+}
 void net_cancel(unsigned id) {
   assert(id > 0 && id <= issued);
   cancelled++;
@@ -45,7 +49,8 @@ static void callback(int st, const unsigned char *b, size_t n, void *ud) {
   replies++;
 }
 static void warming(void) {
-  for (int i = 0; i < PREFETCH_REQUESTS; i++)
+  assert(prefetch_addon("listing", 256, callback, NULL));
+  for (int i = 1; i < PREFETCH_REQUESTS; i++)
     assert(prefetch_get("fixture", 256, callback, NULL));
   fake[0].cb(200, NULL, 0, fake[0].ud);
   assert(replies == 1 && !prefetch_get("fixture", 256, callback, NULL));
