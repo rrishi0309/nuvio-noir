@@ -24,11 +24,11 @@
 #include <time.h>
 #include <unistd.h>
 #ifndef SB_APP_ID
-#define SB_APP_ID "tv.stremioorigin.app"
+#define SB_APP_ID "io.github.rrishi0309.nuvionoir"
 #endif
 
-#define UPD_GH "https://api.github.com/repos/stremio-origin/webos/releases?per_page=8"
-#define UPD_MAN "https://stremio-origin.github.io/webos/api/apps/" SB_APP_ID "/manifest.json"
+#define UPD_GH "https://api.github.com/repos/rrishi0309/nuvio-noir/releases?per_page=8"
+#define UPD_MAN "https://rrishi0309.github.io/nuvio-noir/api/apps/" SB_APP_ID "/manifest.json"
 typedef struct { char ver[24], url[512], sha[72]; char notes[5][256]; int nnotes; } Rel;
 static struct {
   char cur[24], appinfo[1200]; int read; Rel avail; int has, state; char msg[240]; unsigned serial;

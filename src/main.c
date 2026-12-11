@@ -105,7 +105,7 @@ static int vsyncOn __attribute__((unused));   /* SB_VSYNC=1: let the driver wait
 #include <sys/stat.h>
 
 #ifndef SB_APP_ID
-#define SB_APP_ID "tv.stremioorigin.app"
+#define SB_APP_ID "io.github.rrishi0309.nuvionoir"
 #endif
 #define APP_ID SB_APP_ID   /* the package id: tools/build.sh APPID=... */
 
