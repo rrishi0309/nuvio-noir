@@ -1,0 +1,69 @@
+name: CI
+
+# Every branch and pull request: the tests, the webOS app, and the sound converter
+# (rebuilt only when its sources change). Releases are built by release.yml.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Dolby Vision and Atmos ranking
+        run: tests/best/run.sh
+      - name: Sound path and conversions
+        run: tests/dts/sound.sh
+      - name: Original-language audio
+        run: tests/audorig/run.sh
+
+  webos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build patch xz-utils
+
+      - name: Cache Zig and the webOS sysroot
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/origin-build/zig-x86_64-linux-0.17.0
+            ~/origin-build/sdk
+          key: webos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/setup-webos.sh') }}
+
+      - name: Install the cross compiler and sysroot
+        run: |
+          tools/setup-webos.sh
+          echo "ZIG=$HOME/origin-build/zig-x86_64-linux-0.17.0/zig" >> "$GITHUB_ENV"
+
+      - name: Cache the sound converter
+        id: sbdts
+        uses: actions/cache@v6
+        with:
+          path: build/webos/libsbdts.so
+          key: sbdts-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/dts/**') }}
+
+      - name: Build the sound converter
+        if: steps.sbdts.outputs.cache-hit != 'true'
+        run: tools/build-ffmpeg.sh webos
+
+      - name: Build the app
+        run: tools/build.sh webos
