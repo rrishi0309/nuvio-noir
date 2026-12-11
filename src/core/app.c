@@ -5,6 +5,7 @@
 #include "core/keys.h"
 #include "core/store.h"
 #include "core/playpolicy.h"
+#include "screens/catgrid.h"
 #include "core/i18n.h"
 #include "ui/shared.h"
 #include "ui/orbs.h"
@@ -773,6 +774,7 @@ TopNav topNav = { .idx = NAV_HOME };
 static int tabPx = 28; /* the words' size (24 when a language's words would crowd the bar) */
 static const char *chipLabel(int i) {
   return i == NAV_HOME        ? T("Home")
+         : i == NAV_DISCOVER  ? T("Discover")
          : i == NAV_SHOWS     ? T("Shows")
          : i == NAV_MOVIES    ? T("Movies")
          : i == NAV_ANIME     ? T("Anime")
@@ -780,7 +782,7 @@ static const char *chipLabel(int i) {
          : i == NAV_LIVE      ? T("Live TV")
                               : T("My List");
 }
-static int catVis = 1, aniVis, liveVis; /* the Catalogue / Anime words are on the bar (read once per layout and frame) */
+static int catVis = 1, aniVis, liveVis, discoverVis; /* the Catalogue / Anime words are on the bar (read once per layout and frame) */
 int app_catalogue_on(void) {
   return strcmp(store_get("catalogueTab", "true"), "false") != 0;
 }
@@ -788,15 +790,18 @@ int app_anime_on(void) {
   return strcmp(store_get("animeTab", "false"), "true") == 0;
 }
 static int chipOn(int i) {
-  return i == NAV_CATALOGUE ? catVis : i == NAV_ANIME ? aniVis : i == NAV_LIVE ? liveVis : 1;
+  return i == NAV_DISCOVER ? discoverVis : i == NAV_CATALOGUE ? catVis : i == NAV_ANIME ? aniVis : i == NAV_LIVE ? liveVis : 1;
 }
 /* the tab a page belongs to: a collection tile's page is the Catalogue's, the other pages under a tab are counted as
    Home's */
 static Scr tab_scr(void) {
+  if (SCR == SCR_CAT && catgrid_is_discover())
+    return SCR_CAT;
   return SCR == SCR_DETAIL || SCR == SCR_SIM || SCR == SCR_CAT ? SCR_HOME : SCR;
 }
 static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
-  return s == SCR_SEARCH ? NAV_SEARCH
+  return s == SCR_CAT ? NAV_DISCOVER
+         : s == SCR_SEARCH ? NAV_SEARCH
          : s == SCR_HOME ? NAV_HOME
          : s == SCR_DISC ? (board_disc_type() == 2   ? NAV_MOVIES
                             : board_disc_type() == 3 ? NAV_CATALOGUE
@@ -826,9 +831,11 @@ static int chipFocused(int i) {
 static void topnav_layout(void) {
   float pad = 36, w[NAV_N] = { 0 }, tot = 0;
   catVis = app_catalogue_on();
+  discoverVis = catgrid_discover_available();
+  tabPx = 28;
   aniVis = app_anime_on();
   liveVis = sb_live_available();
-  for (int pass = 0; pass < 3; pass++) {
+  for (int pass = 0; pass < 5; pass++) {
     tot = BAR_H;
     w[NAV_SEARCH] = BAR_H;
     for (int i = NAV_HOME; i <= NAV_LIB; i++) {
@@ -843,6 +850,10 @@ static void topnav_layout(void) {
       pad = 24;
     else if (tabPx > 24)
       tabPx = 24;
+    else if (pad > 13)
+      pad = 13;
+    else
+      tabPx = 22;
   } /* a long language: less room round the words first, then smaller words */
   int rtl = app_rtl();
   float x = SB_W / 2 - tot / 2;
@@ -904,6 +915,12 @@ void topnav_leave(void) {
 } /* the pointer went into the page: the bar's pill lets go too */
 void topnav_switch(int i) {
   i = i < 0 ? 0 : i > NAV_SET ? NAV_SET : i;
+  if (i == NAV_DISCOVER) {
+    topnav_leave();
+    if (SCR != SCR_CAT || !catgrid_is_discover())
+      catgrid_open_discover(SCR == SCR_DISC && board_disc_type() == 1);
+    return;
+  }
   if (i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE)
     board_disc_type_set(i == NAV_SHOWS ? 1 : i == NAV_MOVIES ? 2 : i == NAV_ANIME ? 4 : i == NAV_LIVE ? 5 : 3); /* a board per tab */
   if (i == topNav.idx && (app_is_board(SCR) || SCR == SCR_SEARCH || SCR == SCR_SET) && tab_of(tab_scr()) == i)
@@ -974,7 +991,7 @@ static int topnav_key(int k) {
       nudge_start(&topNav.nudge, k);
       return 1;
     } /* the end of the bar */
-    if (i == NAV_SEARCH && SCR != SCR_SEARCH) {
+    if (i == NAV_DISCOVER || (i == NAV_SEARCH && SCR != SCR_SEARCH)) {
       topnav_flush(1);
       topNav.idx = i;
       topnav_paint();
@@ -986,6 +1003,10 @@ static int topnav_key(int k) {
     topNav.swAt = NOW + 0.15;
   } else if (k == K_DOWN || k == K_OK) {
     topnav_flush(0);
+    if (topNav.idx == NAV_DISCOVER) {
+      topnav_switch(NAV_DISCOVER);
+      return 1;
+    }
     if (topNav.idx == NAV_SEARCH && SCR != SCR_SEARCH) {
       if (k == K_OK) {
         topNav.active = 1;
@@ -1043,7 +1064,7 @@ static void chip_act(int i, int b) {
   topnav_flush(1);
   topNav.active = 1;
   topNav.idx = i;
-  if (i == NAV_SEARCH)
+  if (i == NAV_SEARCH || i == NAV_DISCOVER)
     topnav_key(K_OK); /* opens it, the highlight inside */
   else if (i != tab_of(tab_scr()) || !app_is_board(SCR)) {
     topNav.idx = -1;

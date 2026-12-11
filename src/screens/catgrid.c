@@ -1,5 +1,6 @@
 /* One grid for addon catalogues and native TMDB Discover. Provider order stays in items; view is a local index. */
 #include "screens/catgrid.h"
+#include "screens/art.h"
 #include "core/hit.h"
 #include "core/i18n.h"
 #include "core/json.h"
@@ -17,7 +18,11 @@
 #include <time.h>
 
 #define COLS 6
-#define ROWH (CARD_H + 26.0f)
+#define POSTER_W 244
+#define POSTER_H 366
+#define GRID_GAP 44
+#define GRID_EDGE ((SB_W - COLS * POSTER_W - (COLS - 1) * GRID_GAP) / 2)
+#define ROWH (POSTER_H + 58.0f)
 #define GRID_TOP 224
 #define MAX_PROVIDER_FIELDS 16
 #define SHEET_ROWS 8
@@ -56,7 +61,7 @@ static struct {
   Item opening, restore;
   double loadT0;
   Tween gridY;
-  Timer1 fade;
+  Timer1 fade, slide;
   Nudge nudge;
 } G;
 
@@ -259,6 +264,7 @@ static void provider_fields(void) {
 }
 
 static void enter(const void *pp) {
+  bg_clear();
   if (pp) {
     G.p = *(const CatParams *)pp;
     provider_clear();
@@ -273,6 +279,14 @@ static void enter(const void *pp) {
     G.tmdbGen = tmdb_generation();
     load();
   }
+}
+
+int catgrid_discover_available(void) {
+  return tmdb_has_user_key();
+}
+
+int catgrid_is_discover(void) {
+  return G.p.discover;
 }
 
 void catgrid_open_discover(int tv) {
@@ -613,6 +627,8 @@ static int edit_key(int k) {
     if (G.editRow >= G.editScroll + SHEET_ROWS)
       G.editScroll = G.editRow - SHEET_ROWS + 1;
   }
+  if (G.editRow >= n && (k == K_LEFT || k == K_RIGHT))
+    G.editRow = k == K_LEFT ? n + 1 : n;
   if (k == K_OK || ((k == K_LEFT || k == K_RIGHT) && G.editRow < n))
     edit_act(G.editRow, k == K_LEFT ? -1 : 1);
   return 1;
@@ -633,6 +649,7 @@ static void open_filters(void) {
   time_t now = time(NULL);
   struct tm t;
   G.yearNow = gmtime_r(&now, &t) ? t.tm_year + 1900 : 2026;
+  timer_start(&G.slide, 0.23f);
   app_overlay = &filterSheet;
 }
 
@@ -731,21 +748,22 @@ static void tick(float dt) {
   logos_ahead();
   tween_tick(&G.gridY, dt);
   timer_tick(&G.fade, dt);
+  timer_tick(&G.slide, dt);
   nudge_tick(&G.nudge, dt);
   int row = G.idx / COLS;
   float offset = row > 1 ? (row - 1) * ROWH : 0;
   if (!app_scroll_hold())
-    tween_to(&G.gridY, -offset, 0.3f, EASE_OUT);
+    tween_to(&G.gridY, -offset, GLIDE_DUR, GLIDE_EASE);
 }
 static int origin(float *x, float *y) {
   if (!focused_card())
     return 0;
   int row = G.idx / COLS;
-  float cx = 48 + 14 + (G.idx % COLS) * (CARD_W + CARD_GAP);
+  float cx = GRID_EDGE + (G.idx % COLS) * (POSTER_W + GRID_GAP);
   if (app_rtl())
-    cx = SB_W - cx - CARD_W;
-  *x = cx + CARD_W / 2;
-  *y = GRID_TOP + G.gridY.v + 16 + row * ROWH + CARD_H / 2;
+    cx = SB_W - cx - POSTER_W;
+  *x = cx + POSTER_W / 2;
+  *y = GRID_TOP + G.gridY.v + 16 + row * ROWH + POSTER_H / 2;
   return 1;
 }
 static void cat_focus(int i, int b) {
@@ -783,7 +801,8 @@ static void draw(void) {
   if (!G.nview && !G.loading) {
     const char *msg = G.p.discover && !G.more && !tmdb_has_user_key() ? T("Add a TMDB key in Settings to use Discover.")
                      : G.failed ? T("Couldn't load titles. Try again.") : T("Nothing found.");
-    text_draw(msg, rtl ? SB_W - 88 : 88, 40, 27, 400, WHITE_A(191), 0, 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    empty_art(G.failed ? SB_ART_EMPTY_OFFLINE : SB_ART_EMPTY_RESULTS, SB_W / 2, 98, 352);
+    text_draw_wrapped(msg, SB_W / 2, 390, 1240, 3, 32, TEXT_DISPLAY, WHITE_A(230), 0, ALIGN_CENTER, 43);
   }
   /* the cards; the focused one last, over its neighbours as it grows */
   int fi = focused_card() ? G.idx : -1;
@@ -801,18 +820,21 @@ static void draw(void) {
         continue;
       int row = i / COLS;
       float y = 16 + row * ROWH;
-      if (y + G.gridY.v > SB_H - top || y + CARD_H + G.gridY.v < 0)
+      if (y + G.gridY.v > SB_H - top || y + POSTER_H + G.gridY.v < 0)
         continue;
-      float x = 48 + 14 + (i % COLS) * (CARD_W + CARD_GAP);
+      float x = GRID_EDGE + (i % COLS) * (POSTER_W + GRID_GAP);
       if (rtl)
-        x = SB_W - x - CARD_W;
+        x = SB_W - x - POSTER_W;
       unsigned long long lk = lift_key(&G, G.view[i]);
-      lift_begin(lk, pass, pass ? hp : 0, x, y, CARD_W, CARD_H, CARD_R);
-      card_draw(at(i), x, y, 0, 1, abs(row - G.idx / COLS) <= 2);
+      lift_begin(lk, pass, pass ? hp : 0, x, y, POSTER_W, POSTER_H, CARD_R);
+      const Item *it = at(i);
+      card_draw_prep(it, NULL, x, y, POSTER_W, POSTER_H, 0, 0, abs(row - G.idx / COLS) <= 2);
       if (pass && hp > 0)
-        hold_trace_draw(x, y, CARD_W, CARD_H, CARD_R, ease_apply(EASE_IN_OUT, hp));
-      lift_end(lk, x, y, CARD_W, CARD_H, CARD_R);
-      hit_add(x, y, CARD_W, CARD_H, cat_focus, NULL, i, 0);
+        hold_trace_draw(x, y, POSTER_W, POSTER_H, CARD_R, ease_apply(EASE_IN_OUT, hp));
+      lift_end(lk, x, y, POSTER_W, POSTER_H, CARD_R);
+      text_draw(it->name, rtl ? x + POSTER_W : x, y + POSTER_H + 12, 23, pass ? 650 : 500,
+                WHITE_A(pass ? 255 : 207), 0, POSTER_W, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+      hit_add(x, y, POSTER_W, POSTER_H + 38, cat_focus, NULL, i, 0);
     }
   gfx_offset_pop();
   gfx_opacity_pop();
@@ -825,14 +847,14 @@ static float mirrored(float x, float w) {
 
 static void button(const char *label, float x, float y, float w, float h, int focus) {
   gfx_rrect(x, y, w, h, 14, focus ? WHITE_A(247) : WHITE_A(26));
-  text_draw(label, x + w / 2, y + h / 2 - 14, 25, 650, focus ? 0x131720ff : WHITE_A(225),
+  text_draw(label, x + w / 2, y + h / 2 - 14, 25, 650, focus ? RGB(19, 23, 32) : WHITE_A(225),
             0, w - 24, ALIGN_CENTER);
 }
 
 static void draw_header(void) {
   int rtl = app_rtl();
   const char *title = G.p.discover ? T("TMDB Discover") : G.p.title;
-  text_draw(title, rtl ? SB_W - 48 : 48, 120, 44, 800, WHITE_A(255), -0.8f, SB_W - 595,
+  text_draw(title, rtl ? SB_W - GRID_EDGE : GRID_EDGE, 120, 44, TEXT_DISPLAY, WHITE_A(255), -0.8f, SB_W - 595,
             rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   char shown[16], loaded[16], count[16];
   snprintf(shown, sizeof shown, "%d", G.nview);
@@ -840,7 +862,7 @@ static void draw_header(void) {
   const char *scope = G.resolve ? T("Opening title…")
                     : G.p.discover ? (G.active.query.tv ? T("TV Shows") : T("Movies"))
                                  : T2("{shown} of {loaded} loaded titles", "shown", shown, "loaded", loaded);
-  text_draw(scope, rtl ? SB_W - 48 : 48, 175, 24, 450, WHITE_A(185), 0, SB_W - 595,
+  text_draw(scope, rtl ? SB_W - GRID_EDGE : GRID_EDGE, 175, 24, TEXT_READING, WHITE_A(185), 0, SB_W - 595,
             rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   const DiscoverQuery *q = &G.active.query;
   int active;
@@ -854,7 +876,7 @@ static void draw_header(void) {
   }
   snprintf(count, sizeof count, "%d", active);
   const char *filter = active ? T1("Filters ({count})", "count", count) : T("Filters");
-  float w = 218, moreX = SB_W - 48 - w, filterX = more_button() ? moreX - w - 16 : moreX;
+  float w = 218, moreX = SB_W - GRID_EDGE - w, filterX = more_button() ? moreX - w - 16 : moreX;
   float x = mirrored(filterX, w);
   int hf = !topNav.active && app_overlay != &filterSheet;
   button(filter, x, 127, w, 56, hf && (G.header == HEADER_FILTERS || (!G.nview && G.header < 0)));
@@ -925,13 +947,18 @@ static void edit_draw(void) {
   int rtl = app_rtl();
   int rows[MAX_PROVIDER_FIELDS + 8], providers[MAX_PROVIDER_FIELDS + 8];
   int n = controls(rows, providers);
-  const float w = 780, h = 802, y = 145, inset = 30;
+  const float w = 780, h = 250 + 69 * (n < SHEET_ROWS ? n : SHEET_ROWS), y = (SB_H - h) / 2, inset = 30;
   float x = mirrored(SB_W - 88 - w, w), edge = rtl ? x + w - inset : x + inset;
   int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
-  gfx_rect(0, 0, SB_W, SB_H, 0x06080bc0);
+  float t = G.slide.on ? ease_apply(EASE_FOCUS, timer_x(&G.slide)) : 1;
+  gfx_rect(0, 0, SB_W, SB_H, RGBA(5, 8, 14, (int)(160 * t)));
   hit_shield(0, 0, SB_W, SB_H);
-  gfx_rrect(x, y, w, h, 24, 0x202631ff);
-  text_draw(T("Filters"), edge, y + 27, 40, 750, WHITE_A(255), -0.6f, w - inset * 2, align);
+  gfx_offset_push((rtl ? -56 : 56) * (1 - t), 0);
+  gfx_opacity_push(t);
+  gfx_shadow(x, y + 10, w, h, 30, 32, BLACK_A(155));
+  gfx_rrect_v(x, y, w, h, 30, RGBA(29, 35, 47, 252), RGBA(17, 20, 28, 250));
+  gfx_ring(x, y, w, h, 30, 1.5f, WHITE_A(40));
+  text_draw(T("Filters"), edge, y + 27, 40, TEXT_DISPLAY, WHITE_A(255), -0.6f, w - inset * 2, align);
   char loaded[16];
   snprintf(loaded, sizeof loaded, "%d", G.items.n);
   const char *scope = G.p.discover ? T("TMDB catalog") :
@@ -946,7 +973,7 @@ static void edit_draw(void) {
     char scratch[24];
     const char *label = field_label(rows[i], p);
     const char *value = field_value(rows[i], p, scratch, sizeof scratch);
-    uint32_t fg = chosen ? 0x111722ff : WHITE_A(235);
+    uint32_t fg = chosen ? RGB(17, 23, 34) : WHITE_A(235);
     gfx_rrect(x + inset, fy, w - inset * 2, 57, 12, chosen ? WHITE_A(247) : WHITE_A(12));
     text_draw(label, rtl ? edge - 17 : edge + 17, fy + 13, 25, 600, fg, 0, 305, align);
     float tx = rtl ? x + inset + 58 : x + w - inset - 58;
@@ -961,6 +988,8 @@ static void edit_draw(void) {
   hit_add(applyX, fy, 222, 56, edit_focus, edit_act, n, 0);
   button(T("Reset"), resetX, fy, 222, 56, G.editRow == n + 1);
   hit_add(resetX, fy, 222, 56, edit_focus, edit_act, n + 1, 0);
+  gfx_opacity_pop();
+  gfx_offset_pop();
 }
 
 static Screen filterSheet = { .key = edit_key, .draw = edit_draw };

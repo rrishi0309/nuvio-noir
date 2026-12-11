@@ -563,7 +563,15 @@ void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) 
   cp->lg = i18n_gen();
   cp->crop = 0;
   cp->lbl[0] = cp->left[0] = 0;
-  cp->leftW = 0;
+  cp->leftW = cp->ratingW = 0;
+  if (!wide && !strstr(it->poster, "rpdb.") && !strstr(it->poster, "ratingposterdb")) {
+    float score = it->catalog.imdbScore > 0 ? it->catalog.imdbScore : it->catalog.tmdbScore;
+    if (score > 0 && score <= 10) {
+      snprintf(cp->rating, sizeof cp->rating, "%s %.1f", it->catalog.imdbScore > 0 ? "IMDb" : "TMDB", score);
+      cp->ratingW = text_width(cp->rating, 21, 650, 0) + 24;
+    } else if (poster_score(it->metaLine, cp->rating, sizeof cp->rating))
+      cp->ratingW = text_width(cp->rating, 21, 650, 0) + 24;
+  }
   if (artOverride) {
     Item *tmp = malloc(sizeof *tmp);
     if (tmp) {
@@ -679,18 +687,12 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
      shadow, the marks in the accent's own contrast colour */
   int watched = !wide && lib_item_watched(it), inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
   float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
-  if (!wide && shown > 0 && w >= 188 && strcmp(store_get("posterRatings", "true"), "false") &&
-      !strstr(it->poster, "rpdb.") && !strstr(it->poster, "ratingposterdb")) {
-    char labelScore[20];
-    if (poster_score(it->metaLine, labelScore, sizeof labelScore)) {
-      float sw = text_width(labelScore, 21, 650, 0) + 24;
-      if (w >= sw + 32 + (watched + inLib) * 50) {
-        float sx = rtl ? x + w - sw - 12 : x + 12;
-        gfx_rrect(sx, by, sw, 38, 12, RGBA(8, 11, 17, 218));
-        text_draw(labelScore, sx + sw / 2, by + (38 - text_line_height(21)) / 2, 21, 650, WHITE_A(247), 0,
-                  sw - 14, ALIGN_CENTER);
-      }
-    }
+  if (!wide && shown > 0 && cp->ratingW && w >= cp->ratingW + 32 + (watched + inLib) * 50 &&
+      strcmp(store_get("posterRatings", "true"), "false")) {
+    float sw = cp->ratingW, sx = rtl ? x + w - sw - 12 : x + 12;
+    gfx_rrect(sx, by, sw, 38, 12, RGBA(8, 11, 17, 218));
+    text_draw(cp->rating, sx + sw / 2, by + (38 - text_line_height(21)) / 2, 21, 650, WHITE_A(247), 0,
+              sw - 14, ALIGN_CENTER);
   }
   if (inLib) {
     float sx =

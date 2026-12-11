@@ -2052,26 +2052,20 @@ static void bill_btn(float x, float y, float w, int play, int on, float a) {
 static float bill_btn_w(int play) {
   return 72 + text_width(T(play ? "Play" : "More info"), 28, 600, 0) + 34;
 }
-static int bill_hi(void) {
-  static int v = -1;
-  if (v < 0)
-    v = plat_mem_total_mb() > 2560; /* (was 1500: a 2 GB TV fetched TMDB's "original" backdrops, often 4K and 8-12 MB,
-                                       that timed out on a slow line and took a decoder for a 4K JPEG while the rows'
-                                       posters waited; the 1280 px one is a tenth of it) */
-  return v;
-}
+/* The card-size download makes a usable first frame. Upgrade only the
+   selected picture, and stop asking the instant it leaves the spotlight. */
 static const char *bill_src(const Item *it, char *bu, size_t cap) {
   if (!it->background[0] && !it->poster[0] && splash_art_uri(SB_ART_FALLBACK_BACKDROP, bu, cap))
     return bu;
-  return bill_hi() ? sb_bg_large(it, bu, cap) : sb_bg_mid(it, bu, cap);
+  return sb_bg_card(it, bu, cap);
 }
 static GLuint bill_art(const char *url) {
+  if (!url[0])
+    return 0;
   char local[512];
-  if (url[0] && img_failed(url) && splash_art_uri(SB_ART_FALLBACK_BACKDROP, local, sizeof local))
+  if (img_shaped_failed(url, 780, 349, 12, 2) && splash_art_uri(SB_ART_FALLBACK_BACKDROP, local, sizeof local))
     url = local;
-  return url[0] ? img_get_shaped(url, bill_hi() ? (int)BILL_W : 1280, bill_hi() ? (int)BILL_H : 573,
-                                 bill_hi() ? 28 : 20, 2)
-                : 0;
+  return img_get_shaped(url, 780, 349, 12, 2);
 }
 #if SB_WINDOWED
 static void bill_focus(int i, int c) {
@@ -2114,10 +2108,14 @@ static void bill_draw(Board *b) {
    * last one under it while the new fades in */
   float k = clampf((float)((app_now() - b->billSwitch) / 0.45), 0, 1);
   GLuint cur = bill_art(b->billCur);
-  if (cur && k >= 1 && b->nfeat > 1) {
-    char nu[512];
-    bill_art(bill_src(&b->feat[(b->featIdx + 1) % b->nfeat], nu, sizeof nu));
-  } /* the next title's, decoded before it turns */
+  if (cur && spotOn(b) && app_now() - b->billSwitch >= 0.18 && app_idle() >= 0.18f &&
+      (it->background[0] || it->poster[0])) {
+    char mid[512];
+    sb_bg_mid(it, mid, sizeof mid);
+    GLuint sharp = img_get_upgrade_shaped(mid, 1280, 573, 20, 2);
+    if (sharp)
+      cur = sharp;
+  }
   if (!cur)
     k = 0;
   if (k < 1) {
@@ -2878,6 +2876,10 @@ static int board_key(Board *b, int k) {
     return k != K_BACK;
   } /* (no rows: Back still leaves) */
   Row *r = &b->rows[b->rowIdx];
+  if (k == K_BLUE && r->hasDef) {
+    see_all_open(r);
+    return 1;
+  }
   row_load(r); /* (the window has it loaded already: this is for a focus that landed some other way) */
   if (k == K_RIGHT)
     move_h(b, 1);
@@ -3967,8 +3969,16 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   gfx_offset_push(nudge_x(&r->nudge), nudge_y(&r->nudge) + rx);
   if (ta < 1)
     gfx_opacity_push(ta);
-  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, WHITE_A(active ? 255 : 222), -0.4f, SB_W - 104,
-            rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  int filters = active && r->hasDef;
+  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, WHITE_A(active ? 255 : 222), -0.4f,
+            SB_W - (filters ? 440 : 104), rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  if (filters) {
+    const char *hint = T("Browse and filter");
+    float hw = fminf(298, text_width(hint, 23, 550, 0));
+    float hx = rtl ? 52 : SB_W - 52 - hw;
+    gfx_circle(rtl ? hx + hw + 22 : hx - 22, y + 18 + lh / 2, 8, RGB(68, 145, 255));
+    text_draw(hint, hx, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(211), 0, hw, ALIGN_LEFT);
+  }
   if (ta < 1)
     gfx_opacity_pop();
   RowLay L;
@@ -4225,8 +4235,7 @@ static void home_pin(Board *b) {
       return;
   img_pin_begin();
   if (b->billCur[0]) {
-    int hi = bill_hi();
-    img_pin_shaped(b->billCur, hi ? (int)BILL_W : 1280, hi ? (int)BILL_H : 573, hi ? 28 : 20, 2);
+    img_pin_shaped(b->billCur, 780, 349, 12, 2);
   } /* (as bill_draw asks it) */
   for (int k = 0; k < nf; k++) {
     Row *r = first[k];

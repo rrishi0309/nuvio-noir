@@ -942,9 +942,8 @@ static void inflate(Item *it, const Page *p, const PCard *c) {
   else
     snprintf(it->background, sizeof it->background, IMG_P "%s", p->blob + c->poster); /* (no backdrop on TMDB) */
   snprintf(it->description, sizeof it->description, "%s", p->blob + c->overview);
-  if (c->vote10)
-    snprintf(it->metaLine, sizeof it->metaLine, "%.4s   TMDB %u.%u", c->date, c->vote10 / 10u, c->vote10 % 10u);
-  else if (strlen(c->date) >= 4)
+  it->catalog.tmdbScore = c->vote10 / 10.0f;
+  if (strlen(c->date) >= 4)
     snprintf(it->metaLine, sizeof it->metaLine, "%.4s", c->date);
 }
 static Page *pg_lock(int pg) {

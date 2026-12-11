@@ -42,7 +42,8 @@ void card_draw(const Item *it, float x, float y, int wide, int label, int loadAr
  */
 typedef struct {
   char art[512], pre[512], lbl[300], left[64];
-  float leftW;
+  char rating[20];
+  float ratingW, leftW;
   unsigned lg;
   int crop; /* a poster card cut from a wide picture (img fit 3), for a title without a poster or when Settings asks for
               the cut: pre the small one (quick, first), art the sharp one (asked only while no picture waits); the
