@@ -1,0 +1,117 @@
+#include "core/fmtfacts.h"
+#include "core/soundpath.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+const char *T(const char *en) { return en; }
+const char *T1(const char *en, const char *key, const char *value) { (void)key; (void)value; return en; }
+const TvCaps *best_caps(void) { return NULL; }
+double best_net_mbps(void) { return 0; }
+int best_prefer_dolby(void) { return 1; }
+
+static int dts = -1, dv81 = -1, dv5 = -1, flac = -1;
+static int learned(const char *what) {
+  return !strcmp(what, "dts") ? dts : !strcmp(what, "dv81Hls") ? dv81 : !strcmp(what, "dv5Hls") ? dv5 :
+    !strcmp(what, "flac") ? flac : -1;
+}
+static const TvCaps c6 = { .maxRes = 2160, .dv = 1, .hdr = 1, .av1 = 1 };
+static FmtFactsInput in = { .caps = &c6, .dtsUnavailable = 1, .learned = learned, .durMin = 100, .mbps = 80, .audioLang = "eng" };
+
+static FmtFacts facts(const char *label, const char *file) {
+  Stream s = { .url = "https://example.com/stream", .addon = "Example" };
+  snprintf(s.name, sizeof s.name, "%s", label);
+  snprintf(s.filename, sizeof s.filename, "%s", file);
+  FmtFacts f; fmtfacts(&s, &in, &f); return f;
+}
+static void chip(FmtChip c, FmtChipState state, const char *word) {
+  if (c.state != state || strcmp(c.text, word)) fprintf(stderr, "Expected %d [%s], got %d [%s]\n", state, word, c.state, c.text);
+  assert(c.state == state && !strcmp(c.text, word));
+}
+
+int main(void) {
+  SoundPath path = { .out = SOUND_OUT_EARC, .digital = SOUND_DIGITAL_PASS, .link = SOUND_LINK_EARC,
+    .formatsKnown = 1, .formats = SOUND_PASS_TRUEHD };
+  for (int mode = SOUND_SPEAKERS; mode <= SOUND_RECEIVER; mode++) {
+    in.pass = sound_path_caps(&path, mode);
+    chip(facts("4K DV 8.1 E-AC-3 JOC 5.1", "example.mp4").audio, FMT_EXACT, "DD+ Atmos 5.1");
+    chip(facts("DV 5 DDP5.1 Atmos", "example.mkv").audio, FMT_UNKNOWN, "DD+ Atmos ?");
+    chip(facts("DV 8.1 E-AC-3 JOC 5.1", "example.mkv").audio, FMT_UNKNOWN, "DD+ Atmos ?");
+    fmtfacts_set_playback(&in, FMT_ROUTE_LOCAL, 1, NULL, NULL);
+    chip(facts("DV 8.1 DD+ Atmos 5.1", "").audio, FMT_EXACT, "DD+ Atmos 5.1");
+    fmtfacts_set_playback(&in, FMT_ROUTE_LOCAL, 0, NULL, NULL);
+    chip(facts("DV 8.1 DD+ Atmos 5.1", "example.mkv").audio, FMT_FALLBACK, "DD+ Atmos > DD+ 5.1");
+    fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, 1, "HDR10", NULL);
+    FmtFacts runtime = facts("DV 8.1 DD+ Atmos 5.1", "example.mkv");
+    chip(runtime.range, FMT_FALLBACK, "DV > HDR10");
+    chip(runtime.audio, FMT_EXACT, "DD+ Atmos 5.1");
+    fmtfacts_set_playback(&in, FMT_ROUTE_AUTO, -1, NULL, NULL);
+    const int pass = mode == SOUND_RECEIVER;
+    chip(facts("TrueHD Atmos 7.1", "").audio, pass ? FMT_EXACT : FMT_FALLBACK, pass ? "TrueHD Atmos" : "TrueHD Atmos > DD 5.1");
+    chip(facts("TrueHD Atmos 7.1 / DDP5.1", "").audio, pass ? FMT_EXACT : FMT_FALLBACK, pass ? "TrueHD Atmos" : "TrueHD Atmos > DD+ 5.1");
+    chip(facts("TrueHD Atmos 7.1 / AC-3 5.1", "").audio, pass ? FMT_EXACT : FMT_FALLBACK, pass ? "TrueHD Atmos" : "TrueHD Atmos > DD 5.1");
+    chip(facts("DTS-HD MA", "").audio, FMT_FALLBACK, "DTS-HD MA > DD 5.1");
+    chip(facts("DTS:X", "").audio, FMT_FALLBACK, "DTS:X > DD 5.1");
+    chip(facts("DTS 2.0", "").audio, FMT_FALLBACK, "DTS > DD 2.0");
+    chip(facts("DD+ 5.1", "").audio, FMT_EXACT, "DD+ 5.1");
+    chip(facts("AC-3", "").audio, FMT_EXACT, "AC-3");
+    chip(facts("AAC", "").audio, FMT_EXACT, "AAC");
+    chip(facts("FLAC", "").audio, FMT_UNKNOWN, "FLAC ?");
+    chip(facts("Opus", "").audio, FMT_UNKNOWN, "Opus ?");
+    chip(facts("LPCM", "").audio, FMT_UNKNOWN, "LPCM ?");
+    chip(facts("DV 5", "example.mp4").range, FMT_EXACT, "DV 5");
+    chip(facts("DV 8.1", "example.mp4").range, FMT_EXACT, "DV 8.1");
+    chip(facts("DV 8.4", "example.mp4").range, FMT_EXACT, "DV 8.4");
+    chip(facts("DV 5", "example.mkv").range, FMT_UNKNOWN, "DV ?");
+    chip(facts("DV 8.1", "example.mkv").range, FMT_UNKNOWN, "DV ?");
+    chip(facts("DV", "example.mkv").range, FMT_UNKNOWN, "DV ?");
+    chip(facts("DV P7", "example.mkv").range, FMT_UNKNOWN, "DV 7 ?");
+    dv5 = 1; dv81 = 1;
+    chip(facts("DV 5", "example.mkv").range, FMT_EXACT, "DV 5");
+    chip(facts("DV 8.1", "example.mkv").range, FMT_EXACT, "DV 8.1");
+    chip(facts("DV P7", "example.mkv").range, FMT_FALLBACK, "DV 7 > 8.1");
+    dv5 = 0; dv81 = 0;
+    chip(facts("DV 5", "example.mkv").range, FMT_FALLBACK, "DV > HDR10");
+    chip(facts("DV 8.1", "example.mkv").range, FMT_FALLBACK, "DV > HDR10");
+    chip(facts("DV P7", "example.mkv").range, FMT_FALLBACK, "DV 7 > HDR10");
+    dv5 = dv81 = -1;
+    chip(facts("HDR10+", "").range, FMT_FALLBACK, "HDR10+ > HDR10");
+    chip(facts("HDR10", "").range, FMT_EXACT, "HDR10");
+    chip(facts("HLG", "").range, FMT_EXACT, "HLG");
+    chip(facts("AV1", "").video, FMT_EXACT, "AV1");
+    assert(!facts("AV1", "").out);
+    assert(facts("Hi10P", "").out);
+  }
+  dts = 1;
+  chip(facts("DTS", "").audio, FMT_FALLBACK, "DTS > DD 5.1");
+  in.pass = 0;
+  chip(facts("DTS", "").audio, FMT_EXACT, "DTS");
+  dts = -1;
+  in.pass = SOUND_PASS_TRUEHD | SOUND_PASS_DTS;
+  chip(facts("DTS", "").audio, FMT_EXACT, "DTS");
+  chip(facts("DTS-HD MA", "").audio, FMT_FALLBACK, "DTS-HD MA > DD 5.1");
+  in.pass |= SOUND_PASS_DTSHD;
+  chip(facts("DTS-HD MA", "").audio, FMT_EXACT, "DTS-HD MA");
+  flac = 1;
+  chip(facts("FLAC", "").audio, FMT_EXACT, "FLAC");
+  fmtfacts_set_playback(&in, FMT_ROUTE_LOCAL, 0, NULL, "E-AC3 2.0");
+  chip(facts("TrueHD Atmos", "").audio, FMT_FALLBACK, "TrueHD Atmos > DD+ 2.0");
+  fmtfacts_set_playback(&in, FMT_ROUTE_AUTO, -1, NULL, NULL);
+  FmtFacts f = facts("[RD+] 2160p DV 8.1 DD+ Atmos 5.1 18.4 GB English", "example.mp4");
+  chip(f.res, FMT_EXACT, "4K");
+  assert(!strcmp(f.addon, "Example") && !strcmp(f.release, "example.mp4"));
+  assert(!strcmp(f.size, "18.4 GB") && !strcmp(f.bitrate, "25 Mb/s") && !strcmp(f.service, "RD+") && f.instant);
+  assert(!strcmp(f.why, "Dolby Vision here · Atmos here · Plays direct"));
+  f = facts("[RD+] 2160p HDR10+ AAC English 18.4 GB", "example.mkv");
+  assert(!strcmp(f.why, "Plays direct · Instant · Fits the measured line"));
+  f = facts("DV EAC3 Atmos 5.1", "example.mkv");
+  assert(!f.why[0]);
+  assert(facts("[RD download] 4K AAC", "").needsDownload);
+  assert(facts("4K CAM", "").out);
+  TvCaps old = { .maxRes = 2160 }; in.caps = &old;
+  assert(facts("AV1", "").out);
+  chip(facts("HDR10", "").range, FMT_UNKNOWN, "HDR10 ?");
+  in.caps = NULL;
+  chip(facts("AV1", "").video, FMT_UNKNOWN, "AV1 ?");
+  puts("Format facts passed");
+}
