@@ -189,6 +189,7 @@ static void track_words(const char *codec, int ch, char *out, size_t cap) {
     k == SOUND_DTS ? "DTS" : !strncasecmp(c, "aac", 3) || !strncasecmp(c, "mp4a", 4) ? "AAC" : !strncasecmp(c, "flac", 4) ? "FLAC" :
     !strncasecmp(c, "opus", 4) ? "Opus" : !strncasecmp(c, "vorbis", 6) ? "Vorbis" : !strncasecmp(c, "pcm", 3) || !strncasecmp(c, "lpcm", 4) ? "LPCM" :
     !strncasecmp(c, "mp3", 3) || !strncasecmp(c, "mpeg", 4) ? "MP3" : c;
+  if (!*nm) { out[0] = 0; return; } /* (no codec reported: no words, not channels alone) */
   char chs[12] = ""; if (k != SOUND_TRUEHD) { if (ch == 6 || ch == 8) snprintf(chs, sizeof chs, " %d.1", ch - 1); else if (ch == 1 || ch == 2) snprintf(chs, sizeof chs, " %d.0", ch); }
   snprintf(out, cap, "%s%s", nm, chs);
 }

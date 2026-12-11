@@ -25,6 +25,7 @@ int  player_live(void);           /* the picture is up: the window must be trans
 float player_cover(void);         /* how much of the page the player covers (0..1): it fades over the page and off it */
 int  player_page_under(void);     /* the page must be drawn under the player this frame */
 void player_key(int k, int down);
+int  player_info_key(int press);   /* the Info key under Noir: the Info sheet (1: taken; press: down, not a repeat) */
 void player_tick(float dt);
 void player_draw(void);
 /* the next play's captions when it is a trailer (type "other"): set before player_play, shown with the CC button; the

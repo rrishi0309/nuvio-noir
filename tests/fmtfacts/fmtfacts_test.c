@@ -83,6 +83,7 @@ static void strip_tests(void) {
   fmtfacts_track("EAC3", 6, -1, 1, &c); chip(c, FMT_UNKNOWN, "DD+ Atmos ?");
   fmtfacts_track("ec-3", 8, 0, 1, &c); chip(c, FMT_FALLBACK, "DD+ Atmos > DD+ 7.1");
   fmtfacts_track("aac", 2, -1, 0, &c); chip(c, FMT_EXACT, "AAC 2.0");
+  fmtfacts_track("", 2, -1, 1, &c); assert(!c.text[0]); /* no codec reported: no words (the channels alone say nothing) */
   fmtfacts_track("", 0, -1, 0, &c); assert(!c.text[0]);
   fmtfacts_set_playback(&in, FMT_ROUTE_AUTO, -1, NULL, NULL);
 }
