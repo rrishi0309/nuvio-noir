@@ -30,6 +30,34 @@ TrueHD to the TV, which passes it to an eARC receiver.
       measured bandwidth
 - [ ] Player info shows what actually goes out: DV profile, audio codec, Atmos, passthrough
 
+### Every format, handled
+
+What the TV can't play natively gets converted on the TV, keeping the picture on the
+hardware pipeline. Rows marked "verify" are settled by the This TV report on the C6.
+Conversions run through `libsbdts` (FFmpeg) into the local HLS stream upstream already
+uses. FFmpeg's E-AC-3 encoder tops out at 5.1, so 7.1 sources come out as 5.1 when converted.
+
+| Source | Receiver (eARC) supports it | TV speakers / plain ARC |
+|---|---|---|
+| DD+ Atmos (E-AC-3 JOC) | Passed through untouched | TV decodes Atmos itself |
+| TrueHD Atmos | Passed through (Atmos intact) | Prefer a DD+ Atmos source or the file's DD+/DD track; else convert to E-AC-3 5.1 (Atmos can't survive re-encoding) |
+| DTS, DTS-HD MA, DTS:X | Passed through when the receiver lists DTS | Convert to **E-AC-3 5.1 at a high bitrate** (upstream: AC-3 5.1 at 640 kb/s) |
+| FLAC, Opus, Vorbis, LPCM | Native if the TV accepts it (verify) | Convert to E-AC-3 (multichannel) or AAC (stereo) when refused, learned per TV |
+| AAC, AC-3, MP3 | Native | Native |
+
+| Video | Handling |
+|---|---|
+| Dolby Vision profile 7 (UHD Blu-ray remux) | Converted to profile 8.1 on the TV (upstream), audio copied, not re-encoded |
+| Dolby Vision 5 / 8.1 / 8.4 | Native (verify profile 5 in MKV vs MP4/HLS) |
+| HDR10+ | Plays as HDR10 if the C6 lacks HDR10+ (verify) |
+| AV1 | Native, hardware (verify the C6's limits) |
+| H.264 10-bit (Hi10P, common in anime) | No hardware decoder: ranked last, with a warning |
+| VC-1, MPEG-2, VVC/H.266 | Verify; avoided in ranking if refused |
+
+Subtitles: SRT, WebVTT, ASS/SSA (libass), PGS, VobSub, DVB, all drawn by the app
+(upstream), with HDR-aware brightness. Plus an **audio delay** setting for receivers
+that need lip-sync correction.
+
 ## M2: The look (Nuvio + Netflix-style browsing)
 
 Design is discussed first (Opus and Gemini proposals → one spec in `docs/design/`), then built.

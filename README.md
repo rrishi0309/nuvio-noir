@@ -1,5 +1,7 @@
 # Nuvio Noir
 
+**Built by Rishi Ramesh.**
+
 A native media app for LG webOS TVs, tuned for the LG C6 (2026, webOS 26) and built
 around the best picture and sound the TV can give: **Dolby Vision with Dolby Atmos
 first**.
