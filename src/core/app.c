@@ -20,6 +20,7 @@
 #include "screens/revpanel.h"
 #include "ui/glass.h"
 #include "ui/tokens.h"
+#include "ui/motion.h"
 #include "ui/navpill.h"
 #include "screens/welcome.h"
 #include "screens/whos.h"
@@ -136,6 +137,7 @@ void nudge_start(Nudge *n, int k) {
   k = app_mirror_key(k);
   float dx = k == K_LEFT ? -1 : k == K_RIGHT ? 1 : 0, dy = k == K_UP ? -1 : k == K_DOWN ? 1 : 0;
   if (!dx && !dy) return;
+  if (ui_reduce_motion()) return;     /* (Reduce Motion: no push at the edge, SPEC 1.5) */
   if (n->t.on) return;                /* a held key lets the push finish instead of restarting it */
   n->dx = dx * 14; n->dy = dy * 10; timer_start(&n->t, 0.36f);
 }
@@ -669,6 +671,7 @@ void app_clock_top(void) { extern int welcome_covers(void); if (splash_signed_in
 typedef struct { char url[512]; GLuint tex; float aspect; GfxTarget baked; char bakedUrl[512]; int mode, bakedMode, bakedRtl, bakedOk; } BgLayer; /* baked = the picture with its shading, made once per change */
 static BgLayer bgL[2]; static int bgTop;        /* bgL[bgTop] is above */
 static Timer1 bgFade; static int bgFadingIn, bgFadingOut;
+static float bg_fade_dur(void) { return ui_reduce_motion() ? 0.001f : 0.3f; } /* (Reduce Motion: the backdrop cuts, SPEC 1.5) */
 static char bgCur[512], bgWant[512], bgAlt[512]; static double bgNotBefore; static int bgWaiting;
 static int bgMode;                              /* BG_MAIN, BG_DETAIL or BG_HERO (app.h) */
 const char *bg_current(void) { return bgCur; }
@@ -684,7 +687,7 @@ void bg_set_mode(int detail) {
 }
 static void bg_fade_away(void) { if (!bgL[bgTop].url[0] && !bgL[!bgTop].url[0]) return;
   if (bgFade.on && bgFadingIn) { bgL[!bgTop].url[0] = 0; bgL[!bgTop].tex = 0; } /* the one still arriving is dropped */
-  bgFadingIn = 0; bgFadingOut = 1; timer_start(&bgFade, 0.3f); }
+  bgFadingIn = 0; bgFadingOut = 1; timer_start(&bgFade, bg_fade_dur()); }
 void bg_clear(void) { bgCur[0] = 0; bgWaiting = 0; bg_fade_away(); }
 void bg_set(const char *u, int delayMs, const char *alt) {
   if (!u || !*u) { if (bgCur[0] || bgWaiting) bg_clear(); return; }
@@ -700,7 +703,7 @@ static void bg_show(const char *u, GLuint tex, float aspect) {
   int nx = !bgTop; /* the hidden layer takes the picture and fades in above */
   if (!bgL[bgTop].url[0] && bgL[nx].url[0]) { nx = bgTop; }
   snprintf(bgL[nx].url, sizeof bgL[nx].url, "%s", u); bgL[nx].tex = tex; bgL[nx].aspect = aspect; bgL[nx].mode = bgMode;
-  bgTop = nx; bgFadingIn = 1; bgFadingOut = 0; timer_start(&bgFade, 0.3f); bgGen++;
+  bgTop = nx; bgFadingIn = 1; bgFadingOut = 0; timer_start(&bgFade, bg_fade_dur()); bgGen++;
   snprintf(bgCur, sizeof bgCur, "%s", u);
 }
 static int bgBakeBroken;                                  /* the driver cannot draw offscreen: draw it all every frame */

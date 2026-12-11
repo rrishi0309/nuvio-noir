@@ -21,15 +21,18 @@
 /* own = the decoder holds the trailer (the player takes it over the moment it opens) */
 static double castHold; /* until when a phone's play is awaited (no trailer meanwhile) */
 void btr_cast_hold(double secs) { castHold = app_now() + secs; fprintf(stderr, "[btr] held for a phone's play (%.0f s)\n", secs); }
-static struct { int own, under, live, backing, held, resumes, byKey, quiet, endFade, unloadLater; double holdAt, pauseAt; unsigned holdGen; double backAt, resumeAt, coverAt; Tween cover, zoom, melt, card; double reAt; int reN; int shownCard, swPh; double swAt; } B; /* shownCard / swPh / swAt: the place it shows in, and a move between the two under way */ /* reAt / reN: the poster's crop sent again a few times after it opens (a TV can drop one) */ /* held: we paused it ourselves */
+static struct { int own, under, live, backing, held, resumes, byKey, quiet, endFade, unloadLater; double holdAt, pauseAt; unsigned holdGen; double backAt, resumeAt, coverAt; Tween cover, zoom, melt, card; double reAt; int reN; int shownCard, swPh; double swAt, soundAt; } B; /* shownCard / swPh / swAt: the place it shows in, and a move between the two under way */ /* reAt / reN: the poster's crop sent again a few times after it opens (a TV can drop one) */ /* held: we paused it ourselves */
 
 /* Settings › Trailers on Home › Where: behind the page (the backdrop gives way to it) or in the poster the focus
    rests on (it grows into a 16:9 card once the trailer plays; the page stays as it is) */
 __attribute__((weak)) void video_plane_again(void) {}
 /* Noir's Home: the dwelled poster's preview (SPEC 3.1, Dwell): looked up at DWELL_LOOKUP, loaded at DWELL_LOAD into the
-   grown card's rect, muted (Preview sound comes with slice B5); it replaces the 5 s background trailer there */
+   grown card's rect, muted; Home Studio's "Sound after a moment" (noirSound) brings its sound up softly DWELL_SOUND after
+   it shows (soundAt). It replaces the 5 s background trailer there */
 static int noir(void) { return SCR == SCR_HOME && board_noir() && !homeedit_on(); }
-static int vol(void) { return noir() ? 0 : atoi(store_get("bgTrailerVol", "70")); }
+static int level(void) { return atoi(store_get("bgTrailerVol", "70")); }
+static int vol(void) { return noir() ? 0 : level(); }
+static int noir_sound(void) { return noir() && !strcmp(store_get("noirSound", "false"), "true"); }
 static void lk_found(const Trailer *t, const char *err, void *ud) { (void)t; (void)err; (void)ud; } /* (the resolver keeps the answer: the load finds it there) */
 static void lk_meta(cJSON *m, void *ud) { char *id = ud; if (m && id) trailer_find_meta(m, id, 1, lk_found, NULL); free(id); }
 static void noir_lookup(const Item *f) {
@@ -129,7 +132,8 @@ void btr_tick(float dt) {
     int stu = homeedit_on(); /* (the studio's preview: shown sooner, opened quicker; a choice is being looked at, not a title read) */
     if (!B.live && steadyAt && now - steadyAt > (card_mode() ? (stu ? 0.6 : 1.0) : stu ? 0.25 : 0.5)) { B.live = 1; steadyAt = 0; place(); /* (in the poster: the crop taken by now, the TV ignores one sent too soon; the card opens on a filled picture) */
       if (bgt_state() == BGT_LOAD) { bgt_playing(); B.under = 1; B.backing = 0; fprintf(stderr, "[btr] showing %dx%d\n", video_width(), video_height());
-        B.endFade = 0; B.pauseAt = 0; video_set_volume(vol(), 1800); /* the sound comes up softly to the chosen level (Noir's preview: none) */
+        B.endFade = 0; B.pauseAt = 0; video_set_volume(vol(), 1800); /* the sound comes up softly to the chosen level (Noir's preview: none, or after a moment) */
+        B.soundAt = noir_sound() ? now + DWELL_SOUND : 0;
         B.shownCard = card_mode(); B.swPh = 0;
         if (card_mode()) { tween_to(&B.card, 1, 0.5f, EASE_CSS_EASE); B.reAt = now; B.reN = 0; } /* in the poster: the card grows now that the picture is there (never before its first frames) */
         else { float ct = stu ? 0.6f : 1.2f; tween_set(&B.cover, 1); tween_to(&B.cover, 0, ct, EASE_STD); tween_to(&B.zoom, 1.025f, ct, EASE_STD); tween_to(&B.melt, 1, stu ? 0.5f : 0.9f, EASE_CSS_EASE); } } }
@@ -153,6 +157,8 @@ void btr_tick(float dt) {
   /* covered again: the video goes from under the picture, which eases back to its own framing */
   if (B.backing && app_now() >= B.backAt) { B.backing = 0; B.under = 0; tween_to(&B.zoom, 1, 0.6f, EASE_STD); }
   if (B.pauseAt && app_now() >= B.pauseAt) { B.pauseAt = 0; if (B.own && !player_open()) { video_pause(); B.held = 1; } } /* silent now: it stops */
+  if (B.soundAt && (!B.under || B.backing || player_open() || !noir_sound())) B.soundAt = 0; /* (folded, or the switch turned off: it stays muted) */
+  if (B.soundAt && app_now() >= B.soundAt && !B.endFade) { B.soundAt = 0; if (B.own) { video_set_volume(level(), 1800); fprintf(stderr, "[btr] Noir preview: its sound comes up\n"); } } /* Noir's preview: its sound now, softly */
   if (B.under && !B.backing && !B.endFade) { double d = video_duration(), p = video_time(); if (d > 3 && p > d - 1.6) { B.endFade = 1; video_set_volume(0, 1300); } } /* its last moments: the sound fades out before it ends */
   if (B.holdGen && B.coverAt && app_bg_gen() != B.holdGen) B.coverAt = app_now(); /* the next title's backdrop is in: up it comes */
   if (B.holdGen && B.coverAt && (topNav.active || !app_is_board(SCR))) B.coverAt = app_now(); /* up into the tabs (or off the page): no next title is coming, its own backdrop comes back now */

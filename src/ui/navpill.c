@@ -55,7 +55,7 @@ static void face_at(float cx, float cy, float d) {
   gfx_circle(cx, cy, d / 2, C_SURF3); icon_draw("nx_user", cx - 13, cy - 13, 26, C_TEXT1); } /* signed out: a plain figure */
 
 /* ---- open and close ---- */
-static void hl_to(int i, int snap) { float y = item_y(i); if (snap) tween_set(&N.hy, y); else tween_to(&N.hy, y, dur(app_key_held() ? M_GLIDE_HELD : M_GLIDE), app_key_held() ? EASE_OUT : EASE_ROW); }
+static void hl_to(int i, int snap) { float y = item_y(i); if (snap || ui_reduce_motion()) tween_set(&N.hy, y); /* (Reduce Motion: the white is on the new place at once) */ else tween_to(&N.hy, y, dur(app_key_held() ? M_GLIDE_HELD : M_GLIDE), app_key_held() ? EASE_OUT : EASE_ROW); }
 void navpill_open(int fromRow) {
   if (!navpill_on() || N.open) return;
   /* its glass: the page under it, baked once now (its targets were made when Home first showed: no framebuffer made here) */
@@ -148,13 +148,15 @@ void navpill_draw(void) {
   if (pa > 0.004f && k < 0.999f) pill_draw(pa * (1 - k));
   if (k <= 0.004f || N.baking) return; /* (its own glass's picture: the page without it) */
   float dx = drawer_x(), px = pill_x(), pw = pill_w();
-  /* it grows out of the pill: from the pill's place to the drawer's, its glass the part of the bake it covers */
-  float x = px + (dx - px) * k, w = pw + (DW - pw) * k, h = PH + (DH - PH) * k, r = PH / 2 + (RAD_SHEET - PH / 2) * k;
+  /* it grows out of the pill: from the pill's place to the drawer's, its glass the part of the bake it covers (Reduce
+     Motion: it fades in where it stands, SPEC 1.5) */
+  int rm = ui_reduce_motion(); float gk = rm ? 1 : k;
+  float x = px + (dx - px) * gk, w = pw + (DW - pw) * gk, h = PH + (DH - PH) * gk, r = PH / 2 + (RAD_SHEET - PH / 2) * gk;
   if (N.open) { hit_add_nav(0, 0, SB_W, SB_H, NULL, out_act, 0, 0); hit_add_nav(x, PY, w, h, NULL, NULL, 0, 0); } /* a click beside it closes it; on it, nothing */
-  gfx_opacity_push(fminf(1, k * 2.5f));
+  gfx_opacity_push(rm ? k : fminf(1, k * 2.5f));
   gfx_shadow_under(x, PY + 16, w, h, RAD_SHEET, 60, BLACK_A((int)(150 * k)), x, PY, w, h, r); /* (the glass is opaque: none drawn under it) */
   sglass_draw_in(&N.g, dx, PY, DW, DH, x, PY, w, h, r); gfx_ring(x, PY, w, h, r, 1, C_LINE); /* (a hairline all round, as the pill has) */
   gfx_opacity_pop();
-  float ia = k < 0.4f ? 0 : (k - 0.4f) / 0.6f; /* its places come in once it has mostly opened */
+  float ia = rm ? k : k < 0.4f ? 0 : (k - 0.4f) / 0.6f; /* its places come in once it has mostly opened */
   if (ia > 0.004f) { gfx_clip_push(x, PY, w, h); items_draw(dx, ia * ia * (3 - 2 * ia)); gfx_clip_pop(); }
 }

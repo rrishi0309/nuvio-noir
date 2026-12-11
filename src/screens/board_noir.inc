@@ -33,7 +33,7 @@ static int nr_grow_ok(Board *b) {
 static float nr_row_top(Board *b, int i) { return NX_ROWS_Y + nr_cum(b, i) - NR.y.v; }
 static void nr_tick(Board *b, float dt) {
   int base = b->kind == 0 && ED.arr && NR.base >= 0 ? NR.base : nr_base(b), held = app_key_held(); float to = base >= 0 ? nr_cum(b, base) : 0; /* (Arrange rows: the page stays where it was under it) */
-  if (!NR.set || LS.snap) { tween_set(&NR.y, to); NR.set = 1; }
+  if (!NR.set || LS.snap || ui_reduce_motion()) { tween_set(&NR.y, to); NR.set = 1; } /* (Reduce Motion: the page moves at once, SPEC 1.5) */
   else if (base != NR.base) tween_to(&NR.y, to, held ? M_GLIDE_HELD : M_GLIDE, held ? EASE_OUT : EASE_ROW); /* a row down or up: one glide; a held key's steps quicker, each from where the last one is */
   else if (fabsf(NR.y.to - to) > 0.25f) { if (NR.y.on) tween_to(&NR.y, to, NR.y.dur / ANIM_SPEED - NR.y.t / ANIM_SPEED, NR.y.ease); else tween_set(&NR.y, to); } /* (a row above opening or closing: followed as it goes) */
   NR.base = base; tween_tick(&NR.y, dt); if (b->kind == 0) nr_top10_tick(b);
@@ -87,7 +87,7 @@ static float nr_edge(const Row *r, float x, float step) { if (r->t10) x -= NR_T1
    poster with its place's numeral under its left 40 px. A Not-for-me title is left out; the others keep their true
    numbers. A row fills when its list comes; a list that changes later shows on the next Home entry (what is on screen
    never moves). Never deduplicated against the other rows ---- */
-static int nr_top10_on(void) { return home_style() == LY_NOIR && atoi(store_get("noirTop10", "1")) && tmdb_top10_offered(); }
+static int nr_top10_on(void) { return home_style() == LY_NOIR && strcmp(store_get("noirTop10", "true"), "false") && tmdb_top10_offered(); }
 static void nr_top10_fill(Board *b, Row *r) {
   (void)b; if (!r->t10) return; int tv = r->t10 == 2, k = 0; TmdbTop t[10]; int n = tmdb_top10(tv, t, 10); Item *its = calloc(10, sizeof(Item)); if (!its) return;
   for (int i = 0; i < n && k < 10; i++) { if (taste_hidden(t[i].imdb)) continue; Item *it = &its[k]; snprintf(it->id, sizeof it->id, "%s", t[i].imdb); snprintf(it->type, sizeof it->type, "%s", tv ? "series" : "movie");
@@ -169,7 +169,8 @@ static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA)
 /* the kicker: why the title is there. An episode in Continue Watching or Upcoming: its number and time left; a
    catalog's title: its name (SPEC 4.5; the reasons of Taste's rows come with the row planner, slice C1) */
 static const char *nr_kick(Board *b) {
-  static char k[200]; static unsigned ver = ~0u; static unsigned lg; if (ver == b->viewVer && lg == i18n_gen()) return k; ver = b->viewVer; lg = i18n_gen();
+  static char k[200]; static unsigned ver = ~0u, lg, ser; if (ver == b->viewVer && lg == i18n_gen() && ser == store_serial()) return k; ver = b->viewVer; lg = i18n_gen(); ser = store_serial();
+  if (!strcmp(store_get("noirWhy", "true"), "false")) { k[0] = 0; return k; } /* (Home Studio's Show why off: none, the facts line stays) */
   if (b->vEp[0] || b->vLeft[0]) { snprintf(k, sizeof k, "%s%s%s", b->vEp, b->vEp[0] && b->vLeft[0] ? "  \xc2\xb7  " : "", b->vLeft); text_upper(k, sizeof k); }
   else snprintf(k, sizeof k, "%s", b->kick);
   return k; }
