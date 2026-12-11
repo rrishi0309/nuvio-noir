@@ -45,6 +45,15 @@ Design is discussed first (Opus and Gemini proposals → one spec in `docs/desig
 
 ## M3: LG C6 hardware and remote
 
+Use the C6's full potential instead of upstream's webOS 3 baseline (ARMv7 cortex-a9, GLES2,
+blur baked once). Research and an on-TV capability report come first
+(`docs/C6-CAPABILITIES.md`, Settings › This TV); the tuning follows what the report shows.
+
+- C6-tuned build: newer CPU target within the TV's ABI (or aarch64 if the userspace is 64-bit)
+- GLES3 path where available: live blur, richer motion, bigger texture budget, sharper artwork
+- 4K and/or 120 Hz UI if the graphics plane offers it
+- Media: every Dolby Vision profile the C6 decodes, AV1, and Atmos/TrueHD/DTS as the
+  receiver's EDID allows
 - Magic Remote: pointer, scroll wheel, OK-on-hover, gestures
 - Colour buttons and number keys as shortcuts; Back and Home behaving like LG's own apps
 - Voice: the remote's mic for search
