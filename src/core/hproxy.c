@@ -591,8 +591,9 @@ typedef struct {
   unsigned char *b;
 } AudioFrag;
 typedef struct Conv {
-  unsigned id, seek;
+  unsigned id, seek[2];
   int ord, flags, state, refs, running, runningFd, copyFailed, playlist, requests, continuous;
+  int runningAudio, requested[2]; /* last segment requested in each rendition, under mu */
   int audioSeg[AUDIO_CACHE]; /* cached segment + 1, under mu */
   volatile int stop, dead;
   char err[160];
@@ -761,6 +762,7 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   snprintf(c->rd.url, sizeof c->rd.url, "%s", url);
   c->rd.size = -1;
   c->running = -100;
+  c->requested[0] = c->requested[1] = -1;
   c->ord = audioOrd;
   c->continuous = (flags & HC_CONTINUOUS) != 0;
   c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) |
@@ -1075,28 +1077,34 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
   pthread_mutex_lock(&mu);
   if (!mp4 && !(seg >= 0 && c->running >= 0 && seg == c->running + 1))
     c->stop = 1;
-  /* Keep nearby prefetches and cached audio from cutting a run short. A seek also drops the requests already waiting.
-   */
-  if (mp4 && c->running >= 0 && abs(seg - c->running) > 1 && !(audio && c->audioSeg[slot] == seg + 1) && !c->stop) {
-    c->stop = 1;
-    c->seek++;
-    shutdown(c->runningFd, SHUT_WR);
-    pthread_cond_broadcast(&c->runChanged);
+  /* A seek invalidates queued requests in its rendition. Audio and video buffer independently. */
+  if (mp4) {
+    int prev = c->requested[audio];
+    c->requested[audio] = seg;
+    if (prev >= 0 && abs(seg - prev) > 1) {
+      c->seek[audio]++;
+      if (c->running >= 0 && c->runningAudio == audio && c->running != seg && !c->stop &&
+          !(audio && c->audioSeg[slot] == seg + 1)) {
+        c->stop = 1;
+        shutdown(c->runningFd, SHUT_WR);
+      }
+      pthread_cond_broadcast(&c->runChanged);
+    }
   }
-  unsigned seek = c->seek;
+  unsigned seek = c->seek[audio];
   if (audio && c->audioSeg[slot] != seg + 1 && (c->running != seg || c->stop)) {
     /* If audio comes first, let the matching video request make both fragments. */
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec++;
-    while (!c->dead && seek == c->seek && c->audioSeg[slot] != seg + 1 && (c->running != seg || c->stop))
+    while (!c->dead && seek == c->seek[audio] && c->audioSeg[slot] != seg + 1 && (c->running != seg || c->stop))
       if (pthread_cond_timedwait(&c->runChanged, &mu, &until))
         break;
   }
   pthread_mutex_unlock(&mu);
   pthread_mutex_lock(&c->runMu);
   pthread_mutex_lock(&mu);
-  if (c->dead || seek != c->seek) {
+  if (c->dead || seek != c->seek[audio]) {
     pthread_mutex_unlock(&mu);
     pthread_mutex_unlock(&c->runMu);
     conv_unref(c);
@@ -1113,6 +1121,7 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
   }
   c->stop = 0;
   c->running = seg;
+  c->runningAudio = audio;
   c->runningFd = fd;
   if (split && !audio) {
     c->audioSeg[slot] = 0;

@@ -1,12 +1,15 @@
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 import json
 from pathlib import Path
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
 from urllib.error import HTTPError
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 
 
@@ -173,6 +176,32 @@ def check_audio_first(root, source):
         assert trace.count('[dts] segment 0 ') == 1, trace
 
 
+def check_audio_ahead(root):
+    source = root / 'large-fragments.mkv'
+    ffmpeg('-f', 'lavfi', '-i', 'nullsrc=s=768x432:r=12:d=8,noise=alls=100:allf=t+u',
+           '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=5.1:d=8',
+           '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params',
+           'keyint=24:min-keyint=24:scenecut=0:open-gop=0:pools=1:log-level=error:qp=18',
+           '-c:a', 'eac3', '-b:a', '768k', source)
+    with proxy(root, source) as url, ThreadPoolExecutor() as pool:
+        assert fetch(urljoin(url, 'a0.m4s'))
+        target = urlsplit(urljoin(url, '0.m4s'))
+        with contextlib.closing(HTTPConnection(target.netloc, timeout=10)) as conn:
+            conn.connect()
+            conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+            conn.request('GET', target.path)
+            with conn.getresponse() as video:
+                first = video.read(1)
+                assert first
+                # The client's small receive buffer keeps the video run open while audio jumps ahead.
+                with urlopen(urljoin(url, 'a3.m4s'), timeout=10) as audio:
+                    audio_body = pool.submit(audio.read)
+                    body = first + video.read()
+                    assert len(body) > 1024 * 1024
+                    assert fragment_info(body)[0] == 1
+                    assert fragment_info(audio_body.result(timeout=10))[0] == 4
+
+
 def check_muxed(root, url, init, source, master):
     assert '#EXT-X-MEDIA:' not in master and 'AUDIO=' not in master and 'CHANNELS=' not in master and 'audio.m3u8' not in master, master
     assert [line for line in master.splitlines() if line and not line.startswith('#')] == ['index.m3u8'], master
@@ -261,6 +290,7 @@ def check(root, source, profile, complexity, seek=False, convert=False, variant=
 
 root = Path(sys.argv[1])
 check_audio_first(root, root / "input.mkv")
+check_audio_ahead(root)
 check(root, root / "input.mkv", 0, 0, seek=True)
 ffmpeg("-i", root / "input.mkv", "-map", "0:v", "-c", "copy", root / "video.mp4")
 ffmpeg("-i", root / "input.mkv", "-map", "0:a", "-c", "copy", "-f", "eac3", root / "audio.eac3")
