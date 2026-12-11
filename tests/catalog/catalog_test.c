@@ -55,6 +55,14 @@ static void test_query(void) {
   assert(!strcmp(path, "/discover/movie?include_adult=false&sort_by=primary_release_date.desc&language=pt-BR&page=2"
                        "&with_genres=18&primary_release_year=2018&vote_average.gte=7&vote_count.gte=300"
                        "&with_runtime.gte=45&with_runtime.lte=120"));
+  cJSON *preset = discover_preset(&q);
+  DiscoverQuery loaded = discover_restore(preset, 0);
+  char restored[384];
+  assert(discover_path(restored, sizeof restored, &loaded, "pt-BR", 2) && !strcmp(path, restored));
+  cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(preset, "min"), 150);
+  assert(discover_restore(preset, 0).order == CAT_ORDER_POPULARITY);
+  cJSON_Delete(preset);
+  assert(discover_restore(NULL, 1).tv == 1 && !discover_restore(NULL, 1).genre);
   q.tv = 1;
   assert(discover_path(path, sizeof path, &q, "en&include_adult=true", 1));
   assert(!strcmp(path, "/discover/tv?include_adult=false&sort_by=first_air_date.desc&language=en&page=1"

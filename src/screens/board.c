@@ -318,6 +318,12 @@ static void see_all_open(const Row *r) {
   snprintf(p.title, sizeof p.title, "%s", T(r->title));
   app_go(SCR_CAT, &p, 0);
 }
+static void browse_filter_click(int index, int unused) {
+  (void)unused;
+  Board *b = cur();
+  if (b && index >= 0 && index < b->n && b->rows[index].hasDef)
+    see_all_open(&b->rows[index]);
+}
 static const Item *focused_of(Board *b) {
   if (spotOn(b) && b->nfeat)
     return &b->feat[b->featIdx % b->nfeat];
@@ -3970,12 +3976,14 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   if (ta < 1)
     gfx_opacity_push(ta);
   int filters = active && r->hasDef;
+  float filterWidth = 0;
   text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, WHITE_A(active ? 255 : 222), -0.4f,
             SB_W - (filters ? 440 : 104), rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   if (filters) {
     const char *hint = T("Browse and filter");
     float hw = fminf(298, text_width(hint, 23, 550, 0));
     float hx = rtl ? 52 : SB_W - 52 - hw;
+    filterWidth = hw + 52;
     gfx_circle(rtl ? hx + hw + 22 : hx - 22, y + 18 + lh / 2, 8, RGB(68, 145, 255));
     text_draw(hint, hx, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(211), 0, hw, ALIGN_LEFT);
   }
@@ -3988,6 +3996,8 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   if (SCR == SCR_HOME)
     hit_act(0, y, SB_W, cy + ch - y, home_wheel_area, ri, 0);
 #endif
+  if (filters)
+    hit_act(rtl ? 42 : SB_W - 42 - filterWidth, y + 6, filterWidth, lh + 24, browse_filter_click, ri, 0);
   int i0 = (int)(off / step) - 1, i1 = (int)((off + SB_W - 48) / step) + 1;
   if (i0 < 0)
     i0 = 0;

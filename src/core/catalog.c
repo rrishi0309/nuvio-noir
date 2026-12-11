@@ -74,6 +74,39 @@ int discover_path(char *out, size_t cap, const DiscoverQuery *q, const char *lan
   return 1;
 }
 
+cJSON *discover_preset(const DiscoverQuery *q) {
+  /* Runtime sorting requires supplied durations and is local to the loaded results. */
+  int order = q->order == CAT_ORDER_RUNTIME ? CAT_ORDER_POPULARITY : q->order;
+  cJSON *p = cJSON_CreateObject();
+  if (!p || !cJSON_AddNumberToObject(p, "order", order) || !cJSON_AddNumberToObject(p, "genre", q->genre) ||
+      !cJSON_AddNumberToObject(p, "year", q->year) || !cJSON_AddNumberToObject(p, "score", q->minScore) ||
+      !cJSON_AddNumberToObject(p, "votes", q->minVotes) || !cJSON_AddNumberToObject(p, "min", q->minRuntime) ||
+      !cJSON_AddNumberToObject(p, "max", q->maxRuntime)) {
+    cJSON_Delete(p);
+    return NULL;
+  }
+  return p;
+}
+
+DiscoverQuery discover_restore(const cJSON *preset, int tv) {
+  const DiscoverQuery defaults = { .tv = tv, .order = CAT_ORDER_POPULARITY };
+  DiscoverQuery q = defaults;
+  const char *fields[] = { "order", "genre", "year", "score", "votes", "min", "max" };
+  int order;
+  int *values[] = { &order, &q.genre, &q.year, &q.minScore, &q.minVotes, &q.minRuntime, &q.maxRuntime };
+  for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(preset, fields[i]);
+    if (!cJSON_IsNumber(v) || v->valueint != v->valuedouble || v->valueint < 0 || v->valueint > 9999)
+      return defaults;
+    *values[i] = v->valueint;
+  }
+  char path[384];
+  if (order < CAT_ORDER_POPULARITY || order > CAT_ORDER_YEAR || !discover_path(path, sizeof path, &q, "en", 1))
+    return defaults;
+  q.order = (CatalogOrder)order;
+  return q;
+}
+
 static double number(const cJSON *meta, const char *key, double min, double max, double fallback) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(meta, key);
   double d;

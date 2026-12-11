@@ -5,6 +5,7 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/keys.h"
+#include "core/store.h"
 #include "core/tmdb.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -263,6 +264,14 @@ static void provider_fields(void) {
   }
 }
 
+static const char *preset_key(int tv) {
+  return tv ? "discoverTV" : "discoverMovie";
+}
+
+static DiscoverQuery last_query(int tv) {
+  return discover_restore(store_node(preset_key(tv)), tv);
+}
+
 static void enter(const void *pp) {
   bg_clear();
   if (pp) {
@@ -271,6 +280,8 @@ static void enter(const void *pp) {
     G.manifest = G.p.discover ? NULL : cJSON_Duplicate(sb_catalog_manifest(&G.p.def), 1);
     provider_fields();
     G.active = defaults();
+    if (G.p.discover)
+      G.active.query = last_query(G.p.tv);
     G.restore.id[0] = 0;
     G.header = G.p.discover ? HEADER_FILTERS : -1;
     G.tmdbGen = G.p.discover ? tmdb_generation() : 0;
@@ -488,12 +499,8 @@ static void field_set(int field, int value) {
   DiscoverQuery *q = &G.draft.query;
   switch (field) {
   case FIELD_TYPE:
-    if (q->tv != value) {
-      q->tv = value;
-      q->genre = 0;
-      if (q->order == CAT_ORDER_RUNTIME)
-        q->order = CAT_ORDER_POPULARITY;
-    }
+    if (q->tv != value)
+      *q = last_query(value);
     break;
   case FIELD_GENRE:
     q->genre = value;
@@ -581,6 +588,11 @@ static void apply(void) {
   else
     refresh = strcmp(G.active.extra, G.draft.extra) != 0;
   G.active = G.draft;
+  if (G.p.discover) {
+    cJSON *preset = discover_preset(&G.active.query);
+    if (preset)
+      store_set_node(preset_key(G.active.query.tv), preset);
+  }
   app_overlay = NULL;
   if (refresh)
     load();
@@ -601,8 +613,9 @@ static void edit_act(int row, int dir) {
   if (row == n)
     apply();
   else if (row == n + 1) {
+    int tv = G.draft.query.tv;
     G.draft = defaults();
-    G.draft.query.tv = G.active.query.tv;
+    G.draft.query.tv = tv;
     if (!has_order(CAT_ORDER_IMDB) && has_order(CAT_ORDER_TMDB))
       G.draft.score = CAT_ORDER_TMDB;
     G.editRow = G.editScroll = 0;

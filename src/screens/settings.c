@@ -2980,6 +2980,7 @@ static void preview_look(float x, float y, float w, const char *mode) {
 }
 /* About: the app's icon, name, version and update state, then what the new version brings */
 #define AB_ICO 140.0f
+#define TMDB_ACK "This product uses the TMDB API but is not endorsed or certified by TMDB."
 static float about_hd(void) {
   float b = text_line_height(46) + 4 + text_line_height(28) + 14 + 16 + text_line_height(26);
   return b > AB_ICO ? b : AB_ICO;
@@ -2993,7 +2994,7 @@ static float about_h(void) {
   ser = update_serial();
   lang = i18n_lang();
   int n = update_note_count();
-  h = 28 + about_hd() + 28;
+  h = 28 + about_hd() + 14 + 30 * text_wrap_count(TMDB_ACK, CLW - 60, 3, 22, TEXT_READING, 0) + 28;
   if (n) {
     h += 22 + 20 + text_line_height(26) + 12;
     for (int i = 0; i < n; i++)
@@ -3058,10 +3059,13 @@ static void preview_about(float x, float y, float w) {
               0, ALIGN_LEFT);
     hit_add(wx, ty, ww, sh, wn_focus, wn_act, 0, 0);
   }
+  float ny = y + 28 + about_hd() + 14;
+  text_draw_wrapped(TMDB_ACK, rtl ? x + w - 30 : x + 30, ny, w - 60, 3, 22, TEXT_READING,
+                    WHITE_A(180), 0, al, 30);
   int n = update_note_count();
   if (!n)
     return;
-  float ny = y + 28 + about_hd() + 22;
+  ny += 30 * text_wrap_count(TMDB_ACK, w - 60, 3, 22, TEXT_READING, 0) + 22;
   gfx_rect(x + 30, ny, w - 60, 1, WHITE_A(20));
   ny += 20;
   text_draw(T1("What’s new in {v}", "v", av), rtl ? x + w - 30 : x + 30, ny, 26, 600, WHITE_A(230), 0, w - 60, al);

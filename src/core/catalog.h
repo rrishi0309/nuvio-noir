@@ -34,6 +34,9 @@ struct ItemList;
 
 /* Zero values mean no filter. The movie and TV date parameters differ. */
 int discover_path(char *out, size_t cap, const DiscoverQuery *q, const char *lang, int page);
+/* Last applied server filters, kept separately for films and series in local profile storage. */
+cJSON *discover_preset(const DiscoverQuery *query);
+DiscoverQuery discover_restore(const cJSON *preset, int tv);
 const DiscoverGenre *discover_genres(int tv, int *count);
 /* Parse a TMDB list into a caller-owned result. totalPages is capped at the last accessible page. */
 struct ItemList *discover_parse(const cJSON *body, int tv, int page, int *totalPages);
