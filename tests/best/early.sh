@@ -6,9 +6,10 @@ cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -Wall -Wextra -Wno-unused-parameter -O1
   "$ROOT/tests/best/early_test.c" "$ROOT/src/core/best.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" -lm -o "$ROOT/build/early_test"
 "$ROOT/build/early_test"
 # Link the production autoplay callbacks and discard unrelated app entry points.
+# player.c pulls in the GL headers: the Mac's own OpenGL there, GLES2 (as on the TV) elsewhere.
 case "$(uname -s)" in
-  Darwin) dead_strip=-Wl,-dead_strip ;;
-  *) dead_strip=-Wl,--gc-sections ;;
+  Darwin) dead_strip=-Wl,-dead_strip; gl_es= ;;
+  *) dead_strip=-Wl,--gc-sections; gl_es=-DSB_GL_ES=1 ;;
 esac
 cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
@@ -19,7 +20,7 @@ cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -ffunction-sections -fdata-sections \
   -c "$ROOT/src/core/best.c" -o "$ROOT/build/audio_test_best.o"
 cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
-  -DSB_APP_ID='"test"' -DSB_WEBOS=1 -I"$ROOT/src/platform/desktop" -include target.h \
+  -DSB_APP_ID='"test"' -DSB_WEBOS=1 ${gl_es} -I"$ROOT/src/platform/desktop" -include target.h \
   "$ROOT/tests/best/audio_test.c" "$ROOT/build/audio_test_best.o" "$ROOT/src/core/soundpath.c" "$ROOT/src/core/subs_lang.c" \
   "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$ROOT/build/audio_test"
 "$ROOT/build/audio_test"
