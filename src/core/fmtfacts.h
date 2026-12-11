@@ -1,0 +1,62 @@
+/* Source columns and the reasons a pick fits, with playback observations supplied by the caller. */
+#ifndef SB_FMTFACTS_H
+#define SB_FMTFACTS_H
+#include "core/best.h"
+
+typedef enum { FMT_UNKNOWN, FMT_EXACT, FMT_FALLBACK } FmtChipState;
+typedef enum { FMT_ROUTE_AUTO, FMT_ROUTE_DIRECT, FMT_ROUTE_LOCAL } FmtRoute;
+typedef struct {
+  FmtChipState state;
+  char text[64];
+} FmtChip;
+typedef struct {
+  const TvCaps *caps; /* NULL before the probe */
+  unsigned pass; /* best_audio_passthrough(), or sound_path_caps() */
+  int dtsMode, dtsUnavailable; /* DTS override and whether the device has ruled out native DTS */
+  int nativeDvMkv; /* best_native_dv_mkv(), when the firmware release is known */
+  int (*learned)(const char *what); /* best_learned() or supplied answers, -1 unknown */
+  double durMin, mbps; /* 0 means unknown */
+  const char *audioLang; /* best_set_langs()'s audio setting, defaults to English */
+  FmtRoute route;
+  int immersive; /* set by fmtfacts_set_playback(), -1 unknown */
+  const char *playedRange, *convertedAudio;
+  int observed; /* set by fmtfacts_set_playback() */
+} FmtFactsInput;
+typedef struct {
+  FmtChip res, range, audio, video; /* video is for codec warnings and Info, empty when unlabelled */
+  char size[24], bitrate[24], service[24], release[256], addon[96], why[128];
+  int out, needsDownload, instant;
+} FmtFacts;
+
+/* Keep the observations with the stream/selected track. Reset with AUTO, -1, NULL, NULL.
+   range is the TV's HDR name, audio the converter output (e.g. "AC3 5.1"); strings live through fmtfacts(). */
+void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio);
+void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out);
+
+/* The player's strip and Info sheet (SPEC 5.5): what the TV reported and what the app decided, the stream's label only
+   as unknown. The route, the TV's immersive flag and range and the converter's output come from
+   fmtfacts_set_playback(); the rest from FmtNow. */
+typedef enum { FMT_INK_PLAIN, FMT_INK_DV, FMT_INK_HDR, FMT_INK_ATMOS, FMT_INK_AUDIO } FmtInk;
+typedef struct {
+  FmtChip chip;
+  FmtInk ink;
+} FmtNowChip;
+typedef struct {
+  const char *codec;
+  int channels; /* the playing track as the TV lists it ("EAC3", "ec-3", "A_TRUEHD"), "" unknown */
+  int atmosNamed; /* that track is named Atmos / JOC in the file (the TV's flag decides) */
+  const char *convertedFrom; /* the file's track the app converts ("TrueHD Atmos"), NULL: the label's */
+  int toReceiver; /* best_audio_output(): 1 passed on untouched, 0 the TV decodes, -1 unknown */
+  int width, height;
+  double fps; /* the picture as the TV reports it, 0 unknown */
+  double bytes, seconds; /* the file's size and length, 0 unknown */
+  int dvFile, dvSent; /* Dolby Vision as the app read the file (5, 7, 8; 81 for 8.1) and sends it (0 none) */
+} FmtNow;
+typedef struct {
+  FmtNowChip picture, sound, frame;
+  char rate[24], dvNote[64];
+} FmtNowFacts;
+void fmtfacts_now(const Stream *s, const FmtFactsInput *in, const FmtNow *now, FmtNowFacts *out);
+/* one audio track as the TV lists it, in the chips' words: Atmos exact only on the TV's own flag (the audio tray) */
+FmtInk fmtfacts_track(const char *codec, int channels, int immersive, int atmosNamed, FmtChip *out);
+#endif

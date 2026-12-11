@@ -46,7 +46,7 @@ static void check(const char *what, const Stream *list, int n, const TvCaps *c, 
   }
 }
 int main(void) {
-  TvCaps uhd = { 2160, 1, 1, 1, 0, 0, 0, 0 }, hd = { 1080, 0, 0, 0, 0, 0, 0, 0 };
+  TvCaps uhd = { 2160, 1, 1, 1, 0, 0, 0, 0, 0 }, hd = { 1080, 0, 0, 0, 0, 0, 0, 0, 0 };
   BestLangs none = { "", "", "" }, spa = { "spa", "", "" }, eng = { "eng", "", "" };
   Stream a;
   a = mk("Movie 2024 2160p WEB-DL DV HDR EAC3 Atmos 18 GB", 0);
@@ -88,7 +88,7 @@ int main(void) {
   a.size = NAN;
   check("a non-finite Stream.size is no size", &a, 1, &hd, 200, &none, 0);
   {
-    TvCaps nodv = { 2160, 1, 0, 1, 0, 0, 0, 0 };
+    TvCaps nodv = { 2160, 1, 0, 1, 0, 0, 0, 0, 0 };
     static const char *const dvOnly[] = { "Movie 2024 2160p WEB-DL DolbyVision EAC3 18 GB",
                                           "Movie 2024 2160p WEB-DL Dolby.Vision EAC3 18 GB",
                                           "Movie 2024 2160p WEB-DL Dolby_Vision EAC3 18 GB",

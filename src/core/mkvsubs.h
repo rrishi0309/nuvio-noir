@@ -47,6 +47,7 @@ int mkv_audio_tracks(MkvSession *s, MkvAudio *out,
 int mkv_video_codec(MkvSession *s, char *out, int cap);
 int mkv_dovi(MkvSession *s, int *el); /* once listed: the first video track's Dolby Vision profile (0 none; *el: an
                                          enhancement layer), -1 not known yet */
+int mkv_dovi_compat(MkvSession *s); /* Dolby Vision base-layer compatibility id, 0 if absent */
 int mkv_has_index(MkvSession *s);
 /* #81: how the Cues index is reached from the file's FIRST SeekHead, the only one LG's webOS player reads. CHAINED:
    only through a second SeekHead (the layout mkvpropedit leaves after an in-place edit), which that player can neither

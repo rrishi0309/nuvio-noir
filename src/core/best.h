@@ -9,6 +9,7 @@
 /* ---- what the TV can show and decode ---- */
 typedef struct {
   int maxRes, hdr, dv, av1, dts, truehd, noac3, noeac3;
+  unsigned pass; /* SOUND_PASS_* for the active receiver */
 } TvCaps;
 /* noac3/noeac3: the device can't play Dolby Digital (Plus); 0 on every TV, some Android phones and boxes */ /* dts:
                                                                                                                 1
@@ -32,6 +33,9 @@ void best_learn(const char *what, int yes);
 int best_dv_prefer(void); /* Settings > Playback > Dolby Vision: 1 prefer HDR10 over Dolby Vision, 0 auto */
 void best_set_dv_prefer(int on); /* (the pure test build: what best_dv_prefer says) */
 int best_dts_mode(void); /* Settings > Audio > DTS sound: 0 auto, 1 convert, 2 off (the TV plays it) */
+unsigned best_audio_passthrough(void); /* SOUND_PASS_* from the live sound route on webOS */
+int best_tv_decodes_audio(void);
+int best_native_dv_mkv(const char *device); /* webOS 10.3+ reads Dolby Vision configuration from MKV */
 /* asks once (two luna calls on a worker, then kept); cb on the main thread, at once when already known */
 void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud);
 
@@ -62,6 +66,7 @@ typedef struct {
                place: the addon's place in the account's addon order (0 when the caller has none) */
 /* 0 = the stream is left out (a cam, an uncached debrid file, a thin swarm, above the panel) */
 int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out);
+int best_rate_fits(const BestRate *r); /* the same bandwidth headroom used by the picker */
 StreamCache best_stream_cache_label(const char *name, const char *description);
 /* the pick among n streams: the panel's own resolution first, then lower ones, each only among streams the line
    carries, and in each the ones whose sound plays here before the DTS / TrueHD-only ones; NULL when nothing is left. c
@@ -184,6 +189,8 @@ void best_stream_info(const Stream *s, char *out, size_t cap);
 const char *best_res_of(const char *label);
 void best_hdr_of(const char *label, char *out, size_t cap);
 void best_audio_of(const char *label, char *out, size_t cap);
+int best_dolby_companion(const char *label, char *out, size_t cap);
+const char *best_converted_audio(const char *audio);
 
 /* ---- choosing for Play ---- */
 /* Fetches the streams of type/vid and picks one: at once when every addon answered, else after up to 12 s

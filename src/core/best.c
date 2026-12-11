@@ -5,6 +5,7 @@
    source, size (with the running time: its bitrate), seeds. Debrid files are taken at the best quality the
    TV and the line carry, P2P streams need live peers. The scoring is the web app's, number for number. */
 #include "core/best.h"
+#include "core/soundpath.h"
 #include "core/i18n.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,6 +186,11 @@ void best_hdr_of(const char *label, char *out, size_t cap) {
                                                 : "";
   snprintf(out, cap, "%s%s%s", dv ? "DV" : "", dv && *h ? " · " : "", h);
 }
+int best_native_dv_mkv(const char *device) {
+  const char *p = device ? strstr(device, "webOS ") : NULL;
+  int major, minor = 0;
+  return p && sscanf(p + 6, "%d.%d", &major, &minor) >= 1 && (major > 10 || (major == 10 && minor >= 3));
+}
 /* "dts", the web's " ?-?", then what must follow (and a word end after it when asked) */
 static int dts_then(const char *s, const char *tail, int end) {
   size_t n = strlen(tail);
@@ -225,6 +231,20 @@ static int codec_ch(const char *s, const char *w, int bounds) {
   }
   return 0;
 }
+static const char *ddplus_at(const char *s) {
+  const char *first = NULL;
+  static const char *const names[] = { "ddp", "dd+", "eac3", "e-ac3", "eac-3", "e-ac-3", "ec-3", "dolby digital plus" };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+    size_t n = strlen(names[i]);
+    for (const char *p = s; (p = strstr(p, names[i])); p += n)
+      if (word_at(s, p, n, 1, 0)) {
+        if (!first || p < first)
+          first = p;
+        break;
+      }
+  }
+  return first;
+}
 void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048];
   lower(label, s, sizeof s);
@@ -232,7 +252,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
   const char *au = "";
   if (strstr(s, "truehd"))
     au = "TrueHD";
-  else if (dts_then(s, "x", 1))
+  else if (dts_then(s, "x", 1) || has_word(s, "dts:x"))
     au = "DTS:X";
   else if (dts_hd_ma(s) || dts_then(s, "ma", 1))
     au = "DTS-HD MA";
@@ -240,8 +260,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "DTS-HD";
   else if (has_word(s, "dts"))
     au = "DTS";
-  else if (find_w(s, "ddp", 1, 0) || strstr(s, "dd+") || strstr(s, "eac3") || strstr(s, "e-ac3") ||
-           strstr(s, "eac-3") || strstr(s, "e-ac-3") || strstr(s, "dolby digital plus"))
+  else if (ddplus_at(s))
     au = "EAC3";
   else if (has_word(s, "dd") || codec_ch(s, "dd", 1) || has_word(s, "ac3") || has_word(s, "ac-3") ||
            strstr(s, "dolby digital"))
@@ -254,7 +273,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "FLAC";
   else if (has_word(s, "mp3"))
     au = "MP3";
-  int atmos = strstr(s, "atmos") != NULL;
+  int atmos = has_word(s, "atmos") || (!strcmp(au, "EAC3") && has_word(s, "joc"));
   char a[24];
   snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
   /* channels: the first "5 1" not glued to another number */
@@ -418,6 +437,50 @@ static int other_audio(const char *l) {
          strstr(l, "dolby digital") || has_word(l, "dd") || codec_ch(l, "dd", 1) || has_word(l, "ac3") ||
          has_word(l, "aac") || codec_ch(l, "aac", 0) || has_word(l, "mp3") || has_word(l, "opus") ||
          has_word(l, "flac");
+}
+int best_dolby_companion(const char *label, char *out, size_t cap) {
+  if (!cap)
+    return 0;
+  char s[2048];
+  lower(label, s, sizeof s);
+  blank(s, "._");
+  const char *p = ddplus_at(s);
+  int plus = p != NULL;
+  if (!p)
+    for (const char *q = s; *q; q++)
+      if ((q == s || !wch((unsigned char)q[-1])) &&
+          ((!strncmp(q, "dd", 2) && (word_at(s, q, 2, 1, 1) || codec_ch(q, "dd", 1))) ||
+           (!strncmp(q, "ac3", 3) && word_at(s, q, 3, 1, 1)) || (!strncmp(q, "ac-3", 4) && word_at(s, q, 4, 1, 1)) ||
+           !strncmp(q, "dolby digital", 13))) {
+        p = q;
+        break;
+      }
+  if (!p) {
+    out[0] = 0;
+    return 0;
+  }
+  char track[96];
+  snprintf(track, sizeof track, "%.*s", (int)strcspn(p, "/|\n"), p);
+  char *next = strstr(track, "truehd");
+  if (next)
+    *next = 0;
+  best_audio_of(track, out, cap);
+  const char *codec = plus ? "EAC3" : "AC3";
+  if (strncmp(out, codec, strlen(codec)))
+    snprintf(out, cap, "%s", codec);
+  if (!plus) {
+    char *at = strstr(out, " Atmos");
+    if (at)
+      memmove(at, at + 6, strlen(at + 6) + 1);
+  }
+  return 1;
+}
+const char *best_converted_audio(const char *audio) {
+  const char *ch = strrchr(audio, ' ');
+  return !strncmp(audio, "DTS", 3) && ch && ch[1] >= '1' && ch[1] <= '5' && ch[2] == '.' &&
+                 (ch[1] < '5' || ch[3] == '0')
+             ? "AC3 2.0"
+             : "AC3 5.1";
 }
 
 /* ---- the score ------------------------------------------------------------------------------------ */
@@ -796,22 +859,22 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
       c->dv && c->hdr && best_dv_prefer(); /* (the setting: HDR10 streams stand where Dolby Vision ones did;
                                               only on a display that reports HDR10 too: else DV stays first) */
   if (dv)
-    sc += c->dv ? (hdr10First ? 0 : 20) : (hdrBase ? -5 : -30); /* the TV's own Dolby Vision first; without it the HDR
+    sc += c->dv ? (hdr10First ? 0 : 92) : (hdrBase ? -5 : -30); /* the TV's own Dolby Vision first; without it the HDR
                                                                    base plays */
   else if (hdr10First && hdrBase)
-    sc += 20;
-  int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL, thd = strstr(au, "TrueHD") != NULL,
-      cdts = dm == 1
-                 ? 0
-                 : c->dts; /* DTS: Off, neither favoured nor avoided; Convert, it will be; Auto, what was found out */
+    sc += 92;
+  int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL, dm = best_dts_mode();
+  int dts = dm != 2 && (codec == SOUND_DTS || codec == SOUND_DTSHD), thd = codec == SOUND_TRUEHD;
+  int cdts = dm != 1 && (c->dts || sound_codec_passes(codec, c->pass));
+  int truehd = c->truehd || (c->pass & SOUND_PASS_TRUEHD);
   int dd = !dts && !thd &&
            ((!strcmp(a0, "EAC3") && c->noeac3) ||
             (!strcmp(a0, "AC3") && c->noac3)); /* Dolby Digital (Plus) on a device without it (some Android ones) */
   int mute =
-      ((dts && !cdts && dm != 1) || (thd && !c->truehd) || dd) &&
+      ((dts && !cdts && dm != 1) || (thd && !truehd) || dd) &&
       !other_audio(
           l); /* nothing else named: the sound is the one this TV can't decode (DTS set to Convert: it will be) */
-  if ((dts && cdts) || (thd && c->truehd))
+  if ((dts && cdts) || (thd && truehd))
     sc += 16; /* the TV decodes the special track: the best sound it can give */
   else if (dts || thd || dd) {
     sc -= 45; /* the file's other tracks have to stand in */
@@ -824,8 +887,16 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     sc += 8;
   else if (!strcmp(a0, "Opus") || !strcmp(a0, "FLAC"))
     sc -= 15;
-  if (strstr(au, "Atmos"))
-    sc += 6;
+  char fallback[32] = "";
+  if (thd && atm && !truehd) {
+    if (!best_dolby_companion(t, fallback, sizeof fallback))
+      snprintf(fallback, sizeof fallback, "%s", best_converted_audio(au));
+    sc += strstr(fallback, "Atmos") && !c->noeac3 ? 34 : -18;
+  } else if (atm && codec == SOUND_EAC3 && !c->noeac3) {
+    sc += 34;
+  } else if (atm && thd && truehd) {
+    sc += (c->pass & SOUND_PASS_TRUEHD) ? 52 : 26;
+  }
   if (has_word(l, "av1") && !c->av1) {
     sc -= 200; /* nothing to fall back to: the picture won't decode */
     weak = 1;
@@ -874,7 +945,10 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     h2[k] = 0;
     snprintf(parts[np++], 48, "%s", h2);
   }
-  if (au[0])
+  if (fallback[0]) {
+    int ac3 = !strncmp(fallback, "AC3", 3);
+    snprintf(parts[np++], 48, "%s%s", ac3 ? "DD" : "DD+", fallback + (ac3 ? 3 : 4));
+  } else if (au[0])
     snprintf(parts[np++], 48, "%s", au);
   if (mb) {
     if (mb >= 1024) {
@@ -928,11 +1002,11 @@ int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, Best
    was switched on (before any test, 100 Mbps; 40 for a flagged swarm) */
 #define FIT_DIRECT 2.5
 #define FIT_GUESS 1.3
-static int fits_line(const BestRate *r) {
+int best_rate_fits(const BestRate *r) {
   return r->need * (is_p2p(r->s) || !r->sized ? FIT_GUESS : FIT_DIRECT) <= r->cap;
 }
-/* Picture mode: a stream the line should carry (fits_line) first; then the preferences (pref_cmp: an unticked source
-   type last, a P2P stream first when P2P is preferred), the highest resolution (never above the panel's or the
+/* Picture mode: a stream the line should carry (best_rate_fits) first; then the preferences (pref_cmp: an unticked
+   source type last, a P2P stream first when P2P is preferred), the highest resolution (never above the panel's or the
    ceiling set), sound that plays here, and the score. When neither fits, the same preferences, resolution and sound,
    then the lighter one (the lower average bitrate), then the score. Ties keep the addon order. */
 /* the preferences' place in the ranking, right after "fits the line": a source type the user unticked loses (1 the
@@ -951,8 +1025,8 @@ static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, 
 static int better_rate(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
-  int fits = fits_line(candidate);
-  int bestFits = fits_line(best);
+  int fits = best_rate_fits(candidate);
+  int bestFits = best_rate_fits(best);
   if (fits != bestFits)
     return fits;
   int pd = pref_cmp(candidate, best, ord, 1);
@@ -1086,8 +1160,8 @@ static int cmp_criterion(int k, const BestRate *a, const BestRate *b, const Best
 static int better_ord(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
-  int fits = fits_line(candidate);
-  int bestFits = fits_line(best);
+  int fits = best_rate_fits(candidate);
+  int bestFits = best_rate_fits(best);
   int langFirst = ord->n > 0 && ord->c[0] == BEST_C_LANG;
   if (!langFirst && fits != bestFits)
     return fits;
@@ -1317,7 +1391,7 @@ int best_langs_eq(const BestLangs *a, const BestLangs *b) {
   return !strcmp(a->pri, b->pri) && !strcmp(a->fb, b->fb) && !strcmp(a->subs, b->subs);
 }
 /* What an early pick has to be (see decide). Each test is the pick's own: the first tier of best_pick (res == the
-   panel's), its "fits the line" rule (fits_line, here with a measured line), its mute / stand-in flags and its
+   panel's), its "fits the line" rule (best_rate_fits, here with a measured line), its mute / stand-in flags and its
    language tier 0. P2P is left out: a debrid stream scores +40 where a swarm reaches +10, so a slow debrid addon would
    probably have a better one. So are YouTube entries (not an http(s) address), debrid files still being prepared, and
    a stream whose size is not named (its need is only a guess from the resolution). Subtitles are not asked for: they
@@ -1331,7 +1405,7 @@ static int ideal_ord(const BestRate *r, const TvCaps *c, double mbps, const Best
     return 0;
   if (r->s->cache == STREAM_CACHE_PENDING || !r->sized)
     return 0;
-  if (r->mute || r->weak || !fits_line(r))
+  if (r->mute || r->weak || !best_rate_fits(r))
     return 0;
   return !langs || !langs->pri[0] || best_lang_tier(r->s, langs) == 0;
 }
@@ -1670,6 +1744,102 @@ static struct {
   double mbps;
 } mail;
 
+#if SB_WEBOS
+static SoundPath soundPath;
+static struct {
+  SoundPath reply;
+  unsigned gen, replyGen, key;
+  int ready, busy, answered;
+  unsigned long sub;
+  Uint32 subscribedAt, probedAt;
+} sound;
+static const char *const soundKeys[] = {
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"digitalSoundOutput\",\"eArcSupport\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"soundOutputDigital\",\"eArcSupport\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"digitalSoundOutput\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"soundOutputDigital\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\"],\"subscribe\":true}"
+};
+static int sound_mode(void) {
+  const char *mode = store_get("soundSystem", "auto");
+  return !strcmp(mode, "receiver") ? SOUND_RECEIVER : !strcmp(mode, "speakers") ? SOUND_SPEAKERS : SOUND_AUTO;
+}
+static void on_sound(const char *payload, void *ud) {
+  int changed = sound_path_notification(&soundPath, payload);
+  sound.answered = changed >= 0;
+  if (changed > 0) {
+    sound.gen++;
+    sound.probedAt = 0;
+  }
+}
+static void *sound_worker(void *arg) {
+  char *r = plat_luna_call("luna://com.webos.service.arccontroller/getARCState", "{}", 1500);
+  SoundPath p = { 0 };
+  sound_path_receiver(&p, r);
+  free(r);
+  pthread_mutex_lock(&mailMu);
+  sound.reply = p;
+  sound.replyGen = (unsigned)(uintptr_t)arg;
+  sound.ready = 1;
+  pthread_mutex_unlock(&mailMu);
+  return NULL;
+}
+static void sound_tick(void) {
+  Uint32 now = SDL_GetTicks();
+  if (!sound.answered && sound.key < sizeof soundKeys / sizeof *soundKeys &&
+      (!sound.subscribedAt || now - sound.subscribedAt >= 3000)) {
+    if (sound.sub)
+      plat_luna_cancel(sound.sub);
+    sound.subscribedAt = now ? now : 1;
+    sound.sub = plat_luna_subscribe("luna://com.webos.settingsservice/getSystemSettings", soundKeys[sound.key++],
+                                   on_sound, NULL);
+  }
+  if (sound.busy) {
+    pthread_mutex_lock(&mailMu);
+    int ready = sound.ready;
+    unsigned gen = sound.replyGen;
+    SoundPath p = sound.reply;
+    sound.ready = 0;
+    pthread_mutex_unlock(&mailMu);
+    if (!ready)
+      return;
+    sound.busy = 0;
+    if (gen == sound.gen && p.link != SOUND_LINK_UNKNOWN) {
+      soundPath.link = p.link;
+      soundPath.formatsKnown = p.formatsKnown;
+      soundPath.formats = p.formats;
+    }
+  }
+  if (soundPath.out < SOUND_OUT_ARC ||
+      (sound.probedAt && now - sound.probedAt < (soundPath.link == SOUND_LINK_INACTIVE ? 3000u : 10000u)))
+    return;
+  pthread_t t;
+  sound.probedAt = now ? now : 1;
+  if (!pthread_create(&t, NULL, sound_worker, (void *)(uintptr_t)sound.gen)) {
+    sound.busy = 1;
+    pthread_detach(t);
+  }
+}
+#endif
+unsigned best_audio_passthrough(void) {
+#if SB_WEBOS
+  return sound_path_caps(&soundPath, sound_mode());
+#else
+  return 0;
+#endif
+}
+int best_tv_decodes_audio(void) {
+#if SB_WEBOS
+  int mode = sound_mode();
+  if (mode == SOUND_SPEAKERS || soundPath.out == SOUND_OUT_LOCAL || soundPath.digital == SOUND_DIGITAL_PCM ||
+      soundPath.link == SOUND_LINK_INACTIVE)
+    return 1;
+  if (mode == SOUND_RECEIVER || (soundPath.out >= SOUND_OUT_ARC && soundPath.digital == SOUND_DIGITAL_PASS))
+    return 0;
+#endif
+  return !best_audio_passthrough();
+}
+
 /* ---- what the TV can show and decode ---------------------------------------------------------------- */
 static TvCaps caps;
 static int capsKnown = -1, capsAsking, capsTrusted; /* trusted: kept or handed over, not a guess for this run */
@@ -1730,6 +1900,7 @@ const TvCaps *best_caps(void) {
   if (capsKnown > 0) { /* what playback learned, each time: a "no" that expires gives the TV's own answer back */
     int l = best_learned("dts");
     caps.dts = l >= 0 ? l : capsDtsBase;
+    caps.pass = best_audio_passthrough();
   }
   return capsKnown > 0 ? &caps : NULL;
 }
@@ -1921,7 +2092,8 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
     if (dtsCfg >= 0)
       cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
     /* what playback taught stays */
-    static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls" };
+    static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk",     "dv81Hls",      "dv5Hls",      "dv81Fmp4",
+                                        "dv5Fmp4",    "dv81Fmp4Atmos", "dv5Fmp4Atmos", "dv81TsAtmos", "dv5TsAtmos" };
     for (size_t i = 0; i < sizeof KEEP / sizeof KEEP[0]; i++) {
       int v = best_learned(KEEP[i]); /* (an expired "no" is dropped) */
       if (v >= 0)
@@ -2433,6 +2605,9 @@ void best_tick(void) {
   if (frame == app_frame() && frame)
     return;
   frame = app_frame(); /* safe to call from more than one place */
+#if SB_WEBOS
+  sound_tick();
+#endif
   int cr = 0, csure = 0, ccfg = -1, sr = 0, sok = 0;
   TvCaps c;
   double mb = 0;
