@@ -101,7 +101,7 @@
 +++ b/libavformat/movenc.c
 @@ -363,6 +363,7 @@
  }
-
+ 
  struct eac3_info {
 +    uint8_t complexity_index_type_a;
      AVPacket *pkt;
@@ -110,7 +110,7 @@
 @@ -471,6 +472,8 @@
          goto end;
      }
-
+ 
 +    if (track->par->codec_id == AV_CODEC_ID_EAC3 && !info->complexity_index_type_a)
 +        info->complexity_index_type_a = avpriv_eac3_joc_complexity(pkt->data, pkt->size);
      info->data_rate = FFMAX(info->data_rate, hdr->bit_rate / 1000);
@@ -118,45 +118,37 @@
                                      hdr->ac3_bit_rate_code);
 @@ -614,7 +617,7 @@
      }
-
+ 
      info = track->eac3_priv;
--    size = 2 + ((34 * (info->num_ind_sub + 1) + 7) >> 3);
+-    size = 2 + ((32 * (info->num_ind_sub + 1) + 7) >> 3);
 +    size = 2 + 4 * (info->num_ind_sub + 1) + 2 * !!info->complexity_index_type_a;
      buf = av_malloc(size);
      if (!buf) {
          return AVERROR(ENOMEM);
-@@ -631,13 +634,18 @@
-         put_bits(&pbc, 3, info->substream[i].bsmod);
-         put_bits(&pbc, 3, info->substream[i].acmod);
-         put_bits(&pbc, 1, info->substream[i].lfeon);
--        put_bits(&pbc, 5, 0); /* reserved */
-+        put_bits(&pbc, 3, 0); /* reserved */
-         put_bits(&pbc, 4, info->substream[i].num_dep_sub);
-         if (!info->substream[i].num_dep_sub) {
-             put_bits(&pbc, 1, 0); /* reserved */
-         } else {
+@@ -639,6 +642,11 @@
              put_bits(&pbc, 9, info->substream[i].chan_loc);
          }
-+    }
+     }
 +    if (info->complexity_index_type_a) {
 +        put_bits(&pbc, 7, 0); // reserved
 +        put_bits(&pbc, 1, 1); // flag_ec3_extension_type_a
 +        put_bits(&pbc, 8, info->complexity_index_type_a);
-     }
++    }
      flush_put_bits(&pbc);
      size = put_bytes_output(&pbc);
-@@ -6425,6 +6433,10 @@
-
+ 
+@@ -6448,6 +6456,10 @@
+ 
          if (write_moof) {
              avio_write_marker(s->pb, AV_NOPTS_VALUE, AVIO_DATA_MARKER_FLUSH_POINT);
 +            if (mov->flags & FF_MOV_FLAG_SEPARATE_MOOF)
 +                avio_write_marker(s->pb, AV_NOPTS_VALUE,
 +                                  track->par->codec_type == AVMEDIA_TYPE_VIDEO ?
 +                                  AVIO_DATA_MARKER_SYNC_POINT : AVIO_DATA_MARKER_BOUNDARY_POINT);
-
+ 
              mov_write_moof_tag(s->pb, mov, moof_tracks, mdat_size);
              mov->fragments++;
-@@ -8545,6 +8557,7 @@
+@@ -8584,6 +8596,7 @@
      { AV_CODEC_ID_HEVC,            MKTAG('h', 'e', 'v', '1') },
      { AV_CODEC_ID_HEVC,            MKTAG('h', 'v', 'c', '1') },
      { AV_CODEC_ID_HEVC,            MKTAG('d', 'v', 'h', '1') },

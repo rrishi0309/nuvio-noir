@@ -14,8 +14,8 @@ TARGET="${1:-webos}"
 W="${FFMPEG_WORK:-$ORIGIN_BUILD/ffmpeg}"; mkdir -p "$W"
 ZIG="${ZIG:-$ORIGIN_BUILD/zig-aarch64-macos-0.17.0/zig}"
 SDK="${SDK:-$ORIGIN_BUILD/sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot}"
-VERSION=7.1.1
-SHA256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+VERSION=7.1.6
+SHA256=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
 mkdir -p "$ORIGIN_BUILD/src"
 TARBALL="$ORIGIN_BUILD/src/ffmpeg-$VERSION.tar.xz"
 [ -f "$TARBALL" ] || curl -fsSL -o "$TARBALL" "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz"
@@ -27,14 +27,14 @@ HPATCH="$ROOT/tools/dts/ffmpeg-hevc-ps-order.patch"; HFILE=libavcodec/bsf/hevc_m
 if [ "$(cat "$SRC/.sb-hevc-patch" 2>/dev/null)" != "$(shasum "$HPATCH" | cut -c1-40)" ]; then   # (the file as released, then this very patch: never an older one left in)
   tar -xJf "$TARBALL" -C "$W" "ffmpeg-$VERSION/$HFILE" && patch -s -d "$SRC" -p1 < "$HPATCH" && shasum "$HPATCH" | cut -c1-40 > "$SRC/.sb-hevc-patch"
 fi
-# FFmpeg 7.1.1 omits the E-AC-3 JOC extension in dec3 and does not let movenc write dvhe.
+# FFmpeg 7.1.6 omits the E-AC-3 JOC extension in dec3 and does not let movenc write dvhe.
 MPATCH="$ROOT/tools/dts/ffmpeg-mov-dolby.patch"
 if [ "$(cat "$SRC/.sb-mov-patch" 2>/dev/null)" != "$(shasum "$MPATCH" | cut -c1-40)" ]; then
   tar -xJf "$TARBALL" -C "$W" "ffmpeg-$VERSION/libavformat/movenc.c" "ffmpeg-$VERSION/libavcodec/ac3_parser.c" "ffmpeg-$VERSION/libavcodec/ac3_parser_internal.h"
   patch -s -d "$SRC" -p1 < "$MPATCH"
   shasum "$MPATCH" | cut -c1-40 > "$SRC/.sb-mov-patch"
 fi
-B="$W/build-$TARGET"; P="$W/prefix-$TARGET"
+B="$W/build-$VERSION-$TARGET"; P="$W/prefix-$VERSION-$TARGET"
 # What the converter needs and nothing more: the DTS decoder (the core only is decoded, never the lossless XLL
 # extension), TrueHD / MLP, the AC3 encoder, the Matroska and MP4 readers, the MPEG-TS and MP4 writers, the parsers and the
 # bitstream filters that turn Matroska's length-prefixed H.264 / HEVC into the start-code form MPEG-TS carries.
