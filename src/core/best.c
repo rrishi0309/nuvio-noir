@@ -477,7 +477,7 @@ const TvCaps *best_caps(void) {
   effective.pass = best_audio_passthrough(); effective.truehd = best_truehd_decodes() || (effective.pass & SOUND_PASS_TRUEHD);
   return &effective;
 }
-/* the learned flags sit beside the asked ones in tvCaps2 ("dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls"): kept when the caps are asked again */
+/* the learned flags sit beside the asked ones in tvCaps2 ("dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls", "dvFmp4"): kept when the caps are asked again */
 static const char *learned_key(const char *what) { return !strcmp(what, "dts") ? "dtsLearned" : !strcmp(what, "truehd") ? "truehdLearned" : what; }
 /* Settings > Audio > DTS sound: "auto" (playback finds out), "convert" (always converted), "off" (the TV plays it) */
 int best_dts_mode(void) { const char *m = store_get("dtsMode", "auto"); return !strcmp(m, "convert") ? 1 : !strcmp(m, "off") ? 2 : 0; }
@@ -521,9 +521,9 @@ void best_ctx(void) { extern void crashrep_ctx(const char *topic, const char *fm
   #define YN(k) yn[best_learned(k) + 1]
   char mr[12] = "?"; if (c && c->maxRes > 0) snprintf(mr, sizeof mr, "%d", c->maxRes);
   int dl = best_learned("dts"); unsigned pass = best_audio_passthrough(); const char *dts = pass & SOUND_PASS_DTS ? "passthrough" : dl == 1 ? "plays" : dl == 0 || best_tv_lacks_dts() ? "converted" : "untested";
-  crashrep_ctx("tv", "maxRes=%s hdr=%s dv=%s dts=%s truehd=%s av1=%s | dv lessons: 8.1 in HLS %s, 5 in HLS %s, HEVC in HLS %s | dtsMode=%s dv7Convert=%s",
+  crashrep_ctx("tv", "maxRes=%s hdr=%s dv=%s dts=%s truehd=%s av1=%s | dv lessons: 8.1 in HLS %s, 5 in HLS %s, fMP4 %s, HEVC in HLS %s | dtsMode=%s dv7Convert=%s",
     mr, c ? (c->hdr ? "yes" : "no") : "?", c ? (c->dv ? "yes" : "no") : "?", dts, pass & SOUND_PASS_TRUEHD ? "passthrough" : c ? (c->truehd ? "yes" : "no") : "?", c ? (c->av1 ? "yes" : "no") : "?",
-    YN("dv81Hls"), YN("dv5Hls"), YN("hlsHevcOk"), store_get("dtsMode", "auto"), store_get("dv7Convert", "true"));
+    YN("dv81Hls"), YN("dv5Hls"), YN("dvFmp4"), YN("hlsHevcOk"), store_get("dtsMode", "auto"), store_get("dv7Convert", "true"));
   { char snd[300], pic[300]; best_tv_configs(snd, sizeof snd, pic, sizeof pic);
     if (!strcmp(snd, "?")) snprintf(snd, sizeof snd, "%.290s", store_get("tvCfgSound", "?")); if (!strcmp(pic, "?")) snprintf(pic, sizeof pic, "%.290s", store_get("tvCfgPic", "?")); /* (kept from the last probe) */
     crashrep_ctx("sink", "the TV's own configs: %s", snd); crashrep_ctx_soft("picture", "the TV's own configs: %.150s \xc2\xb7 no film yet", pic); } /* (sound: DTS, passthrough, ARC/eARC, Atmos... as the TV lists them) */
@@ -601,7 +601,7 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
   if (sure) { /* kept only when the TV answered: a guess serves this run only */
   cJSON *n = cJSON_CreateObject(); cJSON_AddNumberToObject(n, "maxRes", c->maxRes); cJSON_AddBoolToObject(n, "hdr", c->hdr); cJSON_AddBoolToObject(n, "dv", c->dv);
   cJSON_AddBoolToObject(n, "av1", c->av1); cJSON_AddBoolToObject(n, "truehdCfg", c->truehd); if (dtsCfg >= 0) cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
-  static const char *const KEEP[] = { "dts", "truehd", "hlsHevcOk", "dv81Hls", "dv5Hls" }; /* what playback taught stays */
+  static const char *const KEEP[] = { "dts", "truehd", "hlsHevcOk", "dv81Hls", "dv5Hls", "dvFmp4" }; /* what playback taught stays */
   for (size_t i = 0; i < sizeof KEEP / sizeof *KEEP; i++) { int v = best_learned(KEEP[i]); if (v >= 0) cJSON_AddBoolToObject(n, learned_key(KEEP[i]), v); }
   { const cJSON *o = store_node("tvCaps2"); static const char *const RK[] = { "refAv1", "refHevc10", "refDv", "ref4k", "refHdr" }; for (int i = 0; i < 5; i++) { double v = js_num(o, RK[i], 0); if (v > 0) cJSON_AddNumberToObject(n, RK[i], v); } } /* (and the refusals counted) */
   store_set_node("tvCaps2", n); }

@@ -228,7 +228,7 @@ static int rss_mb(void) {
   FILE *f = fopen("/proc/self/statm", "r"); long a = 0, b = 0; if (f) { if (fscanf(f, "%ld %ld", &a, &b) != 2) b = 0; fclose(f); } return (int)(b * (sysconf(_SC_PAGESIZE) / 1024) / 1024);
 #endif
 }
-enum { AUDIO_CACHE = 4, AUDIO_FRAG_MAX = 2 << 20 };
+enum { AUDIO_CACHE = 16, AUDIO_FRAG_MAX = 2 << 20 }; /* (16: segments are 2 s, and a player may fetch audio well behind the picture; a 768 kb/s track keeps about 3 MB) */
 typedef struct { int seg; size_t n, cap; unsigned char *b; } AudioFrag;
 typedef struct Conv { unsigned id; int ord, flags, state, refs, running, copyFailed; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; pthread_mutex_t runMu; double t0; AudioFrag audio[AUDIO_CACHE]; } Conv;
 static Conv *conv; static unsigned convN; /* the current one, under mu */
