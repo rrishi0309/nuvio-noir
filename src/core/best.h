@@ -65,6 +65,12 @@ const char *best_res_of(const char *label);
 void best_hdr_of(const char *label, char *out, size_t cap);
 void best_audio_of(const char *label, char *out, size_t cap);
 
+/* Shared label and source facts for the Sources columns. No settings or playback state read. */
+int best_dolby_companion(const char *label, char *out, size_t cap); /* the Dolby track named beside TrueHD */
+const char *best_converted_audio(const char *audio); /* predicted AC-3 output from the converter's channel rules */
+typedef struct { double mb; int seeds, cam, hi10, needsDownload, preferredAudio; char release[256]; } BestSource;
+void best_source(const Stream *s, const char *label, const char *audioLang, BestSource *out);
+
 /* what a list shows of a stream: facts ("4K  ·  DV HDR10  ·  DTS-HD MA 7.1  ·  EN RU"), meta ("38.2 GB  ·  Direct",
    "12.1 GB  ·  484 seeds"), the release's name (the file's, else the title's line most like one; may be empty), and
    the one thing that matters most on this TV (warn, may be empty; out: it won't play here at all). c NULL = the kept

@@ -106,7 +106,7 @@ static const char *ddplus_at(const char *s) {
 void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048]; lower(label, s, sizeof s); blank(s, "._");
   const char *au = "";
-  if (strstr(s, "truehd")) au = "TrueHD"; else if (dts_then(s, "x", 1)) au = "DTS:X"; else if (dts_hd_ma(s) || dts_then(s, "ma", 1)) au = "DTS-HD MA";
+  if (strstr(s, "truehd")) au = "TrueHD"; else if (dts_then(s, "x", 1) || has_word(s, "dts:x")) au = "DTS:X"; else if (dts_hd_ma(s) || dts_then(s, "ma", 1)) au = "DTS-HD MA";
   else if (dts_then(s, "hd", 0)) au = "DTS-HD"; else if (has_word(s, "dts")) au = "DTS";
   else if (ddplus_at(s)) au = "EAC3";
   else if (has_word(s, "dd") || codec_ch(s, "dd", 1) || has_word(s, "ac3") || has_word(s, "ac-3") || strstr(s, "dolby digital")) au = "AC3";
@@ -162,7 +162,7 @@ static int other_audio(const char *l) {
     || has_word(l, "ac3") || has_word(l, "aac") || codec_ch(l, "aac", 0) || has_word(l, "mp3") || has_word(l, "opus") || has_word(l, "flac");
 }
 /* A TrueHD label may also name a Dolby companion. Attribute Atmos to DD+ only where its own label says so. */
-static int dolby_companion(const char *label, char *au, size_t cap) {
+int best_dolby_companion(const char *label, char *au, size_t cap) {
   char l[2048]; lower(label, l, sizeof l); blank(l, "._");
   const char *p = ddplus_at(l); int plus = p != NULL;
   if (!p) for (const char *s = l; *s; s++) if ((s == l || !wch((unsigned char)s[-1])) &&
@@ -178,6 +178,12 @@ static int dolby_companion(const char *label, char *au, size_t cap) {
   if (strncmp(au, codec, strlen(codec))) snprintf(au, cap, "%s", codec);
   if (!plus) { char *at = strstr(au, " Atmos"); if (at) memmove(at, at + 6, strlen(at + 6) + 1); }
   return 1;
+}
+const char *best_converted_audio(const char *audio) {
+  /* sbdts converts TrueHD to AC-3 5.1, and DTS under six channels to AC-3 2.0. */
+  const char *ch = strrchr(audio, ' ');
+  return !strncmp(audio, "DTS", 3) && ch && ch[1] >= '1' && ch[1] <= '5' && ch[2] == '.' &&
+    (ch[1] < '5' || ch[3] == '0') ? "AC3 2.0" : "AC3 5.1";
 }
 static const char *atmos_fallback(const char *audio) {
   if (!*audio) return T("Atmos needs eARC");
@@ -242,17 +248,30 @@ static int lang_score(const char *raw, const char *l) { int ia = lang_index(pref
   if (ia >= 0 && m) { if (m & (1ull << ia)) sc += 60; else if (ie >= 0 && (m & (1ull << ie))) sc += 0; else if (multi) sc -= 20; else sc -= 160; } /* the user's audio named: first; else English (as one with none named, the original); only others named: last */
   if (is >= 0 && is != ia) { const char *sw[] = { "vost", "vostfr", "subbed", "subs", "sub", NULL }; int subWord = 0; for (int k = 0; sw[k]; k++) if (has_word(l, sw[k])) subWord = 1; if (subWord && (m & (1ull << is))) sc += 12; }
   return sc; }
+static int is_cam(const char *l) {
+  static const char *const cam[] = { "cam", "camrip", "hdcam", "ts", "hdts", "telesync", "tc", "telecine", "scr", "screener", "dvdscr" };
+  for (size_t i = 0; i < sizeof cam / sizeof *cam; i++) if (has_word(l, cam[i])) return 1;
+  return 0;
+}
+static int uncached(const Stream *s) {
+  if (s->p2p) return 0;
+  char nt[1100], raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt);
+  return strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "\xe2\x8f\xb3");
+}
+static int is_hi10(const char *l, int hevc, int ten) {
+  int avc = has_word(l, "x264") || has_word(l, "h264") || strstr(l, "h 264") || has_word(l, "avc");
+  return !hevc && (has_word(l, "hi10") || has_word(l, "hi10p") || (ten && avc));
+}
+static int is_ten(const char *l) { return has_word(l, "10bit") || strstr(l, "10 bit") || has_word(l, "hi10") || has_word(l, "hi10p"); }
+static int is_hevc(const char *l) { return has_word(l, "x265") || has_word(l, "hevc") || has_word(l, "h265") || strstr(l, "h 265"); }
 static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestRate *o, int *resOut) {
   char t[2048], l[2048]; best_stream_info(s, t, sizeof t); lower(t, l, sizeof l); blank(l, "._-[]()");
   int p2p = s->p2p;
-  static const char *CAM[] = { "cam", "camrip", "hdcam", "ts", "hdts", "telesync", "tc", "telecine", "scr", "screener", "dvdscr" };
-  for (size_t i = 0; i < sizeof CAM / sizeof CAM[0]; i++) if (has_word(l, CAM[i])) return 0;
-  if (!p2p) { char nt[1100], raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt); /* debrid, not in the cloud yet */
-    if (strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "\xe2\x8f\xb3")) return 0; }
+  if (is_cam(l) || uncached(s)) return 0;
   int sd = p2p ? seeds_of(t) : -1; if (p2p && sd >= 0 && sd < 8) return 0; /* a torrent needs a healthy swarm: a thin one stalls */
   const char *rl = best_res_of(t); int r = res_n(rl), rr = r ? r : 720; char hd[32], au[32], a0[32]; best_hdr_of(t, hd, sizeof hd); best_audio_of(t, au, sizeof au);
   int prefer = best_prefer_dolby(), thd = strstr(au, "TrueHD") != NULL, lostAtmos = 0;
-  if (prefer && thd && !c->truehd) { char fallback[32]; int has = dolby_companion(t, fallback, sizeof fallback);
+  if (prefer && thd && !c->truehd) { char fallback[32]; int has = best_dolby_companion(t, fallback, sizeof fallback);
     lostAtmos = strstr(au, "Atmos") && !strstr(fallback, "Atmos");
     if (has) { snprintf(au, sizeof au, "%s", fallback); thd = 0; } }
   snprintf(a0, sizeof a0, "%s", au); { char *sp = strchr(a0, ' '); if (sp) *sp = 0; }
@@ -277,9 +296,8 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   }
   if (lostAtmos) sc -= 18;
   int nodec = 0; if (has_word(l, "av1") && !c->av1) { sc -= 200; nodec = 1; } /* nothing to fall back to: the picture won't decode */
-  { int ten = has_word(l, "10bit") || strstr(l, "10 bit") || has_word(l, "hi10") || has_word(l, "hi10p"), hevc = has_word(l, "x265") || has_word(l, "hevc") || has_word(l, "h265") || strstr(l, "h 265");
-    int avc = has_word(l, "x264") || has_word(l, "h264") || strstr(l, "h 264") || has_word(l, "avc");
-    if ((has_word(l, "hi10") || has_word(l, "hi10p") || (ten && avc)) && !hevc) return 0; /* 10-bit H.264 (Hi10P, common in anime): no TV's decoder takes it, the player only fails */
+  { int ten = is_ten(l), hevc = is_hevc(l);
+    if (is_hi10(l, hevc, ten)) return 0; /* no TV decoder takes Hi10P */
     if (hevc && ten && best_fmt_avoided(FMT_HEVC10)) return 0; } /* (HEVC 10-bit this TV refused twice) */
   sc += lang_score(t, l); /* the user's languages (settings) */
   double mb = prefer && s->size > 0 ? s->size / 1048576.0 : size_mb(t), need = mb ? mb * 8 / (dur * 60) : by_res(rr, 22, 12, 8, 4, 2);
@@ -324,12 +342,20 @@ static void rel_name(const Stream *s, char *out, size_t cap) { /* the release: t
     sc -= sp * 2; if (l > 8 && sc > bs) { bs = sc; best = p; bl = l; } if (!e) break; p = e + 1; }
   if (best && bs >= 4) { snprintf(out, cap, "%.*s", bl, best); return; }
   out[0] = 0; }
+void best_source(const Stream *s, const char *label, const char *audioLang, BestSource *out) {
+  char l[2048]; lower(label, l, sizeof l); blank(l, "._-[]()");
+  int lang = lang_index(audioLang); if (lang < 0) lang = lang_index("eng");
+  *out = (BestSource){ .mb = s->size > 0 ? s->size / 1048576.0 : size_mb(label), .seeds = s->p2p ? seeds_of(label) : -1,
+    .cam = is_cam(l), .hi10 = is_hi10(l, is_hevc(l), is_ten(l)), .preferredAudio = lang >= 0 && (langs_named(label, l) & (1ull << lang)) };
+  out->needsDownload = uncached(s) || (s->p2p && out->seeds >= 0 && out->seeds < 8);
+  rel_name(s, out->release, sizeof out->release);
+}
 void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, BestFacts *f) {
   TvCaps local; memset(f, 0, sizeof *f); if (!c) c = device_caps(&local); if (mbps < 0) mbps = best_net_mbps(); if (durMin <= 0) durMin = 110;
   char t[2048], l[2048]; best_stream_info(s, t, sizeof t); lower(t, l, sizeof l); blank(l, "._-[]()");
   const char *rl = best_res_of(t); int r = res_n(rl); char hd[32], au[32]; best_hdr_of(t, hd, sizeof hd); best_audio_of(t, au, sizeof au);
   char fallback[32] = ""; int lostAtmos = !c->truehd && strstr(au, "TrueHD") && strstr(au, "Atmos");
-  if (lostAtmos) { if (dolby_companion(t, fallback, sizeof fallback)) snprintf(au, sizeof au, "%s", fallback);
+  if (lostAtmos) { if (best_dolby_companion(t, fallback, sizeof fallback)) snprintf(au, sizeof au, "%s", fallback);
     else { char *at = strstr(au, " Atmos"); memmove(at, at + 6, strlen(at + 6) + 1); }
     lostAtmos = !strstr(fallback, "Atmos"); }
   { char h2[32]; size_t k = 0; for (const char *p = hd; *p && k + 1 < sizeof h2; ) { if (!strncmp(p, " \xc2\xb7 ", 4)) { h2[k++] = ' '; p += 4; } else h2[k++] = *p++; } h2[k] = 0; snprintf(hd, sizeof hd, "%s", h2); }
@@ -346,10 +372,9 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
   /* what matters most here, first: what won't play at all, then what is slow or loses something */
   static const char *CAM[] = { "cam", "camrip", "hdcam", "hdts", "telesync", "telecine", "screener", "dvdscr" };
   int cam = 0; for (size_t i = 0; i < sizeof CAM / sizeof CAM[0]; i++) if (has_word(l, CAM[i])) cam = 1;
-  int ten = has_word(l, "10bit") || strstr(l, "10 bit") || has_word(l, "hi10") || has_word(l, "hi10p"), hevc = has_word(l, "x265") || has_word(l, "hevc") || has_word(l, "h265") || strstr(l, "h 265");
-  int avc = has_word(l, "x264") || has_word(l, "h264") || strstr(l, "h 264") || has_word(l, "avc"), hi10 = (has_word(l, "hi10") || has_word(l, "hi10p") || (ten && avc)) && !hevc;
+  int ten = is_ten(l), hevc = is_hevc(l), hi10 = is_hi10(l, hevc, ten);
   int maxr = c->maxRes ? c->maxRes : 1080;
-  int unc = 0; if (!p2p) { char nt[1100], raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt); unc = strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "\xe2\x8f\xb3"); }
+  int unc = uncached(s);
   int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL, thd = strstr(au, "TrueHD") != NULL;
   int cdts = dm == 1 || c->dts || sound_codec_passes(sound_codec(au), c->pass), mute = ((dts && !cdts) || (thd && !c->truehd)) && !other_audio(l);
   double need = mb ? mb * 8 / (durMin * 60) * (p2p ? 1.6 : 1.15) : 0, /* (the pick's own headroom: the warning agrees with it) */ line = mbps > 0 ? mbps : 0, cap = p2p ? (line > 0 ? fmin(line, sd > 0 ? 2 + sd * 0.8 : 4) : (sd > 0 ? 2 + sd * 0.8 : 0)) : line;
