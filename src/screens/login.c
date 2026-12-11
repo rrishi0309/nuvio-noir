@@ -202,16 +202,19 @@ static void on_profiles(int ok, const char *err, void *ud) {
   (void)ud;
   L.loadingProfiles = 0;
   if (!ok) {
-    if (!nv_signed_in()) {
-      login_back_to_form();
-    }
+    login_back_to_form();
     snprintf(L.err, sizeof L.err, "%s", T(err && *err ? err : "Sign-in failed"));
     return;
   }
-  if (getenv("SB_NV_PROFILE")) {
-    login_profile_go(atoi(getenv("SB_NV_PROFILE")));
-    return;
-  } /* development: chosen without the remote */
+  const char *forced = getenv("SB_NV_PROFILE");
+  if (forced) {
+    NvProfile p;
+    for (int i = 0; i < nv_profile_count(); i++)
+      if (nv_profile_get(i, &p) && p.index == atoi(forced) && !p.pin) {
+        login_profile_go(p.index);
+        return;
+      }
+  } /* development: an unlocked profile can be selected without a remote */
   profiles_open(PF_SIGNIN);
 }
 static void nv_signed(void) {

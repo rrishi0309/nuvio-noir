@@ -2,16 +2,18 @@
 #include "core/net.h"
 #include "core/nuvio.h"
 #include "core/store.h"
+#include "cJSON.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define MAX_REQUESTS 40
 static struct {
   char url[700], headers[3000], body[1000];
   NetCb cb;
   void *ud;
-} requests[24];
+} requests[MAX_REQUESTS];
 static unsigned count;
 
 unsigned net_post_hdr_t(const char *url, const char *body, const char *type, const char *headers, int timeoutMs,
@@ -95,6 +97,40 @@ static void late_refresh(int replace) {
     nv_logout();
 }
 
+static void profile_locks(void) {
+  const char *rows = "[{\"profile_index\":1,\"name\":\"Viewer\"},{\"profile_index\":2,\"name\":\"Locked\"}]";
+  const char *locks = "[{\"profile_index\":2,\"pin_enabled\":true}]";
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", "4102444800");
+  store_set("nvOwner", "test");
+  int ok = -1;
+  unsigned req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req, 200, rows);
+  assert(nv_profile_count() == 0 && ok == -1);
+  reply(req + 1, 403, "[]");
+  assert(nv_profile_count() == 0 && ok == 0);
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req, 200, rows);
+  reply(req + 1, 200, locks);
+  NvProfile p;
+  assert(ok == 1 && nv_profile_count() == 2);
+  assert(nv_profile_get(0, &p) && !p.pin);
+  assert(nv_profile_get(1, &p) && p.pin);
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req, 200, "[{\"profile_index\":1,\"name\":\"Renamed\"}]");
+  reply(req + 1, 200, "[{\"profile_index\":2,\"pin_enabled\":null}]");
+  assert(nv_profile_count() == 2);
+  assert(nv_profile_get(0, &p) && !strcmp(p.name, "Viewer") && p.pin);
+  assert(nv_profile_get(1, &p) && p.pin);
+  nv_logout();
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
@@ -104,5 +140,6 @@ int main(int argc, char **argv) {
   logout(0, "0"); /* Back from the sign-in profile chooser, even when the token needs renewal */
   late_refresh(0);
   late_refresh(1);
-  puts("account logout and refresh tests passed");
+  profile_locks();
+  puts("account session and profile tests passed");
 }

@@ -227,7 +227,7 @@ static int current_locked(void) {
   for (int i = 0; i < prof_count(); i++)
     if (prof_get(i, &p) && p.index == prof_current())
       return p.pin;
-  return 0;
+  return !prof_local() && prof_current() > 0;
 }
 static int key(int k) {
   if (!P.open || (P.mode == PF_START && !app_splash_done))

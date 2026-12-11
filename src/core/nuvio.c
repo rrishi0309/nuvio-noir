@@ -567,31 +567,53 @@ static unsigned hex_color(const char *h) {
     h++;
   return (unsigned)strtoul(h, NULL, 16) & 0xffffff;
 }
+typedef struct {
+  NvDoneCb cb;
+  void *ud;
+  cJSON *profiles;
+} ProfilePull;
+static int profileLocksUnavailable;
+static void avatars_pull(void);
+
+static void profiles_done(ProfilePull *x, int st, int published) {
+  if (st != -1) {
+    profileLocksUnavailable = !published;
+    if (x->cb)
+      x->cb(published || (st != 401 && nv_profile_count() > 0),
+            published ? NULL : st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles", x->ud);
+  }
+  cJSON_Delete(x->profiles);
+  free(x);
+}
+
 static void on_locks(int st, const cJSON *j, void *ud) {
-  Box *x = ud;
-  if (st == -1) {
-    free(x);
+  ProfilePull *x = ud;
+  if (st != 200 || !cJSON_IsArray(j)) {
+    profiles_done(x, st, 0);
     return;
   }
-  cJSON *ps = store_node("nvProfiles");
-  if (st == 200 && cJSON_IsArray(j) && cJSON_IsArray(ps)) {
-    const cJSON *row;
-    cJSON_ArrayForEach(row, j) {
-      int idx = (int)js_num(row, "profile_index", 0);
-      int on = js_bool(row, "pin_enabled", 0);
-      cJSON *p;
-      cJSON_ArrayForEach(p, ps)
-        if ((int)js_num(p, "i", 0) == idx) {
-          cJSON_DeleteItemFromObjectCaseSensitive(p, "pin");
-          cJSON_AddBoolToObject(p, "pin", on);
-        }
+  const cJSON *row;
+  cJSON_ArrayForEach(row, j) {
+    const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
+    const cJSON *enabled = cJSON_GetObjectItemCaseSensitive(row, "pin_enabled");
+    if (!cJSON_IsNumber(index) || index->valueint < 1 || index->valueint != index->valuedouble ||
+        !cJSON_IsBool(enabled)) {
+      profiles_done(x, st, 0);
+      return;
     }
-    store_set_node("nvProfiles", ps);
-    store_flush();
+    cJSON *p;
+    cJSON_ArrayForEach(p, x->profiles)
+      if ((int)js_num(p, "i", 0) == index->valueint && cJSON_IsTrue(enabled))
+        cJSON_ReplaceItemInObjectCaseSensitive(p, "pin", cJSON_CreateTrue());
   }
-  if (x->cb)
-    x->cb(1, NULL, x->ud);
-  free(x);
+  /* Nuvio's lock snapshot is sparse: a profile absent from a successful response has no PIN. */
+  int published = store_set_node("nvProfiles", x->profiles);
+  x->profiles = NULL;
+  if (published) {
+    store_flush();
+    avatars_pull();
+  }
+  profiles_done(x, st, published);
 }
 /* Nuvio's avatar catalogue (get_avatar_catalog, public): a profile keeps only the picture's id, the catalogue gives its
    file in the "avatars" bucket. Kept as {id: path}; asked again when a profile's id is missing from it, at most every
@@ -633,16 +655,9 @@ static void avatars_pull(void) {
   rpc("get_avatar_catalog", NULL, on_avatars, NULL);
 }
 static void on_profiles(int st, const cJSON *j, void *ud) {
-  Box *x = ud;
-  if (st == -1) {
-    free(x);
-    return;
-  }
+  ProfilePull *x = ud;
   if (st != 200 || !cJSON_IsArray(j)) {
-    if (x->cb)
-      x->cb(store_node("nvProfiles") != NULL, st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles",
-            x->ud);
-    free(x);
+    profiles_done(x, st, 0);
     return;
   }
   cJSON *out = cJSON_CreateArray();
@@ -660,6 +675,7 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
     cJSON_AddStringToObject(p, "name", nm);
     cJSON_AddNumberToObject(p, "color", hex_color(js_str(row, "avatar_color_hex", NULL)));
     cJSON_AddBoolToObject(p, "pin", 0);
+    cJSON_AddBoolToObject(p, "pinVerified", 1);
     cJSON_AddBoolToObject(p, "pa", idx != 1 && js_bool(row, "uses_primary_addons", 0));
     const char *aid = js_str(row, "avatar_id", ""), *au = js_str(row, "avatar_url", "");
     if (*aid)
@@ -674,21 +690,16 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
     cJSON_AddStringToObject(p, "name", "Profile 1");
     cJSON_AddNumberToObject(p, "color", 0x1E88E5);
     cJSON_AddBoolToObject(p, "pin", 0);
+    cJSON_AddBoolToObject(p, "pinVerified", 1);
     cJSON_AddBoolToObject(p, "pa", 0);
     cJSON_AddItemToArray(out, p);
   }
-  store_set_node("nvProfiles", out);
-  store_flush();
-  avatars_pull();
+  x->profiles = out;
   rpc("sync_pull_profile_locks", NULL, on_locks, x);
 }
 static void on_owner(int st, const cJSON *j,
                      void *ud) { /* whose rows these are: the account the profile data belongs to */
-  Box *x = ud;
-  if (st == -1) {
-    free(x);
-    return;
-  }
+  ProfilePull *x = ud;
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *id = cJSON_IsString(row) ? row->valuestring : js_str(row, "get_sync_owner", NULL);
   if (st == 200 && id && *id) {
@@ -697,12 +708,10 @@ static void on_owner(int st, const cJSON *j,
     rpc("sync_pull_profiles", NULL, on_profiles, x);
     return;
   }
-  if (x->cb)
-    x->cb(0, st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles", x->ud);
-  free(x);
+  profiles_done(x, st, 0);
 }
 void nv_pull_profiles(NvDoneCb cb, void *ud) {
-  Box *x = calloc(1, sizeof *x);
+  ProfilePull *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
   if (store_get("nvOwner", NULL))
@@ -722,7 +731,7 @@ int nv_profile_get(int i, NvProfile *o) {
   o->index = (int)js_num(p, "i", 1);
   snprintf(o->name, sizeof o->name, "%s", js_str(p, "name", ""));
   o->color = (unsigned)js_num(p, "color", 0x1E88E5);
-  o->pin = js_bool(p, "pin", 0);
+  o->pin = profileLocksUnavailable || !js_bool(p, "pinVerified", 0) || js_bool(p, "pin", 1);
   o->primaryAddons = js_bool(p, "pa", 0);
   const char *au = js_str(p, "au", ""), *sp = js_str(store_node("nvAvCat"), js_str(p, "aid", ""), NULL);
   if (!strncmp(au, "http", 4))
