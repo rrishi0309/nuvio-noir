@@ -172,7 +172,7 @@ static void play_best(void) {
   char vid[SB_VID]; cJSON *lb = lib_get(ID()); const cJSON *st = js_obj(lb, "state");
   if (!play_target(vid, sizeof vid)) return;
   Stream r; if (st && js_num(st, "timeOffset", 0) > 60000 && (!is_series() || !strcmp(js_str(st, "video_id", ""), vid)) && sb_resume_stream(ID(), vid, &r)) { app_play(&r, D.p.it.type, ID(), vid, 0); return; }
-  { WarmInfo w; if (board_noir() && warm_info(D.p.it.type, vid, &w) && w.pick && !w.checking) { r = *w.pick; app_play(&r, D.p.it.type, ID(), vid, 0); return; } } /* (Noir: the pick its page shows, already asked; no wait behind the art) */
+  { WarmInfo w; if (board_noir() && warm_info(D.p.it.type, vid, &w) && w.pick && !w.checking) { r = *w.pick; player_mark_pick(r.url); app_play(&r, D.p.it.type, ID(), vid, 0); return; } } /* (Noir: the pick its page shows, already asked; no wait behind the art) */
   play_best_vid(vid);
 }
 

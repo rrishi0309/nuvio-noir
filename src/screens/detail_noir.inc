@@ -163,7 +163,7 @@ static void dn_press_act(int i, int b) { dn_focus_act(i, b); if (i < DN.nact) dn
 static void dn_play_vid(const char *vid) {
   const cJSON *st = js_obj(lib_get(ID()), "state"); Stream r; WarmInfo w;
   if (st && js_num(st, "timeOffset", 0) > 60000 && !strcmp(js_str(st, "video_id", ""), vid) && sb_resume_stream(ID(), vid, &r)) { app_play(&r, D.p.it.type, ID(), vid, 0); return; }
-  if (warm_info(D.p.it.type, vid, &w) && w.pick && !w.checking) { r = *w.pick; app_play(&r, D.p.it.type, ID(), vid, 0); return; }
+  if (warm_info(D.p.it.type, vid, &w) && w.pick && !w.checking) { r = *w.pick; player_mark_pick(r.url); app_play(&r, D.p.it.type, ID(), vid, 0); return; }
   play_best_vid(vid); }
 static void dn_ep_focus(int i, int b) { (void)b; ptr_off(); if (D.zone != 2 || D.epIdx != i) { flush_season(); D.zone = 2; D.epIdx = i; paint(); } }
 static void dn_season_focus(int i, int b) { (void)b; ptr_off(); if (D.zone != 1) { D.zone = 1; paint(); } (void)i; }

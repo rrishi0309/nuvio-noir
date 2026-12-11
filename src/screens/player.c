@@ -2636,6 +2636,8 @@ void player_title_hint(const Item *it) {
   if (!P.name[0]) snprintf(P.name, sizeof P.name, "%s", it->name); if (!P.poster[0]) snprintf(P.poster, sizeof P.poster, "%s", it->poster);
   if (!P.bg[0]) snprintf(P.bg, sizeof P.bg, "%s", it->background[0] ? it->background : it->poster); if (!P.logo[0]) snprintf(P.logo, sizeof P.logo, "%s", it->logo);
 }
+/* a pick made ahead of the player (Noir: the warm pick on Detail): a format refusal moves on by itself, as with its own */
+void player_mark_pick(const char *url) { snprintf(autoUrl, sizeof autoUrl, "%s", url ? url : ""); }
 void player_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart) { open_title(type, id); play_stream(s, vid, fromStart ? -1 : 0); }
 /* ---- cast (core/castlink.c): a phone plays a stream here and drives it ---- */
 void player_next_subs(const char *const *urls, const char *const *langs, int n) {
