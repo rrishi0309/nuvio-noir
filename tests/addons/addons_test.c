@@ -2,6 +2,8 @@
    setup in the address, often past 512 characters; addons with a ?query keep it on every request, as the official core)
  */
 #include "core/addons.h"
+#include "core/url.h"
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,7 +30,16 @@ static void base_of(const char *transport, char *out, size_t cap) {
   addon_base(ad, out, cap);
   cJSON_Delete(ad);
 }
+static void log_hosts(void) {
+  HttpOrigin origin;
+  assert(http_origin("https://user:pass@a.test:8043/ab/cd?ef=gh", &origin));
+  assert(!strcmp(origin.host, "a.test") && origin.port == 8043 && origin.https);
+  assert(http_origin("http://[::1]:8000/ab/cd", &origin) && !strcmp(origin.host, "::1"));
+  assert(!http_origin("ab/cd", &origin) && !origin.host[0]);
+  assert(!http_origin("https://a.test:ab/cd", &origin) && !origin.host[0]);
+}
 int main(void) {
+  log_hosts();
   char b[ADDON_URL_MAX], u[ADDON_URL_MAX + 512];
   base_of("https://v3-cinemeta.strem.io/manifest.json", b, sizeof b);
   eq("plain base", b, "https://v3-cinemeta.strem.io");

@@ -15,6 +15,7 @@
 #include "screens/player.h"
 #include "platform/plat.h"
 #include "core/net.h"
+#include "core/url.h"
 #include "core/store.h"
 #include "core/json.h"
 #include "sbkeys.h"
@@ -859,11 +860,7 @@ static void add_done(AddReq *r) {
     o[i] = old_entry(r->urls[i]);
     have[i] = r->man[i] || o[i];
     kept += have[i];
-    if (!have[i]) {
-      missing++;
-      const char *h = strstr(r->urls[i], "://");
-      fprintf(stderr, "[nuvio] addon waiting for its manifest: %.40s\n", h ? h + 3 : r->urls[i]);
-    }
+    missing += !have[i];
   }
   if (!kept) {
     fprintf(stderr, "[nuvio] addons: none answered, list kept (%d)\n", nOld);
@@ -942,8 +939,9 @@ static void on_manifest(int st, const unsigned char *b, size_t n, void *ud) {
     m = NULL;
   }
   if (!m) {
-    const char *h = strstr(r->urls[o->i], "://");
-    fprintf(stderr, "[nuvio] manifest failed (HTTP %d), its copy stays: %.40s\n", st, h ? h + 3 : r->urls[o->i]);
+    HttpOrigin origin;
+    const char *host = http_origin(r->urls[o->i], &origin) ? origin.host : "(unknown host)";
+    fprintf(stderr, "[nuvio] addon manifest failed: %s HTTP %d\n", host, st);
   }
   r->man[o->i] = m;
   free(o);

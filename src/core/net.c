@@ -3,6 +3,7 @@
 #endif
 #include "platform/plat.h"
 #include "core/net.h"
+#include "core/url.h"
 #include "core/update.h"
 #include "cJSON.h"
 #include <stdio.h>
@@ -294,21 +295,8 @@ static struct {
 static int netLog = -1; /* SB_NETLOG: one line for every request over 1 s */
 /* the host of url, and nothing else: no user, path or query (keys and tokens live there; the log leaves the device) */
 static void url_host(const char *url, char *out, size_t cap) {
-  out[0] = 0;
-  const char *p = url ? strstr(url, "://") : NULL;
-  if (!p)
-    return;
-  p += 3;
-  size_t n = strcspn(p, "/?#");
-  const char *at = memchr(p, '@', n);
-  if (at) {
-    n -= (size_t)(at + 1 - p);
-    p = at + 1;
-  }
-  if (n >= cap)
-    n = cap - 1;
-  memcpy(out, p, n);
-  out[n] = 0;
+  HttpOrigin origin;
+  snprintf(out, cap, "%s", http_origin(url, &origin) ? origin.host : "");
 }
 static int hst_slot(const char *h) { /* under mu */
   int lru = 0;
@@ -1905,12 +1893,6 @@ struct NetRange {
   long conns, reads; /* connections opened over this handle's reads */
   int strict; /* net_range_strict: the next reads must be the exact part asked for */
 };
-static void host_of(const char *u, char *o, size_t n) { /* "https://host" of an address, without its path or token */
-  const char *p = u ? strstr(u, "://") : NULL;
-  p = p ? p + 3 : (u ? u : "");
-  size_t k = strcspn(p, "/?#");
-  snprintf(o, n, "%.*s", (int)(k < 200 ? k : 200), p);
-}
 typedef struct {
   unsigned char *buf;
   long len, got;
@@ -2179,7 +2161,7 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     f_easy_getinfo(c, CURLINFO_REDIRECT_URL, &l);
     snprintf(h->loc, sizeof h->loc, "%s", l ? l : "");
     char hl[220];
-    host_of(h->loc, hl, sizeof hl);
+    url_host(h->loc, hl, sizeof hl);
     snprintf(h->why, sizeof h->why, "HTTP %d to %s", r.status, hl[0] ? hl : "(no Location)");
     return NR_MOVED;
   } /* a resolved address that moves on: the caller asks the addon again */
@@ -2191,8 +2173,8 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &e);
     f_easy_getinfo(c, CURLINFO_REDIRECT_URL, &l);
     char he[220], hl[220];
-    host_of(e, he, sizeof he);
-    host_of(l, hl, sizeof hl);
+    url_host(e, he, sizeof he);
+    url_host(l, hl, sizeof hl);
     snprintf(h->why, sizeof h->why, "curl %d (%s), HTTP %d, %ld redirects, at %s%s%s, ip %s", (int)rc,
              eb[0] ? eb : "no message", r.status, rcnt, he, hl[0] ? ", next " : "", hl, ip && ip[0] ? ip : "?");
   }
