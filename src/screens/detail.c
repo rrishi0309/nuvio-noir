@@ -102,7 +102,7 @@ static struct {
   Timer1 epRingPop;
   int epRingOn;
   int col;
-  Tween lowerY;
+  Tween lowerY, titleY;
   Tween moreA, moreY, btnsA, btnsY;
   Tween posterA, posterX, posterS;
   char logoUrl[512], bgKeep[512];
@@ -1479,6 +1479,7 @@ static void enter(const void *pp) {
   }
   D.col = -1;
   tween_set(&D.lowerY, 0);
+  tween_set(&D.titleY, is_series() ? 114 : 260);
   tween_set(&D.moreA, 1);
   tween_set(&D.moreY, 0);
   tween_set(&D.btnsA, 1);
@@ -1795,6 +1796,8 @@ static void tick(float dt) {
   fpill_tick(&D.pill, dt);
   faces_tick();
   tween_tick(&D.lowerY, dt);
+  tween_to(&D.titleY, is_series() ? 114 : D.nppl ? 162 : 260, .32f, GLIDE_EASE);
+  tween_tick(&D.titleY, dt);
   tween_tick(&D.moreA, dt);
   tween_tick(&D.moreY, dt);
   tween_tick(&D.btnsA, dt);
@@ -2311,7 +2314,7 @@ static void draw(void) {
   float lx = rtl ? X1 : X0;
   /* A compact episode rail keeps its room. A movie without cast can
      sit lower in the artwork and still fit three lines plus all actions. */
-  float y = is_series() ? 114 : D.nppl ? 162 : 260;
+  float y = D.titleY.v;
   double now = app_now();
   float PK = revpanel_page_k(), pbY = 0;
   if (PK > 0.001f) {

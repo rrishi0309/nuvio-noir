@@ -575,7 +575,6 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
   }
   if (cur() == b) {
     slide_row(r);
-    b->heroPending = b->heroPending || (b->rowIdx == row);
     if (b->rowIdx == row && !b->heroPending) {
       b->heroAt = app_now();
       b->heroPending = 1;
@@ -3106,7 +3105,9 @@ static void board_tick(float dt) {
     return;
   if (b->kind == 1 && b->dtype == 4)
     ani_tick(b);
-  if (kindb(b) && b->n && b->rows[b->rowIdx].hidden) {
+  /* A failed or empty leading feed must not leave Home with invisible
+     focus and a dead OK key until the first Down. */
+  if ((!b->kind || kindb(b)) && b->n && b->rows[b->rowIdx].hidden) {
     int first = first_visible_row(b, 0, 1);
     if (first >= 0) {
       b->rowIdx = first;
