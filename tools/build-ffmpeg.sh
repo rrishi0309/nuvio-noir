@@ -82,7 +82,7 @@ cp "$SRC/COPYING.LGPLv2.1" "$L/ffmpeg-LGPL-2.1.txt"
   echo; echo "configure (the TV):"; echo "  $COMMON $COMPONENTS" | sed "s#$HOME#~#g"
   echo "  --enable-cross-compile --arch=arm --target-os=linux (zig cc -target arm-linux-gnueabi.2.17 -mcpu=cortex_a9-neon -mfloat-abi=softfp), HAVE_SYSCTL 0"
 } > "$L/ffmpeg-SOURCE.txt"
-# The Dolby Vision step: tools/dovi (libdovi 3.3.2, MIT, pinned in Cargo.lock) as a static library, its licenses beside
+# The Dolby Vision step: tools/dovi (libdovi 3.4.0, MIT, pinned in Cargo.lock) as a static library, its licenses beside
 # FFmpeg's. Rust's armv7-unknown-linux-gnueabi is the soft-float ABI the app uses, built for glibc 2.17; its unwinding
 # symbols come from the TV's libgcc_s. Its source paths are rewritten (the build machine's folders never travel).
 case "$TARGET" in webos) RT=armv7-unknown-linux-gnueabi ;; mac) RT=$(rustc -vV | sed -n 's/^host: //p') ;; esac
@@ -101,7 +101,7 @@ for p in m["packages"]:
     for f in root.iterdir():
         if f.is_file() and f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")): shutil.copyfile(f, out / (p["name"] + "-" + p["version"] + "-" + f.name))
 ' "$L/dovi"
-echo "libdovi (dolby_vision 3.3.2, MIT, https://github.com/quietvoid/dovi_tool) and its dependencies, linked statically into libsbdts; their licenses are here. Exact versions: tools/dovi/Cargo.lock." > "$L/dovi/SOURCE.txt"
+echo "libdovi (dolby_vision 3.4.0, MIT, https://github.com/quietvoid/dovi_tool) and its dependencies, linked statically into libsbdts; their licenses are here. Exact versions: tools/dovi/Cargo.lock." > "$L/dovi/SOURCE.txt"
 mkdir -p "$(dirname "$OUT")"
 LIBS="$P/lib/libavformat.a $P/lib/libavcodec.a $P/lib/libswresample.a $P/lib/libavutil.a $DOVI"
 if [ "$TARGET" = webos ]; then

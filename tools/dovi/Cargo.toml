@@ -10,7 +10,7 @@ crate-type = ["staticlib"]
 path = "src/lib.rs"
 
 [dependencies]
-dolby_vision = "=3.3.2"
+dolby_vision = "=3.4.0"
 
 [profile.release]
 panic = "abort"
