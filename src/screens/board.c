@@ -174,6 +174,7 @@ static float uf_step(const Row *r) { return (uf_w(r) + 16 + 4 * uf_u(r)) * RK(r)
 #define UF_HAND(r) ((r)->round ? 0.12f : 0.35f) /* how far a unit opens before it has taken over from its card (a live tile's unit starts as its tile exactly: it takes over at once) */
 static float uf_band(const Row *r) { return uf_h(r); } /* the row's band, as it grows */
 static int land(const Row *r) { int ly = LY(r); return ly == LY_CINEMA ? !r->round : WIDE(r); } /* landscape art */
+static float card_rad(const Row *r) { return LY(r) == LY_NOIR ? RAD_CARD : CARD_R; } /* the corner a card's picture is made with (widgets.c card_noir: Noir's 24): a fetch ahead asks for that very picture */
 static float card_w(const Row *r) { int ly = LY(r);
   if (ly == LY_CINEMA) return (r->round ? CI_RD : CI_W) * RK(r);
   if (ly == LY_NOIR) return (r->round ? RD_D : WIDE(r) ? NX_WIDE_W : NX_POSTER_W) * RK(r);
@@ -1386,7 +1387,7 @@ static void row_prefetch(Row *r, int slot, int from, int to) {
   img_prefetch_mode(1); /* (a look-ahead: after what is on screen) */
   for (int i = from; i <= to; i++) { int hold, ch2; const CardPrep *cp = row_prep(r, i, 0, &hold, &ch2); if (!cp) continue; if (r->cpSt[i] != 1) wait = 1;
     const Item *it = &r->items.items[i]; if (r->cpSt[i] != 1 && !land(r) && tmdb_wanted(it->id) && tmdb_state(it->type, it->id, 1) == TMDB_PENDING) continue; /* its translated poster still being looked up: not the English one now (it would be fetched and decoded twice); asked once the answer is in */
-    if ((!same || ch2) && cp->pre[0]) img_get_shaped(cp->pre, cw, ch, CARD_R, fit); }
+    if ((!same || ch2) && cp->pre[0]) img_get_shaped(cp->pre, cw, ch, card_rad(r), fit); }
   img_prefetch_mode(0);
   r->pfWait[slot] = (unsigned char)wait;
 }
@@ -2119,7 +2120,7 @@ static int first_cards(Board *b, int nrows) {
     prep_check(row);
     for (int c = 0; c < 6 && c < row->items.n; c++) { want++; int hold; const CardPrep *cp = row_prep(row, c, 0, &hold, NULL); const char *src = cp ? cp->pre : "";
       if (!*src) { got++; continue; } int cw = (int)own_w(row), ch = (int)own_h(row), fit = land(row) ? 1 : 0; /* the same shaped picture the card draws (at its own size: Home's size scales it whole) */
-      img_get_shaped(src, cw, ch, CARD_R, fit); if (img_shaped_loaded(src, cw, ch, CARD_R, fit) || img_shaped_failed(src, cw, ch, CARD_R, fit)) got++; } }
+      float cr = card_rad(row); img_get_shaped(src, cw, ch, cr, fit); if (img_shaped_loaded(src, cw, ch, cr, fit) || img_shaped_failed(src, cw, ch, cr, fit)) got++; } }
   return seen && got >= want;
 }
 int board_home_ready(void) {
