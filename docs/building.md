@@ -60,7 +60,7 @@ The package and its digest are in `dist/`. The IPK contains the compiled engine 
 
 For a private build, place `NUVIO_SUPABASE_URL` and `NUVIO_SUPABASE_ANON_KEY` for Nuvio's account service in `~/origin-build/keys.env` or point `KEYS` to your private config file. The base also accepts `NUVIO_SUPABASE_FALLBACK_URL` and `DEVICE_LOGIN_WEB_BASE_URL` for Nuvio's fallback project and QR page. Only use configuration supplied for Nuvio's own projects. Keep keys, sessions and TV details outside Git. Keys in a private build are embedded in its binary.
 
-Use `KEYS=/dev/null` with `tools/build.sh` or `packaging/webos/pack.sh` for a key-free build. `tools/release.sh` always uses an empty key file.
+Use `KEYS=/dev/null` with `tools/build.sh` or `packaging/webos/pack.sh` for a key-free build. `tools/release.sh` builds with only the four Nuvio sign-in names from the file named by `RELEASE_KEYS` and drops every other key; `NO_NUVIO=1` makes a package without Nuvio sign-in. The release workflow reads that file from the repository secret `NUVIO_KEYS_ENV`.
 
 ## Developer Mode
 
@@ -80,7 +80,7 @@ ares-launch --device nuvio-tv io.github.rrishi0309.nuvionoir
 
 ## Releases
 
-After building the two native libraries, run `tools/release.sh "$(cat VERSION)"` to make the key-free package in `dist/release/` and the Homebrew Channel feed in `dist/site/`. The feed and in-app updater read the same manifest and SHA-256.
+After building the two native libraries, run `RELEASE_KEYS=~/origin-build/keys.env tools/release.sh "$(cat VERSION)"` to make the release package in `dist/release/` and the Homebrew Channel feed in `dist/site/`. The feed and in-app updater read the same manifest and SHA-256.
 
 The release workflow checks that the tag and webOS appinfo match `VERSION`. It attaches the IPK and digest to the GitHub Release, then deploys the feed to GitHub Pages. The webOS CLI can warn about `requiredACG`. Noir uses the base native manifest permissions and targets sideloading on webOS 26. [LG Access Control Group guide](https://webostv.developer.lge.com/develop/guides/acg-guide) The repository's Pages source is GitHub Actions, with the `github-pages` environment allowing `v*` tags.
 

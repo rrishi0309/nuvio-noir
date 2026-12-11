@@ -53,7 +53,14 @@ jobs:
           tools/build-engine.sh webos
           tools/build-ffmpeg.sh webos
       - name: Package the IPK and Homebrew Channel feed
-        run: tools/release.sh "${GITHUB_REF_NAME#v}"
+        env:
+          NUVIO_KEYS_ENV: ${{ secrets.NUVIO_KEYS_ENV }}
+        run: |
+          # Nuvio's public sign-in settings only; tools/release.sh drops any other name.
+          keys="$RUNNER_TEMP/nuvio.env"
+          (umask 077; printf '%s\n' "$NUVIO_KEYS_ENV" > "$keys")
+          RELEASE_KEYS="$keys" tools/release.sh "${GITHUB_REF_NAME#v}"
+          rm -f "$keys"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: webos-release

@@ -11,7 +11,7 @@ Bring your own Nuvio or Stremio account, addons and media sources. Nuvio Noir sh
 - **Homebrew Channel:** Open **Settings → Repositories**, add `https://rrishi0309.github.io/nuvio-noir/apps.json`, refresh, and install **Nuvio Noir**. [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel)
 - **Developer Mode:** Download the ARM IPK, pair the TV with the webOS CLI, then install it with `ares-install`. The app ID is `io.github.rrishi0309.nuvionoir`. [Releases](https://github.com/rrishi0309/nuvio-noir/releases) · [Developer Mode instructions](docs/building.md#developer-mode)
 
-Public releases build without keys. Origin's Nuvio sign-in requires Nuvio's Supabase configuration and anon key in a private build. With that configuration, the app opens on Nuvio and offers phone or QR sign-in. The key-free IPK offers Stremio sign-in. [Private build configuration](docs/building.md#nuvio-account-configuration)
+Releases include Nuvio sign-in: the app opens on Nuvio and offers phone or QR sign-in, with Stremio as the second choice. The release carries only Nuvio's public sign-in settings, the same server address and app key that Nuvio's own apps ship. No personal keys, such as TMDB or Trakt, are built into a release. [Build configuration](docs/building.md#nuvio-account-configuration)
 
 ## Building
 
