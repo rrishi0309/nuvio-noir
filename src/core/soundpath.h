@@ -1,0 +1,20 @@
+/* The receiver's current audio formats, separate from the TV model's own decoders. */
+#ifndef SB_SOUNDPATH_H
+#define SB_SOUNDPATH_H
+enum { SOUND_AUTO, SOUND_SPEAKERS, SOUND_RECEIVER };
+enum { SOUND_OUT_UNKNOWN, SOUND_OUT_LOCAL, SOUND_OUT_ARC, SOUND_OUT_EARC };
+enum { SOUND_DIGITAL_UNKNOWN, SOUND_DIGITAL_PCM, SOUND_DIGITAL_AUTO, SOUND_DIGITAL_PASS };
+enum { SOUND_LINK_UNKNOWN, SOUND_LINK_INACTIVE, SOUND_LINK_ARC, SOUND_LINK_EARC };
+enum { SOUND_PASS_TRUEHD = 1, SOUND_PASS_DTS = 2, SOUND_PASS_DTSHD = 4 };
+enum { SOUND_OTHER, SOUND_DTS, SOUND_DTSHD, SOUND_TRUEHD, SOUND_EAC3, SOUND_AC3 };
+enum { SOUND_DIRECT, SOUND_COPY, SOUND_CONVERT };
+typedef struct { int out, digital, earc, link, formatsKnown; unsigned formats; } SoundPath;
+/* An omitted value in a settings notification leaves the previous value in place. earc: 1 on, -1 off, 0 omitted. */
+int sound_path_settings(SoundPath *p, const char *out, const char *digital, int earc);
+void sound_path_receiver(SoundPath *p, const char *payload);
+unsigned sound_path_caps(const SoundPath *p, int mode);
+int sound_codec(const char *codec);
+int sound_codec_passes(int codec, unsigned caps);
+int sound_codec_bad(int codec, unsigned caps, int dtsMode, int dtsUnavailable, int forceDts);
+int sound_track_action(const char *codec, int bad); /* audio decision if changing the picture, given a Matroska codec */
+#endif

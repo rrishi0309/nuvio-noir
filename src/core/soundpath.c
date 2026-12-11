@@ -1,0 +1,78 @@
+#include "core/soundpath.h"
+#include "cJSON.h"
+#include <ctype.h>
+#include <string.h>
+
+int sound_path_settings(SoundPath *p, const char *out, const char *digital, int earc) {
+  int o = p->out, d = p->digital, e = p->earc;
+  if (out && *out) o = !strcasecmp(out, "external_earc") || !strcasecmp(out, "earc") ? SOUND_OUT_EARC :
+    !strcasecmp(out, "external_arc") || !strcasecmp(out, "arc") ? SOUND_OUT_ARC : SOUND_OUT_LOCAL;
+  if (digital && *digital) d = !strcasecmp(digital, "passThrough") ? SOUND_DIGITAL_PASS : !strcasecmp(digital, "auto") ? SOUND_DIGITAL_AUTO :
+    !strcasecmp(digital, "pcm") ? SOUND_DIGITAL_PCM : SOUND_DIGITAL_UNKNOWN;
+  if (earc) e = earc;
+  if (o == p->out && d == p->digital && e == p->earc) return 0;
+  if (o != p->out || e != p->earc) { p->link = SOUND_LINK_UNKNOWN; p->formatsKnown = 0; p->formats = 0; }
+  p->out = o; p->digital = d; p->earc = e;
+  return 1;
+}
+/* Names used in getARCState's two representations of the receiver's audio descriptors. */
+static unsigned receiver_format(const char *s) {
+  char f[32]; size_t n = 0;
+  for (; *s && n + 1 < sizeof f; s++) if (isalnum((unsigned char)*s)) f[n++] = (char)tolower((unsigned char)*s);
+  f[n] = 0;
+  if (!strcmp(f, "truehd") || !strcmp(f, "dolbytruehd") || !strcmp(f, "mlp") || !strcmp(f, "mat") || !strcmp(f, "mat2pcm")) return SOUND_PASS_TRUEHD;
+  if (!strncmp(f, "dtsh", 4) || !strncmp(f, "dtsx", 4)) return SOUND_PASS_DTS | SOUND_PASS_DTSHD;
+  return !strcmp(f, "dts") ? SOUND_PASS_DTS : 0;
+}
+void sound_path_receiver(SoundPath *p, const char *payload) {
+  cJSON *j = payload ? cJSON_Parse(payload) : NULL;
+  const char *a = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "arcActivation"));
+  if (a && *a && !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "returnValue"))) {
+    p->link = !strcasecmp(a, "eARC") ? SOUND_LINK_EARC : !strcasecmp(a, "ARC") ? SOUND_LINK_ARC : SOUND_LINK_INACTIVE;
+    p->formatsKnown = 0; p->formats = 0;
+    if (p->link != SOUND_LINK_INACTIVE) {
+      const cJSON *v, *d = cJSON_GetObjectItemCaseSensitive(j, "advancedEarcCapability");
+      cJSON_ArrayForEach(v, d) { const char *f = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(v, "audioCodingType"));
+        if (f && *f) { p->formatsKnown = 1; p->formats |= receiver_format(f); } }
+      d = cJSON_GetObjectItemCaseSensitive(j, "earcCapability");
+      cJSON_ArrayForEach(v, d) { const char *f = cJSON_GetStringValue(v);
+        if (f && *f) { p->formatsKnown = 1; p->formats |= receiver_format(f); } }
+    }
+  }
+  cJSON_Delete(j);
+}
+unsigned sound_path_caps(const SoundPath *p, int mode) {
+  if (mode == SOUND_SPEAKERS || p->out == SOUND_OUT_LOCAL || p->digital == SOUND_DIGITAL_PCM || p->link == SOUND_LINK_INACTIVE) return 0;
+  int receiver = mode == SOUND_RECEIVER;
+  int hdmi = p->out >= SOUND_OUT_ARC, digital = p->digital >= SOUND_DIGITAL_AUTO;
+  if ((!hdmi || !digital) && !receiver) return 0;
+  int earc = p->earc >= 0 && p->link != SOUND_LINK_ARC &&
+    (p->link == SOUND_LINK_EARC || p->out == SOUND_OUT_EARC || p->earc > 0 || receiver);
+  unsigned caps = p->formats & (earc ? SOUND_PASS_DTS | SOUND_PASS_DTSHD : SOUND_PASS_DTS);
+  if (earc && (receiver || !p->formatsKnown || (p->formats & SOUND_PASS_TRUEHD))) caps |= SOUND_PASS_TRUEHD;
+  return caps;
+}
+int sound_codec(const char *codec) {
+  char c[32]; size_t i = 0; for (; codec[i] && i + 1 < sizeof c; i++) c[i] = (char)tolower((unsigned char)codec[i]); c[i] = 0;
+  if (strstr(c, "dts")) return strstr(c, "hd") || strstr(c, "-x") || strstr(c, "dts:x") || strstr(c, "dtsx") || strstr(c, "/ma") ? SOUND_DTSHD : SOUND_DTS;
+  if (strstr(c, "truehd") || strstr(c, "true hd") || strstr(c, "mlp")) return SOUND_TRUEHD;
+  if (strstr(c, "eac3") || strstr(c, "e-ac3") || strstr(c, "e-ac-3") || strstr(c, "ec-3") || strstr(c, "dd+") || !strncmp(c, "ddp", 3) || strstr(c, "dolby digital plus")) return SOUND_EAC3;
+  return strstr(c, "ac3") || strstr(c, "ac-3") ? SOUND_AC3 : SOUND_OTHER;
+}
+int sound_codec_passes(int codec, unsigned caps) {
+  if (codec == SOUND_TRUEHD) return !!(caps & SOUND_PASS_TRUEHD);
+  if (codec == SOUND_DTSHD) return !!(caps & SOUND_PASS_DTSHD);
+  return codec == SOUND_DTS && (caps & SOUND_PASS_DTS);
+}
+int sound_codec_bad(int codec, unsigned caps, int dtsMode, int dtsUnavailable, int forceDts) {
+  if (codec == SOUND_TRUEHD) return !sound_codec_passes(codec, caps);
+  return (codec == SOUND_DTS || codec == SOUND_DTSHD) &&
+    (forceDts || dtsMode == 1 || (dtsMode == 0 && !sound_codec_passes(codec, caps) && dtsUnavailable));
+}
+int sound_track_action(const char *codec, int bad) {
+  int k = sound_codec(codec);
+  if (k == SOUND_EAC3) return SOUND_COPY; /* retain JOC in the original packets, including the video-only HLS route */
+  if (k == SOUND_DTS || k == SOUND_DTSHD || k == SOUND_TRUEHD) return bad ? SOUND_CONVERT : SOUND_COPY;
+  if (bad) return SOUND_DIRECT;
+  return k == SOUND_AC3 || !strncmp(codec, "A_AAC", 5) || !strcmp(codec, "A_MPEG/L3") || !strcmp(codec, "A_MPEG/L2") ? SOUND_COPY : SOUND_DIRECT;
+}
