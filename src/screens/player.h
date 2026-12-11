@@ -21,6 +21,9 @@ void player_shuffle_episodes(const char *type, const char *id, const cJSON *vide
 int player_open(void);
 int player_away(void); /* pause a stream for lifecycle away; never resumes it */
 int player_nerd_lines(char (*out)[120], int max); /* Stats for nerds: what plays and how */
+#if SB_WEBOS || SB_PREVIEW
+void player_diag(cJSON *status);
+#endif
 int player_art_full(void);
 int player_live(void); /* the picture is up: the window must be transparent */
 float player_cover(void); /* how much of the page the player covers (0..1): it fades over the page and off it */

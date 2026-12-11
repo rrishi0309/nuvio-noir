@@ -255,6 +255,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "core/applog.h"
 #include "core/tvprobe.h"
 #include "core/httpd.h"
+#include "core/diag.h"
 #include "platform/plat.h"
 #if SB_GAMEPAD
 #include "core/gamepad.h"
@@ -296,6 +297,8 @@ static int vsyncOn
 #endif
 #include "core/net.h"
 #include "core/store.h"
+#include "core/best.h"
+#include "core/update.h"
 #include "core/i18n.h"
 #include "core/stremio.h"
 #include "core/sync.h"
@@ -714,6 +717,57 @@ static void boot_mark(const char *what) {
   snprintf(bootBuf + n, sizeof bootBuf - n, "%s%s %.0f", n ? ", " : "", what,
            (t.tv_sec - bootT0.tv_sec) * 1000.0 + (t.tv_nsec - bootT0.tv_nsec) / 1e6);
 }
+#if SB_WEBOS || SB_PREVIEW
+static void diagnostics_tick(void) {
+  static Uint32 last;
+  Uint32 now = SDL_GetTicks();
+  if (last && now - last < 500)
+    return;
+  last = now | 1;
+  diag_maintain();
+  if (!diag_left())
+    return;
+  static const char *const screens[] = {
+    [SCR_LOGIN] = "sign-in", [SCR_HOME] = "home", [SCR_DISC] = "discover", [SCR_LIB] = "library",
+    [SCR_DETAIL] = "title", [SCR_SIM] = "similar", [SCR_SEARCH] = "search", [SCR_SET] = "settings",
+    [SCR_CAT] = "category", [SCR_COL] = "collection"
+  };
+  TvProbeIdentity id;
+  tvprobe_identity(&id);
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  cJSON *status = cJSON_CreateObject();
+  diag_string(status, "appVersion", update_current());
+  cJSON_AddStringToObject(status, "buildCommit", diag_build_commit());
+  diag_string(status, "webOSRelease", id.release);
+  diag_string(status, "modelName", id.model);
+  cJSON_AddNumberToObject(status, "uptimeSeconds", t.tv_sec - bootT0.tv_sec - (t.tv_nsec < bootT0.tv_nsec));
+  diag_string(status, "screen", player_open() ? "player" : (unsigned)SCR < SCR_N ? screens[SCR] : "unknown");
+  cJSON *settings = cJSON_AddObjectToObject(status, "settings");
+  static const char *const keys[] = { "dvRoute", "atmosDeclaration", "soundSystem", "dtsMode" };
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++)
+    diag_string(settings, keys[i], store_get(keys[i], "auto"));
+
+  const TvCaps *caps = best_caps();
+  if (caps) {
+    cJSON *c = cJSON_AddObjectToObject(status, "caps");
+    cJSON_AddNumberToObject(c, "maxResolution", caps->maxRes);
+    cJSON_AddBoolToObject(c, "hdr", caps->hdr);
+    cJSON_AddBoolToObject(c, "dolbyVision", caps->dv);
+    cJSON_AddBoolToObject(c, "av1", caps->av1);
+    cJSON_AddBoolToObject(c, "dts", caps->dts);
+    cJSON_AddBoolToObject(c, "trueHD", caps->truehd);
+    cJSON_AddBoolToObject(c, "ac3", !caps->noac3);
+    cJSON_AddBoolToObject(c, "eac3", !caps->noeac3);
+  } else {
+    cJSON_AddNullToObject(status, "caps");
+    best_caps_probe(NULL, NULL);
+  }
+  player_diag(status);
+  diag_publish(status);
+  cJSON_Delete(status);
+}
+#endif
 int main(int argc, char **argv) {
   clock_gettime(CLOCK_MONOTONIC, &bootT0);
   scrollin_launch_params(argc, argv);
@@ -987,6 +1041,9 @@ int main(int argc, char **argv) {
     app_go(SCR_LOGIN, NULL, 1);
   }
   tvprobe_start(win);
+#if SB_WEBOS || SB_PREVIEW
+  diag_restore();
+#endif
   profiles_at_start(); /* a Nuvio account: "Who's watching?", with Home built behind it for the last profile */
   boot_mark("page");
 
@@ -1323,6 +1380,9 @@ int main(int argc, char **argv) {
     }
 #endif
     app_away_tick();
+#if SB_WEBOS || SB_PREVIEW
+    diagnostics_tick();
+#endif
 #if SB_GAMEPAD
     gamepad_update(win);
 #endif

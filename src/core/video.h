@@ -54,6 +54,7 @@ void video_select_audio(int idx);
 enum { VID_ATMOS_UNPROVEN, VID_ATMOS_NAME, VID_ATMOS_LABEL, VID_ATMOS_PACKET };
 void video_audio_atmos_hint(int idx, int eac3, int evidence); /* idx -1 uses the TV's own codec report */
 int video_audio_report(VidTrack *out); /* the playing track from the TV's audioInfo event */
+void video_codec(char *out, int cap); /* the picture codec reported by the TV, if available */
 typedef struct {
   const char *declared, *evidence;
   int hasResult, result;

@@ -4,6 +4,7 @@
 #ifndef SB_APPLOG_H
 #define SB_APPLOG_H
 #include <stddef.h>
+#include <stdint.h>
 
 /* the platform calls this once, as early as it knows the data folder */
 void applog_start(const char *dataDir);
@@ -20,4 +21,11 @@ void applog_share_start(void);
 int applog_share_state(void);
 /* Read the local share (malloc'd), or NULL. Safe off the main thread. */
 char *applog_share_read(void);
+typedef struct {
+  uint64_t seq;
+  char *text;
+} AppLogLine;
+/* Retained lines after since, oldest first. The caller frees each text. */
+size_t applog_page(uint64_t since, AppLogLine *out, size_t cap, uint64_t *next);
+char *applog_dolby_summaries(void); /* malloc'd, oldest first */
 #endif

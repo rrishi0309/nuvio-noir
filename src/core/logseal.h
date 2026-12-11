@@ -9,6 +9,8 @@ char *logscrub_line(const char *line);
 /* the whole bundle before it leaves the TV: account / addon / debrid tokens, link queries and token-like
    path parts, emails, IP addresses, info hashes shortened (malloc'd) */
 char *logscrub_share(const char *text);
+/* Live LAN diagnostics also remove complete URLs, device/account labels and IPv6/MAC literals. */
+char *logscrub_diag(const char *text);
 /* 4 characters from a 32-letter alphabet, from the system's random source; 0 when it cannot be read */
 int logseal_code(char out[5]);
 /* the page left on the relay, base64 of SBL3 | one-time key (65) | iv (12) | tag (16) | AES-256-GCM(gzip(text)):

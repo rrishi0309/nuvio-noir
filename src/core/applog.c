@@ -12,6 +12,7 @@
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -31,6 +32,8 @@
 
 #define APPLOG_MAX (400 * 1024)
 #define RING 300
+#define SUMMARIES 20
+#define LOG_HEADER "@applog-seq "
 static int teeFd = -1, fileFd = -1, pipeR = -1;
 static int errFd =
     2; /* stderr's own fd: 2, except in a Windows app started without a console, where it is whatever freopen gave */
@@ -48,18 +51,25 @@ static long fileSize;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static char *ring[RING];
 static int ringHead, ringN;
+static uint64_t logSeq, fileSeq;
+static char *summaries[SUMMARIES];
+static unsigned summaryHead, summaryN;
+static char *read_file(const char *p, size_t max);
 
-static void write_all(int fd, const char *p, size_t n) {
+static int write_all(int fd, const char *p, size_t n) {
   while (n && fd >= 0) {
     ssize_t w = write(fd, p, n);
     if (w < 0) {
       if (errno == EINTR)
         continue;
-      return;
+      break;
     }
+    if (!w)
+      break;
     p += w;
     n -= (size_t)w;
   }
+  return n == 0;
 }
 /* 2026-10-25T10:33:00.123Z, as new Date().toISOString() */
 static void iso_now(char out[32]) {
@@ -71,6 +81,25 @@ static void iso_now(char out[32]) {
   snprintf(out, 32, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
            tm.tm_min, tm.tm_sec, (int)(tv.tv_usec / 1000));
 }
+/* The first line's sequence travels with the file when its old half is dropped. Older files start at 1. */
+static uint64_t log_header(char *line) {
+  if (strncmp(line, LOG_HEADER, sizeof LOG_HEADER - 1))
+    return 0;
+  return strtoull(line + sizeof LOG_HEADER - 1, NULL, 10);
+}
+static void remember_summary(const char *line) {
+  const char *p = strchr(line, ' ');
+  if (!p || strncmp(p + 1, "[dv] summary ", 13))
+    return;
+  char *s = strdup(line);
+  if (!s)
+    return;
+  free(summaries[summaryHead]);
+  summaries[summaryHead] = s;
+  summaryHead = (summaryHead + 1) % SUMMARIES;
+  if (summaryN < SUMMARIES)
+    summaryN++;
+}
 static void rotate(void) {
   FILE *f = fopen(filePath, "rb");
   if (!f)
@@ -80,29 +109,49 @@ static void rotate(void) {
   long from = n - APPLOG_MAX / 2;
   if (from < 0)
     from = 0;
-  char *b = malloc((size_t)(n - from) + 1);
-  fseek(f, from, SEEK_SET);
-  size_t g = fread(b, 1, (size_t)(n - from), f);
+  if (n <= 0 || fseek(f, 0, SEEK_SET)) {
+    fclose(f);
+    return;
+  }
+  char *b = malloc((size_t)n + 1);
+  size_t g = b ? fread(b, 1, (size_t)n, f) : 0;
   fclose(f);
-  size_t k = 0;
-  if (from > 0) {
-    while (k < g && b[k] != '\n')
-      k++;
-    if (k < g)
-      k++;
-  } /* from the next whole line */
+  if (g != (size_t)n) {
+    free(b);
+    return;
+  }
+  b[g] = 0;
+  uint64_t first = log_header(b);
+  size_t k = first ? strcspn(b, "\n") : 0;
+  if (first && k < g)
+    k++;
+  if (!first)
+    first = 1;
+  while (k < (size_t)from) {
+    if (b[k++] == '\n')
+      first++;
+  }
+  while (k < g && k && b[k - 1] != '\n') {
+    if (b[k++] == '\n')
+      first++;
+  }
   char tmp[1200];
   snprintf(tmp, sizeof tmp, "%s.tmp", filePath);
   FILE *o = fopen(tmp, "wb");
   if (o) {
-    fwrite(b + k, 1, g - k, o);
-    fclose(o);
-    rename(tmp, filePath);
+    int head = fprintf(o, LOG_HEADER "%" PRIu64 "\n", first);
+    int ok = head > 0 && fwrite(b + k, 1, g - k, o) == g - k;
+    ok = fclose(o) == 0 && ok;
+    if (ok && !rename(tmp, filePath)) {
+      close(fileFd);
+      fileFd = open(filePath, O_WRONLY | O_APPEND);
+      if (fileFd >= 0)
+        fcntl(fileFd, F_SETFD, FD_CLOEXEC);
+      fileSize = head + (long)(g - k);
+    } else
+      unlink(tmp);
   }
   free(b);
-  close(fileFd);
-  fileFd = open(filePath, O_WRONLY | O_CREAT | O_APPEND, 0644);
-  fileSize = (long)(g - k);
 }
 static void take_line(const char *line) {
   if (!*line)
@@ -113,12 +162,21 @@ static void take_line(const char *line) {
   char *e = malloc(n + 1);
   snprintf(e, n + 1, "%s %s\n", ts, s);
   free(s);
-  write_all(fileFd, e, n);
-  fileSize += (long)n;
-  if (fileSize > APPLOG_MAX)
-    rotate();
-  e[n - 1] = 0;
   pthread_mutex_lock(&mu);
+  if (fileSeq == logSeq && fileFd >= 0) {
+    if (write_all(fileFd, e, n)) {
+      fileSeq++;
+      fileSize += (long)n;
+      if (fileSize > APPLOG_MAX)
+        rotate();
+    } else {
+      /* Keep a failed write from becoming a phantom sequence on the next launch. */
+      (void)ftruncate(fileFd, fileSize);
+    }
+  }
+  logSeq++;
+  e[n - 1] = 0;
+  remember_summary(e);
   if (ringN == RING) {
     free(ring[ringHead]);
     ring[ringHead] = e;
@@ -322,6 +380,27 @@ void applog_start(const char *dataDir) {
       fileSize = (long)st.st_size;
     if (fileSize > APPLOG_MAX)
       rotate();
+    char *kept = read_file(filePath, APPLOG_MAX + 65536);
+    if (kept && *kept) {
+      size_t n = strlen(kept);
+      uint64_t first = log_header(kept);
+      char *s = first ? strchr(kept, '\n') : NULL;
+      logSeq = first ? first - 1 : 0;
+      for (s = first ? (s ? s + 1 : kept + n) : kept; *s;) {
+        char *end = strchr(s, '\n');
+        if (end)
+          *end = 0;
+        logSeq++;
+        remember_summary(s);
+        if (!end)
+          break;
+        s = end + 1;
+      }
+      fileSeq = logSeq;
+      if (kept[n - 1] && write_all(fileFd, "\n", 1))
+        fileSize++;
+    }
+    free(kept);
   }
   int unclean =
       0; /* did the last session end with its own exit line? (the TV ends an app for memory without a word to it) */
@@ -438,10 +517,68 @@ static char *read_file(const char *p, size_t max) {
   if (!f)
     return NULL;
   char *b = malloc(max + 1);
-  size_t n = fread(b, 1, max, f);
-  b[n] = 0;
+  if (b) {
+    size_t n = fread(b, 1, max, f);
+    b[n] = 0;
+  }
   fclose(f);
   return b;
+}
+static int page_line(AppLogLine *out, uint64_t seq, const char *text) {
+  out->seq = seq;
+  out->text = strdup(text);
+  return out->text != NULL;
+}
+size_t applog_page(uint64_t since, AppLogLine *out, size_t cap, uint64_t *next) {
+  size_t n = 0;
+  pthread_mutex_lock(&mu);
+  if (since > logSeq)
+    since = 0; /* the log was removed or could not be written before a restart */
+  uint64_t first = logSeq + 1 - (unsigned)ringN;
+  if (since + 1 < first && filePath[0]) {
+    char *kept = read_file(filePath, APPLOG_MAX + 65536);
+    if (kept) {
+      uint64_t seq = log_header(kept);
+      char *s = seq ? strchr(kept, '\n') : NULL;
+      s = seq ? (s ? s + 1 : kept + strlen(kept)) : kept;
+      if (!seq)
+        seq = 1;
+      while (*s && seq < first && seq <= fileSeq && n < cap) {
+        char *end = strchr(s, '\n');
+        if (end)
+          *end = 0;
+        if (seq > since) {
+          if (!page_line(out + n, seq, s))
+            break;
+          n++;
+        }
+        if (!end)
+          break;
+        s = end + 1;
+        seq++;
+      }
+      free(kept);
+    }
+  }
+  for (int i = 0; i < ringN && n < cap; i++)
+    if (first + (unsigned)i > since) {
+      if (!page_line(out + n, first + (unsigned)i, ring[(ringHead + i) % RING]))
+        break;
+      n++;
+    }
+  *next = n ? out[n - 1].seq : since;
+  pthread_mutex_unlock(&mu);
+  return n;
+}
+char *applog_dolby_summaries(void) {
+  Buf b = { 0 };
+  pthread_mutex_lock(&mu);
+  for (unsigned i = 0; i < summaryN; i++) {
+    b_add(&b, summaries[(summaryHead + SUMMARIES - summaryN + i) % SUMMARIES]);
+    b_add(&b, "\n");
+  }
+  pthread_mutex_unlock(&mu);
+  return b.p ? b.p : strdup("");
 }
 static void json_str(const char *j, const char *key, char *out,
                      size_t cap) { /* a flat "key": "value" from a small system file */
@@ -547,7 +684,7 @@ char *applog_bundle(void) {
       char *e = strchr(s, '\n');
       if (e)
         *e = 0;
-      if (*s) {
+      if (*s && !log_header(s)) {
         char *c = logscrub_line(s);
         b_add(&b, c);
         b_add(&b, "\n");

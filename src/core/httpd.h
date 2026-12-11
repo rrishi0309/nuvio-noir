@@ -7,6 +7,10 @@
 #include <stddef.h>
 
 #define HTTPD_PORT 8099
+#if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
+int httpd_diag_start(void); /* keeps the listener available without extending any phone links */
+int httpd_diag_url(char *out, size_t cap);
+#endif
 
 /* on (or kept on) for 15 more minutes; the pages take the app's current language. 0 = the port is taken */
 int httpd_start(void);

@@ -33,6 +33,7 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int running;
 static unsigned serial;
 static char *latest;
+static TvProbeIdentity identity;
 
 static void add(Report *r, const char *fmt, ...) {
   if (r->cut)
@@ -211,7 +212,7 @@ static int props(Report *r, const cJSON *j, const char *const *keys, size_t n) {
 }
 #define PROPS(r, j, keys) props(r, j, keys, sizeof keys / sizeof *keys)
 
-static void os_files(Report *r) {
+static void os_files(Report *r, TvProbeIdentity *id) {
   char buf[8192];
   FILE *f = fopen("/var/run/nyx/os_info.json", "r");
   if (f) {
@@ -219,6 +220,7 @@ static void os_files(Report *r) {
     fclose(f);
     buf[n] = 0;
     cJSON *j = cJSON_Parse(buf);
+    snprintf(id->release, sizeof id->release, "%s", js_str(j, "webos_release", ""));
     const char *keys[] = { "webos_name",      "webos_release",    "webos_build_id", "webos_build_name", "webos_build",
                            "core_os_release", "core_os_build_id", "build_id",       "build_name" };
     if (!PROPS(r, j, keys))
@@ -232,6 +234,7 @@ static void os_files(Report *r) {
     fclose(f);
     buf[n] = 0;
     cJSON *j = cJSON_Parse(buf);
+    snprintf(id->model, sizeof id->model, "%s", js_str(j, "model_name", ""));
     const char *keys[] = { "device_name", "model_name" };
     PROPS(r, j, keys);
     cJSON_Delete(j);
@@ -299,10 +302,13 @@ static void missing(Report *r, const char *label, const cJSON *reply) {
   PROPS(r, reply, keys);
 }
 
-static void tv_identity(Report *r) {
+static void tv_identity(Report *r, TvProbeIdentity *id) {
   cJSON *j = luna("luna://com.webos.service.tv.systemproperty/getSystemInfo",
                   "{\"keys\":[\"modelName\",\"firmwareVersion\",\"sdkVersion\",\"UHD\"]}");
   const char *keys[] = { "modelName", "firmwareVersion", "sdkVersion", "UHD" };
+  const char *model = js_str(j, "modelName", "");
+  if (*model)
+    snprintf(id->model, sizeof id->model, "%s", model);
   if (!PROPS(r, j, keys))
     missing(r, "TV system properties", j);
   cJSON_Delete(j);
@@ -401,6 +407,7 @@ static void media(Report *r) {
 
 static void *collect(void *arg) {
   Report *g = arg, r = { 0 };
+  TvProbeIdentity id = { 0 };
   plat_thread_background(5);
   time_t now = time(NULL);
   struct tm ts;
@@ -428,8 +435,8 @@ static void *collect(void *arg) {
     add(&r, "AArch64 kernel: reported%s\n", bits == 32 ? " (running this app in 32-bit compatibility mode)" : "");
   else
     add(&r, "AArch64 kernel/compatibility: unresolved by this process's uname\n");
-  os_files(&r);
-  tv_identity(&r);
+  os_files(&r, &id);
+  tv_identity(&r, &id);
   loader_report(&r);
   proc_info(&r);
 #else
@@ -448,6 +455,7 @@ static void *collect(void *arg) {
   if (r.s)
     applog_tvprobe(r.s);
   pthread_mutex_lock(&mu);
+  identity = id;
   if (r.s) {
     free(latest);
     latest = r.s;
@@ -496,4 +504,9 @@ char *tvprobe_read(unsigned *revision, int *busy) {
     *revision = serial;
   pthread_mutex_unlock(&mu);
   return s;
+}
+void tvprobe_identity(TvProbeIdentity *out) {
+  pthread_mutex_lock(&mu);
+  *out = identity;
+  pthread_mutex_unlock(&mu);
 }

@@ -99,7 +99,7 @@ static struct {
   double pos, dur, bufEnd, fps;
   int w, h, rate;
   long bits;
-  char hdr[24], scan[24];
+  char hdr[24], scan[24], codec[32];
   VidTrack aud[64];
   int naud;
   VidTrack txt[24];
@@ -811,6 +811,12 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   if (strstr(p, "\"audioInfo\""))
     parse_audio_info(p);
   if (strstr(p, "videoInfo")) {
+    cJSON *j = cJSON_Parse(p);
+    const cJSON *info = cJSON_GetObjectItemCaseSensitive(j, "videoInfo");
+    const char *codec = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(info, "codec"));
+    if (codec && *codec)
+      snprintf(S.codec, sizeof S.codec, "%s", codec);
+    cJSON_Delete(j);
     double v;
     if ((v = num_of(p, "\"width\":")) > 0)
       S.w = (int)v;
@@ -1618,6 +1624,11 @@ int video_hdr(char *out, int cap) {
   snprintf(out, (size_t)cap, "%s", S.hdr);
   pthread_mutex_unlock(&mu);
   return out[0] != 0;
+}
+void video_codec(char *out, int cap) {
+  pthread_mutex_lock(&mu);
+  snprintf(out, (size_t)cap, "%s", S.codec);
+  pthread_mutex_unlock(&mu);
 }
 int video_audio_unsupported(void) {
   return S.audioUnsup;

@@ -4,6 +4,7 @@
 #include "core/i18n.h"
 #include "core/applog.h"
 #include "core/tvprobe.h"
+#include "core/diag.h"
 #include "platform/plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -519,6 +520,28 @@ static void handle(int fd) {
   size_t bodyAt = he ? (size_t)(he - req) + 4 : got;
   long want = cl && (!he || cl < he) ? atol(cl + 16) : 0;
   char *sp1 = strchr(req, ' '), *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
+#if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
+  if (sp2 && !strncmp(sp1 + 1, "/d/", 3)) {
+    *sp1 = *sp2 = 0;
+    char *target = sp1 + 1, *query = strchr(target, '?');
+    if (query)
+      *query++ = 0;
+    struct sockaddr_in peer;
+    socklen_t len = sizeof peer;
+    uint32_t ip = !getpeername(fd, (struct sockaddr *)&peer, &len) && peer.sin_family == AF_INET
+                      ? ntohl(peer.sin_addr.s_addr)
+                      : 0;
+    const char *type;
+    char *body;
+    int code = diag_route(ip, req, target, query, &type, &body);
+    char headers[200];
+    snprintf(headers, sizeof headers, "%sX-Content-Type-Options: nosniff\r\n%s%s", type,
+             code == 404 ? "Cache-Control: no-store\r\n" : "", code == 429 ? "Retry-After: 1\r\n" : "");
+    reply(fd, code, headers, body, body ? strlen(body) : 0);
+    free(body);
+    return;
+  }
+#endif
   if (!sp1 || !sp2 || (strncmp(req, "GET ", 4) && !post)) {
     reply(fd, 404, NULL, NULL, 0);
     return;
@@ -529,7 +552,10 @@ static void handle(int fd) {
     *q++ = 0;
   /* /t/<token>, then nothing, /q, /tmdb, /tmdb/set, /trakt or /trakt/set */
   const char *rest = NULL;
-  if (!strncmp(target, "/t/", 3) && strlen(target) >= 19 && !strncmp(target + 3, tok, 16)) {
+  pthread_mutex_lock(&mu);
+  int phone = mono() < deadline;
+  pthread_mutex_unlock(&mu);
+  if (phone && !strncmp(target, "/t/", 3) && strlen(target) >= 19 && !strncmp(target + 3, tok, 16)) {
     rest = target + 19;
     if (!strcmp(rest, "/logs")) {
       pthread_mutex_lock(&mu);
@@ -669,7 +695,11 @@ static void *srv_main(void *arg) {
   int lfd = (int)(size_t)arg;
   for (;;) {
     pthread_mutex_lock(&mu);
-    if (mono() > deadline) {
+    if (mono() > deadline
+#if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
+        && !diag_left()
+#endif
+    ) {
       close(lfd);
       alive = 0;
       pthread_mutex_unlock(&mu);
@@ -709,24 +739,15 @@ static void *srv_main(void *arg) {
 }
 
 /* ---- the main thread's side ---------------------------------------------------------------------- */
-int httpd_start(void) {
-  make_token();
-  take_strings();
-  pthread_mutex_lock(&mu);
-  deadline = mono() + IDLE_SEC;
-  if (alive) {
-    pthread_mutex_unlock(&mu);
+static int start_listener(void) { /* mu held */
+  if (alive)
     return 1;
-  } /* on already (or still closing: it stays) */
-  pthread_mutex_unlock(&mu);
   int fd = listen_on();
   if (fd < 0) {
     fprintf(stderr, "[httpd] port %d: %s\n", HTTPD_PORT, strerror(errno));
     return 0;
   }
-  pthread_mutex_lock(&mu);
   alive = 1;
-  pthread_mutex_unlock(&mu);
   pthread_t t;
   pthread_attr_t at;
   pthread_attr_init(&at);
@@ -736,13 +757,28 @@ int httpd_start(void) {
   pthread_attr_destroy(&at);
   if (bad) {
     close(fd);
-    pthread_mutex_lock(&mu);
     alive = 0;
-    pthread_mutex_unlock(&mu);
     return 0;
   }
   return 1;
 }
+int httpd_start(void) {
+  make_token();
+  take_strings();
+  pthread_mutex_lock(&mu);
+  deadline = mono() + IDLE_SEC;
+  int ok = start_listener();
+  pthread_mutex_unlock(&mu);
+  return ok;
+}
+#if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
+int httpd_diag_start(void) {
+  pthread_mutex_lock(&mu);
+  int ok = start_listener();
+  pthread_mutex_unlock(&mu);
+  return ok;
+}
+#endif
 /* the first IPv4 address that is up and not the loopback (nor a self-assigned 169.254 one) */
 static int lan_ip(char *out, size_t cap) {
 #if SB_PREVIEW
@@ -782,6 +818,15 @@ int httpd_url(const char *suffix, char *out, size_t cap) {
   snprintf(out, cap, "http://%s:%d/t/%s%s", ip, HTTPD_PORT, tok, suffix ? suffix : "");
   return 1;
 }
+#if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
+int httpd_diag_url(char *out, size_t cap) {
+  char ip[64], key[DIAG_TOKEN_LEN + 1];
+  out[0] = 0;
+  if (!diag_token(key) || !lan_ip(ip, sizeof ip))
+    return 0;
+  return snprintf(out, cap, "http://%s:%d/d/%s/", ip, HTTPD_PORT, key) < (int)cap;
+}
+#endif
 void httpd_url_shown(const char *url, char *out, size_t cap) {
   const char *t = strstr(url, "/t/");
   if (!t) {
