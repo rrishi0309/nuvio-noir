@@ -39,6 +39,7 @@ static struct {
   float foc[MAXP];
   void (*back)(void); /* opened by the profile panel: Back out of the pad or the form returns there */
   double shakeAt; /* a wrong PIN: the message shakes */
+  uintptr_t pinAttempt;
 } P;
 static Screen overlay;
 
@@ -49,6 +50,7 @@ static void close_now(void) {
   if (!P.open)
     return;
   P.open = 0;
+  P.pinAttempt++;
   P.outAt = app_now();
   if (app_overlay == &overlay)
     app_overlay = NULL;
@@ -79,10 +81,9 @@ static void leave_for(int index) {
   sync_after_switch();
 }
 static void on_pin(int ok, const char *err, void *ud) {
-  (void)ud;
-  P.busy = 0;
-  if (!P.open || !P.pinMode)
+  if ((uintptr_t)ud != P.pinAttempt || !P.open || !P.pinMode)
     return;
+  P.busy = 0;
   if (ok) {
     void (*f)(int) = P.onPin;
     int idx = P.pinFor.index;
@@ -214,7 +215,7 @@ static void pad_press(int k) {
     }
     if (n) {
       P.busy = 1;
-      prof_verify_pin(P.pinFor.index, P.pin, on_pin, NULL);
+      prof_verify_pin(P.pinFor.index, P.pin, on_pin, (void *)++P.pinAttempt);
     }
     return;
   }
@@ -268,6 +269,8 @@ static int key(int k) {
   if (P.pinMode) {
     if (k == K_BACK) {
       P.pinMode = 0;
+      P.pinAttempt++;
+      P.busy = 0;
       P.err[0] = 0;
       if (P.back)
         back_out();
@@ -531,6 +534,7 @@ void profiles_at_start(void) {
 void profiles_open(int mode) {
   fprintf(stderr, "[profiles] open, mode %d\n", mode);
   P.open = 1;
+  P.pinAttempt++;
   P.was = 1;
   P.back = NULL;
   P.direct = P.setPin = P.rename = 0;

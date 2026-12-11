@@ -106,7 +106,9 @@ static void profile_locks(void) {
   store_set("nvOwner", "test");
   int ok = -1;
   unsigned req = count;
+  nv_pull_profiles(NULL, NULL);
   nv_pull_profiles(done, &ok);
+  assert(count == req + 1);
   reply(req, 200, rows);
   assert(nv_profile_count() == 0 && ok == -1);
   reply(req + 1, 403, "[]");

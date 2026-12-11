@@ -612,12 +612,17 @@ typedef struct {
   NvDoneCb cb;
   void *ud;
   cJSON *profiles;
+  unsigned generation;
 } ProfilePull;
+static ProfilePull *profilePull;
 static int profileLocksUnavailable;
 static void avatars_pull(void);
 
 static void profiles_done(ProfilePull *x, int st, int published) {
-  if (st != -1) {
+  int current = x == profilePull;
+  if (current)
+    profilePull = NULL;
+  if (current && st != -1) {
     profileLocksUnavailable = !published;
     if (x->cb)
       x->cb(published || (st != 401 && nv_profile_count() > 0),
@@ -629,6 +634,10 @@ static void profiles_done(ProfilePull *x, int st, int published) {
 
 static void on_locks(int st, const cJSON *j, void *ud) {
   ProfilePull *x = ud;
+  if (x != profilePull) {
+    profiles_done(x, -1, 0);
+    return;
+  }
   if (st != 200 || !cJSON_IsArray(j)) {
     profiles_done(x, st, 0);
     return;
@@ -644,8 +653,14 @@ static void on_locks(int st, const cJSON *j, void *ud) {
     }
     cJSON *p;
     cJSON_ArrayForEach(p, x->profiles)
-      if ((int)js_num(p, "i", 0) == index->valueint && cJSON_IsTrue(enabled))
-        cJSON_ReplaceItemInObjectCaseSensitive(p, "pin", cJSON_CreateTrue());
+      if ((int)js_num(p, "i", 0) == index->valueint && cJSON_IsTrue(enabled)) {
+        cJSON *locked = cJSON_CreateTrue();
+        if (!cJSON_ReplaceItemInObjectCaseSensitive(p, "pin", locked)) {
+          cJSON_Delete(locked);
+          profiles_done(x, st, 0);
+          return;
+        }
+      }
   }
   /* Nuvio's lock snapshot is sparse: a profile absent from a successful response has no PIN. */
   int published = store_set_node("nvProfiles", x->profiles);
@@ -697,45 +712,43 @@ static void avatars_pull(void) {
 }
 static void on_profiles(int st, const cJSON *j, void *ud) {
   ProfilePull *x = ud;
-  if (st != 200 || !cJSON_IsArray(j)) {
+  if (x != profilePull || st != 200 || !cJSON_IsArray(j)) {
     profiles_done(x, st, 0);
     return;
   }
-  cJSON *out = cJSON_CreateArray();
-  const cJSON *row;
-  cJSON_ArrayForEach(row, j) {
-    int idx = (int)js_num(row, "profile_index", 0);
-    if (idx < 1)
-      continue;
+  x->profiles = cJSON_CreateArray();
+  const cJSON *row = j->child;
+  do {
+    const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
+    if (row && (!cJSON_IsNumber(index) || index->valueint < 1 || index->valueint != index->valuedouble)) {
+      profiles_done(x, st, 0);
+      return;
+    }
+    int idx = row ? index->valueint : 1;
+    char name[64];
+    snprintf(name, sizeof name, "%s", js_str(row, "name", ""));
+    if (!name[0])
+      snprintf(name, sizeof name, "Profile %d", idx);
     cJSON *p = cJSON_CreateObject();
-    char nm[64];
-    snprintf(nm, sizeof nm, "%s", js_str(row, "name", ""));
-    if (!nm[0])
-      snprintf(nm, sizeof nm, "Profile %d", idx);
-    cJSON_AddNumberToObject(p, "i", idx);
-    cJSON_AddStringToObject(p, "name", nm);
+    if (!cJSON_AddItemToArray(x->profiles, p)) {
+      cJSON_Delete(p);
+      profiles_done(x, st, 0);
+      return;
+    }
+    if (!cJSON_AddNumberToObject(p, "i", idx) || !cJSON_AddStringToObject(p, "name", name) ||
+        !cJSON_AddBoolToObject(p, "pin", 0) || !cJSON_AddBoolToObject(p, "pinVerified", 1)) {
+      profiles_done(x, st, 0);
+      return;
+    }
     cJSON_AddNumberToObject(p, "color", hex_color(js_str(row, "avatar_color_hex", NULL)));
-    cJSON_AddBoolToObject(p, "pin", 0);
-    cJSON_AddBoolToObject(p, "pinVerified", 1);
     cJSON_AddBoolToObject(p, "pa", idx != 1 && js_bool(row, "uses_primary_addons", 0));
     const char *aid = js_str(row, "avatar_id", ""), *au = js_str(row, "avatar_url", "");
     if (*aid)
       cJSON_AddStringToObject(p, "aid", aid);
     if (*au)
       cJSON_AddStringToObject(p, "au", au);
-    cJSON_AddItemToArray(out, p);
-  }
-  if (!cJSON_GetArraySize(out)) {
-    cJSON *p = cJSON_CreateObject();
-    cJSON_AddNumberToObject(p, "i", 1);
-    cJSON_AddStringToObject(p, "name", "Profile 1");
-    cJSON_AddNumberToObject(p, "color", 0x1E88E5);
-    cJSON_AddBoolToObject(p, "pin", 0);
-    cJSON_AddBoolToObject(p, "pinVerified", 1);
-    cJSON_AddBoolToObject(p, "pa", 0);
-    cJSON_AddItemToArray(out, p);
-  }
-  x->profiles = out;
+    row = row ? row->next : NULL;
+  } while (row);
   rpc("sync_pull_profile_locks", NULL, on_locks, x);
 }
 static void on_owner(int st, const cJSON *j,
@@ -743,7 +756,7 @@ static void on_owner(int st, const cJSON *j,
   ProfilePull *x = ud;
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *id = cJSON_IsString(row) ? row->valuestring : js_str(row, "get_sync_owner", NULL);
-  if (st == 200 && id && *id) {
+  if (x == profilePull && st == 200 && id && *id) {
     store_set("nvOwner", id);
     store_flush();
     rpc("sync_pull_profiles", NULL, on_profiles, x);
@@ -752,9 +765,23 @@ static void on_owner(int st, const cJSON *j,
   profiles_done(x, st, 0);
 }
 void nv_pull_profiles(NvDoneCb cb, void *ud) {
+  if (profilePull && profilePull->generation == authGen && (!cb || !profilePull->cb)) {
+    if (cb) {
+      profilePull->cb = cb;
+      profilePull->ud = ud;
+    }
+    return;
+  }
   ProfilePull *x = calloc(1, sizeof *x);
+  if (!x) {
+    if (cb)
+      cb(0, "Couldn\xe2\x80\x99t load your profiles", ud);
+    return;
+  }
   x->cb = cb;
   x->ud = ud;
+  x->generation = authGen;
+  profilePull = x;
   if (store_get("nvOwner", NULL))
     rpc("sync_pull_profiles", NULL, on_profiles, x);
   else
