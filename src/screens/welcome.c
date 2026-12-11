@@ -22,7 +22,6 @@
 #include "ui/icon.h"
 #include "ui/img.h"
 #include "ui/orbs.h"
-#include "ui/sound.h"
 #include "ui/widgets.h"
 #include "ui/qrcard.h"
 #include "screens/revpanel.h"
@@ -2255,7 +2254,6 @@ static void go(int to, int step) {
   evNow[1] = evNow[0];
   evNow[0] = evPrev[0] = 0;
   timer_start(&W.sw, W.pageSw ? 0.5f : 0.4f);
-  sound_focus();
 }
 static void on_speed(int ok, double mbps, void *ud) {
   (void)ud;
@@ -2270,7 +2268,6 @@ static void on_speed(int ok, double mbps, void *ud) {
   W.speedFail = 0;
   orbs_pulse(ORB_DONE, 1);
   orbs_push(&orbs[0], ORB_DONE, 1.2f);
-  sound_play(SND_TAB);
 }
 static int at_keys(void) {
   return W.p[W.cur].pv == PV_YOURKEYS;

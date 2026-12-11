@@ -26,7 +26,6 @@
 #include "ui/text.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
-#include "ui/sound.h"
 #include "ui/orbs.h"
 #include "ui/osk.h"
 #include <stdio.h>
@@ -158,7 +157,7 @@ static void toggle_filter_language(const Setting *o, const char *code) {
   if (!list)
     return;
   int removed = 0;
-  cJSON_ArrayForEach(entry, cJSON_IsArray(saved) ? saved : NULL) {
+  cJSON_ArrayForEach(entry, (cJSON_IsArray(saved) ? saved : NULL)) {
     if (!cJSON_IsString(entry))
       continue;
     if (subs_lang_match(code, entry->valuestring)) {
@@ -885,7 +884,6 @@ static void ord_move(int dir) { /* the lifted row moves, wherever the pointer ha
   ordIdx[ordLift] = x;
   S.pick = ordLift = t;
   ord_fill();
-  sound_play(SND_TOGGLE);
 }
 static void ord_arrow(int dir, int b) {
   (void)b;
@@ -903,7 +901,6 @@ static void ord_off(void) { /* the plain ranking again: the language first if th
   store_set("autoBestRank", ordIdx[0] == BEST_C_LANG ? "lang" : "picture");
   S.dirty = 1;
   play_layout();
-  sound_play(SND_TOGGLE);
   close_pick();
 }
 static int ord_key(int k) {
@@ -931,7 +928,6 @@ static int ord_key(int k) {
       ord_commit();
       ord_fill();
       S.dirty = 1;
-      sound_play(SND_TOGGLE);
     } else if (S.pick == 7)
       ord_off();
     else {
@@ -1320,9 +1316,6 @@ static void build(void) {
           "Auto converts DTS when this TV can’t play it. Convert always tries, and plays the original sound if that "
           "fails. Off leaves DTS to the TV",
           DTSM, 3, "auto");
-  set_s(&audS[naud++], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "false");
-  set_s(&audS[naud++], "uiSoundVol", "Interface sound level",
-        SB_PRECISE_POINTER_NAV ? "Relative to system volume" : "Of the TV\xe2\x80\x99s volume", SVOL, 10, "30");
   set_s(&prefBase[PB_AUTO], "enableDefaultAudioTrack", "Auto audio track",
         "Pick the audio language below when a film has several", OO, 2, "true");
   set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language", "Preferred language for audio tracks",
@@ -1398,7 +1391,7 @@ static void build(void) {
     { "Watch", "Autoplay", "g_bolt", "Plays a stream by itself", NULL, autoS, AB_N, 0 },
     { "Watch", "Playback", "set_play", "Seek step, next episode, picture size", NULL, playS, 6, 0 },
     { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS, nsubs, 0 },
-    { "Watch", "Audio", "set_aud", "DTS, interface sounds", NULL, audS, naud, 0 },
+    { "Watch", "Audio", "set_aud", "Sound system, Dolby, DTS", NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
     { "Screens", "Appearance", "set_look", "Accent colour, Catalogue tab, Anime tab", "look", lookS, nlook, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
@@ -1450,7 +1443,7 @@ static const char *val_text(const Setting *o, char *buf, size_t cap) {
     const cJSON *list = store_node("streamOnlyLangs"), *e;
     size_t n = 0;
     buf[0] = 0;
-    cJSON_ArrayForEach(e, cJSON_IsArray(list) ? list : NULL) {
+    cJSON_ArrayForEach(e, (cJSON_IsArray(list) ? list : NULL)) {
       const char *nm = cJSON_IsString(e) ? subs_lang_name(e->valuestring) : NULL;
       if (cJSON_IsString(e) && n + 8 < cap)
         n += (size_t)snprintf(buf + n, cap - n, "%s%s", n ? ", " : "", nm ? T(nm) : e->valuestring);
@@ -1758,7 +1751,6 @@ static void qual_toggle(int i) { /* the source types: stored in QUALO's order, n
     if (t >> j & 1u)
       n += (size_t)snprintf(b + n, sizeof b - n, "%s%s", n ? "," : "", QUALO[j].v);
   store_set("prefQuality", b);
-  sound_play(SND_TOGGLE);
   S.dirty = 1;
   play_layout();
 }
@@ -1786,7 +1778,6 @@ static void set_val(Setting *o, const char *v, int dir) {
     return;
   }
   if (strcmp(store_get(o->k, o->d ? o->d : ""), v)) {
-    sound_play(SND_TOGGLE);
   } /* a switch or a choice: its own tone, and the glows feel it */
   if (!strcmp(o->k, "__profcolor")) {
     prof_color_set(prof_current(), (unsigned)strtoul(v, NULL, 16));
@@ -1795,7 +1786,6 @@ static void set_val(Setting *o, const char *v, int dir) {
   }
   if (!strcmp(o->k, "__bestLang")) { /* the switch: the ranking by picture, or by the audio language */
     store_set("autoBestRank", !strcmp(v, "true") ? "lang" : "picture");
-    sound_play(SND_TOGGLE);
     S.dirty = 1;
     play_layout();
     return;

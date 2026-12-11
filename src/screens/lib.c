@@ -14,7 +14,6 @@
 #include "ui/img.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
-#include "ui/sound.h"
 #include "core/hit.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -399,7 +398,6 @@ static const Item *focused(void) {
 }
 static int key(int k) {
   if (L.zone == 0) {
-    int r0 = L.ri;
     if (k == K_RIGHT) {
       if (L.ri < NB - 1)
         L.ri++;
@@ -411,8 +409,6 @@ static int key(int k) {
       else
         nudge_start(&L.nudge, k);
     }
-    if (L.ri != r0)
-      sound_play(SND_FILTER); /* the filters' own tap */
     if ((k == K_RIGHT || k == K_LEFT) && L.ri < NF && L.ri != L.tab) {
       L.tab = L.ri;
       L.idx = 0;
@@ -425,7 +421,6 @@ static int key(int k) {
     } else if (k == K_OK && L.ri == NB - 1) {
       int si = (sort_key() + 1) % 4;
       store_set("libSort", S_KEY[si]);
-      sound_play(SND_FILTER);
       L.idx = 0;
       timer_start(&L.press, 0.25f);
       render();
@@ -435,7 +430,6 @@ static int key(int k) {
     else if (k == K_OK && L.ri < NF && L.ri != L.tab) {
       L.tab = L.ri;
       L.idx = 0;
-      sound_play(SND_FILTER);
       render();
     } /* a click on another filter: that one (the keys apply it as they land) */
     else if (k == K_DOWN || (k == K_OK && L.ri < NF)) {

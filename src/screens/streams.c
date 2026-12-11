@@ -16,7 +16,6 @@
 #include "ui/text.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
-#include "ui/sound.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -755,7 +754,6 @@ static Item ep_item(void) {
 }
 static void ep_toggle(void) {
   Item it = ep_item();
-  sound_play(SND_TOGGLE);
   lib_toggle_watched(&it, js_arr(sb_meta_cached(S.type, S.id), "videos"));
   app_refresh_boards();
 }
@@ -792,7 +790,6 @@ static int key(int k) {
       ep_toggle();
     else if (k == K_DOWN) {
       S.zone = S.nchips > 1 ? 1 : 0;
-      sound_focus();
     } else if (k == K_BACK || k == K_LEFT)
       streams_close(0);
     else
@@ -838,7 +835,6 @@ static int key(int k) {
     } else if (k == K_UP) {
       if (is_ep_list()) {
         S.zone = 2;
-        sound_focus();
       } else
         nudge_start(&S.nudge, k);
     } else if (k == K_BACK)
@@ -857,7 +853,6 @@ static int key(int k) {
       S.zone = 1;
     else if (is_ep_list()) {
       S.zone = 2;
-      sound_focus();
     } else
       nudge_start(&S.nudge, k);
   } else if (k == K_RIGHT) {
@@ -1023,7 +1018,6 @@ static void tick(float dt) {
       play(S.idx);
     } else if (app_hold_k(S.holdAt) > 0 && !S.swelled) {
       S.swelled = 1;
-      sound_play(SND_HOLD);
     }
   }
 }

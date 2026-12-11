@@ -1156,7 +1156,7 @@ static int sub_lang_shown(const char *lang) {
   if (!strcmp(mode, "custom")) {
     const cJSON *list = store_node("subsShownLanguages"), *entry;
     int any = 0;
-    cJSON_ArrayForEach(entry, cJSON_IsArray(list) ? list : NULL) {
+    cJSON_ArrayForEach(entry, (cJSON_IsArray(list) ? list : NULL)) {
       if (!cJSON_IsString(entry) || !*entry->valuestring)
         continue;
       any = 1;

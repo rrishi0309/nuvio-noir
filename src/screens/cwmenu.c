@@ -4,7 +4,6 @@
 #include "core/form.h"
 #include "platform/plat.h"
 #include "ui/osk.h"
-#include "ui/sound.h"
 #include "ui/orbs.h"
 #include "screens/cwmenu.h"
 #include <SDL2/SDL.h>
@@ -362,7 +361,6 @@ static void collection_apply(const char *name) {
     toast(T("Could not save collection"), 3000, NULL);
     return;
   }
-  sound_play(SND_TOGGLE);
   app_refresh_boards();
   toast(T(result ? "Added to collection" : "Removed from collection"), 2500, NULL);
 }
@@ -445,7 +443,6 @@ static void act(int a) {
   case A_REMOVE_CW:
     menu_close();
     if (lib_cw_remove(it.id)) {
-      sound_play(SND_TOGGLE);
       app_refresh_boards();
     }
     break;
@@ -459,7 +456,6 @@ static void act(int a) {
   }
   case A_WATCHED: {
     int was = lib_is_marked_watched(&it);
-    sound_play(SND_TOGGLE);
     if (was)
       fx_start(4, "eyeOff", T("Marked as unwatched"));
     else {
@@ -495,7 +491,6 @@ static void act(int a) {
     break;
   case A_LIB: {
     int in = lib_has(it.id);
-    sound_play(SND_TOGGLE);
     fx_start(in ? 2 : 1, in ? "minus" : "plus", T(in ? "Removed from Library" : "Added to Library"));
     sb_poster_of(&it, FX.poster, sizeof FX.poster);
   }

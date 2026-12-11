@@ -8,7 +8,6 @@
 #include "ui/shared.h"
 #include "ui/orbs.h"
 #include "ui/widgets.h"
-#include "ui/sound.h"
 #include "screens/revpanel.h"
 #include "ui/glass.h"
 #include "screens/welcome.h"
@@ -2267,7 +2266,6 @@ int app_pointer_menu(float x, float y) {
   ptr_keep(d);
   idle_touch();
   if (sc->menu && sc->menu()) {
-    sound_play(SND_HOLD);
     return 1;
   }
   if (app_overlay)
@@ -2276,7 +2274,6 @@ int app_pointer_menu(float x, float y) {
   if (!fi || !app_card_menu_hook)
     return 0;
   orbs_pulse(ORB_HOLD, 1);
-  sound_play(SND_HOLD);
   app_card_menu_hook(fi);
   return 1;
 }
@@ -2287,7 +2284,6 @@ void app_menu_key(void) {
     return;
   idle_touch();
   if (sc->menu && sc->menu()) {
-    sound_play(SND_HOLD);
     return;
   }
   if (app_overlay || !sc->focused)
@@ -2417,7 +2413,6 @@ static void key_core(int k, int down, int repeat) {
       k <= K_DOWN) { /* an arrow: a tap when the focus moved (a screen's own sound, e.g. a filter, wins) */
     FocusSig f0, f1;
     focus_sig(&f0);
-    double t0 = NOW;
     key_dispatch(k, repeat);
     focus_sig(&f1);
     /* the glows lean the way it went: a tab sweeps them across, a step only leans them (held keys, less) */
@@ -2431,10 +2426,6 @@ static void key_core(int k, int down, int repeat) {
                  repeat                        ? 0.15f
                  : memcmp(&f0, &f1, sizeof f0) ? 0.35f
                                                : 0.2f);
-    if (sound_last() < t0 - 1e-6 && memcmp(&f0, &f1, sizeof f0))
-      sound_play(f1.nav && f1.navIdx != f0.navIdx ? SND_TAB : SND_FOCUS);
-    else if (sound_last() < t0 - 1e-6 && !f1.known)
-      sound_play(SND_FOCUS); /* a sheet that cannot say where its focus is: every move */
     return;
   }
   key_dispatch(k, repeat);
@@ -2442,11 +2433,9 @@ static void key_core(int k, int down, int repeat) {
 /* the remote's colour keys: red Settings (or the notice out), green Search; the profile panel hands them on too */
 void app_color_key(int k) {
   if (k == K_RED && update_notice_key()) {
-    sound_play(SND_TAB);
     return;
   } /* a notice out: red takes you to what it is about */
   int t = k == K_RED ? NAV_SET : NAV_SEARCH;
-  sound_play(SND_TAB);
   if (SCR == chipScr(t) && colorFromSet) {
     color_back(t); /* pressed on its own page: back where it was opened from */
     return;
@@ -2490,8 +2479,6 @@ static void key_dispatch(int k, int repeat) {
   if (k == K_OK && repeat) {
     return;
   } /* repeats of a held OK: the hold timer decides */
-  if (k == K_OK || k == K_BACK)
-    sound_play(SND_FOCUS); /* a press: the same tap as a move */
   if (k == K_OK)
     orbs_pulse(ORB_OK, 0.6f);
   else if (k == K_BACK)
@@ -2636,7 +2623,6 @@ void app_away_tick(void) {
 #if !SB_WEBOS
     img_background();
 #endif
-    sound_quiet(1);
     awayHandled = 1;
     fprintf(stderr, "[life] away: trailer stopped/unloaded, stream %s, drawing disabled\n",
             stream ? "paused" : "not playing");
@@ -2645,7 +2631,6 @@ void app_away_tick(void) {
     return;
   if (awayHandled) {
     awayHandled = 0;
-    sound_quiet(player_open());
     fprintf(stderr, "[life] back: one redraw on return; playback stays paused until Play\n");
   }
 }
@@ -2660,7 +2645,6 @@ void app_tick(float dt) {
     static int swelled;
     if (app_hold_progress() > 0 && !swelled) {
       swelled = 1;
-      sound_play(SND_HOLD);
     } else if (!okHold.down)
       swelled = 0;
   } /* holding OK: a low swell as the line starts round */
@@ -2705,9 +2689,6 @@ void app_tick(float dt) {
     int po = player_open();
     if (po != wasP) {
       wasP = po;
-      if (po)
-        sound_play(SND_PLAY);
-      sound_quiet(po);
       if (form_touch()) {
         plat_orientation(po);
         plat_immersive(po);

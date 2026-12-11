@@ -23,7 +23,6 @@
 #include "ui/img.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
-#include "ui/sound.h"
 #include "core/store.h"
 #include "screens/revpanel.h"
 #include "screens/confirmcard.h"
@@ -659,7 +658,6 @@ static void btn_act(int kind) {
   } else if (kind == B_LIB) {
     Item it = meta_item();
     int was = lib_has(it.id);
-    sound_play(SND_TOGGLE);
     cwmenu_fx_lib(!was, &it);
     lib_toggle(&it);
     app_refresh_boards();
@@ -667,7 +665,6 @@ static void btn_act(int kind) {
   else if (kind == B_EYE) {
     Item ep;
     if (revpanel_page_episode(&ep)) {
-      sound_play(SND_TOGGLE);
       lib_toggle_watched(&ep, js_arr(D.meta, "videos"));
       app_refresh_boards();
       detail_refresh_watched();
@@ -1614,7 +1611,6 @@ static int key_in(int k) {
         char im[32];
         if (imdb_of(im, sizeof im)[0]) {
           Item it = meta_item();
-          sound_focus();
           D.pageZone = 0;
           revpanel_show_page(&it);
         } else
@@ -1708,7 +1704,6 @@ static int key_in(int k) {
     const Item *fi = focused();
     if (fi) {
       Item it = *fi;
-      sound_play(SND_TOGGLE);
       lib_toggle_watched(&it, js_arr(D.meta, "videos"));
       app_refresh_boards();
       detail_refresh_watched();
@@ -1722,7 +1717,6 @@ static int key_in(int k) {
       const Item *fi = focused();
       if (fi) {
         Item it = *fi;
-        sound_focus();
         D.pageZone = 2;
         revpanel_show_page(&it);
         return 1;
@@ -1798,7 +1792,6 @@ static void tick(float dt) {
     D.epK = k;
     if (k > 0 && !D.epSwell) {
       D.epSwell = 1;
-      sound_play(SND_HOLD);
     }
     if (D.zone != 2 || D.epIdx >= D.neps || strcmp(js_str(D.eps[D.epIdx], "id", ""), D.epVid)) {
       D.epHold = 0;
@@ -1821,7 +1814,6 @@ static void tick(float dt) {
     k = k < 0 ? 0 : k > 1 ? 1 : k;
     if (k > 0 && !D.holdSwell) {
       D.holdSwell = 1;
-      sound_play(SND_HOLD);
     }
     if (D.zone != 0 || D.btnIdx >= D.nbtn || D.btn[D.btnIdx].kind != B_PLAY)
       D.playHold = 0;
@@ -2653,10 +2645,7 @@ static void out(float k) {
 /* every move on the page taps: the buttons, the faces, the seasons, the episodes (the focus point does not always move)
  */
 static int key(int k) {
-  int z = D.zone, b = D.btnIdx, p = D.pIdx, se = D.seasonIdx, e = D.epIdx, r = key_in(k);
-  if (z != D.zone || b != D.btnIdx || p != D.pIdx || se != D.seasonIdx || e != D.epIdx)
-    sound_focus();
-  return r;
+  return key_in(k);
 }
 /* a desktop's right button: on Play (best stream on) or an episode, its list of streams, as holding OK does */
 static int menu_streams(void) {

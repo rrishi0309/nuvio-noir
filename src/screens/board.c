@@ -12,7 +12,6 @@
 #include "ui/text.h"
 #include "ui/img.h"
 #include "ui/widgets.h"
-#include "ui/sound.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2073,7 +2072,6 @@ static void bill_focus(int i, int c) {
   topnav_leave();
   if (b->billBtn != i) {
     b->billBtn = i;
-    sound_focus();
   }
 }
 static void bill_open(int a, int c) {
@@ -2747,7 +2745,6 @@ static int board_key(Board *b, int k) {
         b->billBtn = 0;
         feat_go(b, 1);
       }
-      sound_focus();
       return 1;
     }
     if (k == K_LEFT) {
@@ -2755,7 +2752,6 @@ static int board_key(Board *b, int k) {
         b->billBtn = 0;
       else
         feat_go(b, -1);
-      sound_focus();
       return 1;
     }
     if (k == K_DOWN) {
@@ -2803,7 +2799,6 @@ static int board_key(Board *b, int k) {
     feat_fill(b);
     if (k == K_LEFT || k == K_RIGHT) {
       feat_go(b, k == K_RIGHT ? 1 : -1);
-      sound_focus();
       return 1;
     } /* a move by hand taps; the dots stepping by themselves do not */
     if (k == K_DOWN) {
@@ -2848,7 +2843,6 @@ static int board_key(Board *b, int k) {
   }
   if (offWhy && k == K_DOWN && first_visible_row(b, b->rowIdx + 1, 1) < 0) {
     b->errOn = 1;
-    sound_focus();
     return 1;
   } /* (past the last row: the button) */
   if (!b->n || b->rowIdx >= b->n) {
@@ -3650,7 +3644,6 @@ static void row_page(int ri, int dir) {
   slide_row_k(r, 1);
   hero_soon(b, 150);
   row_more(b, ri);
-  sound_focus();
 }
 #if SB_PRECISE_POINTER_NAV
 void board_home_wheel(int ri, float dx, float dy) {

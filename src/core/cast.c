@@ -403,9 +403,9 @@ static void on_msg(Client *c, const char *s) {
       static const char *K[] = { "autoBest",     "subsLang",        "defaultAudioTrack", "enableDefaultAudioTrack",
                                  "subtitleSize", "subsColor",       "subsBgStyle",       "subsOutlineColor",
                                  "subsAssStyle", "enableNextVideo", "bingeWatch",        "seekStep",
-                                 "aspectMode",   "bgTrailer",       "bgTrailerVol",      "uiSound",
-                                 "uiSoundVol",   "accent",          "ssDelay",           "uiLang",
-                                 "subsOpacity",  "forceOrigAudio",    "autoSkipIntro",     "subsEdge" };
+                                 "aspectMode",   "bgTrailer",       "bgTrailerVol",      "accent",
+                                 "ssDelay",      "uiLang",          "subsOpacity",       "forceOrigAudio",
+                                 "autoSkipIntro", "subsEdge" };
       /* (every setting the phone and the TV share, the language too; never one of this TV's own: its USB drive, Dolby
        * Vision conversion) */
       const cJSON *pr = cJSON_GetObjectItemCaseSensitive(j, "prefs");

@@ -21,7 +21,6 @@
 #include "ui/img.h"
 #include "ui/icon.h"
 #include "ui/widgets.h"
-#include "ui/sound.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -278,7 +277,6 @@ static void make_opts(void) {
 static void layout(void);
 static void toggle_watched(void) {
   Item it = R.it;
-  sound_play(SND_TOGGLE);
   const cJSON *m = meta();
   lib_toggle_watched(&it, js_arr(m, "videos"));
   app_refresh_boards();
@@ -323,7 +321,6 @@ static void act(int kind) {
     detail_trailer(it.type, it.id, it.name);
     break;
   case O_LIB:
-    sound_play(SND_TOGGLE);
     lib_toggle(&it);
     app_refresh_boards();
     if (SCR == SCR_DETAIL)
@@ -345,7 +342,6 @@ static void tab_go(int t) {
   R.animN = 0;
   qt_set(&R.listY, 0);
   R.tabAt = app_now();
-  sound_focus();
 }
 static void select_sel(int sel) {
   if (sel == R.sel || sel < 0 || sel > R.ns)
@@ -359,7 +355,6 @@ static void select_sel(int sel) {
   R.tab = 0; /* (what stays the same stays; what changes fades in by itself) */
   qt_set(&R.listY, 0);
   fpill_snap(&R.cpill);
-  sound_play(SND_TOGGLE);
 }
 static int key(int k) {
   if (R.closing) {
@@ -376,13 +371,10 @@ static int key(int k) {
     if (k == K_DOWN) {
       if (R.stackSeason) {
         R.zone = 2;
-        sound_focus();
       } else if (R.rv->nc) {
         R.zone = 3;
-        sound_focus();
       } else if (key_card()) {
         R.zone = 1;
-        sound_focus();
       } else
         nudge_start(&R.nudge, k);
     } /* (the buttons, the seasons, the tabs, the comments: top to bottom) */
@@ -401,16 +393,13 @@ static int key(int k) {
     else if (k == K_DOWN) {
       if (R.rv->nc) {
         R.zone = 3;
-        sound_focus();
       } else if (key_card()) {
         R.zone = 1;
-        sound_focus();
       } else
         nudge_start(&R.nudge, k);
     } else if (k == K_UP) {
       if (R.stackSeason) {
         R.zone = 2;
-        sound_focus();
       } else if (R.page)
         close_panel();
       else
@@ -422,8 +411,6 @@ static int key(int k) {
     }
     if ((k == K_LEFT || k == K_RIGHT) && R.optIdx == b0)
       nudge_start(&R.nudge, k);
-    else if (k == K_LEFT || k == K_RIGHT)
-      sound_focus();
     return 1;
   }
   if (R.zone == 2) {
@@ -439,18 +426,14 @@ static int key(int k) {
     else if (R.page && k == K_DOWN) {
       if (R.rv->nc) {
         R.zone = 3;
-        sound_focus();
       } else if (key_card()) {
         R.zone = 1;
-        sound_focus();
       } else
         nudge_start(&R.nudge, k);
     } else if (R.page && k == K_UP) {
       R.zone = 0;
-      sound_focus();
     } else if (k == K_DOWN) {
       R.zone = 0;
-      sound_focus();
     } else
       nudge_start(&R.nudge, k);
     return 1;
@@ -464,12 +447,10 @@ static int key(int k) {
         nudge_start(&R.nudge, k);
     } else if (k == K_UP) {
       R.zone = R.page && R.stackSeason ? 2 : 0;
-      sound_focus();
     } else if (k == K_DOWN || k == K_OK) {
       if (R.nvis) {
         R.zone = 1;
         R.cIdx = 0;
-        sound_focus();
       } else
         nudge_start(&R.nudge, k);
     } else
@@ -479,7 +460,6 @@ static int key(int k) {
   if (!R.rv->nc) {
     if (k == K_UP) {
       R.zone = 0;
-      sound_focus();
     } else if (k == K_OK && key_card())
       qrcard_show_trakt(NULL, NULL);
     else
@@ -494,18 +474,14 @@ static int key(int k) {
       R.cIdx--;
     else {
       R.zone = 3;
-      sound_focus();
       return 1;
     }
   } else if (k == K_OK) {
     R.expanded = R.expanded == R.cIdx ? -1 : R.cIdx;
-    sound_play(SND_TOGGLE);
     return 1;
   }
   if (R.cIdx == c0)
     nudge_start(&R.nudge, k);
-  else
-    sound_focus();
   return 1;
 }
 /* ---- the layout: strings and heights, made again when something they show changed ---- */

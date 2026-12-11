@@ -17,7 +17,6 @@
 #include "ui/gfx.h"
 #include "ui/text.h"
 #include "ui/icon.h"
-#include "ui/sound.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -119,7 +118,6 @@ static void act(int i) {
       return;
     }
     close_now();
-    sound_play(SND_TAB);
     profiles_switch(at[i]);
     topnav_leave(); /* Home of that profile, the focus on its billboard */
     return;
@@ -142,7 +140,6 @@ static void step(int d) {
     return;
   }
   PP.idx = i;
-  sound_focus();
 }
 static int key(int k) {
   if (!live())
@@ -177,7 +174,6 @@ static void h_foc(int i, int b) {
   (void)b;
   if (live() && PP.idx != i) {
     PP.idx = i;
-    sound_focus();
   }
 }
 static void h_act(int i, int b) {
@@ -333,7 +329,6 @@ int profpanel_open(void) {
   app_overlay = &ov;
   topNav.idx = NAV_SEARCH;
   topnav_focus(); /* the focus stays with the bar (the page shows none), its pill gone while the menu is out */
-  sound_focus();
   return 1;
 }
 int profpanel_is_open(void) {
