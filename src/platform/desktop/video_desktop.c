@@ -1,7 +1,7 @@
 /* The Mac preview has no TV pipeline: playback is simulated (a clock that runs) so the player's
    screens can be worked on. For testing: a URL with "fail" in it errors 1.2 s after loading; SB_VID_SIZE=1920x1080
    sets the picture's size (1920x800 otherwise), SB_VID_DUR its length in seconds, SB_VID_START where the first load
-   starts, SB_VID_SUBS=1 adds two subtitle tracks in the file. */
+   starts, SB_VID_HDR simulates a TV picture-mode report, and SB_VID_SUBS=1 adds two subtitle tracks. */
 #include "core/video.h"
 #include <SDL2/SDL.h>
 #include <string.h>
@@ -132,9 +132,11 @@ double video_fps(void) {
   return 0;
 }
 int video_hdr(char *out, int cap) {
-  if (cap > 0)
-    out[0] = 0;
-  return 0;
+  const char *hdr = live ? getenv("SB_VID_HDR") : NULL;
+  if (cap <= 0)
+    return 0;
+  snprintf(out, (size_t)cap, "%s", hdr ? hdr : "");
+  return hdr && *hdr;
 }
 /* SB_VID_AUDIO="dts:eng:6,ac3:fre:6": the file's audio tracks (codec:language:channels); SB_VID_NODTS=1: DTS and TrueHD
    tracks answer as the TV's error 200 does (picture on, no sound) */
@@ -177,7 +179,8 @@ void video_select_audio(int idx) {
   cur = idx;
 }
 int video_text_tracks(VidTrack *out, int max) {
-  if (!getenv("SB_VID_SUBS") || !live || max < 2)
+  const char *subs = getenv("SB_VID_SUBS");
+  if (!subs || !live || max < 2)
     return 0;
   memset(out, 0, 2 * sizeof *out);
   snprintf(out[0].lang, 16, "eng");
@@ -186,6 +189,10 @@ int video_text_tracks(VidTrack *out, int max) {
   snprintf(out[1].lang, 16, "fre");
   snprintf(out[1].name, 64, "French");
   out[1].idx = 1;
+  if (!strcmp(subs, "flags")) {
+    out[0].forced = 1;
+    snprintf(out[1].name, sizeof out[1].name, "French (SDH)");
+  }
   return 2;
 }
 void video_select_text(int idx) {
