@@ -217,34 +217,59 @@ static void rebuild(void) {
   /* All, with more rows than fit: each addon an equal share from its top, the rows left over to the addons with
      more, and the focused row always kept (the first addons used to fill it, and the later ones' rows were only
      under their tabs, #18) */
-  int take[MAXG];
+  int take[MAXG], available[MAXG], offset[MAXG];
+  unsigned char duplicate[STREAMS_MAX_KEPT + 1] = { 0 };
+  const Stream *releases[STREAMS_MAX_KEPT + 1];
+  int nr = 0;
   const Stream *keep = selKind == R_PLAIN ? sel : NULL;
-  for (int g = 0; g < S.ng; g++)
-    take[g] = S.groups[g].n;
+  for (int g = 0; g < S.ng; g++) {
+    offset[g] = nr;
+    if (S.filter < 0)
+      for (int i = 0; i < S.groups[g].n; i++)
+        releases[nr++] = S.groups[g].resume ? NULL : &S.groups[g].items[i];
+  }
+  best_stream_duplicates(releases, nr, duplicate);
+  int unique = 0;
+  for (int g = 0; g < S.ng; g++) {
+    available[g] = S.groups[g].n;
+    if (S.filter < 0)
+      for (int i = 0; i < S.groups[g].n; i++)
+        available[g] -= duplicate[offset[g] + i];
+    if (!S.groups[g].resume)
+      unique += available[g];
+    take[g] = available[g];
+  }
+  if (S.filter < 0)
+    S.total = unique;
   int keepG = -1, keepI = 0;
   if (keep) {
     int g = S.itemGroup[S.idx];
-    for (int i = 0; g >= 0 && g < S.ng && i < S.groups[g].n && keepG < 0; i++)
+    for (int i = 0; g >= 0 && g < S.ng && i < S.groups[g].n && keepG < 0; i++) {
+      if (S.filter < 0 && duplicate[offset[g] + i])
+        continue;
       if (&S.groups[g].items[i] == keep)
-        keepG = g, keepI = i;
+        keepG = g;
+      else
+        keepI++;
+    }
   }
   for (int pass = 0; S.filter < 0 && pass < 2; pass++) {
     int sum = 0, room = MAXITEMS - 1 - pass; /* (pass 1: one row kept for the focused one, left out by pass 0) */
     for (int g = 0; g < S.ng; g++)
-      sum += take[g] = S.groups[g].n;
+      sum += take[g] = available[g];
     if (sum > room) {
       int q = 0, t = 0;
       for (;; q++) {
         int u = 0;
         for (int g = 0; g < S.ng; g++)
-          u += S.groups[g].n < q + 1 ? S.groups[g].n : q + 1;
+          u += available[g] < q + 1 ? available[g] : q + 1;
         if (u > room)
           break;
         t = u;
       }
       for (int g = 0; g < S.ng; g++) {
-        take[g] = S.groups[g].n < q ? S.groups[g].n : q;
-        if (t < room && S.groups[g].n > take[g])
+        take[g] = available[g] < q ? available[g] : q;
+        if (t < room && available[g] > take[g])
           take[g]++, t++;
       }
     }
@@ -256,9 +281,11 @@ static void rebuild(void) {
       continue;
     if (S.filter >= 0 && g != S.filter)
       continue;
-    for (int i = 0; i < S.groups[g].n && n < MAXITEMS - 1; i++) {
+    for (int i = 0, taken = 0; i < S.groups[g].n && n < MAXITEMS - 1; i++) {
       const Stream *s = &S.groups[g].items[i];
-      if (i >= take[g] && s != keep)
+      if (S.filter < 0 && duplicate[offset[g] + i])
+        continue;
+      if (taken++ >= take[g] && s != keep)
         continue;
       S.items[n] = s;
       S.itemGroup[n] = g;
@@ -294,8 +321,17 @@ static void rebuild(void) {
         G->bestPass = in.pass;
         G->bestOk = 1, G->bestDur = dur, G->bestMbps = mbps, G->bestCapsOn = cp != NULL, G->bestCaps = caps;
       }
-      if (G->best)
-        list[m++] = G->best;
+      const Stream *pick = G->best;
+      if (pick && duplicate[offset[g] + (pick - G->items)]) {
+        const Stream *one[SRC_MAX];
+        int k = 0;
+        for (int i = 0; i < G->n; i++)
+          if (!duplicate[offset[g] + i])
+            one[k++] = &G->items[i];
+        pick = fmtfacts_pick(one, k, &in, &S.langs, !best_dv_prefer());
+      }
+      if (pick)
+        list[m++] = pick;
     }
     BestRate r;
     const Stream *b = fmtfacts_pick(list, m, &in, &S.langs, !best_dv_prefer());
@@ -975,7 +1011,10 @@ static void layout(void) {
     char *nm = S.nm[i];
     FmtFacts f;
     fmtfacts(S.items[i], &in, &f);
-    fmtfacts_badges(&f, S.badges[i], sizeof S.badges[i]);
+    if (S.kind[i] == R_PLAIN)
+      fmtfacts_source_badges(&f, S.badges[i], sizeof S.badges[i]);
+    else
+      fmtfacts_badges(&f, S.badges[i], sizeof S.badges[i]);
     row_name(i, &f, nm, sizeof S.nm[i]);
     snprintf(S.caption[i], sizeof S.caption[i], "%s%s%s", f.addon, *f.addon && *f.size ? " · " : "", f.size);
     const char *ds = row_desc(i);
