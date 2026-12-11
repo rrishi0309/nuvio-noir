@@ -98,19 +98,26 @@ void diag_restore(void) {
   } else
     unlink(path);
 }
+static int diag_clear_session(void) {
+  session("", 0);
+  if (!unlink(path) || errno == ENOENT)
+    return 1;
+  /* A private tombstone also prevents a relaunch from restoring a session. */
+  return save("", 0);
+}
+
 int diag_set(int hours) {
   if (!path[0])
     return 0;
-  if (!hours) {
-    session("", 0);
-    if (!unlink(path) || errno == ENOENT)
-      return 1;
-    /* A private tombstone also prevents a relaunch from restoring a session. */
-    return save("", 0);
-  }
-  unsigned char bytes[DIAG_TOKEN_LEN / 2];
-  if ((hours != 2 && hours != 8) || !plat_random(bytes, sizeof bytes))
+  if (!hours)
+    return diag_clear_session();
+  if (hours != 2 && hours != 8)
     return 0;
+  unsigned char bytes[DIAG_TOKEN_LEN / 2];
+  if (!plat_random(bytes, sizeof bytes)) {
+    diag_clear_session();
+    return 0;
+  }
   char key[DIAG_TOKEN_LEN + 1];
   for (size_t i = 0; i < sizeof bytes; i++)
     snprintf(key + 2 * i, 3, "%02x", bytes[i]);
@@ -120,7 +127,7 @@ int diag_set(int hours) {
   session(key, until);
   if (httpd_diag_start())
     return 1;
-  diag_set(0);
+  diag_clear_session();
   return 0;
 }
 void diag_maintain(void) {

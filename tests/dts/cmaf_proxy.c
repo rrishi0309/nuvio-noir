@@ -52,9 +52,10 @@ int net_range_get(NetRange *r, const char *path, long long at, long n, unsigned 
   close(fd);
   return rc || !*out || *got < 0 ? -1 : 0;
 }
-int net_pipe_sync(const char *u, const char *h, int head, NetHdrSink hs, NetSink ns, void *ud, int sec) {
+int net_pipe_sync(const char *u, const char *h, const char *range, int head, NetHdrSink hs, NetSink ns, void *ud, int sec) {
   (void)u;
   (void)h;
+  (void)range;
   (void)head;
   (void)hs;
   (void)ns;

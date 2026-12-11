@@ -8,6 +8,12 @@
 /* x.y.z compared number by number (a missing or non-numeric part is 0, so "3.1.0-test" is 3.1.0): -1, 0 or 1 */
 int upd_ver_cmp(const char *a, const char *b);
 
+/* Validate the version and exact Github release asset identity before accepting update metadata. */
+#define UPD_VERSION_CAP 24
+int upd_ver_valid(const char *version);
+int upd_release_asset(const char *appId, const char *version, const char *kind, const char *name, const char *url,
+                      const char *sha256);
+
 /* 1 when got and want are the same SHA-256 as 64 hex digits (either case) */
 int upd_sha_match(const char *got, const char *want);
 

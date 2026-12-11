@@ -25,8 +25,13 @@ static void atmos_source_evidence(void) {
   static const char *const names[] = { "DDP5.1 Atmos", "DD+ Atmos", "DDPA5.1", "EAC3 JOC", "ᴬᵀᴹᴼˢ", "Atmos" };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     snprintf(P.st.filename, sizeof P.st.filename, "Release.%s.mkv", names[i]);
-    assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_LABEL);
+    assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_LABEL);
+    assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_UNPROVEN);
+    assert(audio_file_atmos(tracks, 2, 1) == VID_ATMOS_UNPROVEN);
   }
+  strcpy(P.st.title, "[English: DD+ Atmos] / [Spanish: DD+]");
+  assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_LABEL);
+  assert(audio_file_atmos(tracks, 2, 1) == VID_ATMOS_UNPROVEN);
   strcpy(tracks[1].lang, "en");
   assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_UNPROVEN);
   tracks[1].lang[0] = 0;
@@ -34,6 +39,7 @@ static void atmos_source_evidence(void) {
   strcpy(tracks[0].name, "English JOC");
   assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_NAME);
   tracks[0].name[0] = 0;
+  P.st.title[0] = 0;
   strcpy(P.st.filename, "Release.TrueHD Atmos / DD+ 5.1.mkv");
   assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_UNPROVEN);
   strcpy(P.st.filename, "Release.TrueHD Atmos / DD+ JOC 5.1.mkv");
@@ -50,8 +56,12 @@ static void dolby_tv_readings(void) {
   assert(!dv_immersive_stable(&track, 2, 15)); /* same value from a different load */
   strcpy(track.immersive, "unknown");
   assert(!dv_immersive_stable(&track, 2, 18));
+  assert(!dv_immersive_stable(&track, 2, 24)); /* a sustained unknown still teaches nothing */
+  assert(sound_immersive("Dolby_Atmos_JOC") == SOUND_IMMERSIVE_ATMOS);
+  assert(sound_immersive("NOT_ATMOS") == SOUND_IMMERSIVE_NONE);
+  assert(sound_immersive("ATMOS_UNKNOWN") == SOUND_IMMERSIVE_UNKNOWN);
   track.immersive[0] = 0;
-  assert(!dv_immersive_stable(&track, 2, 19));
+  assert(!dv_immersive_stable(&track, 2, 25));
   P.dts.fmp4 = DV_FMP4;
   assert(!hls_video_refused("source failed to read codec parameters", 1));
   assert(!hls_video_refused("unsupported video codec", 0));
@@ -82,9 +92,27 @@ int main(void) {
   a.nFile = 3;
   a.file[1] = (MkvAudio){ .codec = "A_EAC3", .lang = "eng", .channels = 6, .name = "Atmos" };
   a.file[2] = (MkvAudio){ .codec = "A_AC3", .lang = "eng", .channels = 8 };
-  assert(audio_file_default(&a) == 2);
+  assert(audio_file_default(&a) == 1);
   a.nFile = 2;
   assert(audio_file_default(&a) == 1);
+  AudioTracks labeled = { .nFile = 2, .map = { -1, -1 },
+                          .file = { { .codec = "A_AC3", .lang = "eng", .channels = 6, .def = 1 },
+                                    { .codec = "A_EAC3", .lang = "eng", .channels = 6 } } };
+  strcpy(P.st.filename, "Release.ＤＤＰ.ᴀᴛᴍᴏꜱ.mkv");
+  assert(audio_file_default(&labeled) == 1);
+  strcpy(labeled.file[1].name, "Commentary");
+  assert(audio_file_default(&labeled) == 0);
+  labeled.file[1].name[0] = 0;
+  strcpy(labeled.file[1].lang, "spa");
+  assert(audio_file_default(&labeled) == 0);
+  strcpy(labeled.file[1].lang, "eng");
+  labeled.file[1].channels = 2;
+  assert(audio_file_default(&labeled) == 0);
+  labeled.file[1].channels = 6;
+  P.st.filename[0] = 0;
+  labeled.map[1] = 0;
+  labeled.native[0].atmos = 1;
+  assert(audio_file_default(&labeled) == 1);
   passthrough = SOUND_PASS_TRUEHD;
   assert(audio_file_default(&a) == 0);
   puts("player audio selection passed");

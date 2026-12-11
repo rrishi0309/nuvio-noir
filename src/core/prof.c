@@ -37,11 +37,11 @@ void prof_select(int index) {
   recs_account_changed();
 }
 int prof_can_add(void) {
-  return prof_local() ? sp_count() < SP_MAX : nv_profile_count() < 6; /* (Nuvio's limit) */
+  return prof_local() && sp_count() < SP_MAX;
 }
 void prof_add(const char *name, NvDoneCb cb, void *ud) {
   if (!prof_local()) {
-    nv_profile_add(name, cb, ud);
+    cb(0, "Add profiles in the Nuvio app on your phone", ud);
     return;
   }
   char main[64];

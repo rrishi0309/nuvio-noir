@@ -33,8 +33,25 @@
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int alive, nconn;
-static double deadline, logsDeadline, tvprobeDeadline;
-static char tok[17];
+typedef enum { PHONE_SEARCH, PHONE_TMDB, PHONE_TRAKT, PHONE_COLLECTIONS, PHONE_LOGS, PHONE_REPORT, PHONE_COUNT } Phone;
+#define PHONE_TOKEN_LEN 32
+static struct {
+  char token[PHONE_TOKEN_LEN + 1];
+  double deadline;
+  char *snapshot;
+} shares[PHONE_COUNT];
+static const char *const phonePages[] = { "", "/tmdb", "/trakt", "/collections", "/logs", "/tvprobe" };
+static const struct {
+  const char *suffix;
+  Phone purpose;
+  int post;
+} phoneActions[] = {
+  { "/q", PHONE_SEARCH, 0 },
+  { "/tmdb/set", PHONE_TMDB, 0 },
+  { "/trakt/set", PHONE_TRAKT, 0 },
+  { "/collections/set", PHONE_COLLECTIONS, 1 },
+  { "/collections/clear", PHONE_COLLECTIONS, 1 },
+};
 static struct {
   int seq;
   char text[400];
@@ -85,27 +102,40 @@ static double mono(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return ts.tv_sec + ts.tv_nsec / 1e9;
 }
-static void make_token(void) {
-  if (tok[0])
-    return;
-  const char *t = getenv("SB_PHONE_TOKEN"); /* tests only: a known token */
-  if (t && strlen(t) == 16 && strspn(t, "0123456789abcdef") == 16) {
-    snprintf(tok, sizeof tok, "%s", t);
-    return;
-  }
-  unsigned char b[8] = { 0 };
-  if (!plat_random(b, 8)) {
-    unsigned long long x =
-        (unsigned long long)time(NULL) ^ ((unsigned long long)getpid() << 32) ^ (unsigned long long)(mono() * 1e9);
-    for (int i = 0; i < 8; i++) {
-      x ^= x << 13;
-      x ^= x >> 7;
-      x ^= x << 17;
-      b[i] = (unsigned char)x;
-    }
-  }
-  for (int i = 0; i < 8; i++)
-    snprintf(tok + i * 2, 3, "%02x", b[i]);
+static int make_token(char token[PHONE_TOKEN_LEN + 1]) {
+  unsigned char bytes[PHONE_TOKEN_LEN / 2];
+  if (!plat_random(bytes, sizeof bytes))
+    return 0;
+  for (size_t i = 0; i < sizeof bytes; i++)
+    snprintf(token + 2 * i, 3, "%02x", bytes[i]);
+  return 1;
+}
+
+static int phone_valid(Phone purpose, const char *token) { /* mu held; the caller checked the length */
+  if (shares[purpose].deadline <= mono() || !shares[purpose].token[0])
+    return 0;
+  unsigned diff = 0;
+  for (size_t i = 0; i < PHONE_TOKEN_LEN; i++)
+    diff |= (unsigned char)shares[purpose].token[i] ^ (unsigned char)token[i];
+  return !diff;
+}
+
+static int phone_route(const char *rest, int post) {
+  if (!post)
+    for (int i = 0; i < PHONE_COUNT; i++)
+      if (!strcmp(phonePages[i], rest))
+        return i;
+  for (size_t i = 0; i < sizeof phoneActions / sizeof phoneActions[0]; i++)
+    if (post == phoneActions[i].post && !strcmp(phoneActions[i].suffix, rest))
+      return phoneActions[i].purpose;
+  return -1;
+}
+
+static void clear_share(Phone purpose) { /* mu held */
+  shares[purpose].token[0] = 0;
+  shares[purpose].deadline = 0;
+  free(shares[purpose].snapshot);
+  shares[purpose].snapshot = NULL;
 }
 static void take_strings(void) {
   pthread_mutex_lock(&mu);
@@ -374,7 +404,7 @@ static int too_deep(const char *s) {
   }
   return 0;
 }
-static void col_set(int fd, const char *got, size_t have, long want) {
+static void col_set(int fd, const char *got, size_t have, long want, const char *token) {
   if (want <= 0 || want > COL_MAX) {
     reply(fd, want > 0 ? 413 : 400, NULL, NULL, 0);
     return;
@@ -405,6 +435,12 @@ static void col_set(int fd, const char *got, size_t have, long want) {
     return;
   }
   pthread_mutex_lock(&mu);
+  if (!phone_valid(PHONE_COLLECTIONS, token)) {
+    pthread_mutex_unlock(&mu);
+    free(t);
+    reply(fd, 404, NULL, NULL, 0);
+    return;
+  }
   free(colPend);
   colPend = t;
   pthread_mutex_unlock(&mu);
@@ -550,64 +586,60 @@ static void handle(int fd) {
   char *target = sp1 + 1, *q = strchr(target, '?');
   if (q)
     *q++ = 0;
-  /* /t/<token>, then nothing, /q, /tmdb, /tmdb/set, /trakt or /trakt/set */
-  const char *rest = NULL;
-  pthread_mutex_lock(&mu);
-  int phone = mono() < deadline;
-  pthread_mutex_unlock(&mu);
-  if (phone && !strncmp(target, "/t/", 3) && strlen(target) >= 19 && !strncmp(target + 3, tok, 16)) {
-    rest = target + 19;
-    if (!strcmp(rest, "/logs")) {
-      pthread_mutex_lock(&mu);
-      int enabled = mono() < logsDeadline;
-      pthread_mutex_unlock(&mu);
-      if (post || !enabled) {
-        reply(fd, 404, NULL, NULL, 0);
-        return;
-      }
-      char *text = applog_share_read();
-      const char *body = text ? text : "Share logs again on the TV, then reload this page.\n";
-      reply(fd, 200, "Content-Type: text/plain; charset=utf-8\r\n"
-                     "X-Content-Type-Options: nosniff\r\n"
-                     "Content-Disposition: inline; filename=\"nuvio-noir-logs.txt\"\r\n",
-            body, strlen(body));
-      free(text);
-      return;
-    }
-    if (!strcmp(rest, "/tvprobe")) {
-      pthread_mutex_lock(&mu);
-      int enabled = mono() < tvprobeDeadline;
-      pthread_mutex_unlock(&mu);
-      if (post || !enabled) {
-        reply(fd, 404, NULL, NULL, 0);
-        return;
-      }
-      char *report = tvprobe_read(NULL, NULL);
-      const char *body = report ? report : "No report is ready yet. Try Refresh on the TV, then reload this page.\n";
-      reply(fd, 200, "Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n", body, strlen(body));
-      free(report);
-      return;
-    }
-    if (*rest && strcmp(rest, "/q") && strcmp(rest, "/tmdb") && strcmp(rest, "/tmdb/set") &&
-        strcmp(rest, "/trakt") && strcmp(rest, "/trakt/set") && strcmp(rest, "/collections") &&
-        strcmp(rest, "/collections/set") && strcmp(rest, "/collections/clear"))
-      rest = NULL;
-  }
-  if (!rest || post != (!strcmp(rest, "/collections/set") || !strcmp(rest, "/collections/clear"))) {
+  const char *token = target + 3;
+  if (strncmp(target, "/t/", 3) || strlen(token) < PHONE_TOKEN_LEN) {
     reply(fd, 404, NULL, NULL, 0);
     return;
   }
+  const char *rest = token + PHONE_TOKEN_LEN;
+  int purpose = phone_route(rest, post);
+  pthread_mutex_lock(&mu);
+  if (purpose < 0 || !phone_valid(purpose, token)) {
+    pthread_mutex_unlock(&mu);
+    reply(fd, 404, NULL, NULL, 0);
+    return;
+  }
+  if (purpose == PHONE_LOGS || purpose == PHONE_REPORT) {
+    char *snapshot = shares[purpose].snapshot ? strdup(shares[purpose].snapshot) : NULL;
+    pthread_mutex_unlock(&mu);
+    if (purpose == PHONE_LOGS) {
+      snapshot = applog_share_read();
+      pthread_mutex_lock(&mu);
+      int allowed = phone_valid(PHONE_LOGS, token);
+      pthread_mutex_unlock(&mu);
+      if (!allowed) {
+        free(snapshot);
+        reply(fd, 404, NULL, NULL, 0);
+        return;
+      }
+    }
+    const char *headers = purpose == PHONE_LOGS
+        ? "Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n"
+          "Content-Disposition: inline; filename=\"nuvio-noir-logs.txt\"\r\nCache-Control: no-store\r\n"
+        : "Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n";
+    const char *body = snapshot ? snapshot : purpose == PHONE_LOGS
+        ? "Share logs again on the TV.\n" : "No report is ready yet. Refresh it on the TV and share again.\n";
+    reply(fd, 200, headers, body, strlen(body));
+    free(snapshot);
+    return;
+  }
+  pthread_mutex_unlock(&mu);
   if (!strcmp(rest, "/collections/set")) {
-    col_set(fd, req + bodyAt, got - bodyAt, want);
+    col_set(fd, req + bodyAt, got - bodyAt, want, token);
     return;
   }
   if (!strcmp(rest, "/collections/clear")) {
     char *e = calloc(1, 1);
+    int allocated = e != NULL;
     pthread_mutex_lock(&mu);
-    free(colPend);
-    colPend = e;
+    int allowed = phone_valid(PHONE_COLLECTIONS, token);
+    if (e && allowed) {
+      free(colPend);
+      colPend = e;
+    } else
+      free(e);
     pthread_mutex_unlock(&mu);
-    reply(fd, 204, NULL, NULL, 0);
+    reply(fd, !allowed ? 404 : allocated ? 204 : 500, NULL, NULL, 0);
     return;
   }
   if (strcmp(rest, "/q") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt/set")) {
@@ -619,10 +651,11 @@ static void handle(int fd) {
     char key[1024];
     qparam(q, "key", key, sizeof key);
     pthread_mutex_lock(&mu);
-    int (*fn)(const char *) = rest[1] == 't' && rest[2] == 'm' ? keyFn : traktFn;
+    int allowed = phone_valid(purpose, token);
+    int (*fn)(const char *) = purpose == PHONE_TMDB ? keyFn : traktFn;
     pthread_mutex_unlock(&mu);
-    int r = fn ? fn(key) : 0;
-    reply(fd, r > 0 ? 204 : r == -2 ? 507 : r < 0 ? 503 : 400, NULL, NULL, 0);
+    int r = allowed && fn ? fn(key) : 0;
+    reply(fd, !allowed ? 404 : r > 0 ? 204 : r == -2 ? 507 : r < 0 ? 503 : 400, NULL, NULL, 0);
     return;
   }
   if (!strcmp(rest, "/q")) {
@@ -630,10 +663,13 @@ static void handle(int fd) {
     qparam(q, "text", raw, sizeof raw);
     clean_text(raw, t, sizeof t);
     pthread_mutex_lock(&mu);
-    typed.seq++;
-    snprintf(typed.text, sizeof typed.text, "%s", t);
+    int allowed = phone_valid(PHONE_SEARCH, token);
+    if (allowed) {
+      typed.seq++;
+      snprintf(typed.text, sizeof typed.text, "%s", t);
+    }
     pthread_mutex_unlock(&mu);
-    reply(fd, 204, NULL, NULL, 0);
+    reply(fd, allowed ? 204 : 404, NULL, NULL, 0);
     return;
   }
   Buf b = { 0 };
@@ -695,7 +731,14 @@ static void *srv_main(void *arg) {
   int lfd = (int)(size_t)arg;
   for (;;) {
     pthread_mutex_lock(&mu);
-    if (mono() > deadline
+    double now = mono();
+    int active = 0;
+    for (int i = 0; i < PHONE_COUNT; i++)
+      if (shares[i].deadline > now)
+        active = 1;
+      else if (shares[i].token[0])
+        clear_share(i);
+    if (!active
 #if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
         && !diag_left()
 #endif
@@ -762,12 +805,20 @@ static int start_listener(void) { /* mu held */
   }
   return 1;
 }
-int httpd_start(void) {
-  make_token();
-  take_strings();
+void httpd_logs_revoke(void) {
   pthread_mutex_lock(&mu);
-  deadline = mono() + IDLE_SEC;
-  int ok = start_listener();
+  clear_share(PHONE_LOGS);
+  pthread_mutex_unlock(&mu);
+}
+
+int httpd_search_extend(const char *url) {
+  const char *token = strstr(url, "/t/");
+  if (!token || strlen(token + 3) != PHONE_TOKEN_LEN)
+    return 0;
+  pthread_mutex_lock(&mu);
+  int ok = alive && phone_valid(PHONE_SEARCH, token + 3);
+  if (ok)
+    shares[PHONE_SEARCH].deadline = mono() + IDLE_SEC;
   pthread_mutex_unlock(&mu);
   return ok;
 }
@@ -816,20 +867,41 @@ static int lan_ip(char *out, size_t cap, int diagnostics) {
 #endif
 }
 int httpd_url(const char *suffix, char *out, size_t cap) {
-  char ip[64];
-  out[0] = 0;
-  if (!lan_ip(ip, sizeof ip, 0) || !httpd_start())
+  if (!cap)
     return 0;
-  if (suffix) {
-    pthread_mutex_lock(&mu);
-    if (!strcmp(suffix, "/logs"))
-      logsDeadline = deadline;
-    else if (!strcmp(suffix, "/tvprobe"))
-      tvprobeDeadline = deadline;
-    pthread_mutex_unlock(&mu);
+  out[0] = 0;
+  if (!suffix)
+    suffix = "";
+  int purpose = phone_route(suffix, 0);
+  if (purpose < 0 || strcmp(suffix, phonePages[purpose]))
+    return 0;
+  pthread_mutex_lock(&mu);
+  clear_share(purpose);
+  pthread_mutex_unlock(&mu);
+
+  char ip[64], token[PHONE_TOKEN_LEN + 1];
+  if (!lan_ip(ip, sizeof ip, 0) || !make_token(token))
+    return 0;
+  int length = snprintf(out, cap, "http://%s:%d/t/%s%s", ip, HTTPD_PORT, token, suffix);
+  if (length < 0 || (size_t)length >= cap) {
+    out[0] = 0;
+    return 0;
   }
-  snprintf(out, cap, "http://%s:%d/t/%s%s", ip, HTTPD_PORT, tok, suffix ? suffix : "");
-  return 1;
+  char *snapshot = purpose == PHONE_REPORT ? tvprobe_read(NULL, NULL) : NULL;
+  take_strings();
+  pthread_mutex_lock(&mu);
+  int ok = start_listener();
+  if (ok) {
+    memcpy(shares[purpose].token, token, sizeof token);
+    shares[purpose].deadline = mono() + IDLE_SEC;
+    shares[purpose].snapshot = snapshot;
+  }
+  pthread_mutex_unlock(&mu);
+  if (!ok) {
+    out[0] = 0;
+    free(snapshot);
+  }
+  return ok;
 }
 #if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
 int httpd_diag_url(char *out, size_t cap) {

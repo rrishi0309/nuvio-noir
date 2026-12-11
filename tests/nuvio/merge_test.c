@@ -238,6 +238,44 @@ static void t_progress_newer_phone(void) {
   cJSON_Delete(e);
   cJSON_Delete(rp);
 }
+static void t_opaque_episode(void) {
+  cJSON *lib = J("{}"), *empty = J("[]");
+  cJSON *rows = J("[{\"content_id\":\"show\",\"content_type\":\"series\",\"video_id\":\"provider-video\","
+                  "\"season\":0,\"episode\":5,\"position\":9000,\"duration\":120000,"
+                  "\"last_watched\":1795000000000,\"progress_key\":\"row-key\"},"
+                  "{\"content_id\":\"show\",\"video_id\":\"show\",\"position\":1000,"
+                  "\"duration\":120000,\"last_watched\":1794000000000,\"progress_key\":\"show\"}]");
+  NmIn in = base(lib, empty, rows, empty);
+  NmOut out;
+  nm_merge(&in, &out);
+  cJSON *l = cJSON_GetObjectItem(lib, "show"), *state = cJSON_GetObjectItem(l, "state");
+  CHECK(!strcmp(js_str(state, "nvProgressKey", ""), "row-key"), "pull stores the server key apart from the video ID");
+  nm_out_free(&out);
+
+  nm_progress_playback(state, "show", "provider-video", -1, -1);
+  cJSON_AddNumberToObject(l, NM_PROGRESS_EDIT, NOW);
+  nm_merge(&in, &out);
+  CHECK(out.writes && strstr(out.writes->body, "\"progress_key\":\"row-key\"") &&
+        strstr(out.writes->body, "\"season\":0,\"episode\":5"), "resume preserves the original key and coordinates");
+  nm_out_free(&out);
+
+  nm_progress_playback(state, "show", "another-provider-video", 1, 8);
+  cJSON_ReplaceItemInObject(state, "video_id", cJSON_CreateString("another-provider-video"));
+  nm_merge(&in, &out);
+  CHECK(out.writes && strstr(out.writes->body, "\"progress_key\":\"show_s1e8\"") &&
+        strstr(out.writes->body, "\"season\":1,\"episode\":8"), "a new opaque video uses its metadata");
+  nm_out_free(&out);
+
+  nm_progress_playback(state, "show", "provider:123:99", -1, -1);
+  cJSON_ReplaceItemInObject(state, "video_id", cJSON_CreateString("provider:123:99"));
+  nm_merge(&in, &out);
+  CHECK(!out.writes, "an unresolved series video writes neither the series key nor guessed coordinates");
+  nm_out_free(&out);
+  cJSON_Delete(rows);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+}
+
 static void t_progress_batches(void) {
   cJSON *lib = cJSON_CreateObject(), *e = J("[]");
   for (int i = 0; i < 2 * NM_PROGRESS_WRITE_LIMIT + 1; i++) {
@@ -253,7 +291,7 @@ static void t_progress_batches(void) {
   nm_merge(&in, &o);
   CHECK(!o.writes, "unknown rows beyond a capped progress pull are held");
   nm_out_free(&o);
-  in.progSince = NOW - 1;
+  in.progCapped = 0;
   nm_merge(&in, &o);
   int batches = 0, rows = 0;
   for (NmWrite *w = o.writes; w; w = w->next) {
@@ -264,7 +302,7 @@ static void t_progress_batches(void) {
     batches++;
     cJSON_Delete(body);
   }
-  CHECK(batches == 3 && rows == 101, "all TV edits go up after a complete freshness pull");
+  CHECK(batches == 3 && rows == 101, "all TV edits go up after a complete snapshot");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
@@ -349,6 +387,93 @@ static void t_watched_remove(void) {
   cJSON_Delete(e);
   cJSON_Delete(rw);
 }
+static void t_phone_removal_wins(void) {
+  cJSON *l = item("old", "movie", 0, NEW, NEW, 8000, 120000, "old");
+  cJSON *lib = obj_with(l), *empty = J("[]"), *seen = J("[\"old\"]");
+  cJSON_AddNumberToObject(l, NM_LIBRARY_EDIT, NOW);
+  cJSON_AddNumberToObject(l, NM_PROGRESS_EDIT, NOW);
+  cJSON_AddNumberToObject(cJSON_AddObjectToObject(l, NM_WATCHED_EDITS), NM_WATCHED_TITLE, NOW);
+  cJSON *state = cJSON_GetObjectItem(l, "state");
+  cJSON_ReplaceItemInObject(state, "timesWatched", cJSON_CreateNumber(1));
+  NmIn in = base(lib, empty, empty, empty);
+  in.prevIds = in.prevW = in.prevP = seen;
+  in.libCapped = in.watCapped = in.progCapped = 1;
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(!o.writes && !o.nChanged, "capped reads hold all pending edits");
+  nm_out_free(&o);
+
+  in.libCapped = in.watCapped = in.progCapped = 0;
+  nm_merge(&in, &o);
+  CHECK(!o.writes && o.nChanged == 1, "phone removals drop pending TV edits in all three collections");
+  CHECK(js_bool(l, "removed", 0) && js_num(state, "timeOffset", -1) == 0 &&
+        js_num(state, "timesWatched", -1) == 0, "the saved title, position and watched mark clear locally");
+  CHECK(!js_num(l, NM_LIBRARY_EDIT, 0) && !js_num(l, NM_PROGRESS_EDIT, 0) &&
+        !js_num(js_obj(l, NM_WATCHED_EDITS), NM_WATCHED_TITLE, 0), "discarded edits are no longer pending");
+  CHECK(cJSON_GetArraySize(o.libIds) == 1 && cJSON_GetArraySize(o.pKeys) == 1 &&
+        cJSON_GetArraySize(o.wKeys) == 1, "seen keys survive a complete empty reply");
+  nm_out_free(&o);
+
+  cJSON_ReplaceItemInObject(state, "timeOffset", cJSON_CreateNumber(8000));
+  cJSON_ReplaceItemInObject(state, "video_id", cJSON_CreateString("old"));
+  nm_merge(&in, &o);
+  CHECK(!o.writes && js_num(state, "timeOffset", -1) == 0, "phone clears a cached position without a TV edit too");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+  cJSON_Delete(seen);
+}
+
+static void t_library_type_identity(void) {
+  cJSON *local = item("same-id", "movie", 0, NEW, NEW, 0, 0, "");
+  cJSON *lib = obj_with(local), *empty = J("[]");
+  cJSON *snapshot = J("[{\"content_id\":\"same-id\",\"content_type\":\"series\"}]");
+  cJSON *seen = J("[\"movie\\nsame-id\"]");
+  cJSON_AddNumberToObject(local, NM_LIBRARY_EDIT, NOW);
+  NmIn in = base(lib, snapshot, empty, empty);
+  in.prevIds = seen;
+  NmOut out;
+  nm_merge(&in, &out);
+  CHECK(!out.writes && js_bool(local, "removed", 0) && !js_num(local, NM_LIBRARY_EDIT, 0),
+        "the same ID under a different type cannot revive a deleted library row");
+  nm_out_free(&out);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+  cJSON_Delete(snapshot);
+  cJSON_Delete(seen);
+}
+static void t_delta_removals(void) {
+  cJSON *snapshot = J("[{\"content_id\":\"old\",\"content_type\":\"movie\",\"progress_key\":\"opaque-key\"}]");
+  cJSON *deletes = J("[{\"operation\":\"delete\",\"content_id\":\"old\",\"content_type\":\"movie\",\"progress_key\":\"opaque-key\"}]");
+  cJSON *progressDelete = J("[{\"operation\":\"delete\",\"progress_key\":\"opaque-key\"}]");
+  const char *keys[] = { "movie\nold", "old", "old" };
+  for (int kind = 0; kind < NM_COLLECTIONS; kind++) {
+    cJSON *history = J("[]");
+    cJSON *final = nm_reconcile_delta(kind, snapshot, kind == NM_PROGRESS ? progressDelete : deletes, history);
+    CHECK(cJSON_IsArray(final) && !cJSON_GetArraySize(final), "a deletion after the snapshot removes its row");
+    int matched = 0;
+    const cJSON *k;
+    cJSON_ArrayForEach(k, history)
+      matched |= cJSON_IsString(k) && !strcmp(k->valuestring, keys[kind]);
+    CHECK(matched, "a deleted row keeps its local identity in server history");
+    cJSON_Delete(final);
+    cJSON_Delete(history);
+  }
+  cJSON *events = J("[{\"operation\":\"upsert\",\"event_id\":2,\"content_id\":\"old\","
+                    "\"content_type\":\"movie\",\"name\":\"Resaved\"},"
+                    "{\"operation\":\"delete\",\"event_id\":1,\"content_id\":\"old\",\"content_type\":\"movie\"}]");
+  cJSON *history = J("[]");
+  cJSON *final = nm_reconcile_delta(NM_LIBRARY, snapshot, events, history);
+  CHECK(cJSON_GetArraySize(final) == 1 && !strcmp(js_str(cJSON_GetArrayItem(final, 0), "name", ""), "Resaved"),
+        "a later upsert supersedes a deletion");
+  cJSON_Delete(final);
+  cJSON_Delete(history);
+  cJSON_Delete(events);
+  cJSON_Delete(snapshot);
+  cJSON_Delete(deletes);
+  cJSON_Delete(progressDelete);
+}
+
 static void t_big(void) { /* linear: 20000 rows against a library of 20000 */
   cJSON *lib = cJSON_CreateObject(), *rl = cJSON_CreateArray(), *e = J("[]");
   for (int i = 0; i < 20000; i++) {
@@ -377,10 +502,14 @@ int main(void) {
   t_progress_up();
   t_progress_finished();
   t_progress_newer_phone();
+  t_opaque_episode();
   t_progress_batches();
   t_watched();
   t_watched_up();
   t_watched_remove();
+  t_phone_removal_wins();
+  t_library_type_identity();
+  t_delta_removals();
   t_big();
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;

@@ -39,6 +39,7 @@ static struct {
   float foc[MAXP];
   void (*back)(void); /* opened by the profile panel: Back out of the pad or the form returns there */
   double shakeAt; /* a wrong PIN: the message shakes */
+  uintptr_t pinAttempt;
 } P;
 static Screen overlay;
 
@@ -49,6 +50,7 @@ static void close_now(void) {
   if (!P.open)
     return;
   P.open = 0;
+  P.pinAttempt++;
   P.outAt = app_now();
   if (app_overlay == &overlay)
     app_overlay = NULL;
@@ -79,10 +81,9 @@ static void leave_for(int index) {
   sync_after_switch();
 }
 static void on_pin(int ok, const char *err, void *ud) {
-  (void)ud;
-  P.busy = 0;
-  if (!P.open || !P.pinMode)
+  if ((uintptr_t)ud != P.pinAttempt || !P.open || !P.pinMode)
     return;
+  P.busy = 0;
   if (ok) {
     void (*f)(int) = P.onPin;
     int idx = P.pinFor.index;
@@ -163,7 +164,8 @@ static void add_submit(void) {
 }
 static void choose(int i) {
   if (i >= prof_count()) {
-    add_open();
+    if (can_add())
+      add_open();
     return;
   }
   NvProfile p;
@@ -213,7 +215,7 @@ static void pad_press(int k) {
     }
     if (n) {
       P.busy = 1;
-      prof_verify_pin(P.pinFor.index, P.pin, on_pin, NULL);
+      prof_verify_pin(P.pinFor.index, P.pin, on_pin, (void *)++P.pinAttempt);
     }
     return;
   }
@@ -227,7 +229,7 @@ static int current_locked(void) {
   for (int i = 0; i < prof_count(); i++)
     if (prof_get(i, &p) && p.index == prof_current())
       return p.pin;
-  return 0;
+  return !prof_local() && prof_current() > 0;
 }
 static int key(int k) {
   if (!P.open || (P.mode == PF_START && !app_splash_done))
@@ -267,6 +269,8 @@ static int key(int k) {
   if (P.pinMode) {
     if (k == K_BACK) {
       P.pinMode = 0;
+      P.pinAttempt++;
+      P.busy = 0;
       P.err[0] = 0;
       if (P.back)
         back_out();
@@ -438,6 +442,9 @@ static void draw(void) {
       if (P.open)
         hit_act(px, py, D, D + 30, h_act, i, 0);
     }
+    if (!prof_local())
+      text_draw(T("Add profiles in the Nuvio app on your phone"), SB_W / 2, y0 + rows * RH, 14, 500,
+                WHITE_A(175), 0, SB_W - 32, ALIGN_CENTER);
   } else if (!P.pinMode) {
     int n = tile_count();
     float D = n <= 5 ? 190 : 140, G = n <= 5 ? 64 : 40, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
@@ -454,6 +461,9 @@ static void draw(void) {
       if (P.open)
         hit_add(px, y, D, D, h_foc, h_act, i, 0);
     }
+    if (!prof_local())
+      text_draw(T("Add profiles in the Nuvio app on your phone"), SB_W / 2, y + D + 94, 26, 500,
+                WHITE_A(175), 0, SB_W - 64, ALIGN_CENTER);
   } else {
     static const char *const L[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK" };
     int ph = form_touch();
@@ -524,6 +534,7 @@ void profiles_at_start(void) {
 void profiles_open(int mode) {
   fprintf(stderr, "[profiles] open, mode %d\n", mode);
   P.open = 1;
+  P.pinAttempt++;
   P.was = 1;
   P.back = NULL;
   P.direct = P.setPin = P.rename = 0;
@@ -565,6 +576,8 @@ void profiles_open_pin(int i, void (*back)(void)) {
 }
 /* Settings, for a Stremio account: the add form straight away, or the pad that chooses the PIN of the profile in use */
 void profiles_open_add(void) {
+  if (!can_add())
+    return;
   profiles_open(PF_SWITCH);
   P.direct = 1;
   add_open();

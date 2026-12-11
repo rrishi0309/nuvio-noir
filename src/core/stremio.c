@@ -142,6 +142,10 @@ typedef struct {
 } CbBox;
 static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
   CbBox *x = ud;
+  if (st == -1) {
+    free(x);
+    return;
+  }
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *r = js_obj(j, "result");
   const char *ak = js_str(r, "authKey", NULL);
@@ -159,7 +163,7 @@ static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
   net_json_free(j);
   free(x);
 }
-void sb_login(const char *email, const char *password, SbCb cb, void *ud) {
+unsigned sb_login(const char *email, const char *password, SbCb cb, void *ud) {
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "email", email);
   cJSON_AddStringToObject(o, "password", password);
@@ -168,8 +172,9 @@ void sb_login(const char *email, const char *password, SbCb cb, void *ud) {
   CbBox *x = malloc(sizeof *x);
   x->cb = cb;
   x->ud = ud;
-  net_post_json(STREMIO_API "/api/login", body, on_login, x);
+  unsigned req = net_post_json(STREMIO_API "/api/login", body, on_login, x);
   free(body);
+  return req;
 }
 static void on_user(int st, const unsigned char *b, size_t n, void *ud) {
   CbBox *x = ud;
@@ -2131,7 +2136,8 @@ int lib_cw_info(const Item *it, CwInfo *out) {
 }
 static char progId[64];
 static Uint32 progPushT;
-void lib_set_progress(const char *id, const Item *it, const char *vid, double to, double dur, int force) {
+void lib_set_progress(const char *id, const Item *it, const char *vid, double to, double dur, int force,
+                      int season, int episode) {
   cJSON *l = lib_get(id);
   if (!l)
     l = lib_new_item(it);
@@ -2158,7 +2164,8 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
   if (acct_is_nuvio()) {
     double old = js_num(s, "timeOffset", 0);
     int same = !strcmp(vid ? vid : "", js_str(s, "video_id", ""));
-    if (to > 0 && (!same || old != to || js_num(s, "duration", 0) != dur))
+    int identityChanged = nm_progress_playback(s, id, vid ? vid : "", season, episode);
+    if (to > 0 && (!same || identityChanged || old != to || js_num(s, "duration", 0) != dur))
       nv_stamp(l, NM_PROGRESS_EDIT, 1);
     else if (to <= 0 && same && old > 0)
       nv_stamp(l, NM_PROGRESS_EDIT, 0);

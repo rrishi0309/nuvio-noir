@@ -751,10 +751,8 @@ static void cat_now(void) {
 static void phone_ask(void) {
   if (!SB_PHONE_TYPE || form_touch())
     return; /* (a phone types on itself) */
-  if (S.qrOk) {
-    httpd_start();
+  if (S.qrOk && httpd_search_extend(S.qrUrl))
     return;
-  }
   S.qrAt = app_now();
   S.qrOk = httpd_url("", S.qrUrl, sizeof S.qrUrl);
 }

@@ -14,7 +14,7 @@
 
 typedef struct NmEdit {
   struct NmEdit *next;
-  char *id, *key;
+  char *id, *key, *seenKey;
   double stamp;
 } NmEdit;
 
@@ -28,21 +28,27 @@ typedef struct NmWrite {
 typedef struct {
   cJSON *lib; /* this device's library, a copy: object keyed by id, changed in place */
   const cJSON *rLib, *rProg, *rWat; /* the rows that came down (arrays) */
-  const cJSON *prevIds, *prevW; /* what came down last time (arrays of strings, or NULL) */
+  const cJSON *prevIds, *prevW, *prevP; /* server identities observed on this profile */
   double now; /* epoch ms at the start of the pull */
   int profile; /* p_profile_id */
   const char *client; /* p_origin_client_id */
   int libCapped, watCapped; /* absence from these pulls is inconclusive */
   int progCapped;
-  double progSince; /* a complete second pull included rows changed since this time, even if the first was capped */
 } NmIn;
 
 typedef struct {
   cJSON **changed;
   int nChanged; /* items of in->lib that differ from what the device had */
   NmWrite *writes;
-  cJSON *libIds, *wKeys; /* to keep for next time (prevIds, prevW); owned here */
+  cJSON *libIds, *wKeys, *pKeys; /* cumulative server identities, owned here */
 } NmOut;
+
+typedef enum { NM_LIBRARY, NM_PROGRESS, NM_WATCHED, NM_COLLECTIONS } NmCollection;
+/* Overlay the latest delta event for each row on a snapshot and add observed keys to the profile's history. */
+cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history);
+
+/* Update the identity of a local playback position. Returns whether the identity changed. */
+int nm_progress_playback(cJSON *state, const char *id, const char *video, int season, int episode);
 
 void nm_merge(const NmIn *in, NmOut *out);
 void nm_out_free(NmOut *out);

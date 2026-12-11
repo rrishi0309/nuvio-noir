@@ -31,9 +31,8 @@ unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud);
    replaces the app's. contentType NULL or "" sends none of ours. net_post_hdr_t: a timeout other than 20 s */
 unsigned net_post_hdr_t(const char *url, const char *body, const char *contentType, const char *headers, int timeoutMs,
                         NetCb cb, void *ud);
-/* a POST / PUT of raw bytes (safe from any thread); headers: one "Name: value" per line, or NULL */
-unsigned net_send(const char *method, const char *url, const char *headers, const void *body, size_t len, int timeoutMs,
-                  NetCb cb, void *ud);
+/* Account request to the configured endpoint only. A NULL JSON body selects GET. */
+unsigned net_account(const char *url, const char *headers, const char *json, int timeoutMs, NetCb cb, void *ud);
 /* a GET allowed to take longer (or shorter) than the usual 20 s, e.g. stream addons that resolve debrid links */
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud);
 void net_cancel(unsigned id);
@@ -97,7 +96,8 @@ int net_stream_sync(const char *url, int timeoutMs, NetSink sink, void *ud);
    stallSec seconds without a byte. Worker threads only. The HTTP status, 0 when it failed, -1 when the sink stopped it
  */
 typedef void (*NetHdrSink)(const char *line, void *ud);
-int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec);
+int net_pipe_sync(const char *url, const char *headers, const char *byteRange, int head, NetHdrSink hs, NetSink sink,
+                  void *ud, int stallSec);
 
 /* Ranged reads on one kept-alive connection (worker threads only: it blocks). net_range_get reads
    [start, start+len) into *out (malloc'd, *got bytes; a short read returns what came) and the file's

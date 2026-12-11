@@ -244,7 +244,7 @@ static void rs_hdr(const char *line, void *ud) {
 }
 static int rs_sink(const unsigned char *p, size_t n, void *ud) { (void)p; (void)n; (void)ud; return -1; } /* (the first bytes are enough) */
 static void *rs_thread(void *a) {
-  RsHop *h = a; Uint32 t0 = SDL_GetTicks(); int r = net_pipe_sync(h->in, "Range: bytes=0-0", 0, rs_hdr, rs_sink, h, 8);
+  RsHop *h = a; Uint32 t0 = SDL_GetTicks(); int r = net_pipe_sync(h->in, NULL, "0-0", 0, rs_hdr, rs_sink, h, 8);
   h->done(h, r, t0);
   free(h);
   return NULL;

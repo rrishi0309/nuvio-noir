@@ -72,6 +72,17 @@ int main(void) {
 
   /* the new bundle against the running one */
   const char *id = "io.github.rrishi0309.nuvionoir";
+  const char *name = "io.github.rrishi0309.nuvionoir_0.2.1_arm.ipk";
+  const char *asset = "https://github.com/rrishi0309/nuvio-noir/releases/download/v0.2.1/"
+                      "io.github.rrishi0309.nuvionoir_0.2.1_arm.ipk";
+  check(upd_release_asset(id, "0.2.1", "_arm.ipk", name, asset, H), "exact release asset and uppercase SHA-256");
+  check(!upd_release_asset(id, "0.2.1", "_arm.ipk", name, "https://other.invalid/download/file_arm.ipk", h),
+        "another repository cannot supply the asset");
+  check(!upd_release_asset("com.other.app", "0.2.1", "_arm.ipk", name, asset, h), "exact app ID required");
+  check(!upd_release_asset(id, "0.2.2", "_arm.ipk", name, asset, h), "version must match filename and tag");
+  check(!upd_release_asset(id, "0.2.1", "_arm.ipk", name, asset, "01234"), "a digest needs 64 hex digits");
+  check(!upd_ver_valid("0.2.1'") && !upd_ver_valid("0.2.1-test") && !upd_ver_valid("0.2") &&
+        !upd_ver_valid("2147483648.2.1"), "only bounded numeric versions are accepted");
   check(upd_bundle_refusal(id, "3.0.0", id, "3.1.0", "3.1.0") == UPD_REFUSE_NONE, "newer, same id, as offered");
   check(upd_bundle_refusal(id, "3.0.0", "com.other.app", "3.1.0", "3.1.0") == UPD_REFUSE_ID, "another bundle id");
   check(upd_bundle_refusal(id, "3.0.0", id, "3.0.0", "3.0.0") == UPD_REFUSE_NOT_NEWER, "the same version");

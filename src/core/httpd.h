@@ -12,10 +12,10 @@ int httpd_diag_start(void); /* keeps the listener available without extending an
 int httpd_diag_url(char *out, size_t cap);
 #endif
 
-/* on (or kept on) for 15 more minutes; the pages take the app's current language. 0 = the port is taken */
-int httpd_start(void);
-/* the address to put in a QR: "http://<LAN IP>:8099/t/<token><suffix>" (suffix "", "/tmdb", "/trakt", "/logs", "/tvprobe");
-   0 (and "") when the TV has no network address. Starts the server. The logs and TV report routes expire 15 minutes after its own URL is issued. */
+/* Extend an unexpired search link. Returns 0 when it needs to be reissued. */
+int httpd_search_extend(const char *url);
+void httpd_logs_revoke(void); /* called before replacing the shared log snapshot */
+/* Start the server and issue a fresh 15-minute link for the given page. The previous link for that page expires. */
 int httpd_url(const char *suffix, char *out, size_t cap);
 /* the address as shown under a code, the token hidden ("/t/••••") */
 void httpd_url_shown(const char *url, char *out, size_t cap);

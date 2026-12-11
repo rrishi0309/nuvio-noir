@@ -149,6 +149,17 @@ int sound_codec_bad(int codec, unsigned caps, int dtsMode, int dtsUnavailable, i
   return (codec == SOUND_DTS || codec == SOUND_DTSHD) &&
          (forceDts || dtsMode == 1 || (dtsMode == 0 && !sound_codec_passes(codec, caps) && dtsUnavailable));
 }
+SoundImmersive sound_immersive(const char *reported) {
+  if (!reported)
+    return SOUND_IMMERSIVE_UNKNOWN;
+  if (!strcasecmp(reported, "atmos") || !strcasecmp(reported, "dolby atmos") ||
+      !strcasecmp(reported, "dolby_atmos") || !strcasecmp(reported, "dolby_atmos_joc") ||
+      !strcasecmp(reported, "dolby atmos joc") || !strcasecmp(reported, "joc"))
+    return SOUND_IMMERSIVE_ATMOS;
+  if (!strcasecmp(reported, "none") || !strcasecmp(reported, "off") || !strcasecmp(reported, "not_atmos"))
+    return SOUND_IMMERSIVE_NONE;
+  return SOUND_IMMERSIVE_UNKNOWN;
+}
 int sound_atmos_priority(int codec, int atmos, unsigned caps, int preferDolby) {
   int receiver = !!(caps & SOUND_PASS_TRUEHD);
   if (codec == SOUND_EAC3 && atmos)

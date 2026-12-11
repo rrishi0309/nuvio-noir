@@ -38,7 +38,7 @@ static struct {
   char code[32], link[400], stat[128];
   int qrOk, started;
   double pollAt;
-  unsigned pollReq;
+  unsigned pollReq, passwordReq;
   int revealed;
   double revealAt;
   Timer1 in;
@@ -55,6 +55,18 @@ static struct {
   int teZone; /* the field te belongs to */
 } L;
 
+static uintptr_t loginAttempt = 1;
+static void cancel_attempt(void) {
+  loginAttempt++;
+  nv_login_cancel();
+  if (L.pollReq)
+    net_cancel(L.pollReq);
+  if (L.passwordReq)
+    net_cancel(L.passwordReq);
+  L.pollReq = L.passwordReq = 0;
+  L.polling = L.qrOk = L.started = 0;
+}
+
 static void reveal(void) {
   if (L.revealed)
     return;
@@ -63,7 +75,8 @@ static void reveal(void) {
 }
 static void on_read(int status, const unsigned char *body, size_t len, void *ud) {
   (void)len;
-  (void)ud;
+  if ((uintptr_t)ud != loginAttempt)
+    return;
   L.pollReq = 0;
   if (status != 200 || L.done || L.svc)
     return;
@@ -86,8 +99,7 @@ static void on_read(int status, const unsigned char *body, size_t len, void *ud)
 }
 static void on_create(int status, const unsigned char *body, size_t len, void *ud) {
   (void)len;
-  (void)ud;
-  if (L.svc)
+  if ((uintptr_t)ud != loginAttempt || L.svc || L.done)
     return;
   cJSON *j = status == 200 ? net_json(body) : NULL;
   const char *code = js_str(j, "code", NULL), *link = js_str(j, "link", NULL);
@@ -132,19 +144,14 @@ static void start_qr(void) {
   if (L.svc)
     nv_qr_start(on_nv_qr, NULL);
   else
-    net_get("https://link.stremio.com/api/create", on_create, NULL);
+    net_account("https://link.stremio.com/api/create", NULL, NULL, 20000, on_create, (void *)loginAttempt);
 }
 static void set_service(int v) { /* only the chosen service is asked: a Stremio user never reaches Nuvio's server */
-  if (v == L.svc || (v && !nv_configured()) || L.done || L.loadingProfiles || L.adding)
+  if ((v == L.svc && (L.qrOk || !L.stat[0])) || (v && !nv_configured()) || L.done || L.loadingProfiles || L.adding)
     return;
+  cancel_attempt();
   L.svc = v;
-  if (L.pollReq)
-    net_cancel(L.pollReq);
-  L.pollReq = 0;
-  L.polling = 0;
-  L.qrOk = 0;
   L.code[0] = L.link[0] = L.stat[0] = L.err[0] = 0;
-  L.started = 0;
   start_qr();
 }
 static void step(void) {
@@ -174,6 +181,7 @@ static void on_lib(int changed, void *ud) {
 void login_finish(const char *ak) {
   if (L.done)
     return;
+  cancel_attempt();
   L.done = 1;
   L.editing = 0;
   SDL_StopTextInput();
@@ -202,16 +210,19 @@ static void on_profiles(int ok, const char *err, void *ud) {
   (void)ud;
   L.loadingProfiles = 0;
   if (!ok) {
-    if (!nv_signed_in()) {
-      login_back_to_form();
-    }
+    login_back_to_form();
     snprintf(L.err, sizeof L.err, "%s", T(err && *err ? err : "Sign-in failed"));
     return;
   }
-  if (getenv("SB_NV_PROFILE")) {
-    login_profile_go(atoi(getenv("SB_NV_PROFILE")));
-    return;
-  } /* development: chosen without the remote */
+  const char *forced = getenv("SB_NV_PROFILE");
+  if (forced) {
+    NvProfile p;
+    for (int i = 0; i < nv_profile_count(); i++)
+      if (nv_profile_get(i, &p) && p.index == atoi(forced) && !p.pin) {
+        login_profile_go(p.index);
+        return;
+      }
+  } /* development: an unlocked profile can be selected without a remote */
   profiles_open(PF_SIGNIN);
 }
 static void nv_signed(void) {
@@ -232,16 +243,13 @@ void login_back_to_form(void) {
 }
 static void on_nv_poll(int ok, const char *err, void *ud) {
   (void)ud;
-  L.polling = 0;
-  if (L.done)
+  if (L.done || !L.svc)
     return;
+  L.polling = 0;
   if (ok) {
-    L.svc = 1;
     nv_signed();
     return;
   }
-  if (!L.svc)
-    return;
   if (err && !strcmp(err, "expired")) {
     L.started = 0;
     start_qr();
@@ -251,17 +259,23 @@ static void on_nv_poll(int ok, const char *err, void *ud) {
 }
 static void on_nv_login(int ok, const char *err, void *ud) {
   (void)ud;
+  if (!L.svc || L.done)
+    return;
   if (!ok) {
     snprintf(L.err, sizeof L.err, "%s", T(err && *err ? err : "Sign-in failed"));
+    start_qr();
     return;
   }
   L.err[0] = 0;
   nv_signed();
 }
 static void on_login(int ok, const char *err, void *ud) {
-  (void)ud;
+  if ((uintptr_t)ud != loginAttempt || L.svc || L.done)
+    return;
+  L.passwordReq = 0;
   if (!ok) {
     snprintf(L.err, sizeof L.err, "%s", err && *err ? err : T("Sign-in failed"));
+    start_qr();
     return;
   }
   L.err[0] = 0; /* sb_login stored the key and the user */
@@ -272,12 +286,13 @@ static void do_email(void) {
     snprintf(L.err, sizeof L.err, "%s", T("Enter email and password"));
     return;
   }
+  cancel_attempt();
   L.err[0] = 0;
   toast(T("Signing in…"), 1500, NULL);
   if (L.svc)
     nv_login_email(L.email, L.pass, on_nv_login, NULL);
   else
-    sb_login(L.email, L.pass, on_login, NULL);
+    L.passwordReq = sb_login(L.email, L.pass, on_login, (void *)loginAttempt);
 }
 static void enter(const void *p) {
   if (p && !strncmp((const char *)p, "load:", 5)) {
@@ -312,9 +327,7 @@ static void enter(const void *p) {
   start_qr();
 }
 static void leave(void) {
-  if (L.pollReq)
-    net_cancel(L.pollReq);
-  L.pollReq = 0;
+  cancel_attempt();
   SDL_StopTextInput();
   L.editing = 0;
 }
@@ -531,7 +544,7 @@ static void tick(float dt) {
   } else if (L.qrOk && !L.done && !L.pollReq && app_now() >= L.pollAt) {
     char u[320];
     snprintf(u, sizeof u, "https://link.stremio.com/api/read?code=%s", L.code);
-    L.pollReq = net_get(u, on_read, NULL);
+    L.pollReq = net_account(u, NULL, NULL, 20000, on_read, (void *)loginAttempt);
     L.pollAt = app_now() + 2.5;
   }
   if (L.done) {

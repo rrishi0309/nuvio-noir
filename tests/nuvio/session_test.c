@@ -1,0 +1,184 @@
+/* Drive the production account code against an in-memory transport. */
+#include "core/net.h"
+#include "core/nuvio.h"
+#include "core/store.h"
+#include "cJSON.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_REQUESTS 64
+static struct {
+  char url[700], headers[3000], body[1000];
+  NetCb cb;
+  void *ud;
+} requests[MAX_REQUESTS];
+static unsigned count;
+
+unsigned net_account(const char *url, const char *headers, const char *body, int timeoutMs, NetCb cb, void *ud) {
+  assert(count < sizeof requests / sizeof requests[0]);
+  assert(timeoutMs > 0);
+  snprintf(requests[count].url, sizeof requests[count].url, "%s", url);
+  snprintf(requests[count].headers, sizeof requests[count].headers, "%s", headers);
+  snprintf(requests[count].body, sizeof requests[count].body, "%s", body ? body : "");
+  requests[count].cb = cb;
+  requests[count].ud = ud;
+  return ++count;
+}
+
+static int random_ok = 1;
+int plat_random(void *buffer, int n) {
+  assert(n == 20);
+  memset(buffer, 0xa5, (size_t)n);
+  return random_ok;
+}
+void lib_invalidate(void) {}
+void recs_account_changed(void) {}
+const char *plat_device_name(void) { return "fixture"; }
+void plat_thread_background(int nice) { (void)nice; }
+#include <SDL2/SDL.h>
+Uint64 SDL_GetPerformanceFrequency(void) { return 1000; }
+Uint64 SDL_GetPerformanceCounter(void) { return 0; }
+Uint32 SDL_GetTicks(void) { return 0; }
+
+
+static void logout(int chosen, const char *expires) {
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", expires);
+  store_set("acctKind", "nuvio");
+  if (chosen)
+    store_set("nvProfile", "1");
+  unsigned req = count;
+  nv_logout();
+  assert(!nv_signed_in());
+  assert(count == req + 1);
+  assert(!strcmp(requests[req].url, "https://account.invalid/auth/v1/logout?scope=local"));
+  assert(!strcmp(requests[req].headers, "apikey: k\nAuthorization: Bearer tv-session\nAccept: application/json"));
+  assert(!strcmp(requests[req].body, "{}"));
+}
+
+static void reply(unsigned req, int status, const char *json) {
+  assert(req < count && requests[req].cb);
+  NetCb cb = requests[req].cb;
+  requests[req].cb = NULL;
+  cb(status, (const unsigned char *)json, strlen(json), requests[req].ud);
+}
+
+static void done(int ok, const char *error, void *ud) {
+  (void)error;
+  *(int *)ud = ok;
+}
+
+static void late_refresh(int replace) {
+  store_set("nvAccess", "old-session");
+  store_set("nvRefresh", "old-refresh");
+  store_set("nvExp", "0");
+  unsigned refresh = count;
+  int pin = -1;
+  nv_profile_verify_pin(2, "1234", done, &pin);
+  assert(count == refresh + 1 && strstr(requests[refresh].url, "grant_type=refresh_token"));
+  assert(pin == -1);
+  if (replace) {
+    int login = -1;
+    unsigned password = count;
+    nv_login_email("viewer@example.invalid", "fixture", done, &login);
+    reply(password, 200, "{\"access_token\":\"new-session\",\"refresh_token\":\"new-refresh\"}");
+    assert(login == 1);
+  } else
+    nv_logout();
+  unsigned after = count;
+  reply(refresh, 200, "{\"access_token\":\"stale-session\",\"refresh_token\":\"stale-refresh\"}");
+  assert(nv_signed_in() == replace);
+  assert(!strcmp(store_get("nvAccess", ""), replace ? "new-session" : ""));
+  assert(count == after && pin == 0);
+  if (replace)
+    nv_logout();
+}
+
+static void profile_locks(void) {
+  const char *rows = "[{\"profile_index\":1,\"name\":\"Viewer\"},{\"profile_index\":2,\"name\":\"Locked\"}]";
+  const char *locks = "[{\"profile_index\":2,\"pin_enabled\":true}]";
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", "4102444800");
+  store_set("nvOwner", "test");
+  int ok = -1;
+  unsigned req = count;
+  nv_pull_profiles(NULL, NULL);
+  nv_pull_profiles(done, &ok);
+  assert(count == req + 1);
+  reply(req, 200, rows);
+  assert(nv_profile_count() == 0 && ok == -1);
+  reply(req + 1, 403, "[]");
+  assert(nv_profile_count() == 0 && ok == 0);
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req, 200, rows);
+  reply(req + 1, 200, locks);
+  NvProfile p;
+  assert(ok == 1 && nv_profile_count() == 2);
+  assert(nv_profile_get(0, &p) && !p.pin);
+  assert(nv_profile_get(1, &p) && p.pin);
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req, 200, "[{\"profile_index\":1,\"name\":\"Renamed\"}]");
+  reply(req + 1, 200, "[{\"profile_index\":2,\"pin_enabled\":null}]");
+  assert(nv_profile_count() == 2);
+  assert(nv_profile_get(0, &p) && !strcmp(p.name, "Viewer") && p.pin);
+  assert(nv_profile_get(1, &p) && p.pin);
+  nv_logout();
+}
+
+static void abandoned_login(int exchanging) {
+  int ok = -1;
+  unsigned start = count;
+  nv_qr_start(done, &ok);
+  reply(start, 200, "{\"access_token\":\"anon\"}");
+  assert(strstr(requests[start + 1].body, "\"p_device_nonce\":\"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5\""));
+  reply(start + 1, 200, "{\"device_code\":\"dc\",\"user_code\":\"user\",\"verification_uri_complete\":\"https://account.invalid\"}");
+  assert(ok == 1);
+  unsigned poll = count;
+  ok = -1;
+  nv_qr_poll(done, &ok);
+  if (exchanging) {
+    reply(poll, 200, "{\"status\":\"approved\"}");
+    assert(count == poll + 2 && strstr(requests[poll + 1].url, "tv-logins-exchange"));
+  }
+  nv_login_cancel(); /* switching services abandons this login before the callback */
+  unsigned after = count;
+  if (exchanging)
+    reply(poll + 1, 200, "{\"access_token\":\"stale-session\",\"refresh_token\":\"stale-refresh\"}");
+  else
+    reply(poll, 200, "{\"status\":\"approved\"}");
+  assert(count == after && !nv_signed_in() && ok == -1);
+}
+
+static void qr_random_failure(void) {
+  int ok = -1;
+  unsigned before = count;
+  random_ok = 0;
+  nv_qr_start(done, &ok);
+  random_ok = 1;
+  assert(ok == 0 && count == before && !*nv_qr_code() && !*nv_qr_link());
+}
+
+int main(int argc, char **argv) {
+  assert(argc == 2);
+  assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
+  assert(!setenv("SB_NV_KEY", "k", 1));
+  unsetenv("SB_NV_URL2");
+  store_init(argv[1]);
+  logout(1, "4102444800"); /* Settings sign-out with a selected profile */
+  logout(0, "0"); /* Back from the sign-in profile chooser, even when the token needs renewal */
+  late_refresh(0);
+  late_refresh(1);
+  profile_locks();
+  abandoned_login(0);
+  abandoned_login(1);
+  qr_random_failure();
+  puts("account session and profile tests passed");
+}

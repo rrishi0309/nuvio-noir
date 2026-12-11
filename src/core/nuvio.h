@@ -15,6 +15,7 @@ void nv_logout(void); /* ends the session and forgets everything kept for it her
 int nv_session_lost(void); /* the server refused the kept session: once true, the app shows sign-in again */
 
 /* the code on the TV: cb(ok, err) then nv_qr_code() / nv_qr_link() hold what to show */
+void nv_login_cancel(void); /* discard replies from an abandoned sign-in attempt */
 void nv_qr_start(NvDoneCb cb, void *ud);
 const char *nv_qr_code(void);
 const char *nv_qr_link(void);
@@ -40,9 +41,6 @@ int nv_profile_get(int i, NvProfile *out);
 int nv_profile_current(void); /* 0 when none chosen yet */
 const char *nv_profile_name(void);
 void nv_profile_verify_pin(int index, const char *pin, NvDoneCb cb, void *ud);
-void nv_profile_add(
-    const char *name, NvDoneCb cb,
-    void *ud); /* one more profile on the account, using the primary's addons; cb after the list is pulled again */
 void nv_profile_select(int index); /* another profile: its data swapped in from this device's kept copy, no download */
 int nv_profile_kept(int index); /* this device already holds that profile's copy */
 void nv_scope(int index, char *out, size_t cap);

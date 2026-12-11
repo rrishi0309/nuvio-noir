@@ -1,14 +1,16 @@
-# Samsung TVs (preview)
+# Better Stremio’s Samsung preview (upstream reference)
 
-The Samsung build is a preview, and we have not run it on a Samsung TV yet. It builds on the [Stremio Origin Samsung port](https://github.com/stremio-origin/tizen) at version 1.1.0, which so far works best on Tizen 4 to 5.5 (TVs from about 2018 to 2020). On newer TVs that port often closes during start-up. If Origin fails on your TV, [open an issue](https://github.com/betterstremio/origin/issues) with the TV model, its Tizen version and what you saw.
+This guide describes Better Stremio’s Origin package for Samsung TVs. Nuvio Noir releases publish the LG webOS IPK.
 
-Each release has `io.github.betterstremio.origin_<version>_tizen-beta.tpk` and its `.sha256`. The Samsung package ID is `BtrOrigin1` and the app ID is `BtrOrigin1.StremioOrigin`.
+Better Stremio’s Samsung preview builds on the [Stremio Origin Samsung port](https://github.com/stremio-origin/tizen) at version 1.1.0, which so far works best on Tizen 4 to 5.5 (TVs from about 2018 to 2020). On newer TVs that port often closes during start-up. If Origin fails on your TV, [open an issue](https://github.com/betterstremio/origin/issues) with the TV model, its Tizen version and what you saw.
+
+The upstream Samsung package is named `io.github.betterstremio.origin_<version>_tizen-beta.tpk` and comes with a `.sha256` file. The Samsung package ID is `BtrOrigin1` and the app ID is `BtrOrigin1.StremioOrigin`.
 
 ## Install in Developer Mode
 
 1. Put the TV and the computer running Apps2Samsung on the same network, and find the computer's LAN IP address.
 2. On the TV, open **Apps** and enter **12345** with the remote or its on-screen number pad. Turn **Developer Mode** on, enter the computer's IP address, and restart the TV. The Apps screen should now say **Develop Mode**.
-3. Download the TPK and its `.sha256` from the [latest release](https://github.com/betterstremio/origin/releases/latest). To check the download, run `sha256sum -c` (or `shasum -a 256 -c`) on the `.sha256` file in the same folder. On Windows, `Get-FileHash -Algorithm SHA256 <TPK>` should print the first field of the `.sha256` file.
+3. Download the TPK and its `.sha256` from the [Better Stremio releases](https://github.com/betterstremio/origin/releases/latest). To check the download, run `sha256sum -c` (or `shasum -a 256 -c`) on the `.sha256` file in the same folder. On Windows, `Get-FileHash -Algorithm SHA256 <TPK>` should print the first field of the `.sha256` file.
 4. In [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung), select the TV and install the TPK as a custom package. Sign in to Samsung if it asks. Apps2Samsung signs the package for that TV.
 5. Open **Origin** from Apps and sign in.
 

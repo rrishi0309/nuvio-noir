@@ -42,7 +42,7 @@ const char *plat_ui_locale(void);
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs);
 /* a call that answers more than once ({"subscribe":true}): each reply's payload reaches cb on the main thread,
    from plat_luna_pump() (call it every frame while one runs). A handle, or 0 when the call could not be made
-   (always 0 off webOS) */
+   (always 0 off webOS). Subscribe, cancel and pump from the main thread. */
 typedef void (*PlatLunaCb)(const char *payload, void *ud);
 unsigned long plat_luna_subscribe(const char *uri, const char *payload, PlatLunaCb cb, void *ud);
 void plat_luna_cancel(unsigned long handle);

@@ -701,7 +701,7 @@ static void parse_tracks(const char *p) {
       char codec[16];
       str_in(o, e, "\"codec\":\"", codec, sizeof codec);
       str_in(o, e, "\"immersive\":\"", t->immersive, sizeof t->immersive);
-      t->atmos = strcasestr(t->immersive, "atmos") != NULL;
+      t->atmos = sound_immersive(t->immersive) == SOUND_IMMERSIVE_ATMOS;
       double ch = num_in(o, e, "\"channels\":");
       snprintf(t->name, sizeof t->name, "%s%s%s", codec,
                ch == 6   ? " 5.1"
@@ -757,7 +757,7 @@ static void parse_audio_info(const char *payload) {
                                 .channels = cJSON_IsNumber(channels) ? channels->valueint : 0 };
     snprintf(S.audioReport.codec, sizeof S.audioReport.codec, "%s", codec ? codec : "");
     snprintf(S.audioReport.immersive, sizeof S.audioReport.immersive, "%s", immersive ? immersive : "");
-    S.audioReport.atmos = strcasestr(S.audioReport.immersive, "atmos") != NULL;
+    S.audioReport.atmos = sound_immersive(S.audioReport.immersive) == SOUND_IMMERSIVE_ATMOS;
     S.hasAudioReport = 1;
     if (S.declarationMode == DECL_AUTO && S.audioReport.atmos &&
         (!codec || !*codec || sound_codec(codec) == SOUND_EAC3)) {
@@ -1645,7 +1645,8 @@ int video_audio_tracks(VidTrack *out, int max) {
   if (S.hasAudioReport && S.audioReport.immersive[0])
     for (int i = 0; i < n; i++)
       if (out[i].idx == S.audioReport.idx) {
-        out[i].atmos = S.audioReport.atmos;
+        if (sound_immersive(S.audioReport.immersive) != SOUND_IMMERSIVE_UNKNOWN)
+          out[i].atmos = S.audioReport.atmos;
         snprintf(out[i].immersive, sizeof out[i].immersive, "%s", S.audioReport.immersive);
         break;
       }

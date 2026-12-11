@@ -46,7 +46,7 @@ const char *sb_auth_key(void);
 const char *sb_user_email(void);
 const char *sb_user_id(void);
 typedef void (*SbCb)(int ok, const char *err, void *ud);
-void sb_login(const char *email, const char *password, SbCb cb, void *ud);
+unsigned sb_login(const char *email, const char *password, SbCb cb, void *ud);
 void sb_finish_login(const char *authKey, SbCb cb, void *ud); /* QR sign-in: fetches the user */
 void sb_logout(void);
 void sb_forget_local(void); /* this TV signs out (its kept account, addons, library), the session itself left alone */
@@ -150,7 +150,7 @@ cJSON *lib_new_item(const Item *it);
 void lib_save(cJSON *lit); /* mtime, store, push */
 /* force = push to the account now (pause, close, end); otherwise at most once a minute */
 void lib_set_progress(const char *id, const Item *it, const char *vid, double timeOffsetMs, double durationMs,
-                      int force);
+                      int force, int season, int episode);
 void lib_invalidate(void);
 void lib_commit(void); /* many items changed in place: one version bump, one save */
 unsigned lib_version(void); /* bumps on every change: boards rebuild when it moves */

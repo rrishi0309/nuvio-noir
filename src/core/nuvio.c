@@ -7,7 +7,6 @@
 #include "core/app.h"
 #include "core/sync.h"
 #include <limits.h>
-#include <strings.h>
 #include "core/stremio.h"
 #include "core/nuvio_merge.h"
 #include "core/nuvio_home.h"
@@ -16,6 +15,7 @@
 #include "screens/player.h"
 #include "platform/plat.h"
 #include "core/net.h"
+#include "core/url.h"
 #include "core/store.h"
 #include "core/json.h"
 #include "sbkeys.h"
@@ -72,13 +72,15 @@ typedef void (*BodyCb)(int st, const unsigned char *b, size_t n,
 typedef struct NvReq {
   char path[400];
   char *body;
-  int bear, retried, fb, get, writeGen;
+  int bear, retried, fb, get, writeGen, refresh;
+  unsigned authGen, loginGen;
   RawCb cb;
   BodyCb bcb;
   void *ud;
 } NvReq;
 static char qrBearer[2048];
 static int lost;
+static unsigned authGen = 1, loginGen = 1;
 static int syncGen = 1; /* moves with the profile */
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
@@ -92,6 +94,16 @@ static void finish(NvReq *r, int st, const cJSON *j) {
 }
 static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   NvReq *r = ud;
+  if (r->authGen && r->authGen != authGen) {
+    if (r->refresh)
+      r->cb = NULL;
+    finish(r, -1, NULL);
+    return;
+  }
+  if (r->loginGen && r->loginGen != loginGen) {
+    finish(r, -1, NULL);
+    return;
+  }
   if (!r->writeGen && (st == 0 || st == 408 || st >= 500) && !r->fb && nvFallback[0]) {
     r->fb = 1;
     send_req(r);
@@ -115,29 +127,29 @@ static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON_Delete(j);
 }
 static void send_req(NvReq *r) {
-  if (r->writeGen && r->writeGen != syncGen) {
-    finish(r, 0, NULL);
+  if ((r->authGen && r->authGen != authGen) || (r->writeGen && r->writeGen != syncGen)) {
+    finish(r, -1, NULL);
     return;
   }
   char url[700], hdr[3000];
   snprintf(url, sizeof url, "%s%s", r->fb ? nvFallback : nvUrl, r->path);
   const char *bearer = r->bear == BEAR_USER ? store_get("nvAccess", nvKey) : r->bear == BEAR_QR ? qrBearer : nvKey;
   snprintf(hdr, sizeof hdr, "apikey: %s\nAuthorization: Bearer %s\nAccept: application/json", nvKey, bearer);
-  if (r->get)
-    net_send("GET", url, hdr, "", 0, 25000, on_resp, r);
-  else
-    net_post_hdr_t(url, r->body, "application/json", hdr, 25000, on_resp, r);
+  net_account(url, hdr, r->get ? NULL : r->body, 25000, on_resp, r);
 }
-static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, BodyCb bcb, void *ud, int writeGen) {
+static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, BodyCb bcb, void *ud, int writeGen, unsigned attempt) {
   init();
   NvReq *r = calloc(1, sizeof *r);
   snprintf(r->path, sizeof r->path, "%s", path);
   r->body = bodyOwned;
   r->bear = bear;
+  if (bear == BEAR_USER)
+    r->authGen = authGen;
   r->cb = cb;
   r->bcb = bcb;
   r->ud = ud;
   r->writeGen = writeGen;
+  r->loginGen = attempt;
   if (!nv_configured()) {
     finish(r, 0, NULL);
     return;
@@ -155,7 +167,7 @@ static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, Body
 static void post(const char *path, cJSON *body, int bear, RawCb cb, void *ud) { /* takes body */
   char *t = body ? cJSON_PrintUnformatted(body) : strdup("{}");
   cJSON_Delete(body);
-  post_str(path, t, bear, cb, NULL, ud, 0);
+  post_str(path, t, bear, cb, NULL, ud, 0, 0);
 }
 static void table_get(const char *table, const char *query, RawCb cb,
                       void *ud) { /* a table read: GET /rest/v1/<table>?<query> */
@@ -165,6 +177,7 @@ static void table_get(const char *table, const char *query, RawCb cb,
   r->body = strdup("");
   r->get = 1;
   r->bear = BEAR_USER;
+  r->authGen = authGen;
   r->cb = cb;
   r->ud = ud;
   if (!nv_configured() || !store_get("nvRefresh", NULL) || lost) {
@@ -185,12 +198,22 @@ static void rpc(const char *fn, cJSON *params, RawCb cb, void *ud) {
 static void rpc_body(const char *fn, char *body, BodyCb cb, void *ud, int writeGen) {
   char p[128];
   snprintf(p, sizeof p, "/rest/v1/rpc/%s", fn);
-  post_str(p, body, BEAR_USER, NULL, cb, ud, writeGen);
+  post_str(p, body, BEAR_USER, NULL, cb, ud, writeGen, 0);
 }
 
 /* the session: kept fresh with the refresh token; requests that arrive meanwhile wait for it */
 static NvReq *waiting[64];
 static int nWaiting, refreshing;
+static void invalidate_auth(void) {
+  authGen++;
+  refreshing = 0;
+  NvReq *cancelled[64];
+  int n = nWaiting;
+  memcpy(cancelled, waiting, sizeof(NvReq *) * n);
+  nWaiting = 0;
+  for (int i = 0; i < n; i++)
+    finish(cancelled[i], -1, NULL);
+}
 static void keep_tokens(const cJSON *j) {
   const cJSON *s = js_obj(j, "session");
   const cJSON *src = js_str(j, "access_token", NULL) ? j : s;
@@ -254,6 +277,8 @@ static void refresh_then(NvReq *r) {
   q->body = cJSON_PrintUnformatted(b);
   cJSON_Delete(b);
   q->bear = BEAR_KEY;
+  q->authGen = authGen;
+  q->refresh = 1;
   q->cb = on_refresh;
   send_req(q);
 }
@@ -269,7 +294,7 @@ const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed",
-                                      "nvLastSync", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
+                                      "nvLastSync", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
                                       "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats" };
 /* (For You's languages are each profile's own: one watches Hindi and Malayalam, another Tamil. The ones chosen before
    this stay with the profile that was in use; the others start on Automatic. The region stays the TV's) */
@@ -284,8 +309,14 @@ void nv_scope(int index, char *out, size_t cap) { /* the file names of a profile
   snprintf(out, cap, "nv-%s-p%d", o, index);
 }
 void nv_logout(void) {
-  if (store_get("nvAccess", NULL) && !lost)
-    post("/auth/v1/logout", NULL, BEAR_USER, NULL, NULL);
+  nv_login_cancel();
+  const char *access = store_get("nvAccess", NULL);
+  if (access && *access && !lost && nv_configured()) {
+    char url[700], headers[3000];
+    snprintf(url, sizeof url, "%s/auth/v1/logout?scope=local", nvUrl);
+    snprintf(headers, sizeof headers, "apikey: %s\nAuthorization: Bearer %s\nAccept: application/json", nvKey, access);
+    net_account(url, headers, "{}", 25000, NULL, NULL);
+  }
   static const char *const k[] = { "nvAccess",  "nvRefresh", "nvExp",    "nvUser",  "nvProfiles",
                                    "nvProfile", "nvOwner",   "acctKind", "nvAvCat", "nvAvAt" };
   for (unsigned i = 0; i < sizeof k / sizeof *k; i++)
@@ -298,6 +329,7 @@ void nv_logout(void) {
   store_flush();
   store_forget_copies(); /* (the old copies of state.json keep the session) */
   lost = 0;
+  invalidate_auth();
   lib_invalidate();
   recs_account_changed();
 }
@@ -308,7 +340,7 @@ void nv_logout(void) {
    never comes here */
 static const char *const ACCT_KEYS[] = {
   "authKey",         "user",        "addons",     "lib",        "streams",  "recsDismissed",
-  "recsDismissedTT", "cwDismissed", "nvLastSync", "spProfiles", "spProfile"
+  "recsDismissedTT", "cwDismissed", "nvLastSync", "nvSyncState", "spProfiles", "spProfile"
 }; /* (a Stremio account's profiles go with it) */
 #define NACCT ((int)(sizeof ACCT_KEYS / sizeof *ACCT_KEYS))
 static int stremio_file(void) {
@@ -325,6 +357,7 @@ int acct_other_kept(void) {
 }
 static void acct_moved(void) {
   syncGen++;
+  invalidate_auth();
   sb_account_moved();
   store_flush();
   lib_invalidate();
@@ -374,10 +407,21 @@ int acct_restore_kept(void) {
 typedef struct {
   NvDoneCb cb;
   void *ud;
-  char email[128];
+  unsigned attempt;
+  int triedAnonymous;
 } Box;
 static char qrNonce[48], qrDevice[160], qrUser[32], qrLink[400];
 static double qrPoll = 3;
+void nv_login_cancel(void) {
+  loginGen++;
+  qrBearer[0] = qrNonce[0] = qrDevice[0] = qrUser[0] = qrLink[0] = 0;
+}
+
+static void login_post(const char *path, cJSON *body, int bear, RawCb cb, Box *x) {
+  char *text = body ? cJSON_PrintUnformatted(body) : strdup("{}");
+  cJSON_Delete(body);
+  post_str(path, text, bear, cb, NULL, x, 0, x->attempt);
+}
 const char *nv_qr_code(void) {
   return qrUser;
 }
@@ -387,17 +431,20 @@ const char *nv_qr_link(void) {
 double nv_qr_poll_s(void) {
   return qrPoll;
 }
-static void make_nonce(void) {
-  static const char A[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-  unsigned s = (unsigned)time(NULL) ^ SDL_GetTicks() * 2654435761u;
-  for (int i = 0; i < 40; i++) {
-    s = s * 1103515245u + 12345u;
-    qrNonce[i] = A[(s >> 16) % 36];
-  }
-  qrNonce[40] = 0;
+static int make_nonce(void) {
+  unsigned char random[20];
+  if (!plat_random(random, sizeof random))
+    return 0;
+  for (size_t i = 0; i < sizeof random; i++)
+    snprintf(qrNonce + 2 * i, 3, "%02x", random[i]);
+  return 1;
 }
 static void on_qr_session(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *dc = js_str(row, "device_code", NULL), *uc = js_str(row, "user_code", NULL),
              *link = js_str(row, "verification_uri_complete", NULL);
@@ -416,54 +463,71 @@ static void on_qr_session(int st, const cJSON *j, void *ud) {
   free(x);
 }
 static void start_session(Box *x) {
-  make_nonce();
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "p_device_nonce", qrNonce);
   cJSON_AddStringToObject(p, "p_redirect_base_url", nvLinkBase);
   cJSON_AddStringToObject(p, "p_device_type", "tv");
   cJSON_AddStringToObject(p, "p_device_name", plat_device_name());
-  post("/rest/v1/rpc/start_device_login_session", p, BEAR_QR, on_qr_session, x);
+  login_post("/rest/v1/rpc/start_device_login_session", p, BEAR_QR, on_qr_session, x);
 }
 static void on_anon(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const char *at = js_str(j, "access_token", NULL);
   if (st == 200 && at) {
     snprintf(qrBearer, sizeof qrBearer, "%s", at);
     start_session(x);
     return;
   }
-  if (!x->email[0]) {
-    x->email[0] = 1;
-    post("/auth/v1/token?grant_type=anonymous", NULL, BEAR_KEY, on_anon, x);
+  if (!x->triedAnonymous) {
+    x->triedAnonymous = 1;
+    login_post("/auth/v1/token?grant_type=anonymous", NULL, BEAR_KEY, on_anon, x);
     return;
   } /* (the second way in, once) */
   x->cb(0, "Couldn\xe2\x80\x99t reach Nuvio", x->ud);
   free(x);
 }
 void nv_qr_start(NvDoneCb cb, void *ud) {
+  nv_login_cancel();
+  if (!nv_configured()) {
+    cb(0, "This build has no Nuvio settings", ud);
+    return;
+  }
+  if (!make_nonce()) {
+    cb(0, "Couldn\xe2\x80\x99t create a secure code. Try again.", ud);
+    return;
+  }
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
-  qrUser[0] = qrLink[0] = 0;
-  if (!nv_configured()) {
-    cb(0, "This build has no Nuvio settings", ud);
-    free(x);
-    return;
-  }
+  x->attempt = loginGen;
   cJSON *b = cJSON_CreateObject();
   cJSON *d = cJSON_AddObjectToObject(b, "data");
   cJSON_AddStringToObject(d, "tv_client", "webos");
-  post("/auth/v1/signup", b, BEAR_KEY, on_anon, x);
+  login_post("/auth/v1/signup", b, BEAR_KEY, on_anon, x);
+}
+static void replace_session(const cJSON *j) {
+  lost = 0;
+  syncGen++;
+  keep_tokens(j);
+  store_set("acctKind", "nuvio");
+  store_flush();
+  invalidate_auth();
 }
 static void on_exchange(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const cJSON *s = js_obj(j, "session");
   const cJSON *src = js_str(j, "access_token", NULL) ? j : s;
   if (st == 200 && js_str(src, "access_token", NULL) && js_str(src, "refresh_token", NULL)) {
-    lost = 0;
-    keep_tokens(j);
-    store_set("acctKind", "nuvio");
-    store_flush();
+    nv_login_cancel();
+    replace_session(j);
     x->cb(1, NULL, x->ud);
   } else
     x->cb(0, "Sign-in failed", x->ud);
@@ -471,13 +535,17 @@ static void on_exchange(int st, const cJSON *j, void *ud) {
 }
 static void on_poll(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *status = js_str(row, "status", "");
   if (st == 200 && !strcmp(status, "approved")) {
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "code", qrDevice);
     cJSON_AddStringToObject(b, "device_nonce", qrNonce);
-    post("/functions/v1/tv-logins-exchange", b, BEAR_QR, on_exchange, x);
+    login_post("/functions/v1/tv-logins-exchange", b, BEAR_QR, on_exchange, x);
     return;
   }
   double pi = js_num(row, "poll_interval_seconds", 0);
@@ -493,6 +561,7 @@ void nv_qr_poll(NvDoneCb cb, void *ud) {
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
+  x->attempt = loginGen;
   if (!qrDevice[0]) {
     cb(0, "expired", ud);
     free(x);
@@ -501,15 +570,17 @@ void nv_qr_poll(NvDoneCb cb, void *ud) {
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "p_code", qrDevice);
   cJSON_AddStringToObject(p, "p_device_nonce", qrNonce);
-  post("/rest/v1/rpc/poll_tv_login_session", p, BEAR_QR, on_poll, x);
+  login_post("/rest/v1/rpc/poll_tv_login_session", p, BEAR_QR, on_poll, x);
 }
 static void on_password(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   if (st == 200 && js_str(j, "access_token", NULL) && js_str(j, "refresh_token", NULL)) {
-    lost = 0;
-    keep_tokens(j);
-    store_set("acctKind", "nuvio");
-    store_flush();
+    nv_login_cancel();
+    replace_session(j);
     x->cb(1, NULL, x->ud);
   } else {
     const char *m = js_str(j, "error_description", js_str(j, "msg", NULL));
@@ -518,13 +589,15 @@ static void on_password(int st, const cJSON *j, void *ud) {
   free(x);
 }
 void nv_login_email(const char *email, const char *password, NvDoneCb cb, void *ud) {
+  nv_login_cancel();
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
+  x->attempt = loginGen;
   cJSON *b = cJSON_CreateObject();
   cJSON_AddStringToObject(b, "email", email);
   cJSON_AddStringToObject(b, "password", password);
-  post("/auth/v1/token?grant_type=password", b, BEAR_KEY, on_password, x);
+  login_post("/auth/v1/token?grant_type=password", b, BEAR_KEY, on_password, x);
 }
 
 /* ---- profiles -------------------------------------------------------------------------------- */
@@ -535,27 +608,68 @@ static unsigned hex_color(const char *h) {
     h++;
   return (unsigned)strtoul(h, NULL, 16) & 0xffffff;
 }
-static void on_locks(int st, const cJSON *j, void *ud) {
-  Box *x = ud;
-  cJSON *ps = store_node("nvProfiles");
-  if (st == 200 && cJSON_IsArray(j) && cJSON_IsArray(ps)) {
-    const cJSON *row;
-    cJSON_ArrayForEach(row, j) {
-      int idx = (int)js_num(row, "profile_index", 0);
-      int on = js_bool(row, "pin_enabled", 0);
-      cJSON *p;
-      cJSON_ArrayForEach(p, ps)
-        if ((int)js_num(p, "i", 0) == idx) {
-          cJSON_DeleteItemFromObjectCaseSensitive(p, "pin");
-          cJSON_AddBoolToObject(p, "pin", on);
-        }
-    }
-    store_set_node("nvProfiles", ps);
-    store_flush();
+typedef struct {
+  NvDoneCb cb;
+  void *ud;
+  cJSON *profiles;
+  unsigned generation;
+} ProfilePull;
+static ProfilePull *profilePull;
+static int profileLocksUnavailable;
+static void avatars_pull(void);
+
+static void profiles_done(ProfilePull *x, int st, int published) {
+  int current = x == profilePull;
+  if (current)
+    profilePull = NULL;
+  if (current && st != -1) {
+    profileLocksUnavailable = !published;
+    if (x->cb)
+      x->cb(published || (st != 401 && nv_profile_count() > 0),
+            published ? NULL : st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles", x->ud);
   }
-  if (x->cb)
-    x->cb(1, NULL, x->ud);
+  cJSON_Delete(x->profiles);
   free(x);
+}
+
+static void on_locks(int st, const cJSON *j, void *ud) {
+  ProfilePull *x = ud;
+  if (x != profilePull) {
+    profiles_done(x, -1, 0);
+    return;
+  }
+  if (st != 200 || !cJSON_IsArray(j)) {
+    profiles_done(x, st, 0);
+    return;
+  }
+  const cJSON *row;
+  cJSON_ArrayForEach(row, j) {
+    const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
+    const cJSON *enabled = cJSON_GetObjectItemCaseSensitive(row, "pin_enabled");
+    if (!cJSON_IsNumber(index) || index->valueint < 1 || index->valueint != index->valuedouble ||
+        !cJSON_IsBool(enabled)) {
+      profiles_done(x, st, 0);
+      return;
+    }
+    cJSON *p;
+    cJSON_ArrayForEach(p, x->profiles)
+      if ((int)js_num(p, "i", 0) == index->valueint && cJSON_IsTrue(enabled)) {
+        cJSON *locked = cJSON_CreateTrue();
+        if (!cJSON_ReplaceItemInObjectCaseSensitive(p, "pin", locked)) {
+          cJSON_Delete(locked);
+          profiles_done(x, st, 0);
+          return;
+        }
+      }
+  }
+  /* Nuvio's lock snapshot is sparse: a profile absent from a successful response has no PIN. */
+  int published = store_set_node("nvProfiles", x->profiles);
+  x->profiles = NULL;
+  if (published) {
+    store_flush();
+    avatars_pull();
+  }
+  profiles_done(x, st, published);
 }
 /* Nuvio's avatar catalogue (get_avatar_catalog, public): a profile keeps only the picture's id, the catalogue gives its
    file in the "avatars" bucket. Kept as {id: path}; asked again when a profile's id is missing from it, at most every
@@ -597,70 +711,77 @@ static void avatars_pull(void) {
   rpc("get_avatar_catalog", NULL, on_avatars, NULL);
 }
 static void on_profiles(int st, const cJSON *j, void *ud) {
-  Box *x = ud;
-  if (st != 200 || !cJSON_IsArray(j)) {
-    if (x->cb)
-      x->cb(store_node("nvProfiles") != NULL, st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles",
-            x->ud);
-    free(x);
+  ProfilePull *x = ud;
+  if (x != profilePull || st != 200 || !cJSON_IsArray(j)) {
+    profiles_done(x, st, 0);
     return;
   }
-  cJSON *out = cJSON_CreateArray();
-  const cJSON *row;
-  cJSON_ArrayForEach(row, j) {
-    int idx = (int)js_num(row, "profile_index", 0);
-    if (idx < 1)
-      continue;
+  x->profiles = cJSON_CreateArray();
+  const cJSON *row = j->child;
+  do {
+    const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
+    if (row && (!cJSON_IsNumber(index) || index->valueint < 1 || index->valueint != index->valuedouble)) {
+      profiles_done(x, st, 0);
+      return;
+    }
+    int idx = row ? index->valueint : 1;
+    char name[64];
+    snprintf(name, sizeof name, "%s", js_str(row, "name", ""));
+    if (!name[0])
+      snprintf(name, sizeof name, "Profile %d", idx);
     cJSON *p = cJSON_CreateObject();
-    char nm[64];
-    snprintf(nm, sizeof nm, "%s", js_str(row, "name", ""));
-    if (!nm[0])
-      snprintf(nm, sizeof nm, "Profile %d", idx);
-    cJSON_AddNumberToObject(p, "i", idx);
-    cJSON_AddStringToObject(p, "name", nm);
+    if (!cJSON_AddItemToArray(x->profiles, p)) {
+      cJSON_Delete(p);
+      profiles_done(x, st, 0);
+      return;
+    }
+    if (!cJSON_AddNumberToObject(p, "i", idx) || !cJSON_AddStringToObject(p, "name", name) ||
+        !cJSON_AddBoolToObject(p, "pin", 0) || !cJSON_AddBoolToObject(p, "pinVerified", 1)) {
+      profiles_done(x, st, 0);
+      return;
+    }
     cJSON_AddNumberToObject(p, "color", hex_color(js_str(row, "avatar_color_hex", NULL)));
-    cJSON_AddBoolToObject(p, "pin", 0);
     cJSON_AddBoolToObject(p, "pa", idx != 1 && js_bool(row, "uses_primary_addons", 0));
     const char *aid = js_str(row, "avatar_id", ""), *au = js_str(row, "avatar_url", "");
     if (*aid)
       cJSON_AddStringToObject(p, "aid", aid);
     if (*au)
       cJSON_AddStringToObject(p, "au", au);
-    cJSON_AddItemToArray(out, p);
-  }
-  if (!cJSON_GetArraySize(out)) {
-    cJSON *p = cJSON_CreateObject();
-    cJSON_AddNumberToObject(p, "i", 1);
-    cJSON_AddStringToObject(p, "name", "Profile 1");
-    cJSON_AddNumberToObject(p, "color", 0x1E88E5);
-    cJSON_AddBoolToObject(p, "pin", 0);
-    cJSON_AddBoolToObject(p, "pa", 0);
-    cJSON_AddItemToArray(out, p);
-  }
-  store_set_node("nvProfiles", out);
-  store_flush();
-  avatars_pull();
+    row = row ? row->next : NULL;
+  } while (row);
   rpc("sync_pull_profile_locks", NULL, on_locks, x);
 }
 static void on_owner(int st, const cJSON *j,
                      void *ud) { /* whose rows these are: the account the profile data belongs to */
-  Box *x = ud;
+  ProfilePull *x = ud;
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *id = cJSON_IsString(row) ? row->valuestring : js_str(row, "get_sync_owner", NULL);
-  if (st == 200 && id && *id) {
+  if (x == profilePull && st == 200 && id && *id) {
     store_set("nvOwner", id);
     store_flush();
     rpc("sync_pull_profiles", NULL, on_profiles, x);
     return;
   }
-  if (x->cb)
-    x->cb(0, st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles", x->ud);
-  free(x);
+  profiles_done(x, st, 0);
 }
 void nv_pull_profiles(NvDoneCb cb, void *ud) {
-  Box *x = calloc(1, sizeof *x);
+  if (profilePull && profilePull->generation == authGen && (!cb || !profilePull->cb)) {
+    if (cb) {
+      profilePull->cb = cb;
+      profilePull->ud = ud;
+    }
+    return;
+  }
+  ProfilePull *x = calloc(1, sizeof *x);
+  if (!x) {
+    if (cb)
+      cb(0, "Couldn\xe2\x80\x99t load your profiles", ud);
+    return;
+  }
   x->cb = cb;
   x->ud = ud;
+  x->generation = authGen;
+  profilePull = x;
   if (store_get("nvOwner", NULL))
     rpc("sync_pull_profiles", NULL, on_profiles, x);
   else
@@ -678,7 +799,7 @@ int nv_profile_get(int i, NvProfile *o) {
   o->index = (int)js_num(p, "i", 1);
   snprintf(o->name, sizeof o->name, "%s", js_str(p, "name", ""));
   o->color = (unsigned)js_num(p, "color", 0x1E88E5);
-  o->pin = js_bool(p, "pin", 0);
+  o->pin = profileLocksUnavailable || !js_bool(p, "pinVerified", 0) || js_bool(p, "pin", 1);
   o->primaryAddons = js_bool(p, "pa", 0);
   const char *au = js_str(p, "au", ""), *sp = js_str(store_node("nvAvCat"), js_str(p, "aid", ""), NULL);
   if (!strncmp(au, "http", 4))
@@ -729,112 +850,6 @@ int nv_profile_kept(int index) { /* this device already holds that profile's add
   nv_scope(index, s, sizeof s);
   snprintf(p, sizeof p, "%s/acct/%s.json", store_data_dir(), s);
   return stat(p, &st) == 0;
-}
-/* one more profile, with the primary's addons. Nuvio's push takes the account's whole list and this device keeps only
-   part of each row, so it always starts from a fresh pull and sends every row back with all it came with. A list that
-   looks wrong: nothing sent */
-#define NV_MAX_PROFILES 6
-typedef struct {
-  NvDoneCb cb;
-  void *ud;
-  char name[64];
-  int index;
-} AddBox;
-static void add_fail(AddBox *x) {
-  x->cb(0, "Couldn\xe2\x80\x99t add the profile", x->ud);
-  free(x);
-}
-static void row_copy(cJSON *to, const cJSON *row, const char *k) {
-  const cJSON *v = row ? cJSON_GetObjectItemCaseSensitive(row, k) : NULL;
-  cJSON_AddItemToObject(to, k, v ? cJSON_Duplicate(v, 1) : cJSON_CreateNull());
-}
-static cJSON *row_full(int index, const char *name, const char *color, const cJSON *row, int primaryAddons,
-                       int primaryPlugins) {
-  cJSON *o = cJSON_CreateObject();
-  cJSON_AddNumberToObject(o, "profile_index", index);
-  cJSON_AddStringToObject(o, "name", name);
-  cJSON_AddStringToObject(o, "avatar_color_hex", color);
-  row_copy(o, row, "avatar_id");
-  row_copy(o, row, "avatar_url");
-  row_copy(o, row, "profile_background_id");
-  row_copy(o, row, "profile_background_url");
-  cJSON_AddBoolToObject(o, "uses_primary_addons", primaryAddons);
-  cJSON_AddBoolToObject(o, "uses_primary_plugins", primaryPlugins);
-  return o;
-}
-static void on_add_pushed(int st, const cJSON *j, void *ud) {
-  (void)j;
-  AddBox *x = ud;
-  if (st < 200 || st >= 300) {
-    add_fail(x);
-    return;
-  }
-  char s[160], p[1400];
-  nv_scope(x->index, s, sizeof s);
-  snprintf(p, sizeof p, "%s/acct/%s.json", store_data_dir(), s);
-  remove(p); /* (a slot freed on the phone: never the old profile's copy) */
-  nv_pull_profiles(x->cb, x->ud);
-  free(x);
-}
-static void on_add_pulled(int st, const cJSON *j, void *ud) {
-  static const char *const COLORS[NV_MAX_PROFILES + 1] = { "#1E88E5", "#1E88E5", "#E53935", "#43A047",
-                                                           "#FB8C00", "#8E24AA", "#00ACC1" };
-  AddBox *x = ud;
-  if (st != 200 || !cJSON_IsArray(j)) {
-    add_fail(x);
-    return;
-  }
-  int used[NV_MAX_PROFILES + 1] = { 0 }, n = 0;
-  const cJSON *row;
-  cJSON_ArrayForEach(row, j) {
-    int idx = (int)js_num(row, "profile_index", 0);
-    if (idx < 1 || idx > NV_MAX_PROFILES || used[idx]) {
-      add_fail(x);
-      return;
-    }
-    used[idx] = 1;
-    n++;
-    if (!strcasecmp(js_str(row, "name", ""), x->name)) {
-      nv_pull_profiles(x->cb, x->ud);
-      free(x);
-      return;
-    }
-  } /* already there (a retry): nothing to send */
-  if (n && !used[1]) {
-    add_fail(x);
-    return;
-  }
-  for (int i = 2; i <= NV_MAX_PROFILES && !x->index; i++)
-    if (!used[i])
-      x->index = i;
-  if (!x->index) {
-    add_fail(x);
-    return;
-  }
-  cJSON *list = cJSON_CreateArray();
-  if (!n)
-    cJSON_AddItemToArray(
-        list, row_full(1, "Profile 1", COLORS[1], NULL, 0, 0)); /* an account that never saved its first profile */
-  cJSON_ArrayForEach(row, j) {
-    int idx = (int)js_num(row, "profile_index", 0);
-    char nm[64];
-    snprintf(nm, sizeof nm, "Profile %d", idx);
-    const char *name = js_str(row, "name", ""), *color = js_str(row, "avatar_color_hex", COLORS[1]);
-    cJSON_AddItemToArray(list, row_full(idx, *name ? name : nm, color, row, js_bool(row, "uses_primary_addons", 0),
-                                        js_bool(row, "uses_primary_plugins", 0)));
-  }
-  cJSON_AddItemToArray(list, row_full(x->index, x->name, COLORS[x->index], NULL, 1, 0));
-  cJSON *body = cJSON_CreateObject();
-  cJSON_AddNumberToObject(body, "p_client_max_profiles", NV_MAX_PROFILES);
-  cJSON_AddItemToObject(body, "p_profiles", list);
-  rpc("sync_push_profiles", body, on_add_pushed, x);
-}
-void nv_profile_add(const char *name, NvDoneCb cb, void *ud) {
-  AddBox *x = calloc(1, sizeof *x);
-  x->cb = cb;
-  x->ud = ud;
-  snprintf(x->name, sizeof x->name, "%s", name);
-  rpc("sync_pull_profiles", NULL, on_add_pulled, x);
 }
 void nv_profile_select(int index) {
   int cur = nv_profile_current();
@@ -913,11 +928,7 @@ static void add_done(AddReq *r) {
     o[i] = old_entry(r->urls[i]);
     have[i] = r->man[i] || o[i];
     kept += have[i];
-    if (!have[i]) {
-      missing++;
-      const char *h = strstr(r->urls[i], "://");
-      fprintf(stderr, "[nuvio] addon waiting for its manifest: %.40s\n", h ? h + 3 : r->urls[i]);
-    }
+    missing += !have[i];
   }
   if (!kept) {
     fprintf(stderr, "[nuvio] addons: none answered, list kept (%d)\n", nOld);
@@ -996,8 +1007,9 @@ static void on_manifest(int st, const unsigned char *b, size_t n, void *ud) {
     m = NULL;
   }
   if (!m) {
-    const char *h = strstr(r->urls[o->i], "://");
-    fprintf(stderr, "[nuvio] manifest failed (HTTP %d), its copy stays: %.40s\n", st, h ? h + 3 : r->urls[o->i]);
+    HttpOrigin origin;
+    const char *host = http_origin(r->urls[o->i], &origin) ? origin.host : "(unknown host)";
+    fprintf(stderr, "[nuvio] addon manifest failed: %s HTTP %d\n", host, st);
   }
   r->man[o->i] = m;
   free(o);
@@ -1083,6 +1095,10 @@ static void on_addons_rpc(int st, const cJSON *j, void *ud) {
 }
 static void on_addons_tv(int st, const cJSON *j, void *ud) {
   AddReq *r = ud;
+  if (r->gen != syncGen) {
+    add_end(r, 0);
+    return;
+  }
   if (st == 200 && cJSON_IsArray(j) && cJSON_GetArraySize(j)) {
     addons_from_rows(r, j);
     return;
@@ -1093,6 +1109,10 @@ static void on_addons_tv(int st, const cJSON *j, void *ud) {
 }
 static void on_addons(int st, const cJSON *j, void *ud) {
   AddReq *r = ud;
+  if (r->gen != syncGen) {
+    add_end(r, 0);
+    return;
+  }
   if (st == 200 && cJSON_IsArray(j) && cJSON_GetArraySize(j)) {
     addons_from_rows(r, j);
     return;
@@ -1217,10 +1237,12 @@ typedef struct Job {
   int kind[24], nb;
   cJSON *snap, *walk;
   unsigned libV;
-  double startMs, snapMs, progSince;
+  double startMs, snapMs;
   char scope[160], client[48];
   int done, invalid, writing;
-  cJSON *rows[3], *prevIds, *prevW;
+  cJSON *rows[NM_COLLECTIONS], *events[NM_COLLECTIONS], *seen;
+  double cursor[NM_COLLECTIONS], nextCursor[NM_COLLECTIONS];
+  int deltaKind, deltaPages, deltaFailed[NM_COLLECTIONS], deltaMore[NM_COLLECTIONS];
   NmIn in;
   NmOut out;
   NmWrite *write;
@@ -1244,10 +1266,11 @@ static void job_free(Job *j) {
   for (int i = 0; i < j->nb; i++)
     free(j->bodies[i]);
   cJSON_Delete(j->snap);
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < NM_COLLECTIONS; i++) {
     cJSON_Delete(j->rows[i]);
-  cJSON_Delete(j->prevIds);
-  cJSON_Delete(j->prevW);
+    cJSON_Delete(j->events[i]);
+  }
+  cJSON_Delete(j->seen);
   nm_out_free(&j->out);
   free(j);
 }
@@ -1266,6 +1289,119 @@ static void job_end(Job *j, int ok) {
   }
 }
 static void job_step(Job *j);
+static const char *const syncCollections[NM_COLLECTIONS] = { "library", "watch_progress", "watched_items" };
+static const char *const syncKeys[NM_COLLECTIONS] = { "ids", "p", "w" };
+#define DELTA_LIMIT 500
+#define DELTA_PAGES 8
+static void job_cursor(Job *j);
+static void job_delta(Job *j);
+
+static int usable_pull(Job *j) {
+  if (j->orphan) {
+    job_free(j);
+    return 0;
+  }
+  if (j->gen != syncGen) {
+    job_end(j, 0);
+    return 0;
+  }
+  return 1;
+}
+
+static int valid_cursor(const cJSON *value) {
+  return cJSON_IsNumber(value) && value->valuedouble >= 0 && value->valuedouble <= 9007199254740991.0 &&
+         value->valuedouble == (double)(long long)value->valuedouble;
+}
+
+static void on_cursor(int st, const cJSON *value, void *ud) {
+  Job *j = ud;
+  if (!usable_pull(j))
+    return;
+  int kind = j->deltaKind++;
+  if (st == 200 && valid_cursor(value))
+    j->cursor[kind] = j->nextCursor[kind] = value->valuedouble;
+  else
+    j->deltaFailed[kind] = 1;
+  job_cursor(j);
+}
+
+static void job_cursor(Job *j) {
+  while (j->deltaKind < NM_COLLECTIONS && j->cursor[j->deltaKind] >= 0)
+    j->deltaKind++;
+  if (j->deltaKind == NM_COLLECTIONS) {
+    j->deltaKind = 0;
+    job_step(j);
+    return;
+  }
+  char fn[96];
+  snprintf(fn, sizeof fn, "sync_get_%s_delta_cursor", syncCollections[j->deltaKind]);
+  cJSON *body = cJSON_CreateObject();
+  cJSON_AddNumberToObject(body, "p_profile_id", j->profile);
+  rpc(fn, body, on_cursor, j);
+}
+
+static void on_delta(int st, const cJSON *page, void *ud) {
+  Job *j = ud;
+  if (!usable_pull(j))
+    return;
+  int kind = j->deltaKind;
+  int rows = cJSON_GetArraySize(page);
+  if (st != 200 || !cJSON_IsArray(page) || rows > DELTA_LIMIT)
+    j->deltaFailed[kind] = 1;
+  else {
+    const cJSON *row;
+    double since = j->nextCursor[kind];
+    cJSON_ArrayForEach(row, page) {
+      const cJSON *id = cJSON_GetObjectItemCaseSensitive(row, "event_id");
+      if (!valid_cursor(id) || id->valuedouble <= since) {
+        j->deltaFailed[kind] = 1;
+        break;
+      }
+      cJSON *copy = cJSON_Duplicate(row, 1);
+      if (!cJSON_AddItemToArray(j->events[kind], copy)) {
+        cJSON_Delete(copy);
+        j->deltaFailed[kind] = 1;
+        break;
+      }
+      if (id->valuedouble > j->nextCursor[kind])
+        j->nextCursor[kind] = id->valuedouble;
+    }
+    if (rows == DELTA_LIMIT && !j->deltaFailed[kind]) {
+      if (++j->deltaPages < DELTA_PAGES) {
+        job_delta(j);
+        return;
+      }
+      j->deltaMore[kind] = 1;
+    }
+  }
+  j->deltaKind++;
+  j->deltaPages = 0;
+  job_delta(j);
+}
+
+static void job_delta(Job *j) {
+  while (j->deltaKind < NM_COLLECTIONS && j->deltaFailed[j->deltaKind])
+    j->deltaKind++;
+  if (j->deltaKind == NM_COLLECTIONS) {
+    j->snap = cJSON_CreateObject();
+    j->walk = lib_all()->child;
+    j->libV = lib_version();
+    j->snapMs = nm_now_ms();
+    j->phase = J_SNAP;
+    return;
+  }
+  int kind = j->deltaKind;
+  if (!j->events[kind])
+    j->events[kind] = cJSON_CreateArray();
+  char fn[96];
+  snprintf(fn, sizeof fn, "sync_pull_%s_delta", syncCollections[kind]);
+  cJSON *body = cJSON_CreateObject();
+  cJSON_AddNumberToObject(body, "p_profile_id", j->profile);
+  cJSON_AddNumberToObject(body, "p_since_event_id", j->nextCursor[kind]);
+  cJSON_AddNumberToObject(body, "p_limit", DELTA_LIMIT);
+  rpc(fn, body, on_delta, j);
+}
+
 static int count_rows(const char *b) {
   int n = 0;
   for (const char *p = b; (p = strstr(p, "\"content_id\"")); p += 12)
@@ -1274,14 +1410,8 @@ static int count_rows(const char *b) {
 } /* (the page's length, no parse here) */
 static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
   Job *j = ud;
-  if (j->orphan) {
-    job_free(j);
+  if (!usable_pull(j))
     return;
-  }
-  if (j->gen != syncGen) {
-    job_end(j, 0);
-    return;
-  }
   if (st != 200 || !b || !n || *b != '[' || j->nb == 24) {
     fprintf(stderr, "[nuvio] sync stopped at stage %d (HTTP %d)\n", j->stage, st);
     job_end(j, 0);
@@ -1308,24 +1438,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     }
     j->stage = 1;
   } else if (j->stage == 1) {
-    if (j->progSince) {
-      if (rows >= NM_PROGRESS_PULL_LIMIT)
-        j->progSince = 0; /* this response also hit the cap */
-    } else if (rows >= NM_PROGRESS_PULL_LIMIT) {
-      j->progCapped = 1;
-      const cJSON *it;
-      cJSON_ArrayForEach(it, lib_all()) {
-        double edit = js_num(it, NM_PROGRESS_EDIT, 0);
-        if (edit < 0)
-          edit = -edit;
-        if (edit > 1 && (!j->progSince || edit - 1 < j->progSince))
-          j->progSince = edit - 1;
-      }
-      if (j->progSince) {
-        job_step(j);
-        return;
-      }
-    }
+    j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
     j->stage = 2;
     j->page = 1;
   } else {
@@ -1337,11 +1450,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
       }
       j->watCapped = 1;
     }
-    j->snap = cJSON_CreateObject();
-    j->walk = lib_all()->child;
-    j->libV = lib_version();
-    j->snapMs = nm_now_ms();
-    j->phase = J_SNAP;
+    job_delta(j);
     return;
   }
   job_step(j);
@@ -1354,11 +1463,7 @@ static void job_step(Job *j) {
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":500,\"p_offset\":%d}", j->profile, j->off);
   } else if (j->stage == 1) {
     fn = "sync_pull_watch_progress";
-    if (j->progSince)
-      snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d,\"p_since_last_watched\":%.0f}", j->profile,
-               NM_PROGRESS_PULL_LIMIT, j->progSince);
-    else
-      snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, NM_PROGRESS_PULL_LIMIT);
+    snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, NM_PROGRESS_PULL_LIMIT);
   } else {
     fn = "sync_pull_watched_items";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_page\":%d,\"p_page_size\":900}", j->profile, j->page);
@@ -1385,7 +1490,7 @@ static cJSON *read_json(const char *p) {
 static void *merge_thread(void *a) {
   plat_thread_background(15);
   Job *j = a;
-  for (int k = 0; k < 3; k++)
+  for (int k = 0; k < NM_COLLECTIONS; k++)
     j->rows[k] = cJSON_CreateArray();
   for (int i = 0; i < j->nb; i++) {
     cJSON *t = cJSON_Parse(j->bodies[i]);
@@ -1394,8 +1499,11 @@ static void *merge_thread(void *a) {
     cJSON *to = j->rows[j->kind[i]];
     if (cJSON_IsArray(t)) {
       cJSON *e;
-      while ((e = t->child))
+      while ((e = t->child)) {
+        if (!js_str(e, "content_id", "")[0])
+          j->invalid = 1;
         cJSON_AddItemToArray(to, cJSON_DetachItemViaPointer(t, e));
+      }
     } else
       j->invalid = 1;
     cJSON_Delete(t);
@@ -1404,49 +1512,51 @@ static void *merge_thread(void *a) {
     __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
     return NULL;
   }
-  char p[1400];
-  snprintf(p, sizeof p, "%s/acct/%s.keys.json", store_data_dir(), j->scope);
-  cJSON *kept = read_json(p);
-  j->prevIds = kept ? cJSON_DetachItemFromObjectCaseSensitive(kept, "ids") : NULL;
-  j->prevW = kept ? cJSON_DetachItemFromObjectCaseSensitive(kept, "w") : NULL;
-  cJSON_Delete(kept);
+  if (!j->seen) {
+    char p[1400];
+    snprintf(p, sizeof p, "%s/acct/%s.keys.json", store_data_dir(), j->scope);
+    j->seen = read_json(p); /* migrate the saved library and watched keys from older releases */
+  }
+  if (!j->seen)
+    j->seen = cJSON_CreateObject();
+  for (int k = 0; k < NM_COLLECTIONS; k++) {
+    if (j->deltaFailed[k] || !cJSON_GetArraySize(j->events[k]))
+      continue;
+    const cJSON *previous = js_arr(j->seen, syncKeys[k]);
+    cJSON *history = previous ? cJSON_Duplicate(previous, 1) : cJSON_CreateArray();
+    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history) : NULL;
+    if (rows && (!previous ? cJSON_AddItemToObject(j->seen, syncKeys[k], history) :
+                             cJSON_ReplaceItemInObjectCaseSensitive(j->seen, syncKeys[k], history))) {
+      /* A partial log may end with an event superseded by another page. Keep its history but
+         display the snapshot until the log is caught up. */
+      if (j->deltaMore[k])
+        cJSON_Delete(rows);
+      else {
+        cJSON_Delete(j->rows[k]);
+        j->rows[k] = rows;
+      }
+    } else {
+      cJSON_Delete(history);
+      cJSON_Delete(rows);
+      j->deltaFailed[k] = 1;
+    }
+  }
   NmIn *in = &j->in;
   memset(in, 0, sizeof *in);
   in->lib = j->snap;
   in->rLib = j->rows[0];
   in->rProg = j->rows[1];
   in->rWat = j->rows[2];
-  in->prevIds = j->prevIds;
-  in->prevW = j->prevW;
+  in->prevIds = js_arr(j->seen, "ids");
+  in->prevW = js_arr(j->seen, "w");
+  in->prevP = js_arr(j->seen, "p");
   in->now = j->startMs;
   in->profile = j->profile;
   in->client = j->client;
-  in->libCapped = j->libCapped;
-  in->progCapped = j->progCapped;
-  in->progSince = j->progSince;
-  in->watCapped = j->watCapped;
+  in->libCapped = j->libCapped || j->deltaFailed[NM_LIBRARY] || j->deltaMore[NM_LIBRARY];
+  in->progCapped = j->progCapped || j->deltaFailed[NM_PROGRESS] || j->deltaMore[NM_PROGRESS];
+  in->watCapped = j->watCapped || j->deltaFailed[NM_WATCHED] || j->deltaMore[NM_WATCHED];
   nm_merge(in, &j->out);
-  {
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddItemReferenceToObject(o, "ids", j->out.libIds);
-    cJSON_AddItemReferenceToObject(o, "w", j->out.wKeys);
-    char *t = cJSON_PrintUnformatted(o);
-    cJSON_Delete(o);
-    if (t) {
-      char tmp[1440];
-      snprintf(tmp, sizeof tmp, "%s.tmp", p);
-      FILE *f = fopen(tmp, "wb");
-      if (f) {
-        size_t len = strlen(t), w = fwrite(t, 1, len, f);
-        fclose(f);
-        if (w == len)
-          rename(tmp, p);
-        else
-          remove(tmp);
-      }
-      free(t);
-    }
-  }
   __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
   return NULL;
 }
@@ -1496,10 +1606,16 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
   j->gen = syncGen;
   j->profile = nv_profile_current();
   j->startMs = nm_now_ms();
+  j->seen = cJSON_Duplicate(store_node("nvSyncState"), 1);
+  const cJSON *cursors = js_arr(j->seen, "cursor");
+  for (int k = 0; k < NM_COLLECTIONS; k++) {
+    const cJSON *cursor = cJSON_GetArrayItem(cursors, k);
+    j->cursor[k] = j->nextCursor[k] = valid_cursor(cursor) ? cursor->valuedouble : -1;
+  }
   nv_scope(j->profile, j->scope, sizeof j->scope);
   snprintf(j->client, sizeof j->client, "%s", store_get("nvClient", ""));
   J = j;
-  job_step(j);
+  job_cursor(j);
 }
 /* names and pictures for titles that came down without them (progress rows carry none): one change for all of them */
 static void on_meta_fill(cJSON *m, void *ud) {
@@ -1558,8 +1674,20 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
     return;
   }
   NmWrite *w = j->write;
-  int dirty = 0;
+  const char *collection = !strcmp(w->field, NM_LIBRARY_EDIT) ? "ids" :
+                           !strcmp(w->field, NM_PROGRESS_EDIT) ? "p" : "w";
+  cJSON *seen = store_node("nvSyncState"), *keys = cJSON_GetObjectItemCaseSensitive(seen, collection);
+  int dirty = 0, learned = 0;
   for (NmEdit *e = w->edits; e; e = e->next) {
+    if (e->seenKey) {
+      cJSON *key = cJSON_CreateString(e->seenKey);
+      if (!cJSON_AddItemToArray(keys, key)) {
+        cJSON_Delete(key);
+        nv_push_soon();
+        continue; /* keep this edit until its acknowledged key can be remembered */
+      }
+      learned = 1;
+    }
     cJSON *parent = edit_parent(w, e);
     const char *key = edit_key(w, e);
     if (js_num(parent, key, 0) == e->stamp) {
@@ -1569,6 +1697,8 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
   }
   if (dirty)
     store_set_node("lib", lib_all());
+  if (learned)
+    store_set_node("nvSyncState", seen);
   j->write = w->next;
 }
 static void job_push(Job *j) {
@@ -1662,8 +1792,34 @@ static void job_tick(Job *j) {
     store_set_node("lib", lib); /* (the store's serial moves: whoever walks the library starts its walk again) */
   if (j->at < o->nChanged)
     return;
+  cJSON *seen = cJSON_CreateObject();
+  cJSON *cursors = cJSON_AddArrayToObject(seen, "cursor");
+  cJSON **keys[NM_COLLECTIONS] = { &o->libIds, &o->pKeys, &o->wKeys };
+  int kept = cursors != NULL;
+  for (int k = 0; k < NM_COLLECTIONS && kept; k++) {
+    if (cJSON_AddItemToObject(seen, syncKeys[k], *keys[k]))
+      *keys[k] = NULL;
+    else
+      kept = 0;
+    cJSON *cursor = cJSON_CreateNumber(j->deltaFailed[k] ? j->cursor[k] : j->nextCursor[k]);
+    if (!cJSON_AddItemToArray(cursors, cursor)) {
+      cJSON_Delete(cursor);
+      kept = 0;
+    }
+  }
+  if (kept)
+    kept = store_set_node("nvSyncState", seen);
+  else
+    cJSON_Delete(seen);
   if (j->changed)
     lib_commit();
+  if (!kept) {
+    job_end(j, 0);
+    return;
+  }
+  for (int k = 0; k < NM_COLLECTIONS; k++)
+    if (j->deltaMore[k] && !j->deltaFailed[k])
+      nv_push_soon();
   j->phase = J_PUSH;
   j->write = o->writes;
   job_push(j);

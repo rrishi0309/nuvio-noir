@@ -556,6 +556,7 @@ static struct {
     /* While converting, convOrd is the index among the original file's audio tracks. */
     int conv, convOrd, hevc, outCh;
     double convAt, convT0, okAt, deferUntil;
+    int suspended;
     int nativeOrd; /* file track to select after returning to the original container, plus one */
     double nativeUntil;
     int nOriginal;
@@ -647,6 +648,8 @@ static void save_progress(int push);
 static int r81_place_sure(void);
 static void r81_retire(void);
 static void r81_watch(void);
+static double audio_position(void);
+static HlsConvStats dv_proxy_stats(void);
 static void show_osd(int keepFocus);
 static void ph_chip_show(void);
 static void hide_osd(void);
@@ -680,12 +683,20 @@ int player_away(void) {
   if (!P.open || P.closing)
     return 0;
   VidState s = video_state();
-  if (s == VID_PLAYING || s == VID_BUFFERING || s == VID_LOADING) {
+  int playing = s == VID_PLAYING || s == VID_BUFFERING || s == VID_LOADING;
+  if (playing) {
     video_pause();
     save_progress(1);
+  }
+  if (P.dts.conv && !P.dts.suspended) {
+    double at = audio_position();
+    P.dts.convAt = at >= 0 ? at : P.lastPos;
+    P.dts.priorProxy = dv_proxy_stats();
+    P.dts.suspended = 1;
+    hls_conv_stop();
     return 1;
   }
-  return 0;
+  return playing;
 }
 int player_art_full(void) {
   return P.open && P.artA.v > 0.98f;
@@ -702,7 +713,7 @@ int player_live(void) {
   return P.open && P.live && !P.closing && P.artA.v < 0.02f;
 }
 static int paused(void) {
-  return video_state() == VID_PAUSED;
+  return P.dts.suspended || video_state() == VID_PAUSED;
 }
 int player_paused(void) {
   return P.open && !P.closing && P.live && paused();
@@ -999,7 +1010,7 @@ static int clip_suspect(void) {
 }
 static void save_progress(int push) {
   double d = dur();
-  if (!P.id[0] || P.isTrailer || !strcmp(P.type, "tv") || d <= 0 || getenv("SB_PLAY_NOSAVE"))
+  if (P.dts.suspended || !P.id[0] || P.isTrailer || !strcmp(P.type, "tv") || d <= 0 || getenv("SB_PLAY_NOSAVE"))
     return; /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
   if (P.loadAt > 0)
     return; /* the place asked isn't confirmed yet: the saved one stays */
@@ -1013,7 +1024,17 @@ static void save_progress(int push) {
   if (P.r81.on && !(at >= 0))
     return; /* (buffering: no clock this moment) */
   Item it = lib_item();
-  lib_set_progress(P.id, &it, P.vid, at * 1000, d * 1000, push);
+  int season = -1, episode = -1;
+  if (acct_is_nuvio() && episodic()) {
+    const cJSON *video;
+    cJSON_ArrayForEach(video, js_arr(P.meta, "videos"))
+      if (!strcmp(js_str(video, "id", ""), P.vid)) {
+        season = (int)js_num(video, "season", -1);
+        episode = (int)js_num(video, "episode", -1);
+        break;
+      }
+  }
+  lib_set_progress(P.id, &it, P.vid, at * 1000, d * 1000, push, season, episode);
   P.lastSave = now_();
 }
 static void mark_watched(void) {
@@ -2265,18 +2286,56 @@ static int aud_main_name(const char *name) {
          !has_word(s, "director") && !has_word(s, "ad") && !has_word(s, "visually impaired");
 }
 #if SB_WEBOS
+static int audio_label_language(const MkvAudio *tracks, int n, int ord) {
+  const char *lang = tracks[ord].lang;
+  const char *name = subs_lang_name(lang);
+  if (!name || !*name || !strcasecmp(lang, "und"))
+    return 0;
+  for (int i = 0; i < n; i++)
+    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 && aud_main_name(tracks[i].name) &&
+        (!tracks[i].lang[0] || !strcasecmp(tracks[i].lang, "und") || lang_match(lang, tracks[i].lang)))
+      return 0;
+  char language[64];
+  lower(name, language, sizeof language);
+  const char *fields[] = { P.st.name, P.st.addon, P.st.title, P.st.filename };
+  for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; i++) {
+    char label[1200], *save;
+    lower(fields[i], label, sizeof label);
+    for (char *part = strtok_r(label, "/|;\n[]", &save); part; part = strtok_r(NULL, "/|;\n[]", &save)) {
+      part += strspn(part, " \t");
+      size_t len = strlen(language);
+      if (strncmp(part, language, len) || !strchr(" \t:", part[len]) || !part[len])
+        continue;
+      char fmt[48];
+      best_audio_of(part + len, fmt, sizeof fmt);
+      if (sound_codec(fmt) != SOUND_EAC3 || !strstr(fmt, "Atmos"))
+        continue;
+      int ambiguous = 0;
+      for (int j = 0; j < n; j++) {
+        const char *other = subs_lang_name(tracks[j].lang);
+        if (j == ord || !other || !*other || lang_match(lang, tracks[j].lang))
+          continue;
+        char folded[64];
+        lower(other, folded, sizeof folded);
+        ambiguous |= has_word(part + len, folded);
+      }
+      if (!ambiguous)
+        return 1;
+    }
+  }
+  return 0;
+}
+
 static int audio_file_atmos(const MkvAudio *tracks, int n, int ord) {
   if (ord < 0 || ord >= n || sound_codec(tracks[ord].codec) != SOUND_EAC3)
     return VID_ATMOS_UNPROVEN;
   if (aud_atmos_named(tracks[ord].name))
     return VID_ATMOS_NAME;
-  const char *lang = tracks[ord].lang;
-  for (int i = 0; i < n; i++) {
-    const char *other = tracks[i].lang;
-    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 &&
-        (!*lang || !*other || !strcasecmp(lang, "und") || !strcasecmp(other, "und") || lang_match(lang, other)))
-      return VID_ATMOS_UNPROVEN;
-  }
+  if (!aud_main_name(tracks[ord].name))
+    return VID_ATMOS_UNPROVEN;
+  for (int i = 0; i < n; i++)
+    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 && aud_main_name(tracks[i].name))
+      return audio_label_language(tracks, n, ord) ? VID_ATMOS_LABEL : VID_ATMOS_UNPROVEN;
   char label[1200], fmt[48];
   snprintf(label, sizeof label, "%s %s %s %s", P.st.name, P.st.addon, P.st.title, P.st.filename);
   best_audio_of(label, fmt, sizeof fmt);
@@ -2463,28 +2522,34 @@ static int audio_file_default(const AudioTracks *a) {
     }
   }
   /* The original selection decides the language. Prefer playable Atmos within that language. */
-  int hi = -2, selected = pick;
+  int bestQuality = -1, bestChannels = 0, bestCodec = 0, selected = pick;
   int preferCompanion = aud_convert_needed(a->file[pick].codec);
   unsigned pass = best_audio_passthrough();
   const char *lang = a->file[pick].lang;
   int minChannels = a->file[pick].channels < 6 ? a->file[pick].channels : 6;
-  if (preferCompanion)
-    for (int i = 0; i < a->nFile; i++)
-      if (a->file[i].channels > minChannels && lang_match(a->file[i].lang, lang) &&
-          aud_main_name(a->file[i].name) && !aud_convert_needed(a->file[i].codec))
-        minChannels = a->file[i].channels;
   for (int i = 0; i < a->nFile; i++) {
-    if (i != pick && (!lang_match(a->file[i].lang, lang) || !aud_main_name(a->file[i].name) ||
-                      (preferCompanion && a->file[i].channels < minChannels)))
+    const MkvAudio *track = &a->file[i];
+    if (aud_convert_needed(track->codec) ||
+        (i != pick && (!lang_match(track->lang, lang) || !aud_main_name(track->name) ||
+                       track->channels < (preferCompanion ? minChannels : 6))))
       continue;
-    int j = a->map[i], codec = sound_codec(a->file[i].codec);
-    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name) ||
-                (codec == SOUND_TRUEHD && a->file[i].channels >= 8 && sound_codec_passes(codec, pass));
-    int quality = aud_convert_needed(a->file[i].codec) ? -1 : 4 * sound_atmos_priority(codec, atmos, pass, 0);
-    if (quality >= 0 && preferCompanion)
-      quality += codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3;
-    if (quality > hi || (quality == hi && i == pick)) {
-      hi = quality;
+    int j = a->map[i], codec = sound_codec(track->codec);
+    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(track->name) ||
+                (codec == SOUND_TRUEHD && track->channels >= 8 && sound_codec_passes(codec, pass));
+#if SB_WEBOS
+    if (codec == SOUND_EAC3)
+      atmos = (j >= 0 && a->native[j].atmos) || audio_file_atmos(a->file, a->nFile, i) != VID_ATMOS_UNPROVEN;
+#endif
+    int quality = track->channels >= 6 ? sound_atmos_priority(codec, atmos, pass, 0) : 0;
+    int channels = preferCompanion ? track->channels : 0;
+    int codecRank = preferCompanion ? (codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3) : 0;
+    if (quality > bestQuality ||
+        (quality == bestQuality && (channels > bestChannels ||
+                                    (channels == bestChannels && (codecRank > bestCodec ||
+                                                                 (codecRank == bestCodec && i == pick)))))) {
+      bestQuality = quality;
+      bestChannels = channels;
+      bestCodec = codecRank;
       selected = i;
     }
   }
@@ -2766,6 +2831,20 @@ static void audio_open_conversion(void) {
     fprintf(stderr, "[dv] trying %s for profile %d\n", dv_route_label(P.dts.fmp4), P.dts.dv);
   }
   hls_conv_start(P.url, P.dts.convOrd, flags);
+}
+static void play_or_resume(void) {
+  if (!P.dts.suspended) {
+    video_play();
+    return;
+  }
+  P.dts.suspended = 0;
+  P.dts.conv = 1;
+  P.dts.convT0 = now_();
+  P.r81.paused = 0;
+  P.r81.clkGen = 0;
+  video_unload();
+  audio_reload_at(P.dts.convAt);
+  audio_open_conversion();
 }
 static void r81_fail(const char *why);
 static int audio_convert(int ord, int copy, int dv, const char *why) {
@@ -3143,7 +3222,7 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
 }
 #if SB_WEBOS
 static int dv_immersive_stable(const VidTrack *track, unsigned gen, double now) {
-  if (!track->immersive[0]) {
+  if (sound_immersive(track->immersive) == SOUND_IMMERSIVE_UNKNOWN) {
     P.dts.immersiveAt = 0;
     return 0; /* An absent field says nothing about what the TV rendered. */
   }
@@ -3173,9 +3252,10 @@ static void dv_immersive_tick(void) {
   int profile5 = P.dts.dv == 5;
   const char *lesson =
       P.dts.fmp4 ? (profile5 ? "dv5Fmp4Atmos" : "dv81Fmp4Atmos") : (profile5 ? "dv5TsAtmos" : "dv81TsAtmos");
-  if (best_learned(lesson) != track.atmos)
-    best_learn(lesson, track.atmos);
-  if (track.atmos || profile5 || P.mode > 1 || P.seekT >= 0 || P.ended || P.prompt.k || P.ssOn)
+  int atmos = sound_immersive(track.immersive) == SOUND_IMMERSIVE_ATMOS;
+  if (best_learned(lesson) != atmos)
+    best_learn(lesson, atmos);
+  if (atmos || profile5 || P.mode > 1 || P.seekT >= 0 || P.ended || P.prompt.k || P.ssOn)
     return;
   const char *pref = store_get("dvAtmosPreference", "auto");
   if (!strcmp(pref, "atmos"))
@@ -4083,7 +4163,7 @@ static void hide_osd(void) {
 }
 static void toggle(void) {
   if (paused())
-    video_play();
+    play_or_resume();
   else {
     video_pause();
     save_progress(1);
@@ -6118,6 +6198,13 @@ void player_key(int k, int down) {
     ss_exit();
     return;
   } /* the key that wakes the screensaver does nothing else */
+  if (P.dts.suspended) {
+    if (k == K_PLAY || k == K_PLAYPAUSE || k == K_OK)
+      play_or_resume();
+    else if (k == K_BACK || k == K_STOP || k == K_EXIT)
+      close_player(0, 0);
+    return;
+  }
   if (P.failed && P.canNext && k == K_OK) {
     try_next();
     return;
@@ -7329,7 +7416,7 @@ void player_cast(int cmd, double pos) {
     video_pause();
     save_progress(1);
   } else if (cmd == 2 && paused())
-    video_play();
+    play_or_resume();
   else if (cmd == 3 && P.live) {
     resume_drop();
     video_seek(pos < 0 ? 0 : pos);
@@ -8057,7 +8144,7 @@ void player_tick(float dt) {
   if (!P.prompt.k && P.prA.v <= 0.001f)
     P.shown.k = 0;
   close_step();
-  if (P.closing)
+  if (P.closing || P.dts.suspended)
     return;
   if (P.resolving) {
     const char *st = p2p_status();
