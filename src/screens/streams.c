@@ -12,6 +12,7 @@
 #include "core/best.h"
 #include "core/fmtfacts.h"
 #include "core/keys.h"
+#include "core/playpolicy.h"
 #include "core/i18n.h"
 #include "core/soundpath.h"
 #include "core/store.h"
@@ -580,7 +581,7 @@ void streams_empty_note(const char *t) {
 void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *epLabel) {
   emptyNote[0] = 0;
   char k[160];
-  snprintf(k, sizeof k, "%s|%s", type, vid);
+  snprintf(k, sizeof k, "%d|%s|%s", sb_debrid_only(), type, vid);
   float cur = S.closing ? S.out.v : S.open ? S.op.v : 0;
   S.open = 1;
   S.closing = 0;

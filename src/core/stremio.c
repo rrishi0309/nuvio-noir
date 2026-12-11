@@ -3108,6 +3108,8 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
     int nt = 0;
     if (src)
       cJSON_ArrayForEach(t, src) {
+        if (o2 < 0 || (size_t)o2 >= sizeof o->url)
+          break;
         if (nt >= 12 || !cJSON_IsString(t))
           continue;
         if (!strncmp(t->valuestring, "tracker:", 8)) {
@@ -3123,6 +3125,10 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
   else
     return 0;
   o->p2p = sb_playback_p2p(o);
+  /* Drop blocked entries before they occupy a place in the 40-row
+     display window. This also applies when re-parsing a warm reply. */
+  if (o->p2p && sb_debrid_only())
+    return 0;
   copy_str(o->addon, sizeof o->addon, addon);
   copy_str(o->name, sizeof o->name, js_str(s, "name", ""));
   copy_str(o->title, sizeof o->title, js_str(s, "description", js_str(s, "title", "")));
