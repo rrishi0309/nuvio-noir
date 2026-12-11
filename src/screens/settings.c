@@ -1560,6 +1560,8 @@ static void enter(const void *p) {
   S.keysZone = 0;
 }
 static void acct_landed(void) {
+  if (profiles_gate_start())
+    return;
   board_invalidate_all();
   topNav.idx = NAV_HOME;
   app_go(SCR_HOME, NULL, 1);

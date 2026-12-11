@@ -7,6 +7,7 @@
 #include "core/app.h"
 #include "core/sync.h"
 #include <limits.h>
+#include <math.h>
 #include "core/stremio.h"
 #include "core/nuvio_merge.h"
 #include "core/nuvio_home.h"
@@ -82,6 +83,8 @@ static char qrBearer[2048];
 static int lost;
 static unsigned authGen = 1, loginGen = 1;
 static int syncGen = 1; /* moves with the profile */
+static unsigned locksGeneration;
+static cJSON *verifiedPins, *pinDeadlines;
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
 static void finish(NvReq *r, int st, const cJSON *j) {
@@ -206,6 +209,10 @@ static NvReq *waiting[64];
 static int nWaiting, refreshing;
 static void invalidate_auth(void) {
   authGen++;
+  cJSON_Delete(verifiedPins);
+  verifiedPins = NULL;
+  cJSON_Delete(pinDeadlines);
+  pinDeadlines = NULL;
   refreshing = 0;
   NvReq *cancelled[64];
   int n = nWaiting;
@@ -611,65 +618,91 @@ static unsigned hex_color(const char *h) {
 typedef struct {
   NvDoneCb cb;
   void *ud;
-  cJSON *profiles;
+  cJSON *profiles, *locks;
   unsigned generation;
+  int pending;
 } ProfilePull;
 static ProfilePull *profilePull;
-static int profileLocksUnavailable;
 static void avatars_pull(void);
 
-static void profiles_done(ProfilePull *x, int st, int published) {
-  int current = x == profilePull;
-  if (current)
-    profilePull = NULL;
-  if (current && st != -1) {
-    profileLocksUnavailable = !published;
-    if (x->cb)
-      x->cb(published || (st != 401 && nv_profile_count() > 0),
-            published ? NULL : st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles", x->ud);
-  }
-  cJSON_Delete(x->profiles);
-  free(x);
+int nv_profiles_loading(void) {
+  return profilePull && profilePull->generation == authGen;
+}
+int nv_profile_locks_fresh(void) {
+  return locksGeneration == authGen;
 }
 
-static void on_locks(int st, const cJSON *j, void *ud) {
-  ProfilePull *x = ud;
-  if (x != profilePull) {
-    profiles_done(x, -1, 0);
-    return;
-  }
-  if (st != 200 || !cJSON_IsArray(j)) {
-    profiles_done(x, st, 0);
-    return;
-  }
+static int apply_locks(cJSON *profiles, const cJSON *locks) {
+  if (!profiles || !cJSON_IsArray(locks))
+    return 0;
   const cJSON *row;
-  cJSON_ArrayForEach(row, j) {
+  cJSON_ArrayForEach(row, locks) {
     const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
     const cJSON *enabled = cJSON_GetObjectItemCaseSensitive(row, "pin_enabled");
     if (!cJSON_IsNumber(index) || index->valueint < 1 || index->valueint != index->valuedouble ||
-        !cJSON_IsBool(enabled)) {
-      profiles_done(x, st, 0);
-      return;
-    }
+        !cJSON_IsBool(enabled))
+      return 0;
     cJSON *p;
-    cJSON_ArrayForEach(p, x->profiles)
-      if ((int)js_num(p, "i", 0) == index->valueint && cJSON_IsTrue(enabled)) {
-        cJSON *locked = cJSON_CreateTrue();
-        if (!cJSON_ReplaceItemInObjectCaseSensitive(p, "pin", locked)) {
-          cJSON_Delete(locked);
-          profiles_done(x, st, 0);
-          return;
+    cJSON_ArrayForEach(p, profiles)
+      if ((int)js_num(p, "i", 0) == index->valueint && cJSON_IsTrue(enabled))
+        cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(p, "pin"), 1);
+  }
+  /* Nuvio's lock snapshot is sparse: an omitted profile has no PIN after a successful read. */
+  cJSON *p;
+  cJSON_ArrayForEach(p, profiles)
+    cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(p, "pinVerified"), 1);
+  return 1;
+}
+
+static void profiles_done(ProfilePull *x) {
+  if (--x->pending)
+    return;
+  int current = x == profilePull && x->generation == authGen;
+  if (x == profilePull)
+    profilePull = NULL;
+  if (current) {
+    int index = nv_profile_current();
+    int wasOpen = nv_profile_can_open(index);
+    int fresh = apply_locks(x->profiles, x->locks);
+    if (fresh || (!nv_profile_count() && x->profiles)) {
+      int published = store_set_node("nvProfiles", x->profiles);
+      x->profiles = NULL;
+      fresh &= published;
+      if (published)
+        store_flush();
+    }
+    locksGeneration = fresh ? authGen : 0;
+    if (wasOpen && !nv_profile_can_open(index))
+      syncGen++; /* invalidate in-flight profile data and writes before returning to the chooser */
+    if (fresh)
+      avatars_pull();
+    if (x->cb)
+      x->cb(fresh, fresh ? NULL : "Couldn\xe2\x80\x99t check profile locks", x->ud);
+  }
+  cJSON_Delete(x->profiles);
+  cJSON_Delete(x->locks);
+  free(x);
+}
+
+static void on_locks(int st, const cJSON *rows, void *ud) {
+  ProfilePull *x = ud;
+  if (st == 200 && cJSON_IsArray(rows)) {
+    x->locks = cJSON_Duplicate(rows, 1);
+    int index = nv_profile_current();
+    if (x == profilePull && x->generation == authGen && nv_profile_can_open(index)) {
+      char key[16];
+      snprintf(key, sizeof key, "%d", index);
+      const cJSON *row;
+      cJSON_ArrayForEach(row, rows)
+        if (js_num(row, "profile_index", 0) == index && js_bool(row, "pin_enabled", 0) &&
+            !js_bool(verifiedPins, key, 0)) {
+          locksGeneration = 0;
+          syncGen++;
+          break;
         }
-      }
+    } /* a positive lock result closes access even if the roster is still on its way */
   }
-  /* Nuvio's lock snapshot is sparse: a profile absent from a successful response has no PIN. */
-  int published = store_set_node("nvProfiles", x->profiles);
-  x->profiles = NULL;
-  if (published) {
-    store_flush();
-    avatars_pull();
-  }
-  profiles_done(x, st, published);
+  profiles_done(x);
 }
 /* Nuvio's avatar catalogue (get_avatar_catalog, public): a profile keeps only the picture's id, the catalogue gives its
    file in the "avatars" bucket. Kept as {id: path}; asked again when a profile's id is missing from it, at most every
@@ -713,7 +746,7 @@ static void avatars_pull(void) {
 static void on_profiles(int st, const cJSON *j, void *ud) {
   ProfilePull *x = ud;
   if (x != profilePull || st != 200 || !cJSON_IsArray(j)) {
-    profiles_done(x, st, 0);
+    profiles_done(x);
     return;
   }
   x->profiles = cJSON_CreateArray();
@@ -721,8 +754,7 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
   do {
     const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
     if (row && (!cJSON_IsNumber(index) || index->valueint < 1 || index->valueint != index->valuedouble)) {
-      profiles_done(x, st, 0);
-      return;
+      goto malformed;
     }
     int idx = row ? index->valueint : 1;
     char name[64];
@@ -732,13 +764,11 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
     cJSON *p = cJSON_CreateObject();
     if (!cJSON_AddItemToArray(x->profiles, p)) {
       cJSON_Delete(p);
-      profiles_done(x, st, 0);
-      return;
+      goto malformed;
     }
     if (!cJSON_AddNumberToObject(p, "i", idx) || !cJSON_AddStringToObject(p, "name", name) ||
-        !cJSON_AddBoolToObject(p, "pin", 0) || !cJSON_AddBoolToObject(p, "pinVerified", 1)) {
-      profiles_done(x, st, 0);
-      return;
+        !cJSON_AddBoolToObject(p, "pin", 0) || !cJSON_AddBoolToObject(p, "pinVerified", 0)) {
+      goto malformed;
     }
     cJSON_AddNumberToObject(p, "color", hex_color(js_str(row, "avatar_color_hex", NULL)));
     cJSON_AddBoolToObject(p, "pa", idx != 1 && js_bool(row, "uses_primary_addons", 0));
@@ -749,7 +779,17 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
       cJSON_AddStringToObject(p, "au", au);
     row = row ? row->next : NULL;
   } while (row);
+  profiles_done(x);
+  return;
+malformed:
+  cJSON_Delete(x->profiles);
+  x->profiles = NULL;
+  profiles_done(x);
+}
+static void pull_profile_pair(ProfilePull *x) {
+  x->pending = 2;
   rpc("sync_pull_profile_locks", NULL, on_locks, x);
+  rpc("sync_pull_profiles", NULL, on_profiles, x);
 }
 static void on_owner(int st, const cJSON *j,
                      void *ud) { /* whose rows these are: the account the profile data belongs to */
@@ -759,14 +799,14 @@ static void on_owner(int st, const cJSON *j,
   if (x == profilePull && st == 200 && id && *id) {
     store_set("nvOwner", id);
     store_flush();
-    rpc("sync_pull_profiles", NULL, on_profiles, x);
+    pull_profile_pair(x);
     return;
   }
-  profiles_done(x, st, 0);
+  profiles_done(x);
 }
 void nv_pull_profiles(NvDoneCb cb, void *ud) {
-  if (profilePull && profilePull->generation == authGen && (!cb || !profilePull->cb)) {
-    if (cb) {
+  if (nv_profiles_loading()) {
+    if (cb && !profilePull->cb) {
       profilePull->cb = cb;
       profilePull->ud = ud;
     }
@@ -783,9 +823,11 @@ void nv_pull_profiles(NvDoneCb cb, void *ud) {
   x->generation = authGen;
   profilePull = x;
   if (store_get("nvOwner", NULL))
-    rpc("sync_pull_profiles", NULL, on_profiles, x);
-  else
+    pull_profile_pair(x);
+  else {
+    x->pending = 1;
     rpc("get_sync_owner", NULL, on_owner, x);
+  }
 }
 int nv_profile_count(void) {
   const cJSON *a = store_node("nvProfiles");
@@ -799,7 +841,7 @@ int nv_profile_get(int i, NvProfile *o) {
   o->index = (int)js_num(p, "i", 1);
   snprintf(o->name, sizeof o->name, "%s", js_str(p, "name", ""));
   o->color = (unsigned)js_num(p, "color", 0x1E88E5);
-  o->pin = profileLocksUnavailable || !js_bool(p, "pinVerified", 0) || js_bool(p, "pin", 1);
+  o->pin = !nv_profile_can_open(o->index);
   o->primaryAddons = js_bool(p, "pa", 0);
   const char *au = js_str(p, "au", ""), *sp = js_str(store_node("nvAvCat"), js_str(p, "aid", ""), NULL);
   if (!strncmp(au, "http", 4))
@@ -815,6 +857,24 @@ int nv_profile_get(int i, NvProfile *o) {
 int nv_profile_current(void) {
   return atoi(store_get("nvProfile", "0"));
 }
+int nv_profile_can_open(int index) {
+  if (index < 1 || !nv_signed_in())
+    return 0;
+  char key[16];
+  snprintf(key, sizeof key, "%d", index);
+  const cJSON *p;
+  const cJSON *profiles = store_node("nvProfiles");
+  cJSON_ArrayForEach(p, profiles)
+    if ((int)js_num(p, "i", 0) == index)
+      return js_bool(verifiedPins, key, 0) ||
+             (nv_profile_locks_fresh() && js_bool(p, "pinVerified", 0) && !js_bool(p, "pin", 1));
+  return 0;
+}
+typedef struct {
+  NvDoneCb cb;
+  void *ud;
+  int index;
+} PinCheck;
 const char *nv_profile_name(void) {
   static char nm[64];
   NvProfile p;
@@ -825,18 +885,59 @@ const char *nv_profile_name(void) {
       snprintf(nm, sizeof nm, "%s", p.name);
   return nm;
 }
+static double pin_clock(void) {
+  return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+}
+int nv_profile_pin_wait(int index) {
+  char key[16];
+  snprintf(key, sizeof key, "%d", index);
+  double remaining = ceil(js_num(pinDeadlines, key, 0) - pin_clock());
+  return remaining > 0 ? (int)remaining : 0;
+}
 static void on_pin(int st, const cJSON *j, void *ud) {
-  Box *x = ud;
-  int ok = st == 200 && (cJSON_IsTrue(j) || (cJSON_IsArray(j) && cJSON_IsTrue(cJSON_GetArrayItem(j, 0))) ||
-                         js_bool(cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j, "valid", 0) ||
-                         js_bool(cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j, "verify_profile_pin", 0));
-  x->cb(ok, ok ? NULL : st == 200 ? "Wrong PIN" : "Couldn\xe2\x80\x99t check the PIN", x->ud);
+  PinCheck *x = ud;
+  const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
+  const cJSON *unlocked = cJSON_GetObjectItemCaseSensitive(row, "unlocked");
+  double retry = js_num(row, "retry_after_seconds", 0);
+  if ((st == 200 || st == 429) && retry > 0) {
+    char key[16];
+    snprintf(key, sizeof key, "%d", x->index);
+    if (!pinDeadlines)
+      pinDeadlines = cJSON_CreateObject();
+    double deadline = pin_clock() + fmin(retry, INT_MAX);
+    if (deadline > js_num(pinDeadlines, key, 0)) {
+      cJSON_DeleteItemFromObjectCaseSensitive(pinDeadlines, key);
+      cJSON_AddNumberToObject(pinDeadlines, key, deadline);
+    }
+  }
+  int wait = nv_profile_pin_wait(x->index);
+  int ok = st == 200 && !wait &&
+           (unlocked ? cJSON_IsTrue(unlocked) :
+                       cJSON_IsTrue(row) || js_bool(row, "valid", 0) || js_bool(row, "verify_profile_pin", 0));
+  if (ok) {
+    char key[16];
+    snprintf(key, sizeof key, "%d", x->index);
+    if (!verifiedPins)
+      verifiedPins = cJSON_CreateObject();
+    ok = js_bool(verifiedPins, key, 0) || cJSON_AddBoolToObject(verifiedPins, key, 1) != NULL;
+  }
+  const char *err = wait ? "Try again later" : st == 200 ? "Wrong PIN" : "Couldn’t check the PIN";
+  x->cb(ok, ok ? NULL : err, x->ud);
   free(x);
 }
 void nv_profile_verify_pin(int index, const char *pin, NvDoneCb cb, void *ud) {
-  Box *x = calloc(1, sizeof *x);
+  if (nv_profile_pin_wait(index)) {
+    cb(0, "Try again later", ud);
+    return;
+  }
+  PinCheck *x = calloc(1, sizeof *x);
+  if (!x) {
+    cb(0, "Couldn\xe2\x80\x99t check the PIN", ud);
+    return;
+  }
   x->cb = cb;
   x->ud = ud;
+  x->index = index;
   cJSON *p = cJSON_CreateObject();
   cJSON_AddNumberToObject(p, "p_profile_id", index);
   cJSON_AddStringToObject(p, "p_pin", pin);
@@ -853,7 +954,7 @@ int nv_profile_kept(int index) { /* this device already holds that profile's add
 }
 void nv_profile_select(int index) {
   int cur = nv_profile_current();
-  if (cur == index)
+  if (cur == index || !nv_profile_can_open(index))
     return;
   char from[160], to[160];
   if (cur)
@@ -1124,7 +1225,8 @@ static void on_addons(int st, const cJSON *j, void *ud) {
 /* the profile's saved keys (Nuvio's own apps keep them per profile): its TMDB key turns on the recommendations without
    anyone typing one. Only a few names come back: the rows hold other services' keys too, which are left alone */
 static void on_creds(int st, const cJSON *j, void *ud) {
-  (void)ud;
+  if ((intptr_t)ud != syncGen)
+    return;
   if (st != 200 || !cJSON_IsArray(j)) {
     fprintf(stderr, "[nuvio] saved keys: http %d\n", st);
     return;
@@ -1156,14 +1258,14 @@ static void pull_creds(void) {
   credsAt = now; /* (at most every 10 minutes) */
   cJSON *p = cJSON_CreateObject();
   cJSON_AddNumberToObject(p, "p_profile_id", nv_profile_current());
-  rpc("sync_pull_provider_credentials", p, on_creds, NULL);
+  rpc("sync_pull_provider_credentials", p, on_creds, (void *)(intptr_t)syncGen);
 }
 int nv_has_tmdb_key(void) {
   return nv_signed_in() && !strcmp(store_get("nvHasTmdb", ""), "1");
 }
 void nv_use_tmdb_key(
     void) { /* "Use the key from your Nuvio account": the user's own key goes, the account's is asked for at once */
-  if (!nv_signed_in() || !nv_profile_current())
+  if (!nv_profile_can_open(nv_profile_current()))
     return;
   if (tmdb_has_key() && !tmdb_key_from_nuvio())
     tmdb_key_clear();
@@ -1200,7 +1302,7 @@ static void on_home_cats(int st, const cJSON *j, void *ud) {
   sync_home_changed(); /* Home is asked again with the new order, in a pause of the remote */
 }
 void nv_sync_addons(void (*cb)(int, void *), void *ud) {
-  if (!nv_signed_in() || !nv_profile_current() || !store_get("nvOwner", NULL)) {
+  if (!nv_profile_can_open(nv_profile_current()) || !store_get("nvOwner", NULL)) {
     if (cb)
       cb(0, ud);
     return;
@@ -1229,12 +1331,16 @@ void nv_sync_addons(void (*cb)(int, void *), void *ud) {
    Pulled here (bodies copied, not parsed), the device library copied a few titles a frame, the rest on a thread:
    parsing, merging and building what goes back. The results come back a few titles a frame. No frame pays for it. */
 enum { J_PULL, J_SNAP, J_MERGE, J_APPLY, J_PUSH };
+#define PROGRESS_PAGES 10
+#define SNAPSHOT_PAGES (21 + PROGRESS_PAGES)
 typedef struct Job {
   void (*cb)(int, void *);
   void *ud;
   int phase, stage, off, page, gen, profile, libCapped, progCapped, watCapped, changed, restarts, at, orphan;
-  char *bodies[24];
-  int kind[24], nb;
+  char *bodies[SNAPSHOT_PAGES];
+  int kind[SNAPSHOT_PAGES], nb;
+  int progressPage, progressFirst;
+  cJSON *progDeleted;
   cJSON *snap, *walk;
   unsigned libV;
   double startMs, snapMs;
@@ -1266,6 +1372,7 @@ static void job_free(Job *j) {
   for (int i = 0; i < j->nb; i++)
     free(j->bodies[i]);
   cJSON_Delete(j->snap);
+  cJSON_Delete(j->progDeleted);
   for (int i = 0; i < NM_COLLECTIONS; i++) {
     cJSON_Delete(j->rows[i]);
     cJSON_Delete(j->events[i]);
@@ -1291,6 +1398,7 @@ static void job_end(Job *j, int ok) {
 static void job_step(Job *j);
 static const char *const syncCollections[NM_COLLECTIONS] = { "library", "watch_progress", "watched_items" };
 static const char *const syncKeys[NM_COLLECTIONS] = { "ids", "p", "w" };
+static const char *const deleteAcks[NM_COLLECTIONS] = { "deletedIds", "deletedP", "deletedW" };
 #define DELTA_LIMIT 500
 #define DELTA_PAGES 8
 static void job_cursor(Job *j);
@@ -1412,7 +1520,14 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
   Job *j = ud;
   if (!usable_pull(j))
     return;
-  if (st != 200 || !b || !n || *b != '[' || j->nb == 24) {
+  if (j->stage == NM_PROGRESS && j->progressPage &&
+      (st != 200 || !b || !n || *b != '[')) {
+    j->stage = NM_WATCHED; /* use the bounded snapshot if the optional paging call is unavailable */
+    j->page = 1;
+    job_step(j);
+    return;
+  }
+  if (st != 200 || !b || !n || *b != '[' || j->nb == SNAPSHOT_PAGES) {
     fprintf(stderr, "[nuvio] sync stopped at stage %d (HTTP %d)\n", j->stage, st);
     job_end(j, 0);
     return;
@@ -1437,9 +1552,33 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
       j->libCapped = 1;
     }
     j->stage = 1;
-  } else if (j->stage == 1) {
-    j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
-    j->stage = 2;
+  } else if (j->stage == NM_PROGRESS) {
+    if (!j->progressPage) {
+      j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
+      if (j->progCapped) {
+        j->progressFirst = j->nb - 1;
+        j->progressPage = 1;
+        job_step(j);
+        return;
+      }
+    } else if (rows <= NM_PROGRESS_PULL_LIMIT &&
+               (j->progressPage > 1 || rows == NM_PROGRESS_PULL_LIMIT) &&
+               (j->progressPage == 1 || strcmp(c, j->bodies[j->nb - 2]))) {
+      if (j->progressPage == 1) {
+        free(j->bodies[j->progressFirst]);
+        j->bodies[j->progressFirst] = NULL;
+      }
+      j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
+      if (j->progCapped && j->progressPage < PROGRESS_PAGES) {
+        j->progressPage++;
+        job_step(j);
+        return;
+      }
+    } else { /* the server returned an unexpected size for the requested range */
+      free(j->bodies[--j->nb]);
+      j->bodies[j->nb] = NULL;
+    }
+    j->stage = NM_WATCHED;
     j->page = 1;
   } else {
     if (rows >= 900) {
@@ -1456,14 +1595,22 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
   job_step(j);
 }
 static void job_step(Job *j) {
-  char body[160];
+  char body[160], progressFn[110];
   const char *fn;
   if (j->stage == 0) {
     fn = "sync_pull_library";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":500,\"p_offset\":%d}", j->profile, j->off);
   } else if (j->stage == 1) {
     fn = "sync_pull_watch_progress";
-    snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, NM_PROGRESS_PULL_LIMIT);
+    int limit = NM_PROGRESS_PULL_LIMIT;
+    if (j->progressPage) {
+      /* The official progress RPC takes p_limit. PostgREST ranges page its returned rows. */
+      snprintf(progressFn, sizeof progressFn, "%s?order=last_watched.desc,progress_key.asc&limit=%d&offset=%d",
+               fn, NM_PROGRESS_PULL_LIMIT, (j->progressPage - 1) * NM_PROGRESS_PULL_LIMIT);
+      fn = progressFn;
+      limit = PROGRESS_PAGES * NM_PROGRESS_PULL_LIMIT + 1;
+    }
+    snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, limit);
   } else {
     fn = "sync_pull_watched_items";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_page\":%d,\"p_page_size\":900}", j->profile, j->page);
@@ -1493,6 +1640,8 @@ static void *merge_thread(void *a) {
   for (int k = 0; k < NM_COLLECTIONS; k++)
     j->rows[k] = cJSON_CreateArray();
   for (int i = 0; i < j->nb; i++) {
+    if (!j->bodies[i])
+      continue;
     cJSON *t = cJSON_Parse(j->bodies[i]);
     free(j->bodies[i]);
     j->bodies[i] = NULL;
@@ -1507,6 +1656,17 @@ static void *merge_thread(void *a) {
     } else
       j->invalid = 1;
     cJSON_Delete(t);
+  }
+  if (j->progressPage) {
+    /* An ignored range or shifting snapshot can repeat keys. Its absences stay inconclusive. */
+    cJSON *uniques = cJSON_CreateObject();
+    cJSON *row;
+    cJSON_ArrayForEach(row, j->rows[NM_PROGRESS]) {
+      const char *key = js_str(row, "progress_key", "");
+      if (!*key || cJSON_GetObjectItemCaseSensitive(uniques, key) || !cJSON_AddBoolToObject(uniques, key, 1))
+        j->progCapped = 1;
+    }
+    cJSON_Delete(uniques);
   }
   if (j->invalid) {
     __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
@@ -1524,7 +1684,10 @@ static void *merge_thread(void *a) {
       continue;
     const cJSON *previous = js_arr(j->seen, syncKeys[k]);
     cJSON *history = previous ? cJSON_Duplicate(previous, 1) : cJSON_CreateArray();
-    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history) : NULL;
+    cJSON *acknowledged = cJSON_GetObjectItemCaseSensitive(j->seen, deleteAcks[k]);
+    if (k == NM_PROGRESS && !j->deltaMore[k])
+      j->progDeleted = cJSON_CreateArray();
+    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history, acknowledged, k == NM_PROGRESS ? j->progDeleted : NULL) : NULL;
     if (rows && (!previous ? cJSON_AddItemToObject(j->seen, syncKeys[k], history) :
                              cJSON_ReplaceItemInObjectCaseSensitive(j->seen, syncKeys[k], history))) {
       /* A partial log may end with an event superseded by another page. Keep its history but
@@ -1554,14 +1717,16 @@ static void *merge_thread(void *a) {
   in->profile = j->profile;
   in->client = j->client;
   in->libCapped = j->libCapped || j->deltaFailed[NM_LIBRARY] || j->deltaMore[NM_LIBRARY];
-  in->progCapped = j->progCapped || j->deltaFailed[NM_PROGRESS] || j->deltaMore[NM_PROGRESS];
+  in->progCapped = j->progCapped;
+  in->progDeltaIncomplete = j->deltaFailed[NM_PROGRESS] || j->deltaMore[NM_PROGRESS];
+  in->progDeleted = in->progDeltaIncomplete ? NULL : j->progDeleted;
   in->watCapped = j->watCapped || j->deltaFailed[NM_WATCHED] || j->deltaMore[NM_WATCHED];
   nm_merge(in, &j->out);
   __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
   return NULL;
 }
 void nv_sync_library(void (*cb)(int, void *), void *ud) {
-  if (!nv_signed_in() || !nv_profile_current()) {
+  if (!nv_profile_can_open(nv_profile_current())) {
     if (cb)
       cb(0, ud);
     return;
@@ -1656,6 +1821,22 @@ static cJSON *edit_parent(const NmWrite *w, const NmEdit *e) {
 static const char *edit_key(const NmWrite *w, const NmEdit *e) {
   return e->key ? e->key : w->field;
 }
+static cJSON *find_sync_key(cJSON *keys, const char *key) {
+  cJSON *item;
+  cJSON_ArrayForEach(item, keys)
+    if (cJSON_IsString(item) && !strcmp(item->valuestring, key))
+      return item;
+  return NULL;
+}
+static int add_sync_key(cJSON *keys, const char *key) {
+  if (find_sync_key(keys, key))
+    return 1;
+  cJSON *item = cJSON_CreateString(key);
+  if (cJSON_AddItemToArray(keys, item))
+    return 1;
+  cJSON_Delete(item);
+  return 0;
+}
 static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
   Job *j = ud;
   (void)b;
@@ -1674,15 +1855,23 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
     return;
   }
   NmWrite *w = j->write;
-  const char *collection = !strcmp(w->field, NM_LIBRARY_EDIT) ? "ids" :
-                           !strcmp(w->field, NM_PROGRESS_EDIT) ? "p" : "w";
-  cJSON *seen = store_node("nvSyncState"), *keys = cJSON_GetObjectItemCaseSensitive(seen, collection);
+  NmCollection collection = !strcmp(w->field, NM_LIBRARY_EDIT) ? NM_LIBRARY :
+                            !strcmp(w->field, NM_PROGRESS_EDIT) ? NM_PROGRESS : NM_WATCHED;
+  cJSON *seen = store_node("nvSyncState"), *keys = cJSON_GetObjectItemCaseSensitive(seen, syncKeys[collection]);
   int dirty = 0, learned = 0;
   for (NmEdit *e = w->edits; e; e = e->next) {
     if (e->seenKey) {
-      cJSON *key = cJSON_CreateString(e->seenKey);
-      if (!cJSON_AddItemToArray(keys, key)) {
-        cJSON_Delete(key);
+      if (e->stamp < 0) {
+        cJSON *acks = cJSON_GetObjectItemCaseSensitive(seen, deleteAcks[collection]);
+        if (!acks)
+          acks = cJSON_AddArrayToObject(seen, deleteAcks[collection]);
+        const char *server = e->serverKey ? e->serverKey : e->seenKey;
+        if (!add_sync_key(acks, server)) {
+          nv_push_soon();
+          continue;
+        }
+        cJSON_Delete(cJSON_DetachItemViaPointer(keys, find_sync_key(keys, e->seenKey)));
+      } else if (!add_sync_key(keys, e->seenKey)) {
         nv_push_soon();
         continue; /* keep this edit until its acknowledged key can be remembered */
       }
@@ -1775,11 +1964,18 @@ static void job_tick(Job *j) {
   /* J_APPLY: into the live library; a title changed here since the walk began is left for the next sync */
   cJSON *lib = lib_all();
   NmOut *o = &j->out;
-  for (int k = 0; k < APPLY_SLICE && j->at < o->nChanged; k++, j->at++) {
+  /* Consuming a deletion clears the pending revision and retires the key together. An edit
+     made while the worker ran must be reconciled against the same history before we retire it. */
+  if (o->retired && lib_version() != j->libV) {
+    nv_push_soon();
+    job_end(j, 0);
+    return;
+  }
+  for (int k = 0; (o->retired || k < APPLY_SLICE) && j->at < o->nChanged; k++, j->at++) {
     cJSON *it = o->changed[j->at];
     const char *id = js_str(it, "_id", "");
     cJSON *live = lib_get(id);
-    if (live && nm_row_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >= j->snapMs)
+    if (!o->retired && live && nm_row_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >= j->snapMs)
       continue;
     cJSON_DetachItemViaPointer(j->snap, it);
     if (live)
@@ -1801,6 +1997,16 @@ static void job_tick(Job *j) {
       *keys[k] = NULL;
     else
       kept = 0;
+    if (j->deltaFailed[k] || j->deltaMore[k]) {
+      const cJSON *old = js_arr(j->seen, deleteAcks[k]);
+      if (old) {
+        cJSON *acks = cJSON_Duplicate(old, 1);
+        if (!cJSON_AddItemToObject(seen, deleteAcks[k], acks)) {
+          cJSON_Delete(acks);
+          kept = 0;
+        }
+      }
+    }
     cJSON *cursor = cJSON_CreateNumber(j->deltaFailed[k] ? j->cursor[k] : j->nextCursor[k]);
     if (!cJSON_AddItemToArray(cursors, cursor)) {
       cJSON_Delete(cursor);
@@ -1840,11 +2046,4 @@ void nv_tick(void) {
     addonsRetryAt = 0;
     nv_sync_addons(NULL, NULL);
   }
-  {
-    static int asked;
-    if (!asked && now > 4 && nv_signed_in()) {
-      asked = 1;
-      nv_pull_profiles(NULL, NULL);
-    }
-  } /* the names and PIN locks as they are now; nothing waits for it */
 }

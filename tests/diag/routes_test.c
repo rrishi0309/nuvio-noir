@@ -13,7 +13,8 @@
 #include <unistd.h>
 
 static const char *dataDir;
-static time_t jump;
+static time_t jump, monoJump;
+static int newBoot;
 static unsigned randomCalls;
 static int randomFails;
 
@@ -32,6 +33,19 @@ char *tvprobe_read(unsigned *rev, int *busy) {
   (void)rev;
   (void)busy;
   return strdup("This TV\ndevice_name = \"Example custom label\"\n");
+}
+void diag_test_boot_id(char *out) {
+  snprintf(out, 37, "11111111-1111-1111-1111-11111111111%d", newBoot);
+}
+
+#undef clock_gettime
+extern int clock_gettime(clockid_t, struct timespec *);
+
+int diag_test_clock(clockid_t clock, struct timespec *ts) {
+  int r = clock_gettime(clock, ts);
+  if (!r && clock != CLOCK_REALTIME)
+    ts->tv_sec += monoJump;
+  return r;
 }
 time_t diag_test_time(time_t *out) {
   struct timespec ts;
@@ -78,6 +92,8 @@ static void assert_scrubbed(const char *s, const char *ip) {
   assert(s && !strstr(s, "example.invalid") && !strstr(s, "dummy-path") && !strstr(s, "fixture-key"));
   assert(!strstr(s, ip) && !strstr(s, "example.test") && !strstr(s, "Example Person"));
   assert(!strstr(s, "db8::1") && !strstr(s, "a1:b2:c3:d4:e5:f6"));
+  assert(!strstr(s, "url-tail") && !strstr(s, "path-tail") && !strstr(s, "names with spaces"));
+  assert(!strstr(s, "ViewerAlias") && !strstr(s, "ShortServiceAlias"));
 }
 static void routes(void) {
   char key[DIAG_TOKEN_LEN + 1] = { 0 }, wrong[DIAG_TOKEN_LEN + 1];
@@ -99,22 +115,33 @@ static void routes(void) {
   request(UINT32_C(0x08080808), "GET", key, "status.json", NULL, 404);
   request(UINT32_C(0xac200002), "GET", key, "status.json", NULL, 404);
 
-  char ip[16], unsafe[350];
+  char ip[16], unsafe[900];
   snprintf(ip, sizeof ip, "%u.%u.%u.%u", 203u, 0u, 113u, 17u);
   snprintf(unsafe, sizeof unsafe,
            "HTTPS://example.invalid/dummy-path email fixture@example.test at %s and %s / %s\n"
-           "debridToken=fixture-key\naccount=\"Example Person\"",
+           "debridToken=fixture-key\naccount=\"Example Person\"\n"
+           "error: https:\\/\\/example.invalid/O'Connor,(test)!/url-tail;param=7\n"
+           "error: https\\u003a\\u002f\\u002fexample.invalid/a'k/url-tail\n"
+           "path \\\"\\/tmp\\/O'Connor (names with spaces)\\/path-tail\\\"\n"
+           "path C:\\temp\\O'Connor (names with spaces)\\path-tail\n"
+           "[addon] streams from ViewerAlias: HTTP error\n"
+           "[luna] call refused (helper): ShortServiceAlias",
            ip, "2001" ":db8::1", "a1:b2:c3:d4:e5:f6");
   cJSON *status = cJSON_CreateObject();
-  diag_string(status, "lastError", unsafe);
+  diag_error(status, DIAG_ERROR_NATIVE, 702);
+  diag_string(status, "scrubberFixture", unsafe);
+  const char *const known[] = { "HEVC", NULL };
+  diag_string(status, "videoCodec", diag_choice("Example Person", known));
   diag_publish(status);
   cJSON_Delete(status);
   const uint32_t allowed[] = { LOOPBACK, 0x0a000002, 0xac1f0002, 0xc0a80002, 0xa9fe0002 };
   for (size_t i = 0; i < sizeof allowed / sizeof *allowed; i++) {
     cJSON *s = json_body(request(allowed[i], "GET", key, "status.json", NULL, 200));
-    const char *v = js_str(s, "lastError", "");
+    assert(!strcmp(js_str(s, "lastError", ""), "native-video") && js_num(s, "videoErrorCode", 0) == 702);
+    assert(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(s, "videoCodec")));
+    const char *v = js_str(s, "scrubberFixture", "");
     assert_scrubbed(v, ip);
-    assert(strstr(v, "[link]") && strstr(v, "[ip]") && strstr(v, "[redacted]"));
+    assert(strstr(v, "[link]") && strstr(v, "[ip]") && strstr(v, "[redacted]") && strstr(v, "[path]"));
     cJSON_Delete(s);
   }
   char *report = request(LOOPBACK, "GET", key, "tvreport.txt", NULL, 200);
@@ -126,7 +153,7 @@ static void routes(void) {
   for (int i = 0; i < 610; i++)
     fprintf(stderr, "[fixture] message %d\n", i);
   fprintf(stderr, "[dv] summary route=Direct\n");
-  enum { LAST = 614 };
+  enum { PRIVATE_LINES = 9, LAST = 611 + PRIVATE_LINES };
   log_ready(LAST);
   cJSON *first = json_body(request(LOOPBACK, "GET", key, "log", "since=0", 200));
   const cJSON *lines = js_arr(first, "lines");
@@ -134,7 +161,7 @@ static void routes(void) {
   for (int i = 0; i < 500; i++) {
     cJSON *line = cJSON_GetArrayItem(lines, i);
     assert(js_num(line, "seq", -1) == i + 1);
-    if (i < 3)
+    if (i < PRIVATE_LINES)
       assert_scrubbed(js_str(line, "text", NULL), ip);
   }
   cJSON_Delete(first);
@@ -183,18 +210,31 @@ static void restored(void) {
   for (size_t i = 0; i < DIAG_TOKEN_LEN; i++)
     assert(key[i] == (i % 2 == 0 ? '0' : '3'));
   applog_start(dataDir);
-  cJSON *page = json_body(request(LOOPBACK, "GET", key, "log", "since=1413", 200));
-  assert(js_num(page, "next", -1) >= 1414);
-  assert(js_num(cJSON_GetArrayItem(js_arr(page, "lines"), 0), "seq", -1) == 1414);
+  cJSON *page = json_body(request(LOOPBACK, "GET", key, "log", "since=1419", 200));
+  assert(js_num(page, "next", -1) >= 1420);
+  assert(js_num(cJSON_GetArrayItem(js_arr(page, "lines"), 0), "seq", -1) == 1420);
   cJSON_Delete(page);
   assert(diag_set(0));
+}
+static void invalid_restore(int reboot) {
+  monoJump = 3600; /* an hour elapsed while the wall clock rolled back to the issue time */
+  newBoot = reboot;
+  if (reboot)
+    monoJump = 0; /* timestamps overlap, but the boot identity differs */
+  diag_restore();
+  assert(!diag_left());
+  char file[1200];
+  snprintf(file, sizeof file, "%s/remote-diagnostics", dataDir);
+  assert(access(file, F_OK) != 0);
 }
 int main(int argc, char **argv) {
   assert(argc == 3);
   dataDir = argv[1];
   if (!strcmp(argv[2], "first"))
     routes();
-  else
+  else if (!strcmp(argv[2], "restart"))
     restored();
+  else
+    invalid_restore(!strcmp(argv[2], "reboot"));
   return 0;
 }

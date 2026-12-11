@@ -57,15 +57,15 @@ static int u8(const unsigned char *s, uint32_t *cp) {
     *cp = s[0];
     return 1;
   }
-  if ((s[0] & 0xe0) == 0xc0 && (s[1] & 0xc0) == 0x80) {
+  if ((s[0] & 0xe0) == 0xc0 && s[1] && (s[1] & 0xc0) == 0x80) {
     *cp = ((s[0] & 0x1fu) << 6) | (s[1] & 0x3f);
     return 2;
   }
-  if ((s[0] & 0xf0) == 0xe0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
+  if ((s[0] & 0xf0) == 0xe0 && s[1] && s[2] && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
     *cp = ((s[0] & 0x0fu) << 12) | ((s[1] & 0x3fu) << 6) | (s[2] & 0x3f);
     return 3;
   }
-  if ((s[0] & 0xf8) == 0xf0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80) {
+  if ((s[0] & 0xf8) == 0xf0 && s[1] && s[2] && s[3] && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80) {
     *cp = ((s[0] & 0x07u) << 18) | ((s[1] & 0x3fu) << 12) | ((s[2] & 0x3fu) << 6) | (s[3] & 0x3f);
     return 4;
   }
@@ -79,18 +79,110 @@ static int js_space(uint32_t c) {
 static int units(uint32_t cp) {
   return cp > 0xffff ? 2 : 1;
 } /* a JavaScript string's length counts UTF-16 units */
-/* a character that may sit in a link: [^\s"'<>] (plus extra excluded ASCII bytes) */
+/* A link can include apostrophes and other URL punctuation. */
 static int link_ch(const unsigned char *s, const char *extra, int *n) {
   uint32_t cp;
   *n = u8(s, &cp);
-  if (!s[0] || js_space(cp) || cp == '"' || cp == '\'' || cp == '<' || cp == '>')
+  if (!s[0] || js_space(cp) || cp == '"' || cp == '<' || cp == '>')
     return 0;
   return !(cp < 128 && extra && strchr(extra, (int)cp));
 }
+static unsigned hex_quad(const char *s) {
+  unsigned value = 0;
+  for (int i = 0; i < 4; i++) {
+    if (!is_hex((unsigned char)s[i]))
+      return 0xffffffffu;
+    unsigned c = (unsigned char)s[i];
+    value = 16 * value + (is_digit((int)c) ? c - '0' : (c | 32) - 'a' + 10);
+  }
+  return value;
+}
+static void b_codepoint(Buf *b, unsigned cp) {
+  if (cp < 0x20 || cp == 0x7f)
+    cp = ' '; /* escaped line breaks must not split a producer's log entry */
+  if (cp >= 0xd800 && cp <= 0xdfff)
+    cp = 0xfffd;
+  char bytes[4];
+  int n;
+  if (cp < 0x80) {
+    bytes[0] = (char)cp;
+    n = 1;
+  } else if (cp < 0x800) {
+    bytes[0] = (char)(0xc0 | (cp >> 6));
+    n = 2;
+  } else if (cp < 0x10000) {
+    bytes[0] = (char)(0xe0 | (cp >> 12));
+    n = 3;
+  } else {
+    bytes[0] = (char)(0xf0 | (cp >> 18));
+    n = 4;
+  }
+  for (int i = 1; i < n; i++)
+    bytes[i] = (char)(0x80 | ((cp >> (6 * (n - i - 1))) & 0x3f));
+  b_put(b, bytes, (size_t)n);
+}
+static int path_start(const char *text, const char *p) {
+  if (p != text && !strchr(" \t\r\n\"'([{=:", p[-1]))
+    return 0;
+  return (p[0] == '/' && p[1] && !strchr("/ \t\r\n", p[1])) ||
+         !strncmp(p, "./", 2) || !strncmp(p, "../", 3) || !strncmp(p, "~/", 2) ||
+         (is_alpha((unsigned char)p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) ||
+         (p[0] == '\\' && p[1] == '\\' && is_alnum((unsigned char)p[2]));
+}
+static const char *path_end(const char *text, const char *p) {
+  /* Quoted paths may contain spaces and apostrophes. For other paths, the rest of the line is ambiguous. */
+  const char *end = p + strcspn(p, "\n\r");
+  if (p != text && p[-1] == '"') {
+    for (const char *quote = end; quote > p; quote--)
+      if (quote[-1] == '"')
+        return quote - 1;
+  }
+  return end;
+}
+static char *unescape_log(const char *s) {
+  Buf b = { 0 };
+  for (const char *p = s; *p;) {
+    if (path_start(s, p) && (p[0] == '\\' || p[1] == ':')) {
+      p = path_end(s, p);
+      b_str(&b, "[path]");
+      continue;
+    }
+    if (*p == '\\' && p[1]) {
+      if (strchr("\\/\"", p[1])) {
+        b_put(&b, p + 1, 1);
+        p += 2;
+        continue;
+      }
+      if (strchr("bfnrt", p[1])) {
+        b_str(&b, " ");
+        p += 2;
+        continue;
+      }
+      if (p[1] == 'u') {
+        unsigned cp = hex_quad(p + 2);
+        if (cp != 0xffffffffu) {
+          p += 6;
+          if (cp >= 0xd800 && cp <= 0xdbff && p[0] == '\\' && p[1] == 'u') {
+            unsigned low = hex_quad(p + 2);
+            if (low >= 0xdc00 && low <= 0xdfff) {
+              cp = 0x10000 + ((cp - 0xd800) << 10) + low - 0xdc00;
+              p += 6;
+            }
+          }
+          b_codepoint(&b, cp);
+          continue;
+        }
+      }
+    }
+    b_put(&b, p++, 1);
+  }
+  return b_done(&b);
+}
+
 static size_t scheme_len(const char *s) {
-  if (!strncmp(s, "https://", 8))
+  if (!strncasecmp(s, "https://", 8))
     return 8;
-  if (!strncmp(s, "http://", 7))
+  if (!strncasecmp(s, "http://", 7))
     return 7;
   return 0;
 }
@@ -149,6 +241,8 @@ static char *pass_email(const char *s, const char *rep) {
 
 /* ---- the app log line (kept on the TV) ---- */
 char *logscrub_line(const char *line) {
+  char *decoded = unescape_log(line);
+  line = decoded;
   size_t n = strlen(line);
   if (n > 2000) {
     n = 2000;
@@ -157,6 +251,7 @@ char *logscrub_line(const char *line) {
   } /* .slice(0, 2000) */
   char *s = malloc(n + 1);
   memcpy(s, line, n);
+  free(decoded);
   s[n] = 0;
   /* (https?:\/\/[^\s"'<>?#]+)[?#][^\s"'<>]* -> $1?… */
   {
@@ -230,7 +325,7 @@ static const char *KW[] = { "authKey",       "auth_key", "apikey", "api_key", "t
 static int g2_ch(const unsigned char *s, int *n) {
   uint32_t cp;
   *n = u8(s, &cp);
-  return s[0] && (cp == '"' || cp == '\'' || cp == ':' || cp == '=' || js_space(cp));
+  return s[0] && (cp == '"' || cp == ':' || cp == '=' || js_space(cp));
 }
 static int g3_ch(const unsigned char *s, int *n, int *u) {
   uint32_t cp;
@@ -317,6 +412,10 @@ static void link_clean(Buf *b, const char *u, size_t n) {
     pe++;
   b_put(b, u, sl);
   b_put(b, u + h, he - h);
+  if (memchr(u + he, '\'', pe - he)) {
+    b_str(b, "/[…]"); /* a quoted or punctuation-containing path may hold a private name */
+    return;
+  }
   if (pe == he)
     return;
   for (size_t a = he;;) { /* split('/') of the path: its first part is the empty one before the leading '/' */
@@ -339,6 +438,11 @@ static char *pass_links(const char *s) {
   while (i < n) {
     size_t sl = scheme_len(s + i), j = i + sl;
     int k;
+    if (!sl && path_start(s, s + i)) {
+      i = (size_t)(path_end(s, s + i) - s);
+      b_str(&b, "[path]");
+      continue;
+    }
     if (sl && link_ch((const unsigned char *)s + j, NULL, &k)) {
       while (link_ch((const unsigned char *)s + j, NULL, &k))
         j += k;
@@ -441,9 +545,46 @@ static char *pass_tokens(const char *s) {
   }
   return b_done(&b);
 }
+/* Logs kept across an upgrade may still contain the old producers' raw text. */
+static char *pass_service_lines(const char *text) {
+  static const char *const privatePrefixes[] = {
+    "[nuvio] addon waiting for its manifest:", "[nuvio] manifest failed ", "[addon] streams from ",
+    "[btr] rate limit from ", "[subs] addon ", "[best] first in the addon's list:", "[video] ev {", "[video] reply {",
+    "[video] load {", "[video] volume 0 {", "[video] screen saver request not answered:",
+    "[video] screen saver request refused"
+  };
+  Buf b = { 0 };
+  for (const char *p = text; *p;) {
+    const char *end = p + strcspn(p, "\n");
+    const char *tag = *p == '[' ? p : memchr(p, ' ', (size_t)(end - p));
+    if (tag && *tag == ' ')
+      tag++;
+    int redact = 0;
+    if (tag && tag < end) {
+      for (size_t i = 0; i < sizeof privatePrefixes / sizeof *privatePrefixes; i++)
+        redact |= !strncmp(tag, privatePrefixes[i], strlen(privatePrefixes[i]));
+      if (!strncmp(tag, "[best] ", 7)) {
+        const char *summary = strstr(tag, " | ");
+        redact |= summary && summary < end;
+      } else if (!strncmp(tag, "[luna] ", 7)) {
+        const char *failure = strstr(tag, " failed: "), *refusal = strstr(tag, " refused");
+        redact |= (failure && failure < end) || (refusal && refusal < end);
+      }
+    }
+    if (redact) {
+      b_put(&b, p, (size_t)(tag - p));
+      b_str(&b, "[private service data]");
+    } else
+      b_put(&b, p, (size_t)(end - p));
+    if (*end)
+      b_put(&b, end++, 1);
+    p = end;
+  }
+  return b_done(&b);
+}
 char *logscrub_share(const char *text) {
-  char *(*passes[])(const char *) = { pass_keys, pass_links, NULL, pass_ip, pass_hash, pass_tokens };
-  char *s = strdup(text);
+  char *(*passes[])(const char *) = { pass_service_lines, pass_keys, pass_links, NULL, pass_ip, pass_hash, pass_tokens };
+  char *s = unescape_log(text);
   for (size_t p = 0; p < sizeof passes / sizeof passes[0]; p++) {
     char *t = passes[p] ? passes[p](s) : pass_email(s, "[email]");
     free(s);
@@ -458,7 +599,7 @@ static size_t diag_private_field(const char *s) {
     "profileName", "email", "authorization", "cookie", "auth", "authKey", "auth_key", "apikey", "api_key",
     "token", "access_token", "accessToken", "refresh_token", "refreshToken", "debridToken", "debrid_token",
     "rd_token", "password", "passwd", "secret", "bearer", "serial", "serialNumber", "mac", "macAddress",
-    "device_name", "hardware_id", "mediaId", "sessionId"
+    "device_name", "hardware_id", "mediaId", "sessionId", "errorText"
   };
   for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
     size_t n = strlen(keys[i]);
@@ -475,8 +616,7 @@ static size_t diag_private_field(const char *s) {
   return 0;
 }
 static int diag_url(const char *s) {
-  if ((s[0] == '/' && s[1] == '/') || !strncasecmp(s, "magnet:?", 8) ||
-      !strncmp(s, "/Users/", 7) || !strncmp(s, "/home/", 6))
+  if ((s[0] == '/' && s[1] == '/') || !strncasecmp(s, "magnet:?", 8))
     return 1;
   if (!is_alpha((unsigned char)*s))
     return 0;
@@ -513,24 +653,12 @@ static size_t diag_dash_mac(const char *s) {
 }
 char *logscrub_diag(const char *text) {
   Buf b = { 0 };
+  char *unescaped = unescape_log(text);
+  char *decoded = pass_service_lines(unescaped);
+  free(unescaped);
+  text = decoded;
   const char *p = text;
   while (*p) {
-    const char *end = strchr(p, '\n');
-    const char *tag = *p == '[' ? p : strchr(p, ' ');
-    if (tag && *tag == ' ')
-      tag++;
-    /* Some producers log a truncated addon address without its scheme, or an arbitrary service payload. */
-    if (tag && (!end || tag < end) &&
-        (!strncmp(tag, "[nuvio] addon waiting for its manifest:", sizeof "[nuvio] addon waiting for its manifest:" - 1) ||
-         !strncmp(tag, "[nuvio] manifest failed ", sizeof "[nuvio] manifest failed " - 1) ||
-         !strncmp(tag, "[video] ev {", sizeof "[video] ev {" - 1) ||
-         !strncmp(tag, "[video] reply {", sizeof "[video] reply {" - 1) ||
-         !strncmp(tag, "[video] load {", sizeof "[video] load {" - 1))) {
-      if (tag > p)
-        b_put(&b, p, (size_t)(tag - p));
-      b_str(&b, "[private service data]");
-      p = end ? end : p + strlen(p);
-    }
     while (*p && *p != '\n') {
       int n;
       size_t key = p == text || !is_word((unsigned char)p[-1]) ? diag_private_field(p) : 0;
@@ -543,9 +671,17 @@ char *logscrub_diag(const char *text) {
         b_str(&b, "=[redacted]");
         p += strcspn(p, "\n");
       } else if (diag_url(p)) {
-        while (link_ch((const unsigned char *)p, NULL, &n))
-          p += n;
+        if (p != text && p[-1] == '"')
+          p = path_end(text, p);
+        else {
+          uint32_t cp;
+          while (*p && (n = u8((const unsigned char *)p, &cp)) && !js_space(cp))
+            p += n;
+        }
         b_str(&b, "[link]");
+      } else if (path_start(text, p)) {
+        p = path_end(text, p);
+        b_str(&b, "[path]");
       } else if (addr) {
         b_str(&b, "[ip]");
         p += addr;
@@ -565,6 +701,7 @@ char *logscrub_diag(const char *text) {
     if (*p)
       b_put(&b, p++, 1);
   }
+  free(decoded);
   char *strict = b_done(&b), *shared = logscrub_share(strict);
   free(strict);
   return shared;

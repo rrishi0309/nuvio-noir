@@ -46,9 +46,7 @@ BgtState bgt_state(void);
 /* "true" or "false": whether previews are on for someone who never chose. A TV under 1200 MB has them off (a second
    decoder, big textures and the poster cache together run it out of memory); up to 2200 MB they start later */
 const char *bgt_default_on(void);
-void bgt_addons_limited(
-    const char *addon,
-    const char *how); /* an addon said its rate limit is reached: its previews pause, IMDb plays instead */
+void bgt_addons_limited(int index, const char *how); /* an addon said its rate limit is reached: its previews pause, IMDb plays instead */
 int bgt_fast(void); /* the title or an IMDb clip: shown as soon as it plays steadily */
 int bgt_clip(void); /* what loads is the title itself (not a trailer): silent, started past the credits */
 double bgt_trailer_skip(void); /* a trailer: how far in it starts (past its rating card and studio logos), else 0 */

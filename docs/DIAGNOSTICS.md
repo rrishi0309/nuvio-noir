@@ -2,11 +2,16 @@
 
 Remote diagnostics shares playback status, recent scrubbed app logs, the
 **This TV** report and Dolby Vision summaries with a watcher on your home
-network. The feed omits stream and addon URLs, account names and emails,
-auth and debrid tokens, IP addresses, device serial numbers and MAC
-addresses. It uses a private link over local HTTP and sends no data to a
-relay or cloud service. Anyone on the permitted local network who has the
-link can read the feed while it is on.
+network. Playback status includes the app build, TV model and software
+release, route, audio and video formats, position, and structured playback
+error codes. Logs and the text reports scrub recognized URLs, file paths,
+network addresses and credential fields. They can still contain viewing
+context and other technical details from the app and TV.
+
+The feed uses a private link over local HTTP and sends no data to a relay
+or cloud service. A device with the link can read the feed from an allowed
+private or link-local network address while sharing is on. Keep the link
+and the watcher's saved files private.
 
 ## On the TV
 
@@ -14,9 +19,10 @@ link can read the feed while it is on.
    or **On for 8 hours**.
 2. Read the full address on the TV or scan its QR code. Give the address only
    to the watcher on your home network.
-3. Play your test clips. The app keeps the same link after a relaunch until
-   the timer expires. Return to the same menu and choose **Turn off** to stop
-   sharing immediately.
+3. Play your test clips. A relaunch during the same TV boot keeps the link
+   until its original deadline if the saved timer is consistent. A reboot
+   or clock rollback that would extend the timer ends the saved session.
+   Choose **Turn off** in the same menu to stop sharing immediately.
 
 ## On the Mac
 
@@ -39,7 +45,8 @@ python3 tools/diag/watch.py --url-file "$HOME/.nuvio-noir-diag-url"
 Add `--once` for a single snapshot. The watcher writes `app.log`,
 `status.jsonl`, `summary.md` and `tvreport.txt` under
 `~/nuvio-noir-diag/YYYY-MM-DD_HHMM/`. A second run in the same minute uses
-a numbered folder. The watcher reconnects after the app restarts. If the
+a numbered folder. The watcher rejects a symlinked output root and
+reconnects while the same TV link remains valid. If the
 TV's IP changes, reopen the TV menu for its current address. Press
 Control-C to end recording.
 

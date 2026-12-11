@@ -33,6 +33,7 @@ static struct {
   int zone; /* 0 email, 1 password, 2 button, 3 the service (Nuvio | Stremio) */
   int svc, polling, loadingProfiles,
       adding; /* svc: 0 Stremio, 1 Nuvio; adding: the other account waits, Back returns to it */
+  int resumeProfile; /* kept profile being gated before Home */
   int editing; /* OK on a field: typing goes in */
   char email[128], pass[128], err[256];
   char code[32], link[400], stat[128];
@@ -193,8 +194,17 @@ void login_finish(const char *ak) {
   sb_pull_library(on_lib, NULL);
 }
 void login_profile_go(int index) {
-  if (L.done)
+  if (L.done || (acct_is_nuvio() && !nv_profile_can_open(index)))
     return;
+  if (index == L.resumeProfile || (L.resumeProfile && prof_kept(index))) {
+    prof_select(index);
+    board_invalidate_all();
+    topNav.idx = NAV_HOME;
+    app_go(SCR_HOME, NULL, 1);
+    memset(&L, 0, sizeof L);
+    sync_after_switch();
+    return;
+  }
   prof_select(index);
   L.done = 1;
   L.editing = 0;
@@ -208,22 +218,24 @@ void login_profile_go(int index) {
 }
 static void on_profiles(int ok, const char *err, void *ud) {
   (void)ud;
-  L.loadingProfiles = 0;
-  if (!ok) {
-    login_back_to_form();
-    snprintf(L.err, sizeof L.err, "%s", T(err && *err ? err : "Sign-in failed"));
+  (void)err;
+  if (!ok)
     return;
-  }
-  const char *forced = getenv("SB_NV_PROFILE");
-  if (forced) {
+  const char *forced = getenv("SB_NV_PROFILE"); /* development: select an unlocked profile without a remote */
+  int automatic = L.resumeProfile &&
+                  (nv_profile_count() == 1 || !strcmp(store_get("askProfile", "true"), "false"));
+  int index = forced ? atoi(forced) : automatic ? L.resumeProfile : 0;
+  if (index) {
     NvProfile p;
     for (int i = 0; i < nv_profile_count(); i++)
-      if (nv_profile_get(i, &p) && p.index == atoi(forced) && !p.pin) {
-        login_profile_go(p.index);
+      if (nv_profile_get(i, &p) && p.index == index && !p.pin) {
+        profiles_switch(i);
         return;
       }
-  } /* development: an unlocked profile can be selected without a remote */
-  profiles_open(PF_SIGNIN);
+  }
+}
+void login_retry_profiles(void) {
+  nv_pull_profiles(on_profiles, NULL);
 }
 static void nv_signed(void) {
   L.qrOk = 0;
@@ -231,11 +243,16 @@ static void nv_signed(void) {
   L.editing = 0;
   SDL_StopTextInput();
   osk_close(&L.osk);
-  nv_pull_profiles(on_profiles, NULL);
+  profiles_open(PF_SIGNIN);
+  if (nv_profile_locks_fresh())
+    on_profiles(1, NULL, NULL);
+  else
+    login_retry_profiles();
 }
 void login_back_to_form(void) {
   nv_logout();
   L.loadingProfiles = 0;
+  L.resumeProfile = 0;
   L.svc = 1;
   L.started = 0;
   L.err[0] = 0;
@@ -312,6 +329,11 @@ static void enter(const void *p) {
     L.code[0] = L.link[0] = L.stat[0] = L.err[0] = L.email[0] = L.pass[0] = 0;
   }
   if (acct_is_nuvio() && nv_signed_in()) {
+    if (p && !strcmp(p, "gate")) {
+      cancel_attempt();
+      memset(&L, 0, sizeof L);
+      L.resumeProfile = nv_profile_current();
+    }
     L.svc = 1;
     reveal();
     nv_signed();
@@ -449,7 +471,7 @@ static int key(int k) {
   if (k == K_BACK && L.adding && !L.loadingProfiles) {
     L.adding = 0;
     L.qrOk = 0;
-    if (acct_restore_kept()) {
+    if (acct_restore_kept() && !profiles_gate_start()) {
       board_invalidate_all();
       topNav.idx = NAV_HOME;
       app_go(SCR_HOME, NULL, 1);

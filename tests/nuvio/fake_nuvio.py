@@ -94,13 +94,18 @@ class H(BaseHTTPRequestHandler):
         if fn == "sync_pull_profiles": return self.out(200, PROFILES)
         if fn == "get_avatar_catalog": self.note("avatars", 1); return self.out(200, [{"id": "av1", "display_name": "Bao", "storage_path": "animals/av1.png", "category": "animals", "sort_order": 1, "is_active": True, "bg_color": "#FF7900"}])
         if fn == "sync_pull_profile_locks": return self.out(200, [{"profile_index": 3, "pin_enabled": True}])
-        if fn == "verify_profile_pin": self.note("pin", b.get("p_pin")); return self.out(200, b.get("p_pin") == "1234")
+        if fn == "verify_profile_pin": self.note("pin", b.get("p_pin")); return self.out(200, [{"unlocked": b.get("p_pin") == "1234", "retry_after_seconds": 0}])
         if fn in {"sync_get_library_delta_cursor", "sync_get_watch_progress_delta_cursor",
                   "sync_get_watched_items_delta_cursor"}: return self.out(200, 0)
         if fn in {"sync_pull_library_delta", "sync_pull_watch_progress_delta",
                   "sync_pull_watched_items_delta"}: return self.out(200, [])
         if fn == "sync_pull_library": self.note("pull_lib", prof); return self.out(200, LIB.get(prof, []) if not b.get("p_offset") else [])
-        if fn == "sync_pull_watch_progress": self.note("pull_prog", prof); return self.out(200, PROG.get(prof, []))
+        if fn == "sync_pull_watch_progress":
+            self.note("pull_prog", prof)
+            query = parse_qs(urlparse(self.path).query)
+            offset = int(query.get("offset", ["0"])[0])
+            limit = int(query.get("limit", [str(b.get("p_limit", 200))])[0])
+            return self.out(200, PROG.get(prof, [])[offset:offset + limit])
         if fn == "sync_pull_watched_items": self.note("pull_wat", prof); return self.out(200, WAT.get(prof, []))
         if fn == "sync_push_profiles": self.note(fn, b); PROFILES[:] = b["p_profiles"]; return self.out(200, [])
         if fn.startswith("sync_push") or fn.startswith("sync_delete"): self.note(fn, b); return self.out(200, [])

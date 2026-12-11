@@ -9,7 +9,8 @@ enum {
 }; /* at launch (Home ready behind it), right after signing in, from the top bar or Settings */
 void profiles_open(int mode);
 int profiles_is_open(void);
-void profiles_at_start(void); /* at launch: asks if the setting says so; a locked last profile always asks */
+int profiles_gate_start(void); /* a kept Nuvio session must pass the chooser before reaching Home */
+void profiles_at_start(void); /* the local profile chooser after Home is built */
 int profile_avatar_draw(const char *av, float x, float y,
                         float D); /* a profile's picture in a circle of D; 0 when not (yet) there */
 int profile_avatar_draw_r(const char *av, float x, float y, float D, float r); /* the same, corners of radius r */

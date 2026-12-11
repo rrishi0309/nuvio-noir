@@ -95,13 +95,13 @@ static const char *preview_mode(void) {
     return m;
   return strcmp(store_get("bgTrailer", bgt_default_on()), "false") ? "imdb" : "off";
 }
-void bgt_addons_limited(const char *addon, const char *how) {
+void bgt_addons_limited(int index, const char *how) {
   double t = now_s();
   int was = limitUntil > 0 && t < limitUntil;
   limitUntil = t + LIMIT_PAUSE;
   if (was || strcmp(store_get("bgPreview", ""), "title"))
     return;
-  fprintf(stderr, "[btr] rate limit from %s (%s): addon previews paused for %d min, IMDb instead\n", addon, how,
+  fprintf(stderr, "[btr] addon %d rate limited (%s): addon previews paused for %d min, IMDb instead\n", index + 1, how,
           LIMIT_PAUSE / 60);
   toast(T("Your addon reached its rate limit. Previews use IMDb for the next 30 minutes"), 5000, NULL);
 }
@@ -435,8 +435,8 @@ static void clip_go(double t) {
   const char *u = CP.resolved ? CP.final : CP.url[0];
   st = S_LOAD;
   memAt = t + 10;
-  fprintf(stderr, "[btr] clip %s, %s link from %s: %s, %d MB free\n", tid, CP.resolved ? "resolved" : "unresolved",
-          CP.addon, CP.label, plat_mem_free_mb());
+  fprintf(stderr, "[btr] clip %s, %s addon link, %d MB free\n", tid, CP.resolved ? "resolved" : "unresolved",
+          plat_mem_free_mb());
   isTrailer = 0;
   if (H.load)
     H.load(u, "", tid, H.ud);

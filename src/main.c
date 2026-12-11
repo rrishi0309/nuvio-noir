@@ -348,7 +348,7 @@ static void pf_part(StreamGroup *g, int gi, void *ud) {
              : g->items[i].url[0] != 0)) { /* "*p2p": the first P2P stream of any addon; "*": the first other one */
       playFromDone = 1;
       Stream s = g->items[i];
-      fprintf(stderr, "[dev] playing %s's stream %d: %.120s\n", s.addon, i, s.name);
+      fprintf(stderr, "[dev] playing stream %d\n", i);
       const char *ty = getenv("SB_PLAY_TYPE") ? getenv("SB_PLAY_TYPE") : "movie",
                  *id = getenv("SB_PLAY_ID") ? getenv("SB_PLAY_ID") : "tt0111161";
       app_play(&s, ty, id, getenv("SB_PLAY_VID") ? getenv("SB_PLAY_VID") : id, 0);
@@ -739,14 +739,21 @@ static void diagnostics_tick(void) {
   cJSON *status = cJSON_CreateObject();
   diag_string(status, "appVersion", update_current());
   cJSON_AddStringToObject(status, "buildCommit", diag_build_commit());
-  diag_string(status, "webOSRelease", id.release);
-  diag_string(status, "modelName", id.model);
+  size_t releaseLen = strspn(id.release, "0123456789.");
+  size_t modelLen = strspn(id.model, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-");
+  diag_string(status, "webOSRelease", releaseLen && !id.release[releaseLen] ? id.release : NULL);
+  diag_string(status, "modelName", modelLen && !id.model[modelLen] ? id.model : NULL);
   cJSON_AddNumberToObject(status, "uptimeSeconds", t.tv_sec - bootT0.tv_sec - (t.tv_nsec < bootT0.tv_nsec));
   diag_string(status, "screen", player_open() ? "player" : (unsigned)SCR < SCR_N ? screens[SCR] : "unknown");
   cJSON *settings = cJSON_AddObjectToObject(status, "settings");
-  static const char *const keys[] = { "dvRoute", "atmosDeclaration", "soundSystem", "dtsMode" };
-  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++)
-    diag_string(settings, keys[i], store_get(keys[i], "auto"));
+  static const char *const choices[][10] = {
+    { "dvRoute", "auto", "direct", "ts", "fmp4", "dvh1", "muxed", "supplemental" },
+    { "atmosDeclaration", "auto", "always", "none", "omit" },
+    { "soundSystem", "auto", "speakers", "receiver" },
+    { "dtsMode", "auto", "convert", "off" },
+  };
+  for (size_t i = 0; i < sizeof choices / sizeof *choices; i++)
+    diag_string(settings, choices[i][0], diag_choice(store_get(choices[i][0], "auto"), choices[i] + 1));
 
   const TvCaps *caps = best_caps();
   if (caps) {
@@ -1027,24 +1034,25 @@ int main(int argc, char **argv) {
       }
     }
   } /* development: tests/nuvio */
-  if (sb_signed_in() || getenv("SB_SKIP_LOGIN")) {
+  if (!profiles_gate_start()) {
+    if (sb_signed_in() || getenv("SB_SKIP_LOGIN")) {
 #if SB_PRECISE_POINTER_NAV
-    app_splash_done = 1;
+      app_splash_done = 1;
 #endif
-    app_go(SCR_HOME, NULL, 1);
+      app_go(SCR_HOME, NULL, 1);
 #if !SB_PRECISE_POINTER_NAV
-    splash_start(1, 0);
+      splash_start(1, 0);
 #endif
-  } /* SB_SKIP_LOGIN: the default rows without an account (development) */
-  else {
-    app_splash_done = 1;
-    app_go(SCR_LOGIN, NULL, 1);
+    } else {
+      app_splash_done = 1;
+      app_go(SCR_LOGIN, NULL, 1);
+    }
   }
   tvprobe_start(win);
 #if SB_WEBOS || SB_PREVIEW
   diag_restore();
 #endif
-  profiles_at_start(); /* a Nuvio account: "Who's watching?", with Home built behind it for the last profile */
+  profiles_at_start();
   boot_mark("page");
 
   const char *shot = getenv("SB_SHOT");
@@ -1064,6 +1072,8 @@ int main(int argc, char **argv) {
   int resizeAfterSwap = 0;
 #endif
   while (!app_quitting()) {
+    if (!app_away() && SCR != SCR_LOGIN)
+      profiles_gate_start();
     SDL_Event e;
 #if SB_MAC_MENU
     for (int pm; (pm = plat_menu_poll());) {
@@ -1452,6 +1462,8 @@ int main(int argc, char **argv) {
     Uint32 tEv = SDL_GetTicks() - tEv0;
     Uint32 tP0 = SDL_GetTicks();
     net_pump();
+    if (SCR != SCR_LOGIN)
+      profiles_gate_start();
     Uint32 tNet = SDL_GetTicks() - tP0;
     store_pump();
     p2p_pump();

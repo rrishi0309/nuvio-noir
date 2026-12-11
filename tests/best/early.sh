@@ -13,7 +13,7 @@ case "$(uname -s)" in
 esac
 cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
-  "$ROOT/tests/best/early_flow_test.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$ROOT/build/early_flow_test"
+  ${gl_es} "$ROOT/tests/best/early_flow_test.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$ROOT/build/early_flow_test"
 "$ROOT/build/early_flow_test"
 cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -ffunction-sections -fdata-sections \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \

@@ -1,6 +1,7 @@
 /* Drive the production account code against an in-memory transport. */
 #include "core/net.h"
 #include "core/nuvio.h"
+#include "core/nuvio_merge.h"
 #include "core/store.h"
 #include "cJSON.h"
 #include <assert.h>
@@ -34,12 +35,15 @@ int plat_random(void *buffer, int n) {
   return random_ok;
 }
 void lib_invalidate(void) {}
+unsigned lib_version(void) { return 0; }
+cJSON *lib_all(void) { return store_branch("lib", 0); }
 void recs_account_changed(void) {}
 const char *plat_device_name(void) { return "fixture"; }
 void plat_thread_background(int nice) { (void)nice; }
 #include <SDL2/SDL.h>
 Uint64 SDL_GetPerformanceFrequency(void) { return 1000; }
-Uint64 SDL_GetPerformanceCounter(void) { return 0; }
+static Uint64 ticks;
+Uint64 SDL_GetPerformanceCounter(void) { return ticks; }
 Uint32 SDL_GetTicks(void) { return 0; }
 
 
@@ -97,39 +101,107 @@ static void late_refresh(int replace) {
     nv_logout();
 }
 
-static void profile_locks(void) {
-  const char *rows = "[{\"profile_index\":1,\"name\":\"Viewer\"},{\"profile_index\":2,\"name\":\"Locked\"}]";
-  const char *locks = "[{\"profile_index\":2,\"pin_enabled\":true}]";
+static void save_kept_profiles(void) {
   store_set("nvAccess", "tv-session");
   store_set("nvRefresh", "tv-refresh");
   store_set("nvExp", "4102444800");
   store_set("nvOwner", "test");
+  store_set("nvProfile", "1");
+  assert(store_set_node("nvProfiles", cJSON_Parse("[{\"i\":1,\"name\":\"Viewer\",\"pin\":false,\"pinVerified\":true},"
+                                                   "{\"i\":2,\"name\":\"Locked\",\"pin\":true,\"pinVerified\":true}]")));
+  store_flush();
+}
+static void profile_locks(void) {
+  const char *rows = "[{\"profile_index\":1,\"name\":\"Viewer\"},{\"profile_index\":2,\"name\":\"Locked\"}]";
+  const char *locks = "[{\"profile_index\":2,\"pin_enabled\":true}]";
+  /* A separate process wrote the previous lock state. Local history cannot authorize this launch. */
+  assert(nv_signed_in() && nv_profile_current() == 1 && nv_profile_count() == 2);
+  assert(!nv_profile_can_open(1) && !nv_profile_can_open(2));
+  nv_sync_library(NULL, NULL);
+  assert(count == 0);
   int ok = -1;
   unsigned req = count;
   nv_pull_profiles(NULL, NULL);
   nv_pull_profiles(done, &ok);
-  assert(count == req + 1);
-  reply(req, 200, rows);
-  assert(nv_profile_count() == 0 && ok == -1);
-  reply(req + 1, 403, "[]");
-  assert(nv_profile_count() == 0 && ok == 0);
+  assert(count == req + 2 && strstr(requests[req].url, "sync_pull_profile_locks"));
+  reply(req + 1, 200, rows);
+  assert(nv_profiles_loading() && ok == -1 && !nv_profile_can_open(1));
+  nv_sync_library(NULL, NULL);
+  assert(count == req + 2);
+  reply(req, 200, "[{\"profile_index\":1,\"pin_enabled\":true},{\"profile_index\":2,\"pin_enabled\":true}]");
+  assert(ok == 1 && nv_profile_locks_fresh() && !nv_profile_can_open(1));
+  assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetArrayItem(store_node("nvProfiles"), 0), "pin")));
 
   req = count;
   nv_pull_profiles(done, &ok);
-  reply(req, 200, rows);
-  reply(req + 1, 200, locks);
+  reply(req, 200, locks);
+  assert(!nv_profile_can_open(1)); /* only the complete pair authorizes entry */
+  reply(req + 1, 200, rows);
+  assert(ok == 1 && nv_profile_can_open(1) && !nv_profile_can_open(2));
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req, 200, "[{\"profile_index\":1,\"pin_enabled\":true}]");
+  assert(nv_profiles_loading() && !nv_profile_can_open(nv_profile_current())); /* re-gate before the roster */
+  reply(req + 1, 200, rows);
+  assert(ok == 1 && !nv_profile_can_open(nv_profile_current()));
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req + 1, 200, "[{\"profile_index\":1,\"name\":\"Renamed\"}]");
+  reply(req, 403, "[]");
   NvProfile p;
-  assert(ok == 1 && nv_profile_count() == 2);
-  assert(nv_profile_get(0, &p) && !p.pin);
-  assert(nv_profile_get(1, &p) && p.pin);
-
-  req = count;
-  nv_pull_profiles(done, &ok);
-  reply(req, 200, "[{\"profile_index\":1,\"name\":\"Renamed\"}]");
-  reply(req + 1, 200, "[{\"profile_index\":2,\"pin_enabled\":null}]");
+  assert(ok == 0 && !nv_profiles_loading() && !nv_profile_locks_fresh());
+  nv_sync_library(NULL, NULL);
+  assert(count == req + 2);
   assert(nv_profile_count() == 2);
   assert(nv_profile_get(0, &p) && !strcmp(p.name, "Viewer") && p.pin);
-  assert(nv_profile_get(1, &p) && p.pin);
+  assert(nv_profile_get(1, &p) && p.pin); /* the formerly unlocked profile cannot get in either */
+  assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetArrayItem(store_node("nvProfiles"), 0), "pin")));
+  nv_profile_select(2);
+  assert(nv_profile_current() == 1);
+  req = count;
+  nv_profile_verify_pin(1, "1234", done, &ok);
+  reply(req, 200, "true");
+  assert(ok == 1 && nv_profile_can_open(1) && !nv_profile_can_open(2));
+  nv_logout();
+}
+
+static void pin_replies(void) {
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", "4102444800");
+  static const struct { int status, ok; const char *json; } cases[] = {
+    { 200, 1, "[{\"unlocked\":true,\"retry_after_seconds\":0}]" },
+    { 200, 0, "[{\"unlocked\":false,\"retry_after_seconds\":0}]" },
+    { 200, 0, "[{\"unlocked\":\"true\",\"valid\":true}]" },
+    { 200, 0, "[]" },
+    { 200, 0, "invalid" },
+    { 200, 1, "[true]" },
+    { 200, 1, "{\"valid\":true}" },
+    { 200, 1, "[{\"verify_profile_pin\":true}]" },
+    { 500, 0, "[{\"unlocked\":true}]" },
+    { 200, 0, "[{\"unlocked\":true,\"retry_after_seconds\":5}]" },
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    int ok = -1;
+    unsigned req = count;
+    nv_profile_verify_pin(1, "1234", done, &ok);
+    assert(count == req + 1);
+    reply(req, cases[i].status, cases[i].json);
+    assert(ok == cases[i].ok);
+  }
+  assert(nv_profile_pin_wait(1) == 5 && nv_profile_pin_wait(2) == 0);
+  unsigned req = count;
+  int ok = -1;
+  ticks = 4999;
+  nv_profile_verify_pin(1, "1234", done, &ok);
+  assert(ok == 0 && count == req && nv_profile_pin_wait(1) == 1);
+  ticks = 5000;
+  nv_profile_verify_pin(1, "1234", done, &ok);
+  assert(count == req + 1 && nv_profile_pin_wait(1) == 0);
+  reply(req, 429, "{\"retry_after_seconds\":7}");
+  assert(ok == 0 && nv_profile_pin_wait(1) == 7);
   nv_logout();
 }
 
@@ -166,19 +238,72 @@ static void qr_random_failure(void) {
   assert(ok == 0 && count == before && !*nv_qr_code() && !*nv_qr_link());
 }
 
+static void full_progress_snapshot(void) {
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", "4102444800");
+  store_set("nvOwner", "test");
+  store_set("nvProfile", "1");
+  unsigned req = count;
+  nv_pull_profiles(NULL, NULL);
+  reply(req, 200, "[]");
+  reply(req + 1, 200, "[{\"profile_index\":1}]");
+  assert(nv_profile_can_open(1));
+  store_set_node("nvSyncState", cJSON_Parse("{\"cursor\":[0,0,0]}"));
+  cJSON *full = cJSON_CreateArray();
+  for (int i = 0; i < NM_PROGRESS_PULL_LIMIT; i++) {
+    char id[24];
+    snprintf(id, sizeof id, "row%d", i);
+    cJSON *row = cJSON_CreateObject();
+    cJSON_AddStringToObject(row, "content_id", id);
+    cJSON_AddStringToObject(row, "progress_key", id);
+    cJSON_AddItemToArray(full, row);
+  }
+  char *rows = cJSON_PrintUnformatted(full);
+  assert(rows);
+  cJSON_Delete(full);
+
+  req = count;
+  nv_sync_library(NULL, NULL);
+  assert(strstr(requests[req].url, "sync_pull_library"));
+  reply(req++, 200, "[]");
+  assert(strstr(requests[req].url, "sync_pull_watch_progress") && strstr(requests[req].body, "\"p_limit\":200}"));
+  reply(req++, 200, rows);
+  assert(strstr(requests[req].url, "limit=200&offset=0") && strstr(requests[req].body, "\"p_limit\":2001}"));
+  reply(req++, 200, rows);
+  assert(strstr(requests[req].url, "limit=200&offset=200"));
+  reply(req++, 200, "[]");
+  assert(strstr(requests[req].url, "sync_pull_watched_items"));
+  reply(req++, 503, "[]"); /* stop the fixture after proving the bounded follow-up read */
+  assert(req == count);
+  free(rows);
+  nv_logout();
+}
+
 int main(int argc, char **argv) {
-  assert(argc == 2);
+  assert(argc == 2 || argc == 3);
   assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
   assert(!setenv("SB_NV_KEY", "k", 1));
   unsetenv("SB_NV_URL2");
   store_init(argv[1]);
+  if (argc == 3) {
+    if (!strcmp(argv[2], "save"))
+      save_kept_profiles();
+    else {
+      assert(!strcmp(argv[2], "restart"));
+      profile_locks();
+      puts("saved profile restart, delayed lock and failed lock checks passed");
+    }
+    return 0;
+  }
   logout(1, "4102444800"); /* Settings sign-out with a selected profile */
   logout(0, "0"); /* Back from the sign-in profile chooser, even when the token needs renewal */
   late_refresh(0);
   late_refresh(1);
-  profile_locks();
+  pin_replies();
   abandoned_login(0);
   abandoned_login(1);
   qr_random_failure();
+  full_progress_snapshot();
   puts("account session and profile tests passed");
 }

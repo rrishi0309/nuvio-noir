@@ -14,6 +14,7 @@ void player_prepare(const char *type, const char *id, const char *vid, const cha
 void player_status(const char *text);
 void player_fail(const char *text);
 void player_close(void);
+void player_profile_locked(void); /* immediately drop playback for a re-gated account */
 int player_waiting(void);
 /* "Play the best stream automatically": the title art and the wait line at once, Back cancels, the pick plays */
 void player_choose_best(const char *type, const char *id, const char *vid);

@@ -27,6 +27,9 @@ void nv_login_email(const char *email, const char *password, NvDoneCb cb, void *
 /* profiles: index is Nuvio's profile_index (1 = the primary). cb may be NULL */
 void nv_pull_profiles(NvDoneCb cb, void *ud);
 int nv_profile_count(void);
+int nv_profiles_loading(void);
+int nv_profile_locks_fresh(void);
+int nv_profile_can_open(int index); /* fresh unlocked decision or a PIN proved in this session */
 /* avatar: the picture's address (the profile's own, or one of Nuvio's catalogue by its id), "" when it has none or the
    catalogue has not come yet: the colour and initial then */
 typedef struct {
@@ -40,6 +43,7 @@ typedef struct {
 int nv_profile_get(int i, NvProfile *out);
 int nv_profile_current(void); /* 0 when none chosen yet */
 const char *nv_profile_name(void);
+int nv_profile_pin_wait(int index); /* whole seconds remaining before another attempt */
 void nv_profile_verify_pin(int index, const char *pin, NvDoneCb cb, void *ud);
 void nv_profile_select(int index); /* another profile: its data swapped in from this device's kept copy, no download */
 int nv_profile_kept(int index); /* this device already holds that profile's copy */

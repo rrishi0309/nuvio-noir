@@ -12,6 +12,10 @@ void diag_maintain(void); /* retry the listener after a relaunch, or clear an ex
 int diag_left(void); /* seconds remaining; safe from the HTTP listener thread */
 int diag_token(char out[DIAG_TOKEN_LEN + 1]);
 const char *diag_build_commit(void);
+typedef enum { DIAG_ERROR_NONE, DIAG_ERROR_PLAYBACK, DIAG_ERROR_NATIVE, DIAG_ERROR_CONVERSION,
+               DIAG_ERROR_TIMEOUT, DIAG_ERROR_PACKAGING } DiagError;
+void diag_error(cJSON *obj, DiagError error, int serviceCode);
+const char *diag_choice(const char *value, const char *const choices[]);
 void diag_string(cJSON *obj, const char *key, const char *value);
 void diag_publish(const cJSON *status);
 int diag_lan_peer(uint32_t peer);
