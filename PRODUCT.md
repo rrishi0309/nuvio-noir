@@ -6,97 +6,87 @@
 
 web
 
-Recorded as `web` to mean one custom design language on every device, not a web app. Origin is native C that draws
-its own interface with OpenGL ES 2 (ANGLE on Windows) through SDL2. It runs on LG webOS, Android TV, Google TV, Fire TV,
-Android phones (beta) and Windows. macOS and Samsung Tizen are planned. It does not follow Material, Fluent, webOS or
-Apple conventions. Phones get their own touch screens (`src/screens/phone_*.c`) in the same design language.
+Recorded as `web` to mean one custom design language, not a web app. Nuvio Noir is native C that draws its own
+interface with OpenGL ES 2 through SDL2, built on Better Stremio / Origin 3.1.0. It ships for LG webOS, tuned for the
+LG C6 (webOS 26), with a Mac preview for development. The base's Android, Windows, macOS and Tizen code stays in the
+tree to keep merges from Better Stremio small, but those packages are not built or published. It does not follow
+Material, Fluent, webOS or Apple conventions.
 
 ## Users
 
-People who already have a Stremio or Nuvio account and their own addons, and watch on a living-room TV (LG webOS,
-a Fire TV stick, an Android TV box) with a remote. They left the official Stremio and Nuvio apps because those were
-slow. They want to sit down, find something and get it playing quickly. Phone and Windows users matter less than
-TV users.
+One owner first: an LG OLED65C6PUA in a living room, LG Sound Suite M5 speakers over Dolby Atmos FlexConnect, a
+Magic Remote, a Nuvio account shared with a phone, and debrid. Then anyone with a recent LG OLED who wants the same.
+They want the best picture and sound the TV can give, Dolby Vision with Dolby Atmos by default, without the slowness
+of web-based clients.
 
 ## Product Purpose
 
-Origin is a fast native client for Stremio and Nuvio accounts and the addons they hold: Home, Discover, Library,
-Search, title pages and a player. It shows what the user's addons return, adds Netflix-style For You rows worked
-out on the device, and plays the stream links the addons give. It succeeds when browsing and playback feel instant
-on the weakest supported device.
+Nuvio Noir is a fast native client for Nuvio and Stremio accounts and the addons they hold: Home, Discover, Library,
+Search, title pages and a player. It keeps Better Stremio's interface and adds what this TV needs: Nuvio sign-in
+first, Dolby Vision + DD+ Atmos ranked first and declared to the TV, a sound-system setting, sync that never
+overwrites the phone, and honest reporting of what actually played. It succeeds when a title starts quickly in
+Dolby Vision with Atmos on the owner's speakers.
 
 ## Positioning
 
-A native C app with no web view, in place of the slow official clients. Users keep their own Stremio or Nuvio
-accounts, libraries and addons, and can keep both signed in and switch between them. The app ships empty: it hosts
-and indexes nothing, and has no built-in keys.
+A native C app with no web view, in place of the slow official clients. Users keep their own Nuvio or Stremio
+accounts, libraries and addons. The app hosts and indexes nothing. Releases carry only Nuvio's public sign-in
+settings (the server address and app key Nuvio's own apps ship); every other key is the user's own.
 
 ## Operating Context
 
-- Viewed from a sofa, across the room, on TVs from 1080p sticks to a 4K OLED (the developer's LG C1, webOS 6.5).
-- Driven by a remote: arrows, OK and Back do everything. LG's Magic Remote and a Windows mouse point too, but a
-  pointer never moves a row just by hovering.
+- Viewed from a sofa on a 65" 4K OLED. Driven by a Magic Remote: arrows, OK and Back do everything; the pointer and
+  wheel help but never move a row by hovering.
+- Sound: on FlexConnect the TV decodes the audio, so Atmos means DD+ Atmos (E-AC-3 JOC). TrueHD needs an eARC
+  receiver. The Sound system setting picks the path; Auto detects it.
 - Signing in and typing keys happen on a phone: a QR code, or Settings sent from the phone to the TV.
 - Recommendations need the user's own TMDB key. Trakt is optional, with the user's own client id.
-- Releases go out as GitHub releases on betterstremio/origin. webOS updates also come through the Homebrew Channel
-  listing, and the app can update itself from Settings > About.
+- Releases go out as GitHub releases on rrishi0309/nuvio-noir and through the Homebrew Channel feed at
+  rrishi0309.github.io/nuvio-noir. The app can update itself from Settings > About.
 
 ## Capabilities and Constraints
 
-- Speed comes first. A feature that makes the app slower or heavier undoes the reason it exists. No web views,
-  embedded browsers or heavy runtimes. State the startup, memory and focus-to-preview cost of a change up front.
-- The Fire TV stick (often 1 GB RAM, slow quad-core) is a required target. Anything that uses memory is gated on
-  `plat_mem_total_mb()`, with safe values below about 1200 MB.
-- One shared C codebase. Each package carries only its own platform's code (`src/platform/<target>/target.h`).
-- Features: Stremio and Nuvio sign-in (QR or email), Nuvio profiles with PINs, For You rows (about 36), a rotating
-  billboard of top picks with a preview inside, Top 10 by region, Cinematic or Classic Home layout, previews when
-  resting on a card (IMDb clips and trailers, or the title itself), best-stream pick in one press, episodes,
-  sources, subtitles and audio, skip intro and recap, styled subtitles and sync, HDR and Dolby Vision where
-  supported, P2P playback, Collections imported from a phone, 11 languages.
-- Platform-specific: DTS conversion, a USB drive for P2P and phone casting on webOS only. Windows has mouse and
-  keyboard, a window-shaped layout and DTS and TrueHD decoded by the app.
-- The startup animation's sound stays at 0 whenever the app opens.
-- Terminology: Home, Discover, Library (becoming "My List" in 3.0.0), Search, For You, Collections, billboard,
-  Cinematic and Classic layouts, Continue Watching.
-- Undecided: what the Shows and Movies tabs in the 3.0.0 header will hold beyond Discover's catalogs split by type.
-  Whether Nuvio sign-in may be published is an open question about Nuvio's terms.
+- Speed comes first. No web views, embedded browsers or heavy runtimes. State the startup, memory and
+  focus-to-preview cost of a change up front.
+- Playback goes through the TV's own media pipeline by URL. Dolby Vision profile 5 and 8 MKVs play directly on
+  webOS 10.3 and later; profile 7 is re-streamed locally as fMP4 HLS with Atmos signalling, then TS, then the original
+  file. A developer Dolby Vision route and Atmos declaration setting exist for on-TV A/B tests (`docs/DOLBY.md`).
+- Nuvio sync sends only what changed on the TV and never deletes or overwrites newer data from the phone
+  (`docs/NUVIO-SYNC.md`).
+- No interface sounds: only the media pipeline makes sound.
+- Logs stay on the TV. Sharing opens a temporary page on the home network; nothing is uploaded.
+- Terminology: Home, Discover, Library, Search, For You, Continue Watching, Sound system, Dolby Vision route, Atmos
+  declaration, This TV.
 
 ## Brand Commitments
 
-- Name: Origin, formerly Better Stremio (and Stremio Origin before that). Package id `tv.stremioorigin.app`.
-- Logo and art: `docs/logo-pill.png`, `docs/header-rounded.png`, `assets/logo.png`, `assets/splashicon.png`. The start
-  screen draws the name with its O as a ring (`src/screens/splash.c`), white on Home's page colour.
-- Every public page carries the notice that Stremio and Nuvio are the names of their owners and that the project is
-  independent and unofficial. No Stremio or Nuvio logos, including in the startup animation, without written
-  permission.
-- Netflix's own TV app is the named reference for Home. That covers the hero (height and preview inside it), the
-  rows (an open box at the row's start with the row sliding under it, poster cards cut from the wide art) and the
-  3.0.0 header (`so/header-PLAN.md`). The For You screens are checked against `so/recs-mockups/A-billboard.png` and
-  `B-rows.png`, except the hero, which follows Netflix.
-- No focus glare. The one-pass focus shine from 2.1.9 stays.
-- Voice: plain and short. Text on the repo and website goes through the avoid-ai-writing skill. Privacy is stated
-  directly: no analytics, nothing sent to the developer.
+- Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi Ramesh, on Better Stremio / Origin.
+- Icon: "Refraction", a cobalt-glass N on a midnight tile. Master in `assets/brand/nuvio-noir-icon.svg`; every PNG
+  comes from `tools/brand/render-icons.sh`. Logo and art: `docs/logo-pill.png`, `assets/logo.png`,
+  `assets/splashicon.png`.
+- Every public page carries the notice that Nuvio, Stremio, Dolby and LG are the names of their owners and that the
+  project is independent and unofficial. No Nuvio, Stremio, Dolby or LG logos.
+- Look: dark and cinematic, near-black surfaces (#121214), restrained colour, one cobalt accent family.
+- Voice: plain and short. Privacy is stated directly: no analytics, nothing sent to the developer.
 
 ## Evidence on Hand
 
-- Feature list, install steps, device status and privacy notes: `README.md`. Release notes: `docs/releases/`.
-- Launch video from 2.0.0: `docs/brag.mp4`, `docs/brag.jpg`. Compatibility notes: `docs/compatibility.md`.
-- Website: betterstremio.github.io (source in `so/site`).
-- Netflix reference photos: `so/shots/nf-*`. Recs mockups: `so/recs-mockups/`.
-- Measured speed figures live in `so/TODO.md` and the release notes.
-- Tested on an LG C1 (webOS 6.5), webOS 4.4, the Google TV emulator and one Windows 11 PC. No Fire TV stick or real
-  Android TV box has been tested yet. No testimonials, user counts or press exist; do not invent them.
+- Install, features and privacy: `README.md`. What's new: `assets/whatsnew.json`. Release notes: `docs/releases/`.
+- Dolby Vision and Atmos: `docs/DOLBY.md` (on-TV procedure), `docs/C6-CAPABILITIES.md`,
+  `docs/reviews/noir2-dolby-review-by-fable.md`.
+- Research: `docs/research/nuvio-native-vs-noir2.md`, `docs/research/ecosystem-scan.md`. Plan: `docs/ROADMAP.md`.
+- Nothing has been verified on the C6 yet. No testimonials, user counts or press exist; do not invent them.
 
 ## Product Principles
 
-1. Speed beats features. When a choice costs startup time, memory or focus-to-picture time, lean against it.
-2. The weakest device sets the bar. A stick with 1 GB RAM must stay smooth and safe.
+1. Picture and sound first: Dolby Vision with DD+ Atmos is the default, and the app says honestly what played.
+2. Speed beats features. When a choice costs startup time, memory or focus-to-picture time, lean against it.
 3. The remote does everything, from across the room. Pointers and touch are added, never required.
-4. The user brings everything: accounts, addons and keys. The app ships empty and sends nothing to the developer.
-5. Where the user names Netflix's TV app as the reference, match it closely and check it side by side.
+4. Never damage the user's other devices: sync writes only what the TV changed.
+5. Nothing leaves the home network except what the user's accounts and addons need.
 
 ## Accessibility & Inclusion
 
-- 11 languages, including Arabic laid out right to left (not yet on phones).
-- Text and focus must read from across a room on TVs as small as a 1080p panel.
+- The base's 11 languages, including Arabic laid out right to left.
+- Text and focus must read from across a room.
 - Subtitles: six colours including softer ones, opacity from 100% down to 50%, and sync.
