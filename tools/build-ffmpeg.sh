@@ -25,7 +25,9 @@ SRC="$W/ffmpeg-$VERSION"; [ -f "$SRC/configure" ] || tar -xJf "$TARBALL" -C "$W"
 # in front of an IRAP packet's own, so a stale header PPS no longer overrides every keyframe's (pale, pink Dolby Vision)
 HPATCH="$ROOT/tools/dts/ffmpeg-hevc-ps-order.patch"; HFILE=libavcodec/bsf/hevc_mp4toannexb.c
 if [ "$(cat "$SRC/.sb-hevc-patch" 2>/dev/null)" != "$(shasum "$HPATCH" | cut -c1-40)" ]; then   # (the file as released, then this very patch: never an older one left in)
-  tar -xJf "$TARBALL" -C "$W" "ffmpeg-$VERSION/$HFILE" && patch -s -d "$SRC" -p1 < "$HPATCH" && shasum "$HPATCH" | cut -c1-40 > "$SRC/.sb-hevc-patch"
+  tar -xJf "$TARBALL" -C "$W" "ffmpeg-$VERSION/$HFILE"
+  patch -s -d "$SRC" -p1 < "$HPATCH"   # (own lines: inside an && list a failed patch would not stop the build)
+  shasum "$HPATCH" | cut -c1-40 > "$SRC/.sb-hevc-patch"
 fi
 # FFmpeg 7.1.6 omits the E-AC-3 JOC extension in dec3 and does not let movenc write dvhe.
 MPATCH="$ROOT/tools/dts/ffmpeg-mov-dolby.patch"

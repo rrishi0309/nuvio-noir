@@ -149,7 +149,7 @@ static void cache_path(const char *key, char *out, size_t cap) {
 }
 unsigned char *cache_read(const char *key, long maxAge, size_t *len) {
   char p[1200]; cache_path(key, p, sizeof p);
-  int fd = open(p, O_RDONLY | O_NONBLOCK); if (fd < 0) return NULL;
+  int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC); if (fd < 0) return NULL;
   struct stat st; time_t now = time(NULL);
   if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uintmax_t)st.st_size >= SIZE_MAX ||
       (maxAge > 0 && now - st.st_mtime > maxAge)) { close(fd); return NULL; }
