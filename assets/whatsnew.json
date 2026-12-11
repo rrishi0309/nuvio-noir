@@ -1,42 +1,27 @@
 {
-  "version": "1.2.0",
+  "version": "0.1.0",
   "items": [
     {
-      "icon": "wn_people",
-      "title": "Profiles",
-      "text": "Who's watching? Each person has their own library, Continue Watching and Trakt."
-    },
-    {
-      "icon": "pf_edit",
-      "title": "Home Studio",
-      "text": "Three layouts, your colours, trailers and the rows you want, seen on Home as you choose."
+      "icon": "wn_av",
+      "title": "Dolby Vision + Atmos first",
+      "text": "The best pick prefers Dolby Vision with Dolby Atmos, and says why a source plays without Atmos on your setup."
     },
     {
       "icon": "ps_picture",
-      "title": "Player Studio",
-      "text": "Subtitles, seek bar, picture size and skips, tried out on a film."
-    },
-    {
-      "icon": "wn_av",
-      "title": "Play from Home",
-      "text": "OK on a poster plays the best stream at once; hold OK for its page."
-    },
-    {
-      "icon": "g_phone",
-      "title": "Play a link",
-      "text": "Paste a video link in Search or on your phone, and it plays on the TV."
+      "title": "Sound system",
+      "text": "Settings › Audio: TV speakers or LG FlexConnect speakers, or an eARC receiver. Auto follows the TV."
     },
     {
       "icon": "g_bug",
-      "title": "Share logs",
-      "text": "Sent in one click from Settings › About, with a note if you like."
+      "title": "Logs stay on your TV",
+      "text": "Share logs opens them on your phone over your home Wi-Fi. Nothing is uploaded."
     },
-    "And much more."
+    "Built by Rishi Ramesh, on Stremio Origin."
   ],
   "support": {
     "title": "Thank you",
     "message": "Thank you!",
-    "url": "https://ko-fi.com/simussu",
-    "github": "https://github.com/stremio-origin/webos"
+    "url": "",
+    "github": ""
   }
 }

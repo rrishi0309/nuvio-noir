@@ -7,8 +7,9 @@ around the best picture and sound the TV can give: **Dolby Vision with Dolby Atm
 first**.
 
 It's written in C on SDL2 + GLES2 and plays through the TV's own video pipeline, so the
-UI stays at 60 fps and the picture and sound reach the panel and your eARC receiver
-untouched.
+UI stays at 60 fps and the TV itself decodes the picture and sound. On a C6 with
+LG FlexConnect speakers or the TV speakers, Dolby Atmos arrives as Dolby Digital Plus
+(E-AC-3 JOC); with an eARC receiver, TrueHD Atmos can pass through too.
 
 > Status: early. Forked from Stremio Origin 1.2.1; the work below is in progress. See
 > [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -17,12 +18,13 @@ untouched.
 
 | App | What's good | What's missing |
 |---|---|---|
-| [Stremio Origin](https://github.com/stremio-origin/webos) | Fast, native, runs very well on a C6 | Never passes TrueHD Atmos: converts it to Dolby Digital 5.1 |
+| [Stremio Origin](https://github.com/stremio-origin/webos) | Fast, native, runs very well on a C6 | Atmos drops out on many files: TrueHD becomes Dolby Digital 5.1, and Dolby Vision MKVs are re-streamed in a form that can lose the Atmos signal |
 | [Nuvio Native Legacy](https://github.com/iqui27/nuvio-native-legacy) | Dolby Vision + Atmos passthrough | The look |
 | [Nuvio TV (official)](https://github.com/NuvioMedia/NuvioTVSmart) | The nicest design | Web-based, slow on the TV |
 
-Nuvio Noir takes Origin's engine, fixes Atmos, and rebuilds the interface in the Nuvio
-style with Netflix-style browsing and recommendations.
+Nuvio Noir takes Origin's engine, works on keeping Atmos end to end, and rebuilds the
+interface in the Nuvio style with Netflix-style browsing and recommendations. The Atmos
+changes are tested on a Mac but not yet confirmed on a C6.
 
 ## Building
 
@@ -32,6 +34,24 @@ in `~/origin-build`. [Build and release instructions](docs/BUILDING.md)
 **Never commit keys or personal data.** TMDB/Trakt keys, debrid tokens, account
 sessions and your TV's address belong in `~/origin-build/keys.env` or your shell
 environment, never in this repository, and published releases are built without keys.
+
+## Privacy
+
+Nothing is uploaded about you. Share logs opens them on your phone over your home Wi-Fi
+for 15 minutes; nothing leaves your network. The app has no analytics.
+
+To show what you browse and play, the TV talks to these services directly:
+
+- Catalogs and posters: Stremio's Cinemeta and metahub, TMDB, IMDb, Kitsu, Wikidata,
+  Wikipedia/Wikimedia
+- Your accounts, only if you sign in: Stremio (addons and library), Trakt
+- Your addons and your debrid service, as you add them
+- Trailers: YouTube through public Piped mirrors
+- Skip intro: AniSkip, IntroDB, TheIntroDB
+- Parents guide (age notes): api.tiffara.com
+- Subtitles: OpenSubtitles (Stremio's addon)
+- Network speed test: speed.cloudflare.com
+- Update check: GitHub (this repository's releases)
 
 ## Install on the TV
 
