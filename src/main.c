@@ -270,6 +270,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "core/keys.h"
 #include "ui/tedit.h"
 #include "core/app.h"
+#include "core/oledidle.h"
 #include "core/bgtrailer.h"
 #include "core/pace.h"
 #include "core/stress.h"
@@ -1059,6 +1060,9 @@ int main(int argc, char **argv) {
   int shotAt = shot ? atoi(getenv("SB_SHOT_FRAME") ? getenv("SB_SHOT_FRAME") : "40") : -1;
   const char *script = getenv("SB_SCRIPT");
   Uint32 last = SDL_GetTicks(), fpsT = last;
+  OledIdle screenIdle = { .activeAt = last / 1000.0 };
+  double inputAt = screenIdle.activeAt;
+  static const int defaultDimMinutes = 3;
   int frames = 0, fps = 0, frame = 0;
   fprintf(stderr, "[loop] start, signed in: %d\n", sb_signed_in());
   stress_init();
@@ -1113,6 +1117,10 @@ int main(int argc, char **argv) {
                   e.type == SDL_WINDOWEVENT ? e.window.event : 0);
       if (app_away() && e.type != SDL_QUIT)
         continue; /* lifecycle return was already reflected by the event watch; do not let queued input start playback */
+      if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_MOUSEMOTION ||
+          e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL ||
+          e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP)
+        inputAt = SDL_GetTicks() / 1000.0;
       if (e.type == SDL_QUIT) {
         fprintf(stderr, "[exit] SDL_QUIT\n");
         app_quit();
@@ -1402,6 +1410,7 @@ int main(int argc, char **argv) {
     sync_away_tick();
 #endif
     if (app_away()) {
+      screenIdle.activeAt = SDL_GetTicks() / 1000.0;
       /* No app/UI tick or GL work while away. These are the callbacks that must still make progress. */
       net_pump();
       store_pump();
@@ -1564,6 +1573,18 @@ int main(int argc, char **argv) {
     text_frame_begin();
     app_tick(dt);
     splash_tick(dt);
+    static unsigned oledSerial;
+    static int oledMinutes = -1;
+    if (oledMinutes < 0 || oledSerial != store_serial()) {
+      oledSerial = store_serial();
+      const char *setting = store_get("oledDim", NULL);
+      oledMinutes = setting ? atoi(setting) : defaultDimMinutes;
+      if (oledMinutes < 0)
+        oledMinutes = defaultDimMinutes;
+    }
+    double nowUi = app_now();
+    OledDim dim = oled_idle(&screenIdle, nowUi, fmax(nowUi - app_idle(), inputAt), oledMinutes,
+                           player_open() || video_state() != VID_IDLE || !app_splash_done);
     Uint32 tA = SDL_GetTicks();
     gfx_begin(player_live() ? RGBA(0, 0, 0, 0) : PAGE); /* the video plane shows through the transparent window */
     {
@@ -1626,7 +1647,11 @@ int main(int argc, char **argv) {
           int hidden = splash_covers();
           if (hidden)
             gfx_clip_push(-8, -8, 1, 1);
+          if (dim.shade > 0)
+            gfx_offset_push(dim.dx, dim.dy);
           app_draw();
+          if (dim.shade > 0)
+            gfx_offset_pop();
           if (hidden)
             gfx_clip_pop();
         }
@@ -1647,6 +1672,8 @@ int main(int argc, char **argv) {
       snprintf(fs, sizeof fs, "%d fps  %d calls  %d quads  %d MB", fps, gfx_draw_calls(), gfx_quads(), img_used_mb());
       text_draw(fs, 1870, 1030, 22, 500, WHITE_A(120), 0, 0, ALIGN_RIGHT);
     }
+    if (dim.shade > 0)
+      gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(255 * dim.shade)));
     gfx_end();
     Uint32 tC = SDL_GetTicks();
     accEnd += tC - tB;

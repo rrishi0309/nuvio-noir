@@ -268,6 +268,8 @@ static int prepare_language_picker(const Setting *o, int all) {
   languagePicker.nopts = n;
   return 1;
 }
+static const Opt OLED_DIM[] = { { "0", "Off" }, { "2", "2 minutes" }, { "3", "3 minutes" },
+                                { "5", "5 minutes" }, { "10", "10 minutes" } };
 static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "20", "20s" }, { "30", "30s" } };
 static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
@@ -383,7 +385,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 static Setting playBase[13], playS[13];
 static Setting subsS[15];
 static Setting audS[5];
-static Setting lookS[7];
+static Setting lookS[8];
 static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
@@ -1384,6 +1386,8 @@ static void build(void) {
         "Collections and your addons\xe2\x80\x99 catalogues in their own tab", OO, 2, "true");
   set_s(&lookS[nlook++], "animeTab", "Anime tab", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2,
         "false");
+  set_s(&lookS[nlook++], "oledDim", "OLED idle dim", "Dims the interface after inactivity. Any input wakes it.",
+        OLED_DIM, sizeof OLED_DIM / sizeof *OLED_DIM, "3");
   if (saver_allowed())
     set_s(&lookS[nlook++], "ssDelay", "Screensaver",
           "After a while without a key, the titles of the moment fill the screen", SS_OPTS, 5, "5");

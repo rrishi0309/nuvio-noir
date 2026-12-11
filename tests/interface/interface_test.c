@@ -1,5 +1,6 @@
 #include "core/trackorder.h"
 #include "core/prefetch.h"
+#include "core/oledidle.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -60,8 +61,21 @@ static void warming(void) {
   fake[PREFETCH_REQUESTS].cb(200, NULL, 0, fake[PREFETCH_REQUESTS].ud);
   assert(replies == 2);
 }
+static void idle_timer(void) {
+  OledIdle idle = { .activeAt = 100 };
+  assert(!oled_idle(&idle, 279, 100, 3, 0).shade);
+  OledDim dim = oled_idle(&idle, 282, 100, 3, 0);
+  assert(dim.shade > 0.6f && dim.dx > 0 && dim.dy > 0);
+  assert(!oled_idle(&idle, 283, 283, 3, 0).shade);
+  assert(!oled_idle(&idle, 500, 283, 3, 1).shade);
+  assert(!oled_idle(&idle, 600, 283, 3, 0).shade);
+  assert(oled_idle(&idle, 682, 283, 3, 0).shade > 0.6f);
+  assert(!oled_idle(&idle, 1000, 283, 0, 0).shade);
+}
+
 int main(void) {
   tracks();
   warming();
-  puts("Track ordering and prefetch passed");
+  idle_timer();
+  puts("Track ordering, prefetch and OLED idle timer passed");
 }
