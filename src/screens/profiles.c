@@ -1,5 +1,6 @@
 /* "Who's watching?" (see profiles.h). The Nuvio chooser gates Home until the selected profile is authorized. */
 #include "core/form.h"
+#include "core/anim.h"
 #include "core/touch.h"
 #include <SDL2/SDL.h>
 #include "screens/profiles.h"
@@ -36,7 +37,7 @@ static struct {
   char pin[12], pinFirst[12], err[96]; /* pinFirst: the PIN being chosen, typed once and waiting to be typed again */
   void (*onPin)(int); /* the pad only proves the PIN (to remove a profile, say): this runs with the profile's index */
   NvProfile pinFor;
-  float foc[MAXP];
+  Tween foc[MAXP];
   void (*back)(void); /* opened by the profile panel: Back out of the pad or the form returns there */
   double shakeAt; /* a wrong PIN: the message shakes */
   uintptr_t pinAttempt;
@@ -330,9 +331,10 @@ static int key(int k) {
 }
 static void tick(float dt) {
   osk_tick(&P.osk, dt);
-  float a = dt * 14 > 1 ? 1 : dt * 14;
-  for (int i = 0; i < MAXP; i++)
-    P.foc[i] += ((i == P.idx && !P.pinMode ? 1.0f : 0.0f) - P.foc[i]) * a;
+  for (int i = 0; i < MAXP; i++) {
+    tween_to(&P.foc[i], i == P.idx && !P.pinMode ? 1 : 0, .29f, GLIDE_EASE);
+    tween_tick(&P.foc[i], dt);
+  }
 }
 static void h_foc(int i, int b) {
   (void)b;
@@ -366,9 +368,15 @@ int profile_avatar_draw_r(const char *av, float x, float y, float D, float r) {
 static void disc(float x, float y, float D, unsigned color, const char *name, const char *av, float foc, int lock) {
   float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.14f; /* rounded as the bar's and the menu's */
   gfx_scale_push(s, s, cx, cy);
-  gfx_opacity_push(0.62f + 0.38f * foc); /* the others a step back */
+  if (foc > .001f) {
+    gfx_shadow(x, y + 10, D, D, r, 36, col_alpha(ACC, .22f * foc));
+    gfx_ring_out(x - 6, y - 6, D + 12, D + 12, r + 6, 4, WHITE_A((int)(249 * foc)));
+  }
+  gfx_opacity_push(0.76f + 0.24f * foc); /* the others a step back */
   gfx_rrect(x, y, D, D, r, RGB((color >> 16) & 255, (color >> 8) & 255, color & 255));
   if (!profile_avatar_draw_r(av, x, y, D, r)) { /* no picture (yet): its colour and the initial */
+    if (!form_touch())
+      gfx_rrect_v(x, y, D, D, r, WHITE_A(34), BLACK_A(51));
     char ini[8] = { 0 };
     {
       const unsigned char *u = (const unsigned char *)name;
@@ -393,7 +401,9 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
 static void add_tile(float x, float y, float D, float foc) {
   float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.14f, l = D * 0.34f, t = D * 0.035f;
   gfx_scale_push(s, s, cx, cy);
-  gfx_ring(x, y, D, D, r, 2, WHITE_A((int)(110 + 120 * foc)));
+  if (foc > .001f)
+    gfx_rrect(x, y, D, D, r, WHITE_A((int)(35 * foc)));
+  gfx_ring(x, y, D, D, r, 2 + 2 * foc, WHITE_A((int)(110 + 140 * foc)));
   gfx_rrect(cx - l / 2, cy - t / 2, l, t, t / 2, WHITE_A((int)(170 + 85 * foc)));
   gfx_rrect(cx - t / 2, cy - l / 2, t, l, t / 2, WHITE_A((int)(170 + 85 * foc))); /* a drawn plus, not a glyph */
   gfx_scale_pop();
@@ -414,15 +424,20 @@ static void draw(void) {
     if (op <= 0)
       return;
   }
+  /* Cover the previous profile from frame one, including during the
+     entrance fade. Only the controls animate into a locked screen. */
+  int cover = P.mode != PF_SIGNIN && (!form_touch() || P.pinMode || P.addMode ||
+                                      (P.mode == PF_START && current_locked()));
+  if (cover) {
+    gfx_opacity_push(P.open ? 1 : op);
+    gfx_rrect_v(0, 0, SB_W, SB_H, 0, RGB(21, 28, 43), RGB(6, 8, 13));
+    gfx_opacity_pop();
+  }
   gfx_opacity_push(op);
   if (P.mode == PF_SIGNIN)
     login_backdrop_draw();
-  else
-    gfx_rect(0, 0, SB_W, SB_H,
-             (P.mode == PF_START && current_locked()) || P.pinMode || P.addMode
-                 ? PAGE | 0xff000000u
-                 : RGBA(14, 14, 16, 230)); /* a locked profile's Home shows nothing until its PIN; (the scrim: the
-                                              page's own neutral grey, no blue) */
+  else if (!cover)
+    gfx_rect(0, 0, SB_W, SB_H, RGBA(14, 14, 16, 230));
   if (P.open)
     hit_shield(0, 0, SB_W, SB_H);
   if (P.addMode) {
@@ -466,15 +481,15 @@ static void draw(void) {
     int n = tile_count();
     float D = n <= 5 ? 190 : 140, G = n <= 5 ? 64 : 40, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
           y = SB_H / 2 - D / 2 - 30;
-    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 150, 56, 600, WHITE_A(255), -0.4f, 0, ALIGN_CENTER);
+    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 164, 62, 700, WHITE_A(255), -1.1f, SB_W - 180, ALIGN_CENTER);
     for (int i = 0; i < n; i++) {
       NvProfile p;
       int real = prof_get(i, &p);
       float px = app_rtl() ? x + W - D - i * (D + G) : x + i * (D + G);
       if (real)
-        disc(px, y, D, p.color, p.name, p.avatar, P.foc[i], p.pin);
+        disc(px, y, D, p.color, p.name, p.avatar, P.foc[i].v, p.pin);
       else
-        add_tile(px, y, D, P.foc[i]);
+        add_tile(px, y, D, P.foc[i].v);
       if (P.open)
         hit_add(px, y, D, D, h_foc, h_act, i, 0);
     }

@@ -49,15 +49,15 @@
 #include "screens/confirmcard.h"
 #include "screens/welcome.h"
 #include "ui/qr.h"
-#define SET_FOCUS RGB(0xd9, 0xd9, 0xd9)
-#define SET_FOCUS_TEXT RGB(0x14, 0x14, 0x14)
-#define SET_GROUP WHITE_A(128)
+#define SET_FOCUS RGB(0xf2, 0xf6, 0xff)
+#define SET_FOCUS_TEXT RGB(0x0b, 0x12, 0x1d)
+#define SET_GROUP WHITE_A(172)
 #define SET_CATEGORY WHITE_A(217)
 #define SET_CURRENT WHITE_A(255)
 #define SET_ICON WHITE_A(179)
 #define SET_LABEL WHITE_A(230)
-#define SET_DESC WHITE_A(153)
-#define SET_VALUE WHITE_A(153)
+#define SET_DESC WHITE_A(174)
+#define SET_VALUE WHITE_A(203)
 #define SET_LOGOUT RGB(0xef, 0x8f, 0x8a)
 #define SET_LOGOUT_FOCUS RGB(0x72, 0x2a, 0x25)
 #define LOOK_H 156.0f
@@ -2091,9 +2091,9 @@ static void hl_to(Hl *p, float y, float h, int on, uint32_t col) {
       tween_set(&p->h, h);
       tween_set(&p->in, hlIn);
     } else {
-      tween_to(&p->y, y, 0.24f, EASE_SNAP);
-      tween_to(&p->h, h, 0.24f, EASE_SNAP);
-      tween_to(&p->in, hlIn, 0.24f, EASE_SNAP);
+      tween_to(&p->y, y, 0.27f, GLIDE_EASE);
+      tween_to(&p->h, h, 0.27f, GLIDE_EASE);
+      tween_to(&p->in, hlIn, 0.27f, GLIDE_EASE);
     }
   }
   if (col != p->to) {
@@ -3620,6 +3620,10 @@ static void draw(void) {
   /* ---- the categories ---- */
   float cx = MX(WX, CATW);
   gfx_offset_push(0, fy);
+  gfx_opacity_push(fa);
+  gfx_rrect_v(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, RGB(30, 37, 52), RGB(17, 21, 31));
+  gfx_ring(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, 1.5f, WHITE_A(23));
+  gfx_opacity_pop();
   gfx_clip_push(cx, WY, CATW, COLH);
   gfx_opacity_push(fa);
   gfx_offset_push(0, WY + S.catsY.v);
@@ -3664,6 +3668,10 @@ static void draw(void) {
     gfx_opacity_pop();
   }
   gfx_offset_pop();
+  if (S.catsY.v < -.5f)
+    gfx_rrect_v(cx, WY, CATW, 30, 0, RGB(30, 37, 52), RGBA(30, 37, 52, 0));
+  if (S.catY[ncat - 1] + S.catsY.v + 64 > COLH + 2)
+    gfx_rrect_v(cx, WY + COLH - 44, CATW, 44, 0, RGBA(17, 21, 31, 0), RGB(17, 21, 31));
   gfx_clip_pop();
 #if SB_PRECISE_POINTER_NAV
   if (S.zone != 2)
@@ -3691,7 +3699,7 @@ static void draw(void) {
       gfx_opacity_push(oe);
       gfx_offset_push(0, 14 * S.optsDir * (1 - oe));
     }
-    line(T(c->lb), rtl ? clx + CLW - 24 : clx + 24, 0, HEADH, 40, 700, SET_CURRENT, -0.5f, CLW - 48, al);
+    line(T(c->lb), rtl ? clx + CLW - 24 : clx + 24, 0, HEADH, 44, 700, SET_CURRENT, -1.0f, CLW - 48, al);
     float y = HEADH + 18;
     if (c->prev) {
       if (!strcmp(c->prev, "about"))
