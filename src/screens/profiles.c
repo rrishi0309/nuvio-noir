@@ -563,10 +563,10 @@ int profiles_gate_start(void) {
   if (prof_local() || !nv_signed_in() || !nv_profile_current() || nv_profile_can_open(nv_profile_current()))
     return 0;
   if (SCR != SCR_LOGIN || !P.open) {
-    if (player_open())
-      player_close();
-    app_splash_done = 1;
+    player_profile_locked();
+    app_splash_done = 0;
     app_go(SCR_LOGIN, "gate", 1);
+    app_splash_done = 1;
   }
   return 1;
 }

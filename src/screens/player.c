@@ -7572,7 +7572,7 @@ int player_cast_state(double *pos, double *du, char *title, int cap) {
   *du = dur();
   return vs == VID_ENDED ? 4 : vs == VID_ERROR ? 5 : paused() ? 3 : vs == VID_LOADING || vs == VID_BUFFERING ? 1 : 2;
 }
-static void finish_close(void) {
+static void finish_close(int refresh) {
   shuffle_clear();
   sync_stop(0);
   gfx_target_free(&handSnap);
@@ -7599,7 +7599,22 @@ static void finish_close(void) {
   cols_clear();
   memset(&P, 0, sizeof P);
   sub_reset();
-  app_refresh_boards();
+  if (refresh)
+    app_refresh_boards();
+}
+void player_profile_locked(void) {
+  if (!P.open)
+    return;
+  if (bestTok) {
+    best_choose_cancel(bestTok);
+    bestTok = 0;
+  }
+  if (form_touch()) {
+    player_touch_cancel();
+    ph_gest_restore();
+  }
+  hls_conv_stop();
+  finish_close(0);
 }
 static int closeNext, closeSim, closeArt;
 static double closeAt,
@@ -7692,7 +7707,7 @@ static void close_step(void) {
       accent_scope(SCR == SCR_DETAIL ? P.id : NULL, P.poster, P.logo);
   }
   if (P.exitFade && P.in.v <= 0.001f && !P.in.on)
-    finish_close();
+    finish_close(1);
 }
 
 /* ---- per frame ---- */
