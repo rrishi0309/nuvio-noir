@@ -34,6 +34,7 @@ enum { TMDB_OFF = 0, TMDB_PENDING, TMDB_READY, TMDB_NONE };
 
 void tmdb_init(void); /* after store_init and i18n_init; otherwise done on first use */
 int tmdb_has_key(void);
+int tmdb_has_user_key(void); /* a key set in Settings or supplied by the owner’s account */
 int tmdb_builtin(void); /* this build carries the app's own key: nobody needs to add one */
 void tmdb_key_clear(void); /* "Remove the TMDB key" */
 /* a key from the clipboard (fromNuvio 0) or from the Nuvio account (1), checked with TMDB on a thread, then kept and

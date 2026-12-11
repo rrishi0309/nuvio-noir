@@ -736,6 +736,28 @@ static void cat_def(CatalogDef *d, const cJSON *ad, const char *type, const char
   snprintf(key, sizeof key, "c%08x", h);
   def_set(d, title, type, path, extra, skip, key);
 }
+const cJSON *sb_catalog_manifest(const CatalogDef *d) {
+  const cJSON *ad, *cat;
+  cJSON_ArrayForEach(ad, sb_addons()) {
+    if (!sb_addon_on(ad))
+      continue;
+    char base[ADDON_URL_MAX], te[96];
+    addon_base(ad, base, sizeof base);
+    addon_urlenc(d->type, te, sizeof te);
+    cJSON_ArrayForEach(cat, js_arr(js_obj(ad, "manifest"), "catalogs")) {
+      const char *id = js_str(cat, "id", NULL);
+      if (!id || strcmp(js_str(cat, "type", ""), d->type))
+        continue;
+      char path[ADDON_URL_MAX], ie[300], tail[420];
+      addon_urlenc(id, ie, sizeof ie);
+      snprintf(tail, sizeof tail, "/catalog/%s/%s", te, ie);
+      addon_join(path, sizeof path, base, tail);
+      if (!strcmp(d->path, path))
+        return cat;
+    }
+  }
+  return NULL;
+}
 /* a source to a catalog: its addon by id, then address; the catalog by id and type, then the id before its comma; else
    any addon listing it. An addon that lists no such catalog is still asked (with the source's own type): AIOMetadata
    answers for catalogs left out of its manifest, and pages them, so those page too until a page brings nothing new */
@@ -910,6 +932,7 @@ void sb_fill_item(Item *it, const cJSON *m, const char *type) {
   copy_str(it->background, sizeof it->background, js_str(m, "background", ""));
   copy_str(it->logo, sizeof it->logo, js_str(m, "logo", ""));
   copy_str(it->description, sizeof it->description, js_str(m, "description", ""));
+  catalog_metrics_read(&it->catalog, m);
   const char *ml = js_str(m, "metaLine", NULL);
   if (ml)
     copy_str(it->metaLine, sizeof it->metaLine, ml);
@@ -929,19 +952,25 @@ void itemlist_clear(ItemList *l) {
     l->n = 0;
   }
 } /* a list that lives in its owner */
-static ItemList *list_from_metas(const cJSON *metas, const char *type, int max) {
+static ItemList *list_from_metas(const cJSON *metas, const char *type, int max, int noAnime) {
   ItemList *l = calloc(1, sizeof *l);
+  if (!l)
+    return NULL;
   int n = cJSON_GetArraySize(metas);
   l->total = n;
   if (n > max)
     n = max;
   l->items = calloc(n ? n : 1, sizeof(Item));
+  if (!l->items) {
+    free(l);
+    return NULL;
+  }
   const cJSON *m;
   cJSON_ArrayForEach(m, metas) {
     if (l->n >= n)
       break;
     sb_fill_item(&l->items[l->n], m, type);
-    if (l->items[l->n].id[0])
+    if (l->items[l->n].id[0] && (!noAnime || !l->items[l->n].anime))
       l->n++;
   }
   return l;
@@ -961,7 +990,7 @@ static void exclude_anime(ItemList *l) {
   l->n = n;
 }
 static void cat_answer(const CatReq *r, ItemList *l, int cached) {
-  if (r->noAnime)
+  if (l && r->noAnime)
     exclude_anime(l);
   r->cb(l, cached, r->ud);
 }
@@ -971,9 +1000,11 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *metas = js_arr(j, "metas");
   if (metas && cJSON_GetArraySize(metas) && r->nocache)
-    r->cb(list_from_metas(metas, r->type, r->n), 0, r->ud); /* a search: no disk copy */
+    r->cb(list_from_metas(metas, r->type, r->n, 0), 0, r->ud); /* a search: no disk copy */
   else if (metas && cJSON_GetArraySize(metas)) {
-    ItemList *l = list_from_metas(metas, r->type, r->n);
+    ItemList *l = list_from_metas(metas, r->type, r->n, 0);
+    if (!l)
+      goto done;
     Uint32 tq1 = SDL_GetTicks();
     /* the slim list is what is cached; a copy under 12 h old stays on screen (the fresh order shows next launch) */
     cJSON *slim = cJSON_CreateArray();
@@ -988,12 +1019,25 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
       cJSON_AddStringToObject(o, "logo", it->logo);
       cJSON_AddStringToObject(o, "description", it->description);
       cJSON_AddStringToObject(o, "metaLine", it->metaLine);
+      catalog_metrics_write(o, &it->catalog);
       if (it->anime)
         cJSON_AddBoolToObject(o, "anime", 1);
       cJSON_AddItemToArray(slim, o);
     }
-    char *txt = cJSON_PrintUnformatted(slim);
-    cJSON_Delete(slim);
+    cJSON *entry = cJSON_CreateObject();
+    if (!cJSON_AddItemToObject(entry, "metas", slim)) {
+      cJSON_Delete(slim);
+      cJSON_Delete(entry);
+      cat_answer(r, l, 0);
+      goto done;
+    }
+    cJSON_AddNumberToObject(entry, "total", l->total);
+    char *txt = cJSON_PrintUnformatted(entry);
+    cJSON_Delete(entry);
+    if (!txt) {
+      cat_answer(r, l, 0);
+      goto done;
+    }
     int same = r->cachedJson && !strcmp(r->cachedJson, txt);
     char cp[1200];
     int fresh = r->cachedJson && cache_file(r->key, 43200, cp, sizeof cp);
@@ -1028,6 +1072,7 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     l->total = metas ? 0 : -1;
     r->cb(l, 0, r->ud);
   } /* no answer at all: -1 */
+done:
   net_json_free(j);
   free(r->cachedJson);
   free(r);
@@ -1047,9 +1092,14 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
   unsigned char *t = cache_read(r->key, 0, &cl);
   if (t) {
     cJSON *c = cJSON_Parse((const char *)t);
-    if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) {
+    const cJSON *metas = cJSON_IsArray(c) ? c : js_arr(c, "metas"); /* also read older plain arrays */
+    ItemList *l = cJSON_GetArraySize(metas) ? list_from_metas(metas, type, n, 0) : NULL;
+    if (l) {
+      double total = js_num(c, "total", l->total);
+      if (total > l->total && total <= INT_MAX)
+        l->total = (int)total;
       r->cachedJson = (char *)t;
-      cat_answer(r, list_from_metas(c, type, n), 1);
+      cat_answer(r, l, 1);
     } else
       free(t);
     cJSON_Delete(c);
@@ -1097,10 +1147,10 @@ unsigned sb_search_catalog(const char *url, const char *type, int n, int bg, voi
 void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) {
   catalog_url(d->url, d->type, 16, d->noAnime, cb, ud);
 }
-/* a further page: the extra the catalog is shown with, and skip */
+/* A grid may keep more than a Home rail from the same raw page. */
 typedef struct {
   char type[16];
-  int noAnime;
+  int noAnime, max;
   void (*cb)(ItemList *, int, void *);
   void *ud;
 } PageReq;
@@ -1111,29 +1161,45 @@ static void on_page(int st, const unsigned char *b, size_t len, void *ud) {
   const cJSON *metas = js_arr(j, "metas");
   const cJSON *hm = cJSON_GetObjectItemCaseSensitive(j, "hasMore");
   int more = cJSON_IsBool(hm) ? cJSON_IsTrue(hm) : -1;
-  if (st == 200 && !j)
-    fprintf(stderr, "[addon] a catalog page that is not JSON\n");
-  ItemList *l = st == 200 || st == 404 ? list_from_metas(metas, r->type, 200) : NULL;
-  if (l && r->noAnime)
+  int grid = r->max == CATALOG_GRID_LIMIT;
+  ItemList *l = metas || st == 404 || (st == 200 && !grid)
+                    ? list_from_metas(metas, r->type, r->max, grid && r->noAnime) : NULL;
+  if (l && !grid && r->noAnime)
     exclude_anime(l);
   r->cb(l, more, r->ud);
   net_json_free(j);
   free(r);
 }
-void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
-  char ex[260], sk[16], t[280], url[ADDON_URL_MAX + 300];
-  copy_str(ex, sizeof ex, d->extra);
-  snprintf(sk, sizeof sk, "%d", skip);
-  addon_extra_add(ex, sizeof ex, "skip", sk);
-  snprintf(t, sizeof t, "/%s.json", ex);
-  addon_join(url, sizeof url, d->path, t);
+static unsigned ask_page(const CatalogDef *d, int skip, int grid, void (*cb)(ItemList *, int, void *), void *ud) {
+  char url[ADDON_URL_MAX + 300], extra[260], tail[280];
+  copy_str(extra, sizeof extra, d->extra);
+  if (d->skip || !grid) {
+    char sk[16];
+    snprintf(sk, sizeof sk, "%d", skip);
+    addon_extra_add(extra, sizeof extra, "skip", sk);
+  }
+  snprintf(tail, sizeof tail, "%s%s.json", extra[0] ? "/" : "", extra);
+  addon_join(url, sizeof url, d->path, tail);
   PageReq *r = calloc(1, sizeof *r);
+  if (!r) {
+    cb(NULL, -1, ud);
+    return 0;
+  }
   copy_str(r->type, sizeof r->type, d->type);
   r->noAnime = d->noAnime;
+  r->max = grid ? CATALOG_GRID_LIMIT : 200;
   r->cb = cb;
   r->ud = ud;
-  if (!net_addon_get(url, 0, 0, 0, on_page, r))
+  unsigned req = net_addon_get(url, 0, 0, grid ? 4u * 1024 * 1024 : 0, on_page, r);
+  if (!req)
     on_page(0, NULL, 0, r);
+  return req;
+}
+void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
+  ask_page(d, skip, 0, cb, ud);
+}
+unsigned sb_catalog_grid_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
+  return ask_page(d, skip, 1, cb, ud);
 }
 /* every catalog that takes a search (and needs nothing else), in addon order */
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
