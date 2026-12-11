@@ -216,14 +216,7 @@ def check_audio_ends_early(root, source):
     with proxy(root, fixture) as url:
         # Open on the gap itself, then fetch the matching cached audio fragment.
         assert fragment_info(fetch(urljoin(url, '2.m4s')))[0] == 3
-        empty = fetch(urljoin(url, 'a2.m4s'))
-        seq, times = fragment_info(empty)
-        assert seq == 3 and times.keys() == {2}
-        assert abs(times[2] - 4 * 48000) < 48000
-        moof, end = child(empty, b'moof')
-        traf, end = child(empty, b'traf', moof + 8, end)
-        trun, _ = child(empty, b'trun', traf + 8, end)
-        assert struct.unpack_from('>I', empty, trun + 12)[0] == 0
+        empty = check_empty_audio(url, 2)
         audio = [fetch(urljoin(url, f'a{i}.m4s')) for i in (0, 1)]
         output = root / 'short.m4a'
         output.write_bytes(fetch(urljoin(url, 'audio-init.mp4')) + b''.join(audio) + empty)
@@ -232,6 +225,29 @@ def check_audio_ends_early(root, source):
         for i, tracks in enumerate(({1, 2}, {1, 2}, {1})):
             seq, times = fragment_info(fetch(urljoin(url, f'{i}.m4s')), len(tracks))
             assert seq == i + 1 and times.keys() == tracks
+
+
+def check_empty_audio(url, i):
+    empty = fetch(urljoin(url, f'a{i}.m4s'))
+    seq, times = fragment_info(empty)
+    assert seq == i + 1 and times.keys() == {2}
+    assert abs(times[2] - i * 2 * 48000) < 48000
+    moof, end = child(empty, b'moof')
+    traf, end = child(empty, b'traf', moof + 8, end)
+    trun, _ = child(empty, b'trun', traf + 8, end)
+    assert struct.unpack_from('>I', empty, trun + 12)[0] == 0
+    return empty
+
+
+def check_audio_starts_late(root, source):
+    fixture = root / 'late-audio.mkv'
+    ffmpeg('-i', source, '-itsoffset', '3', '-i', source, '-map', '0:v', '-map', '1:a',
+           '-t', '6', '-c', 'copy', fixture)
+    with proxy(root, fixture) as url:
+        assert fetch(urljoin(url, 'audio-init.mp4'))
+        assert fragment_info(fetch(urljoin(url, '0.m4s')))[0] == 1
+        check_empty_audio(url, 0)
+        assert fragment_info(fetch(urljoin(url, 'a1.m4s')))[0] == 2
 
 
 def check_muxed(root, url, init, source, master):
@@ -324,6 +340,7 @@ root = Path(sys.argv[1])
 check_audio_first(root, root / "input.mkv")
 check_audio_ahead(root)
 check_audio_ends_early(root, root / "input.mkv")
+check_audio_starts_late(root, root / "input.mkv")
 check(root, root / "input.mkv", 0, 0, seek=True)
 ffmpeg("-i", root / "input.mkv", "-map", "0:v", "-c", "copy", root / "video.mp4")
 ffmpeg("-i", root / "input.mkv", "-map", "0:a", "-c", "copy", "-f", "eac3", root / "audio.eac3")

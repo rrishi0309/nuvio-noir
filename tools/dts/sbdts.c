@@ -419,7 +419,7 @@ static void video_out(SbdSrc *s, AVPacket *p) {
     }
   }
   double t = p->pts * av_q2d(s->vtb);
-  if (s->runSeg >= 0 && (p->flags & AV_PKT_FLAG_KEY))
+  if (!s->prime && s->runSeg >= 0 && (p->flags & AV_PKT_FLAG_KEY))
     while (s->curVSeg + 1 < s->nseg && t >= s->seg[s->curVSeg + 1] - EPS)
       s->curVSeg++; /* a keyframe opening the next segment */
   p->dts = AV_NOPTS_VALUE;
@@ -529,7 +529,7 @@ static int encode_frame(SbdSrc *s, AVFrame *f) {
     }
     double t = o->pts / (double)s->outRate;
     o->dts = o->pts;
-    int sg = s->runSeg >= 0 ? seg_at(s, t) : 0;
+    int sg = !s->prime && s->runSeg >= 0 ? seg_at(s, t) : 0;
     if (sg < s->runSeg)
       sg = s->runSeg;
     q_push(s, &s->aq, o, t, sg, 1);
@@ -623,7 +623,7 @@ static int audio_copy(SbdSrc *s, AVPacket *pk) { /* SBD_COPYAUDIO: the packet as
   }
   av_packet_move_ref(o, pk);
   o->dts = o->pts;
-  int sg = s->runSeg >= 0 ? seg_at(s, t) : 0;
+  int sg = !s->prime && s->runSeg >= 0 ? seg_at(s, t) : 0;
   if (sg < s->runSeg)
     sg = s->runSeg;
   q_push(s, &s->aq, o, t, sg, 1);
@@ -1567,6 +1567,17 @@ static int sbd_run(SbdSrc *s, int seg, double from, sbd_write w, void *ud, volat
     int vDone = (vh && vh->seg > cs) || (!vh && s->vEof), aDone = (ah && ah->seg > cs) || (!ah && s->aEof);
     int over = s->vq.bytes + s->aq.bytes > QMAX; /* the other stream is not coming: what is there goes out */
     int vOk = vh && vh->seg == cs && vh->has, aOk = ah && ah->seg == cs;
+    if (s->prime && vOk && s->wroteV) {
+      /* Init needs only enough packets to describe each track, even when the first audio starts much later. */
+      AVPacket *p = q_pop(&s->vq);
+      av_packet_free(&p);
+      continue;
+    }
+    if (s->prime && aOk && s->wroteA >= 6) {
+      AVPacket *p = q_pop(&s->aq);
+      av_packet_free(&p);
+      continue;
+    }
     if (vOk && (aOk ? vh->t <= ah->t : (aDone || over))) {
       if ((r = write_pkt(s, q_pop(&s->vq), 1)) < 0)
         break;
