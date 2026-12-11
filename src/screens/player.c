@@ -3778,6 +3778,27 @@ static void sk_done(void) {
     sk_finish();
 }
 static void sk_ask(int i);
+/* v4 resolves an IMDb query to TVDB. The response echoes the requested
+   coordinates. We have no explicit DVD/absolute order on a normal Stremio
+   episode, so leave mapping unset (the provider's default order). */
+static int sk_v4_matches(const cJSON *j, int episodic, int season, int episode, double duration) {
+  const cJSON *id = cJSON_GetObjectItemCaseSensitive(j, "tvdb_id");
+  const cJSON *type = cJSON_GetObjectItemCaseSensitive(j, "type");
+  const cJSON *se = cJSON_GetObjectItemCaseSensitive(j, "season");
+  const cJSON *ep = cJSON_GetObjectItemCaseSensitive(j, "episode");
+  const cJSON *ms = cJSON_GetObjectItemCaseSensitive(j, "duration_ms");
+  if (!cJSON_IsNumber(id) || id->valueint <= 0 || id->valuedouble != id->valueint)
+    return 0;
+  if (type && (!cJSON_IsString(type) || strcmp(type->valuestring, episodic ? "tv" : "movie")))
+    return 0;
+  if (ms && !cJSON_IsNull(ms) &&
+      (!cJSON_IsNumber(ms) || ms->valuedouble <= 0 || (duration > 0 && fabs(ms->valuedouble / 1000 - duration) > 30)))
+    return 0;
+  if (!episodic)
+    return (!ep || cJSON_IsNull(ep)) && (!se || cJSON_IsNull(se));
+  return episode > 0 && season >= 0 && cJSON_IsNumber(se) && cJSON_IsNumber(ep) &&
+         se->valuedouble == season && ep->valuedouble == episode;
+}
 static double sk_ms(const cJSON *a, const char *k, double nul) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(a, k);
   return !v || cJSON_IsNull(v) ? nul : cJSON_IsNumber(v) ? v->valuedouble / 1000 : -1;
@@ -3794,18 +3815,23 @@ static void sk_answer(int i, const cJSON *j) {
   int kind = P.sk.job[i].kind, has[3] = { 0 };
   double ss[3] = { 0 }, ee[3] = { 0 }, d = P.sk.d;
   if (kind == SK_TIDB) {
-    if (!j || (P.sk.isEp && cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(j, "episode")) &&
-               ((int)js_num(j, "season", -1) != P.sk.se || (int)js_num(j, "episode", -1) != P.sk.en))) {
+    if (!sk_v4_matches(j, P.sk.isEp, P.sk.se, P.sk.en, d)) {
       sk_done();
       return;
-    } /* another episode: not ours */
+    }
     static const char *K[3] = { "intro", "recap", "credits" };
     for (int k = 0; k < 3; k++) {
-      const cJSON *l = js_arr(j, K[k]), *a = l ? cJSON_GetArrayItem(l, 0) : NULL;
-      if (!cJSON_IsObject(a))
-        continue;
-      double s0 = sk_ms(a, "start_ms", 0);
-      sk_seg(&has[k], &ss[k], &ee[k], s0, sk_ms(a, "end_ms", k == 2 ? (d ? d : s0 + 600) : -1));
+      const cJSON *list = js_arr(j, K[k]), *a;
+      cJSON_ArrayForEach(a, list) {
+        if (!cJSON_IsObject(a))
+          continue;
+        double start = sk_ms(a, "start_ms", 0);
+        double end = sk_ms(a, "end_ms", k == 2 ? (d ? d : start + 600) : -1);
+        if (start < 0 || end <= start || !isfinite(end) || (k == 2 && !start) || !sk_fits(k, start, end))
+          continue;
+        sk_seg(&has[k], &ss[k], &ee[k], start, end);
+        break;
+      }
     }
     sk_add(1, has, ss, ee);
   } else if (kind == SK_IDB) {
@@ -3880,14 +3906,21 @@ static void on_sk(int st, const unsigned char *body, size_t len, void *ud) {
     return;
   cJSON *j = st > 0 ? net_json(body) : NULL;
   const cJSON *err = cJSON_GetObjectItemCaseSensitive(j, "error");
-  int real = cJSON_IsObject(j) && !err &&
-             (cJSON_GetObjectItemCaseSensitive(j, "imdb_id") || cJSON_GetObjectItemCaseSensitive(j, "tmdb_id") ||
+  int real = st == 200 && cJSON_IsObject(j) && !err &&
+             (P.sk.job[i].kind == SK_TIDB ? sk_v4_matches(j, P.sk.isEp, P.sk.se, P.sk.en, P.sk.d) :
+              cJSON_GetObjectItemCaseSensitive(j, "imdb_id") || cJSON_GetObjectItemCaseSensitive(j, "tmdb_id") ||
               cJSON_GetObjectItemCaseSensitive(j, "found") || (P.sk.job[i].kind == SK_KITSU && js_arr(j, "data")));
   int miss = 0;
   if (cJSON_IsString(err)) {
     char e[96];
     lower(err->valuestring, e, sizeof e);
     miss = strstr(e, "not found") != NULL;
+  }
+  if (P.sk.job[i].kind == SK_TIDB && st == 200 && j && !real && !err) {
+    P.sk.job[i].live = 0;
+    sk_done(); /* a different episode/cut won't become valid after a retry */
+    cJSON_Delete(j);
+    return;
   }
   if (!real && !miss && ++P.sk.job[i].tries < 3) {
     cJSON_Delete(j);
@@ -3972,20 +4005,27 @@ static int skip_queries(const char *type, const char *id, const char *vid, SkipQ
     int k = 2;
     while (k < 22 && isdigit((unsigned char)imdb[k]))
       k++;
+    if (k == 2 || (imdb[k] && imdb[k] != ':') || (!strcmp(type, "series") && ne < 2))
+      return n;
     snprintf(im, sizeof im, "%.*s", k, imdb);
     *isEp = !strcmp(type, "series") && ne >= 2;
     if (*isEp) {
       const char *l = strrchr(vid, ':'), *pp = l - 1;
       while (pp > vid && *pp != ':')
         pp--;
+      if (l == pp + 1 || strspn(pp + 1, "0123456789") != (size_t)(l - pp - 1) ||
+          !l[1] || strspn(l + 1, "0123456789") != strlen(l + 1) || l - pp > 8 || strlen(l + 1) > 7)
+        return n;
       *se = atoi(pp + 1);
       *en = atoi(l + 1);
+      if (!*en)
+        return n;
     }
     if (*isEp)
-      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s&season=%d&episode=%d", im, *se,
+      snprintf(u, sizeof u, "https://api.theintrodb.org/v4/media?imdb_id=%s&season=%d&episode=%d", im, *se,
                *en);
     else
-      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s", im);
+      snprintf(u, sizeof u, "https://api.theintrodb.org/v4/media?imdb_id=%s", im);
     queries[n].kind = SK_TIDB;
     snprintf(queries[n++].url, sizeof queries[0].url, "%s", u);
     if (*isEp)
@@ -3999,16 +4039,21 @@ static int skip_queries(const char *type, const char *id, const char *vid, SkipQ
 }
 
 static SkipQuery warmSkip[4];
-static int warmSkipEp;
+static unsigned warmSkipGen;
+static int warmSkipEp, warmSkipSe, warmSkipIsEp;
+static int warm_skip_slot(unsigned tag) {
+  return (tag >> 2) == warmSkipGen ? (int)(tag & 3) : -1;
+}
 static void on_warm_skip(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
-  int i = (int)(uintptr_t)ud;
-  if (st != 200 || !body)
+  int i = warm_skip_slot((unsigned)(uintptr_t)ud);
+  if (i < 0 || st != 200 || !body)
     return;
   cJSON *j = net_json(body);
   const cJSON *err = cJSON_GetObjectItemCaseSensitive(j, "error");
   int real = cJSON_IsObject(j) && !err &&
-             (cJSON_GetObjectItemCaseSensitive(j, "imdb_id") || cJSON_GetObjectItemCaseSensitive(j, "tmdb_id") ||
+             (warmSkip[i].kind == SK_TIDB ? sk_v4_matches(j, warmSkipIsEp, warmSkipSe, warmSkipEp, 0) :
+              cJSON_GetObjectItemCaseSensitive(j, "imdb_id") || cJSON_GetObjectItemCaseSensitive(j, "tmdb_id") ||
               cJSON_GetObjectItemCaseSensitive(j, "found") || (warmSkip[i].kind == SK_KITSU && js_arr(j, "data")));
   if (real)
     sk_keep(warmSkip[i].url, (const char *)body);
@@ -4021,7 +4066,7 @@ static void on_warm_skip(int st, const unsigned char *body, size_t len, void *ud
                mal, warmSkipEp);
       warmSkip[3].kind = SK_ANI;
       if (!sk_cached(warmSkip[3].url))
-        prefetch_get(warmSkip[3].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)3);
+        prefetch_get(warmSkip[3].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)((warmSkipGen << 2) | 3));
     }
   }
   net_json_free(j);
@@ -4029,12 +4074,12 @@ static void on_warm_skip(int st, const unsigned char *body, size_t len, void *ud
 void player_warm_skips(const char *type, const char *id, const char *vid) {
   if (getenv("SB_PLAY_SKIPS"))
     return;
-  int episode = 0, season = 0;
-  warmSkipEp = 0;
-  int n = skip_queries(type, id, vid, warmSkip, &episode, &season, &warmSkipEp);
+  warmSkipGen = (warmSkipGen + 1) & 0x3fffffffu;
+  warmSkipIsEp = warmSkipSe = warmSkipEp = 0;
+  int n = skip_queries(type, id, vid, warmSkip, &warmSkipIsEp, &warmSkipSe, &warmSkipEp);
   for (int i = 0; i < n; i++)
     if (!sk_cached(warmSkip[i].url))
-      prefetch_get(warmSkip[i].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)i);
+      prefetch_get(warmSkip[i].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)((warmSkipGen << 2) | (unsigned)i));
 }
 static void load_skips(void) {
   if (P.isTrailer || P.skipsAsked || !P.id[0])
