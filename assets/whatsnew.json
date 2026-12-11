@@ -1,21 +1,20 @@
 {
-  "version": "3.0.0",
+  "version": "0.2.0",
   "items": [
     {
       "icon": "wn_new",
-      "title": "Origin, moved over",
-      "text": "Origin now installs under its own name, so it can sit beside Stremio Origin. Your sign-in and settings came with it, and the old copy was removed.",
-      "text_android": "Origin now installs under its own name, so it can sit beside Stremio Origin. Your sign-in and settings came with it. Android asks once before it removes the old copy."
+      "title": "Nuvio Noir",
+      "text": "A new base from Better Stremio / Origin, built for LG webOS."
     },
     {
-      "icon": "wn_people",
-      "title": "A new top bar",
-      "text": "Search, Home, Shows, Movies, Catalogue and My List across the top. Your profile picture opens profiles, Settings and Exit."
+      "icon": "g_phone",
+      "title": "Local logs",
+      "text": "Share logs opens a temporary page on your home Wi-Fi."
     },
     {
-      "icon": "wn_best",
-      "title": "Shows, Movies and Anime",
-      "text": "Each tab opens on a billboard with rows of its own and your Continue Watching first, with no limit on how many it shows. Turn on Anime in Settings > Appearance."
+      "icon": "info",
+      "title": "This TV",
+      "text": "See your display, sound and system information in Settings › About."
     }
   ]
 }

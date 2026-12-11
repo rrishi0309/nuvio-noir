@@ -330,8 +330,7 @@ static int hst_slot(const char *h) { /* under mu */
    DNS-over-HTTPS (Cloudflare, then Google, reached by their own fixed addresses, certificates checked by name), and
    that answer is given to curl (CURLOPT_RESOLVE) until its TTL. Still failing: the host is skipped for 5 minutes, so
    its requests fail at once instead of holding the quick lane's slots. In memory only.
-   The hosts after the TMDB ones (Share logs' relay and Trakt) are tried once, so their first failed connection already starts
-   the lookup; net_host_blocked() speaks of TMDB's alone. ---- */
+   Trakt is tried once, so its first failed connection starts the lookup. net_host_blocked() only reports TMDB. ---- */
 static const char *const FIX_HOSTS[] = { "api.themoviedb.org", "image.tmdb.org", "api.trakt.tv" };
 #define NTMDB 2 /* FIX_HOSTS[0..NTMDB) are TMDB's */
 #define NFIX ((int)(sizeof FIX_HOSTS / sizeof FIX_HOSTS[0]))
