@@ -4500,6 +4500,14 @@ static int board_warm(Board *b) {
 void tabs_warm_tick(void) {
   static double t0, next, tabAt;
   static int step, nsteps, memKnown;
+#if SB_WEBOS
+  /* Only prime Home and the local library on TV. Visiting Shows, Movies or
+     Catalogue is the signal to fan out to their providers and resolve IDs. */
+  if (step == 0)
+    step = 1;
+  if (step >= 3)
+    return;
+#endif
   static double memAt; /* (a failed RAM read is tried again once a second) */
   if (!nsteps || (!memKnown && step >= 3 && app_now() - memAt >= 1)) {
     memAt = app_now();
