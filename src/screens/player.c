@@ -288,6 +288,7 @@ typedef struct {
 static struct {
   int open, closing, live, failed, started;
   double openedAt;
+  double playRequested, sourceReady; /* duration diagnostics only, cleared at the first picture */
   char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], sname[700], saddon[96], url[SB_URL_MAX],
       alt[SB_URL_MAX];
   int altTried, p2pRetried;
@@ -7065,6 +7066,7 @@ static void hand_draw(void) {
     gfx_image(handSnap.tex, 0, 0, SB_W, SB_H, 0, WHITE_A((int)(255 * handA.v + .5f)), 0, 1, 1, 0);
 }
 static void prepare(const char *vid, double startAt, int keepSubs) {
+  double requested = now_();
   resumeMsg[0] = 0;
   loadGen++;
   int again = P.open;
@@ -7124,6 +7126,7 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   sub_reset();
   P.open = 1;
   P.openedAt = now_();
+  P.playRequested = P.sourceReady = requested;
   tlogCheckAt = 0; /* (a seek's check from the last film) */
   P.seekT = -1;
   P.curAud = -1;
@@ -7319,7 +7322,12 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
   if (r)
     set_status(r->sum);
   Stream c = *s;
+  double requested = P.playRequested;
   play_stream(&c, P.vid, autoFromStart ? -1 : 0);
+  /* play_stream prepares a fresh state. Include time spent choosing a
+     source and keep earlier failed attempts in the measured interval. */
+  if (requested)
+    P.playRequested = requested;
 }
 static void next_best_done(const Stream *s, const BestRate *r, void *ud) {
   if (!s && !r && P.open && !P.closing && (unsigned)(uintptr_t)ud == bestSess) {
@@ -7463,7 +7471,10 @@ static void try_next(void) {
   P.autoNextAt = 0;
   if (autoPick)
     autoTries++; /* (OK during the wait counts as the try the wait was for) */
+  double requested = P.playRequested;
   prepare(P.vid, 0, 0);
+  if (requested)
+    P.playRequested = requested;
   set_status(T("Choosing the best stream"));
   bestSess++;
   bestTok = best_choose(P.type, P.vid, best_runtime(P.meta), on_best_status, on_best_done, (void *)(uintptr_t)bestSess);
@@ -8515,6 +8526,12 @@ void player_tick(float dt) {
   if (!P.live && !P.dts.nativeOrd && video_live()) {
     if (!P.liveT0) {
       P.liveT0 = now_();
+      if (P.playRequested && !P.isTrailer) {
+        fprintf(stderr, "[player] first picture %.0f ms (selection %.0f ms, load %.0f ms)\n",
+                (P.liveT0 - P.playRequested) * 1000, (P.sourceReady - P.playRequested) * 1000,
+                (P.liveT0 - P.sourceReady) * 1000);
+        P.playRequested = 0;
+      }
       P.steadyAt = 0;
       apply_aspect();
       auto_audio();
