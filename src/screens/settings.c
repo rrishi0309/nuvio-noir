@@ -47,7 +47,6 @@
 #include "screens/confirmcard.h"
 #include "screens/welcome.h"
 #include "ui/qr.h"
-#include "ui/support.h"
 #define SET_FOCUS RGB(0xd9, 0xd9, 0xd9)
 #define SET_FOCUS_TEXT RGB(0x14, 0x14, 0x14)
 #define SET_GROUP WHITE_A(128)
@@ -59,7 +58,6 @@
 #define SET_VALUE WHITE_A(153)
 #define SET_LOGOUT RGB(0xef, 0x8f, 0x8a)
 #define SET_LOGOUT_FOCUS RGB(0x72, 0x2a, 0x25)
-#define SUP_H 420.0f
 #define LOOK_H 156.0f
 #define LOOK_PICK_H (LOOK_H + 12.0f)
 #define ORD_HINT_H 64.0f /* the advanced ranking's page: its hint line above the rows */
@@ -69,8 +67,6 @@ enum { SCROLL_CATEGORIES = 1, SCROLL_OPTIONS = 2, SCROLL_CHOICES = 4 };
 static unsigned pointerScroll;
 #endif
 static int wnBtn; /* About: What's new, beside the update pill, has the focus (Up from the first row) */
-static Tween supK;
-static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub); OK turns it over */
 #include "ui/img.h"
 #include "core/usb.h"
 #include "core/recs.h"
@@ -785,9 +781,7 @@ static int about_opts(void) {
   set_s(&supS[n++], "updAuto", "Check for updates automatically",
         "When the app starts and every 6 hours. Off: only when you choose Check for updates", OO, 2, "true");
   set_act(&supS[n++], "__logs", "Share logs", "Share the code and describe the issue");
-  if (welcome_support_url()[0])
-    set_act(&supS[n++], "__support", "Support the project",
-            "A coffee keeps it going. A star helps others find it"); /* its codes in view (sized as if last) */
+  set_act(&supS[n++], "__report", "Report a problem", "Open this project's GitHub issues");
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
         "false"); /* under it: the list scrolls to it */
   {
@@ -1407,7 +1401,7 @@ static void build(void) {
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
-    { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },
+    { "Account and system", "About", "info", "Version, updates and logs", "about", supS, nab, 0 },
     { "", "Log out", "set_out", "", NULL, acctS, 1, 1 }
   };
   ncat = 0;
@@ -2000,13 +1994,6 @@ static void layout(void) {
     float h = 16 + 34 + (nl ? 4 + nl * DS_LH : 0) + 16;
     if (h < 68)
       h = 68;
-    if (!strcmp(o->k, "__support")) {
-      h = CLH - 8 - y;
-      if (h > SUP_H)
-        h = SUP_H;
-      if (h < 200)
-        h = 200;
-    } /* the support row: the panel's room left, so its codes are in view (a row after it is reached by scrolling) */
     S.optY[i] = y;
     S.optH[i] = h;
     y += h + ROWGAP;
@@ -2493,12 +2480,15 @@ static int key(int k) {
         logcard_show();
       else if (!strcmp(op->k, "__guide"))
         welcome_show_guide();
-      else if (!strcmp(op->k, "__support")) {
-        if (welcome_github_url()[0]) {
-          supWant = !supWant;
-          tween_to(&supK, (float)supWant, 0.5f, EASE_IN_OUT);
-        }
-      } /* the other code, turned over */ else if (!strcmp(op->k, "__upd"))
+      else if (!strcmp(op->k, "__report")) {
+        const char *url = "https://github.com/rrishi0309/nuvio-noir/issues";
+#if SB_WINDOWED
+        SDL_OpenURL(url);
+#else
+        QrCardOpts o = { .title = T("Report a problem"), .sub = T("Scan to open GitHub issues"), .url = url };
+        qrcard_show(&o);
+#endif
+      } else if (!strcmp(op->k, "__upd"))
         update_install();
       else if (!strcmp(op->k, "__check"))
         update_check(1);
@@ -3178,38 +3168,7 @@ static void edge_fades(float x, float y, float w, float h, int top, int bottom) 
   if (bottom)
     gfx_rrect_v(x, y + h - 72, w, 72, 0, RGBA(21, 19, 28, 0), RGBA(21, 19, 28, 170));
 }
-/* the support row: its words on the start side, larger, and the code to scan on a white tile on the other, always
-   there (OK shows it bigger, on a card) */
-static void draw_support(const Setting *o, float x, float y, float h, int f, float nx, float ny) {
-  int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
-  const char *gh = welcome_github_url();
-  tween_tick(&supK, app_dt());
-  float Q = (h - 48 - 56 - 10) / 1.06f;
-  if (Q > 280)
-    Q = 280; /* (no address under it here) */
-  float PW = support_w(Q);
-  float qx = rtl ? x + 24 : x + CLW - 24 - PW, qy = y + 24, tw = CLW - 48 - PW - 40, L = rtl ? x + CLW - 24 : x + 24;
-  x += nx;
-  y += ny;
-  qx += nx;
-  qy += ny;
-  L += nx;
-  float hd = text_line_height(30) + 10 + 3 * DS_LH + (gh[0] ? 16 + 40 : 0), ty = y + h / 2 - hd / 2;
-  icon_draw("g_heart", rtl ? L - 30 : L, ty + 2, 30, f ? ACC_FG : ACC2);
-  text_draw(T(o->lb), rtl ? L - 42 : L + 42, ty, 30, 800, f ? ACC_FG : WHITE_A(255), -0.4f, tw - 42, al);
-  int nl = text_draw_wrapped(T(o->ds), L, ty + text_line_height(30) + 10, tw, 3, DS_PX, 500,
-                             f ? col_alpha(ACC_FG, 0.9f) : WHITE_A(210), 0, al, DS_LH);
-  if (gh[0])
-    key_hint(L, ty + text_line_height(30) + 10 + nl * DS_LH + 16 + 20, K_OK,
-             supWant ? T("Buy me a coffee") : T("Star on GitHub"), f ? ACC_FG : WHITE_A(200), rtl);
-  support_glass(0);
-  support_draw(qx, qy, Q, gh[0] ? supK.v : 0, f, welcome_support_url(), NULL, gh, NULL);
-}
 static void draw_row(const Setting *o, int i, float x, float y, float h, int f, float nx, float ny) {
-  if (!strcmp(o->k, "__support")) {
-    draw_support(o, x, y, h, f, nx, ny);
-    return;
-  }
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, ar = rtl ? ALIGN_LEFT : ALIGN_RIGHT;
   RowA *r = &S.ra[i];
   float L = rtl ? x + CLW - 24 : x + 24, R = rtl ? x + 24 : x + CLW - 24;

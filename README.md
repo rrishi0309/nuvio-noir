@@ -201,8 +201,9 @@ Every request the app makes, and who receives it: [Privacy](docs/privacy.md).
 ## Building
 One codebase serves every platform, and everything builds in Linux or WSL. `tools/release.sh build X.Y.Z` makes every package. See [Building](docs/building.md) for each platform, the tests and the code style.
 
-## Support
-- [ko-fi.com/blueee123](https://ko-fi.com/blueee123)
+## Report a problem
+
+[GitHub issues](https://github.com/rrishi0309/nuvio-noir/issues)
 
 ## Credits
 - Origin began as Better Stremio, a fork of [Stremio Origin](https://github.com/stremio-origin/webos) (GPL-3.0).

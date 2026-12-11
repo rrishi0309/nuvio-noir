@@ -13,7 +13,7 @@
 #include "ui/tedit.h"
 
 #define HELP_URL "https://github.com/rrishi0309/nuvio-noir"
-#define ISSUES_URL "https://github.com/rrishi0309/nuvio-noir/issues/new"
+#define ISSUES_URL "https://github.com/rrishi0309/nuvio-noir/issues"
 
 static int queue[16], qn;
 static void push(int cmd) {
@@ -117,7 +117,7 @@ static void build(void) {
 
   NSMenu *h = sub(bar, S("Help"));
   add(h, S("Nuvio Noir on GitHub"), @selector(help:), @"", 0, handler);
-  add(h, S("Report an Issue…"), @selector(issue:), @"", 0, handler);
+  add(h, S("Report a problem"), @selector(issue:), @"", 0, handler);
 
   NSApp.mainMenu = bar;
   NSApp.windowsMenu = w;
