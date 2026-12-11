@@ -24,6 +24,7 @@
 #include "ui/tokens.h"
 #include "ui/noirkit.h"
 #include "ui/navpill.h"
+#include "ui/motion.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2076,7 +2077,7 @@ static int fits_below(Board *b, int vi, int i) { float y = rows_top(b); for (int
 static void board_page(Board *b) {
   int ly = b->kind == 0 ? style_shown() : 0; if (ly) lay_backdrop(b); /* (the layouts' veils or their flat page's glow, under the words) */
   hero_draw(b);
-  { float vk = btr_card_any(); if (vk > 0.001f) { int va = (int)(150 * vk); /* a trailer in a poster: the screen's edges darken around it (a vignette), as a cinema dims */
+  { float vk = ly == LY_NOIR ? 0 : btr_card_any(); if (vk > 0.001f) { int va = (int)(150 * vk); /* a trailer in a poster: the screen's edges darken around it (a vignette), as a cinema dims */
       gfx_rrect_v(0, 0, SB_W, 340, 0, BLACK_A(va), BLACK_A(0)); gfx_rrect_v(0, SB_H - 300, SB_W, 300, 0, BLACK_A(0), BLACK_A(va));
       gfx_rrect_h(0, 0, 460, SB_H, 0, BLACK_A(va), BLACK_A(0)); gfx_rrect_h(SB_W - 460, 0, 460, SB_H, 0, BLACK_A(0), BLACK_A(va)); } }
   if (ly) { lay_rows_draw(b); return; } /* (their own pages) */
@@ -2168,6 +2169,7 @@ void board_addons_changed(void) { boards[0].built = 0; boards[1].built = 0; boar
 void board_from_bar(void) { Board *b = cur(); if (!b) return; int n = first_visible_row(b, 0, 1); b->rowIdx = n >= 0 ? n : 0;
   if (b->kind == 1) { b->featOn = 1; feat_arm(b); } hero_soon(b, hs_ms(b)); }
 int board_noir(void) { return style_shown() == LY_NOIR; } /* Home's layout is Noir (ui/navpill.c) */
+int board_noir_dwell(void) { return nr_grow_ok(&boards[0]) && cur() == &boards[0]; } /* ... and its focused card may grow and preview (screens/btrailer.c) */
 int board_noir_top(void) { Board *b = &boards[0]; int n = first_visible_row(b, 0, 1); return n < 0 || b->rowIdx <= n; } /* ... its focus on its first row */
 /* the titles of the moment for the screensaver: the spotlight, then the first rows of Home and Discover (6 of each) */
 int board_saver_items(Item *out, int max) {
@@ -2186,7 +2188,7 @@ int board_trailer_rect(float *x, float *y, float *w, float *h) {
   if (!b || spotOn(b) || b->rowIdx >= b->n || topNav.active || editing(b) || (b->kind == 0 && ED.on && !homeedit_trailer_item(NULL))) return 0; Row *r = &b->rows[b->rowIdx]; if (!tr_can(r) || r->col >= r->items.n) return 0; /* (the studio: only its trailer preview) */
   int ly = b->kind == 0 ? style_shown() : 0;
   if (ly == LY_UNFOLD) return uf_art_rect(b, x, y, w, h); /* (Unfold: the unit's art, exactly; nothing grows) */
-  if (ly == LY_NOIR) return 0; /* (Noir: its preview grows in the card, slice B3; none till then) */
+  if (ly == LY_NOIR) return nr_trailer_rect(b, x, y, w, h); /* (Noir: the dwelled poster grown, once it is; board_noir.inc) */
   if (ly) { if (ly == LY_CINEMA && b->rowIdx != LS.ciRow) return 0; float top = lay_row_top(b, b->rowIdx) + cards_dy(r), cw = card_w(r), cx = row_x0(r) + r->col * step_of(r) - r->off.v, dl, dr; if (app_rtl()) cx = SB_W - cx - cw;
     tr_full(r, cx, top, x, y, w, h, &dl, &dr); return 1; } /* (Cinema: its 16:9 card plays as it is) */
   float cy = rows_top(b) + b->hostY.v; for (int i = 0; i < b->rowIdx; i++) if (!b->rows[i].hidden) cy += row_h(&b->rows[i]);

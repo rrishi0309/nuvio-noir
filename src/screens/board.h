@@ -25,6 +25,7 @@ typedef struct { float fade; uint32_t flat; } BgFace;
 void board_bg_face(BgFace *f);
 int  board_noir(void);         /* Home's layout is Noir (its pill and drawer: ui/navpill.c) */
 int  board_noir_top(void);     /* ... and Home's focus is on its first row */
+int  board_noir_dwell(void);   /* ... and its focused card is a poster that may grow and preview (SPEC 3.1, Dwell) */
 int  board_bg_hidden(void);     /* no background trailer behind Home now (Unfold) */
 void board_glass_under(void);   /* Home's layout's own shading over the backdrop (Cinema's veils, Unfold's glow), for the glass's picture of the page */
 unsigned board_glass_sig(void); /* changes whenever that shading does */

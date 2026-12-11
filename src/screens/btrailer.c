@@ -14,6 +14,7 @@
 #include "core/pace.h"
 #include "ui/gfx.h"
 #include "screens/livepeek.h"
+#include "ui/tokens.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -25,6 +26,16 @@ static struct { int own, under, live, backing, held, resumes, byKey, quiet, endF
 /* Settings › Trailers on Home › Where: behind the page (the backdrop gives way to it) or in the poster the focus
    rests on (it grows into a 16:9 card once the trailer plays; the page stays as it is) */
 __attribute__((weak)) void video_plane_again(void) {}
+/* Noir's Home: the dwelled poster's preview (SPEC 3.1, Dwell): looked up at DWELL_LOOKUP, loaded at DWELL_LOAD into the
+   grown card's rect, muted (Preview sound comes with slice B5); it replaces the 5 s background trailer there */
+static int noir(void) { return SCR == SCR_HOME && board_noir() && !homeedit_on(); }
+static int vol(void) { return noir() ? 0 : atoi(store_get("bgTrailerVol", "70")); }
+static void lk_found(const Trailer *t, const char *err, void *ud) { (void)t; (void)err; (void)ud; } /* (the resolver keeps the answer: the load finds it there) */
+static void lk_meta(cJSON *m, void *ud) { char *id = ud; if (m && id) trailer_find_meta(m, id, 1, lk_found, NULL); free(id); }
+static void noir_lookup(const Item *f) {
+  static char done[SB_ID]; if (!noir() || !f || !f->id[0] || !f->type[0] || !board_noir_dwell() || app_trailer_idle() < DWELL_LOOKUP || !strcmp(done, f->id)) return;
+  if (!strcmp(store_get("bgTrailer", "true"), "false") || getenv("SB_NOBTR")) return;
+  snprintf(done, sizeof done, "%s", f->id); char *id = malloc(strlen(f->id) + 1); if (!id) return; strcpy(id, f->id); sb_meta(f->type, f->id, lk_meta, id); }
 static int card_mode(void) { return (!home_rows_only() && !strcmp(store_get("trailerPlace", "bg"), "card")) || board_bg_hidden() || board_shelf_card(); } /* (a rows-only face: "In the poster" synced from the LG TV is kept, not applied) */ /* (Unfold has no backdrop to play behind: its trailer is always in its unit's picture, whatever Where says) */
 /* the page frames the video 2.5% larger around (960, 400) inside 1920x799, cover-cropped: the picture zooms
    to exactly that framing as it fades off */
@@ -76,7 +87,7 @@ static void unload_now(void) { B.unloadLater = 0; if (B.own && !player_open()) v
 static void h_unload(void *ud) { (void)ud; if (B.under && B.cover.v < 0.999f) { B.unloadLater = 1; return; } unload_now(); }
 void btr_init(void) { static BgtHooks h = { h_load, h_hide, h_unload, NULL }; bgt_init(&h); tween_set(&B.cover, 1); tween_set(&B.zoom, 1); tween_set(&B.melt, 0); }
 void btr_key(int arrow) { castHold = 0; /* (a key: the TV is being used, the hold is over) */ if (arrow && B.under && !B.backing) B.byKey = 1; bgt_key(); } /* only a move to another title holds the frame for the next backdrop */
-void btr_volume_apply(void) { if (B.own && B.under && !B.backing && !player_open()) video_set_volume(atoi(store_get("bgTrailerVol", "70")), 150); } /* (the studio's Volume: heard at once) */
+void btr_volume_apply(void) { if (B.own && B.under && !B.backing && !player_open()) video_set_volume(vol(), 150); } /* (the studio's Volume: heard at once) */
 int btr_playing(void) { return B.under && !B.backing && !B.byKey; } /* (a key just pressed counts as leaving: the same frame the focus moves) */
 unsigned btr_hold_gen(void) { return B.under && B.backing ? B.holdGen : 0; }
 /* play pressed with a trailer on: it plays on under the player's art as that fades in, and is let go once covered */
@@ -101,9 +112,10 @@ void btr_tick(float dt) {
   if (app_is_board(SCR) && !topNav.active && screens[SCR] && screens[SCR]->focused) f = screens[SCR]->focused();
   float stWait = 0; if (homeedit_on()) f = homeedit_trailer_item(&stWait); /* the Appearance studio: only its Trailers card's preview, on Home's focused title */
   BgtView v = { app_trailer_idle(), app_is_board(SCR), f, topNav.active || app_overlay != NULL || /* (a sheet or the long-press menu: it gives way, softly, and none starts under it) */ player_open() || !app_splash_done || saver_on() || lpk_busy() || castHold > 0 || !app_focused(), /* (#69: the TV's focus elsewhere, an overlay or another app: none plays under it) */ /* (a phone's play on its way: none starts, one playing gives way) */ /* (a channel previews in its own box) */
-                board_spot_up(), pace_period() > 21.5, card_mode() ? 1.5f : 0 };
+                board_spot_up(), pace_period() > 21.5, noir() ? (float)DWELL_LOAD : card_mode() ? 1.5f : 0 };
   if (homeedit_on()) { if (!f) v.blocked = 1; else { v.wait = stWait; bgt_now(); } } /* (the studio's preview: decided every frame, started without the usual rest) */
   if (card_mode()) { float x, y, w, h; if (!board_trailer_rect(&x, &y, &w, &h)) v.blocked = 1; } /* (in the poster: only a poster can grow; a wide or round card, the grid: none) */
+  if (noir()) { noir_lookup(f); bgt_now(); } /* (Noir: decided every frame, so it loads at DWELL_LOAD, not on the next one-second beat) */
   bgt_tick(&v);
   if (handing && (player_art_full() || !player_open() || app_now() - handAt > 1.5)) { handing = 0; bgt_release_now(); B.under = 0; B.backing = 0; tween_set(&B.cover, 1); tween_set(&B.zoom, 1); tween_set(&B.melt, 0); } /* covered: now it goes */
   if (B.own && !player_open()) {
@@ -117,7 +129,7 @@ void btr_tick(float dt) {
     int stu = homeedit_on(); /* (the studio's preview: shown sooner, opened quicker; a choice is being looked at, not a title read) */
     if (!B.live && steadyAt && now - steadyAt > (card_mode() ? (stu ? 0.6 : 1.0) : stu ? 0.25 : 0.5)) { B.live = 1; steadyAt = 0; place(); /* (in the poster: the crop taken by now, the TV ignores one sent too soon; the card opens on a filled picture) */
       if (bgt_state() == BGT_LOAD) { bgt_playing(); B.under = 1; B.backing = 0; fprintf(stderr, "[btr] showing %dx%d\n", video_width(), video_height());
-        B.endFade = 0; B.pauseAt = 0; video_set_volume(atoi(store_get("bgTrailerVol", "70")), 1800); /* the sound comes up softly to the chosen level */
+        B.endFade = 0; B.pauseAt = 0; video_set_volume(vol(), 1800); /* the sound comes up softly to the chosen level (Noir's preview: none) */
         B.shownCard = card_mode(); B.swPh = 0;
         if (card_mode()) { tween_to(&B.card, 1, 0.5f, EASE_CSS_EASE); B.reAt = now; B.reN = 0; } /* in the poster: the card grows now that the picture is there (never before its first frames) */
         else { float ct = stu ? 0.6f : 1.2f; tween_set(&B.cover, 1); tween_to(&B.cover, 0, ct, EASE_STD); tween_to(&B.zoom, 1.025f, ct, EASE_STD); tween_to(&B.melt, 1, stu ? 0.5f : 0.9f, EASE_CSS_EASE); } } }

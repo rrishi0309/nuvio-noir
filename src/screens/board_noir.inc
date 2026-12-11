@@ -8,9 +8,17 @@
      title's art in a 544x160 box standing on y 264 (or its name), the kicker on 288, the facts on 326, three lines of
      its description from 372.
    The sizes are board.c's own geometry (card_w, row_h, step_of, row_x0...: their LY_NOIR lines and the NR_* numbers).
-   Not here yet: the nav pill and drawer (slice B2), dwell growth and the in-card preview (B3), Top 10 (B4). */
+   - dwell (B3): a poster the focus rests on grows to 16:9 at its own height after DWELL_EXPAND (its backdrop, its
+     title's art and a line of facts), the cards after it making way; its trailer, looked up at DWELL_LOOKUP and loaded
+     at DWELL_LOAD (screens/btrailer.c, muted), shows through it once steady. Any key folds it back.
+   The pill and drawer over it are ui/navpill.c. Not here yet: Top 10 (B4). */
 
-static struct { Tween y; int base, set; } NR = { { 0 }, -1, 0 }; /* y: the page's scroll (the rows' heights above the one on 518) */
+static struct { Tween y; int base, set; Tween g; int gr, gc; char gid[SB_ID]; } NR = { { 0 }, -1, 0, { 0 }, -1, -1, "" }; /* y: the page's scroll (the rows' heights above the one on 518); g: the dwelled poster grown, 0..1 (row gr, card gc, its title gid) */
+/* the focused card may grow (SPEC 3.1, Dwell): a row of posters on Noir's Home, the focus in it, nothing over the page,
+   Reduce Motion off (never Continue Watching: its 16:9 cards are wide already, a trailer there could spoil) */
+static int nr_grow_ok(Board *b) {
+  if (b->kind != 0 || style_shown() != LY_NOIR || !focusOn(b) || ui_reduce_motion() || app_overlay || navpill_dim() > 0.001f || b->rowIdx < 0 || b->rowIdx >= b->n) return 0;
+  const Row *r = &b->rows[b->rowIdx]; return tr_can(r) && !WIDE(r) && !badge(r) && r->col >= 0 && r->col < r->items.n; }
 /* the row the page stands on: the focused one (the pointer holding it where it was) */
 static int nr_base(Board *b) { int base = b->ptrHold ? b->holdRow : b->rowIdx; if (!row_on(b, base)) base = first_visible_row(b, base > 0 ? base : 0, 1); if (base < 0) base = first_visible_row(b, 0, 1); return base; }
 /* the rows' heights above row i, as they are now (a row opening or closing among them: as far as it has) */
@@ -21,7 +29,13 @@ static void nr_tick(Board *b, float dt) {
   if (!NR.set || LS.snap) { tween_set(&NR.y, to); NR.set = 1; }
   else if (base != NR.base) tween_to(&NR.y, to, held ? M_GLIDE_HELD : M_GLIDE, held ? EASE_OUT : EASE_ROW); /* a row down or up: one glide; a held key's steps quicker, each from where the last one is */
   else if (fabsf(NR.y.to - to) > 0.25f) { if (NR.y.on) tween_to(&NR.y, to, NR.y.dur / ANIM_SPEED - NR.y.t / ANIM_SPEED, NR.y.ease); else tween_set(&NR.y, to); } /* (a row above opening or closing: followed as it goes) */
-  NR.base = base; tween_tick(&NR.y, dt); }
+  NR.base = base; tween_tick(&NR.y, dt);
+  /* dwell: resting DWELL_EXPAND on a poster, it grows (M_EXPAND); any key (the idle from 0), it folds back where it is */
+  { int want = nr_grow_ok(b) && app_idle() >= DWELL_EXPAND && !LS.snap;
+    if (want && NR.g.to < 0.5f) { Row *r = &b->rows[b->rowIdx]; NR.gr = b->rowIdx; NR.gc = r->col; snprintf(NR.gid, sizeof NR.gid, "%s", r->items.items[r->col].id); tween_to(&NR.g, 1, M_EXPAND, EASE_EMPH); }
+    else if (!want && NR.g.to > 0.5f) tween_to(&NR.g, 0, M_EXPAND, EASE_EMPH);
+    if (LS.snap) tween_set(&NR.g, 0);
+    tween_tick(&NR.g, dt); } }
 /* the page: every row from its place, the ones above the focused row fading out in the 40 px over its title */
 static void nr_draw(Board *b, float A) {
   int vis = 0; float cum = 0; A *= 1 - 0.5f * navpill_dim(); /* (the drawer open: the rows at half) */
@@ -29,6 +43,33 @@ static void nr_draw(Board *b, float A) {
     float fa = y >= NX_ROWS_Y ? 1 : clampf((y - (NX_ROWS_Y - NR_FADE)) / NR_FADE, 0, 1);
     if (fa > 0.003f && y < SB_H) row_put(b, r, i, y, A * fa, vis++);
     else row_ahead(b, r, i); } }
+/* the poster grown to 16:9 at its own height (x: the poster's place): its backdrop uncovered from the reading side as it
+   grows (cut as the full card's, so nothing zooms), the poster fading off it, the title's art (max 360x110) and a line of
+   facts at its foot, inset 24. Its trailer, placed at this rect (nr_trailer_rect), shows through a hole once steady; the
+   words stay over it on their shade. Folding back, the picture goes at once (it can't follow a moving card) */
+static void nr_grown(Board *b, Row *r, int i, float x, float cy, float cw, float ch, float cr, float g, int focused) {
+  const Item *it = &r->items.items[i]; int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT; float GW = NX_DWELL_W * RK(r), w = cw + (GW - cw) * g, gx = rtl ? x + cw - w : x, in = 24 * RK(r);
+  unsigned long long k = nk_key(r, i); nk_focus_begin(k, focused, gx, cy, w, ch, cr);
+  gfx_rrect(gx, cy, w, ch, cr, C_SURF2);
+  char u[512]; float asp = 0; const char *bu = sb_bg_mid(it, u, sizeof u); GLuint t = bu && *bu ? img_get(bu, (int)GW, (int)ch, &asp) : 0;
+  if (t && asp > 0) { float u0, v0, u1, v1, f = w / GW; img_cover_uv(asp, GW / ch, 0, &u0, &v0, &u1, &v1); if (rtl) u0 = u1 - (u1 - u0) * f; else u1 = u0 + (u1 - u0) * f; gfx_image(t, gx, cy, w, ch, cr, WHITE_A(255), u0, v0, u1, v1); }
+  { float pa = t ? 1 - g : 1; if (pa > 0.003f) { int hold; const CardPrep *cp = row_prep(r, i, 1, &hold, NULL); if (pa < 1) gfx_opacity_push(pa); card_at(r, it, cp, x, cy, cw, ch, 1, focused, 0); if (pa < 1) gfx_opacity_pop(); } } /* (no backdrop yet: the poster stays, the rest the card's grey) */
+  { float tk = NR.g.to > 0.5f && g >= 0.999f ? btr_card_k(it->id) : 0; if (tk > 0.001f) gfx_hole(gx, cy, w, ch, cr, tk); }
+  float ca = clampf((g - 0.55f) / 0.45f, 0, 1);
+  if (ca > 0.003f) { gfx_opacity_push(ca); gfx_clip_push(gx, cy, w, ch);
+    gfx_rrect_v(gx, cy + ch * 0.38f, w, ch * 0.62f, cr, BLACK_A(0), BLACK_A(204)); /* (the words' shade, over the picture or the trailer) */
+    float tx = rtl ? gx + w - in : gx + in, fy = cy + ch - in - text_line_height(T_META.px); HeroView *v = &b->view; int same = !strcmp(v->id, it->id); /* (the hero has its art and facts by now: the same title) */
+    float lw, lh; GLuint lt; if (same && logo_fit(v->logo, 360 * RK(r), 110 * RK(r), &lw, &lh, &lt)) gfx_image(lt, rtl ? tx - lw : tx, fy - 10 - lh, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
+    else text_draw(it->name, tx, fy - 10 - text_line_height(T_ROW.px), T_ROW.px, 700, C_TEXT1, 0, w - 2 * in, al);
+    if (same) meta_draw_p(&hero_lay(b)->mpL, tx, fy, C_TEXT2, al);
+    gfx_clip_pop(); gfx_opacity_pop(); }
+  nk_focus_end(k, gx, cy, w, ch, cr, 1); }
+/* where the preview plays: the dwelled poster as it stands grown, its lift included (none before it grows) */
+static int nr_trailer_rect(Board *b, float *x, float *y, float *w, float *h) {
+  if (NR.g.to < 0.5f || !nr_grow_ok(b) || NR.gr != b->rowIdx) return 0; Row *r = &b->rows[b->rowIdx]; if (NR.gc != r->col) return 0;
+  float cw = card_w(r), ch = card_h(r), GW = NX_DWELL_W * RK(r), cx = row_x0(r) + r->col * step_of(r) - r->off.to, top = NX_ROWS_Y + nr_cum(b, b->rowIdx) - NR.y.to + cards_dy(r), s = 1 + ui_motion_zoom(NX_LIFT);
+  if (app_rtl()) cx = SB_W - cx - cw; float gx = app_rtl() ? cx + cw - GW : cx;
+  *w = GW * s; *h = ch * s; *x = gx + GW / 2 - *w / 2; *y = top + ch / 2 - *h / 2; return 1; }
 /* a row: its title at the gutter, its cards from 46 under it, left-anchored; the focused card drawn last (its lift over
    its neighbours), noirkit's ring round it */
 static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
@@ -44,19 +85,24 @@ static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA)
   if (r->ngone) { float gk = (float)((app_now() - r->goneAt) / 0.38); if (gk >= 1) { r->ngone = 0; free(r->gone); r->gone = NULL; } else { gk = ease_apply(EASE_CSS_EASEOUT, gk); float s = 0.86f + 0.14f * (1 - gk); /* the ones taken out: fading and shrinking where they stood */
     for (int g = 0; g < r->ngone; g++) { float gx = x0 + r->goneIdx[g] * step - r->goneOff; if (rtl) gx = SB_W - gx - cw; if (gx > SB_W || gx + cw < 0) continue;
       gfx_opacity_push(1 - gk); gfx_scale_push(s, s, gx + cw / 2, cy + ch / 2); card_at(r, &r->gone[g], NULL, gx, cy, cw, ch, 0, 0, 1); gfx_scale_pop(); gfx_opacity_pop(); } } }
+  float g = NR.g.v, dx = 0; int gi = -1; /* a poster grown (or folding back): the cards after it make way */
+  if (ri == NR.gr && g > 0.001f && NR.gc >= 0 && NR.gc < r->items.n && !strcmp(r->items.items[NR.gc].id, NR.gid)) { gi = NR.gc; dx = (NX_DWELL_W * RK(r) - cw) * g; }
   for (int i = i0; i <= i1; i++) {
-    float x = x0 + i * step - off; if (rtl) x = SB_W - x - cw; float mfa; x = move_x(r, i, x, step, &mfa);
+    float x = x0 + i * step - off; if (rtl) x = SB_W - x - cw; float mfa; x = move_x(r, i, x, step, &mfa); if (gi >= 0 && i > gi) x += rtl ? -dx : dx;
     int load = near && i >= r->col - 2 && i < r->col + 9;
-    hit_add(x, cy, cw, ch, card_focus, NULL, ri, i);
-    if (active && i == r->col) continue;
+    if (i == gi) hit_add(rtl ? x - dx : x, cy, cw + dx, ch, card_focus, NULL, ri, i); else hit_add(x, cy, cw, ch, card_focus, NULL, ri, i);
+    if ((active && i == r->col) || i == gi) continue;
     if (mfa < 1) gfx_opacity_push(mfa);
     int hold; const CardPrep *cp = row_prep(r, i, load, &hold, NULL); unsigned long long k = nk_key(r, i);
     nk_focus_begin(k, 0, x, cy, cw, ch, cr); card_at(r, &r->items.items[i], cp, x, cy, cw, ch, !hold && (load || near), 0, 0); nk_focus_end(k, x, cy, cw, ch, cr, 1); /* (the one the focus just left settles back) */
     if (mfa < 1) gfx_opacity_pop(); }
   if (near) { row_prefetch(r, 0, i1 + 1, i1 + 6); row_prefetch(r, 1, i0 - 2, i0 - 1); }
-  if ((active || (b->kind == 0 && ED.on && ri == b->rowIdx)) && r->col < r->items.n) { float x = x0 + r->col * step - off; if (rtl) x = SB_W - x - cw; x = move_x(r, r->col, x, step, NULL);
+  int focusRow = (active || (b->kind == 0 && ED.on && ri == b->rowIdx)) && r->col < r->items.n;
+  if (gi >= 0 && !(focusRow && r->col == gi)) { float x = x0 + gi * step - off; if (rtl) x = SB_W - x - cw; nr_grown(b, r, gi, move_x(r, gi, x, step, NULL), cy, cw, ch, cr, g, 0); } /* (the focus moved on: it folds back under it) */
+  if (focusRow) { float x = x0 + r->col * step - off; if (rtl) x = SB_W - x - cw; x = move_x(r, r->col, x, step, NULL); if (gi >= 0 && r->col > gi) x += rtl ? -dx : dx;
     int hold, rest = !active || ED.rest.v > 0.003f; const CardPrep *cp = row_prep(r, r->col, 1, &hold, NULL); unsigned long long k = nk_key(r, r->col); float hp = active ? app_hold_progress() : 0; /* (the studio open, or closing: Home's focus resting, its quiet ring) */
-    nk_focus_begin(k, !rest, x, cy, cw, ch, cr); card_at(r, &r->items.items[r->col], cp, x, cy, cw, ch, 1, 1, 0); nk_focus_end(k, x, cy, cw, ch, cr, 1);
+    if (r->col == gi) { nr_grown(b, r, gi, x, cy, cw, ch, cr, g, !rest); if (rtl) x -= dx; cw += dx; } /* (the trace and rings below go round it as it stands) */
+    else { nk_focus_begin(k, !rest, x, cy, cw, ch, cr); card_at(r, &r->items.items[r->col], cp, x, cy, cw, ch, 1, 1, 0); nk_focus_end(k, x, cy, cw, ch, cr, 1); }
     if (rest) st_rest_ring(x, cy, cw, ch, cr, 1);
     if (hp > 0) hold_trace_draw(x, cy, cw, ch, cr, ease_apply(EASE_IN_OUT, hp)); }
   card_noir(0);

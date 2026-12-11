@@ -862,8 +862,9 @@ void bg_draw(void) {
   /* the background trailer plays on the video plane under the window: its shading is drawn over it, the page colour
      below its box, and the picture over both fades off it while the whole background pushes in 2.5% */
   int under = btr_under(); float cov = under ? btr_cover() : 1, z = btr_zoom();
-  if (under) { gfx_rect(0, 809, SB_W, SB_H - 809, PAGE); vig_draw(0, PAGE, 809); } /* (the shading in the same colour over the opaque foot adds nothing: it stops there) */
-  if (under) { /* the trailer's edges blend away: most trailers carry black bars, a hard line once the page melts off them; a soft
+  if (under && bgMode == BG_HERO) gfx_rect(0, 0, SB_W, SB_H, PAGE); /* (Noir: its preview plays in a card, seen through its hole alone: the page round it stays opaque, no gap or corner shows the plane) */
+  else if (under) { gfx_rect(0, 809, SB_W, SB_H - 809, PAGE); vig_draw(0, PAGE, 809); } /* (the shading in the same colour over the opaque foot adds nothing: it stops there) */
+  if (under && bgMode != BG_HERO) { /* the trailer's edges blend away: most trailers carry black bars, a hard line once the page melts off them; a soft
        dark band from the top edge and one rising from the foot (two steps each: nearly a smoothstep) soften the bars' line
        and read as a quiet vignette on a trailer without them */
     gfx_rrect_v(0, 0, SB_W, 130, 0, BLACK_A(225), BLACK_A(120)); gfx_rrect_v(0, 130, SB_W, 190, 0, BLACK_A(120), BLACK_A(0));
