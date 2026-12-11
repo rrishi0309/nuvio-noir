@@ -14,7 +14,7 @@
 
 typedef struct NmEdit {
   struct NmEdit *next;
-  char *id, *key, *seenKey;
+  char *id, *key, *seenKey, *serverKey;
   double stamp;
 } NmEdit;
 
@@ -40,12 +40,14 @@ typedef struct {
   cJSON **changed;
   int nChanged; /* items of in->lib that differ from what the device had */
   NmWrite *writes;
-  cJSON *libIds, *wKeys, *pKeys; /* cumulative server identities, owned here */
+  cJSON *libIds, *wKeys, *pKeys; /* observed server identities, owned here */
+  int retired; /* a complete pull consumed previously observed absences */
 } NmOut;
 
 typedef enum { NM_LIBRARY, NM_PROGRESS, NM_WATCHED, NM_COLLECTIONS } NmCollection;
 /* Overlay the latest delta event for each row on a snapshot and add observed keys to the profile's history. */
-cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history);
+cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history,
+                          cJSON *acknowledgedDeletes);
 
 /* Update the identity of a local playback position. Returns whether the identity changed. */
 int nm_progress_playback(cJSON *state, const char *id, const char *video, int season, int episode);

@@ -1361,6 +1361,7 @@ static void job_end(Job *j, int ok) {
 static void job_step(Job *j);
 static const char *const syncCollections[NM_COLLECTIONS] = { "library", "watch_progress", "watched_items" };
 static const char *const syncKeys[NM_COLLECTIONS] = { "ids", "p", "w" };
+static const char *const deleteAcks[NM_COLLECTIONS] = { "deletedIds", "deletedP", "deletedW" };
 #define DELTA_LIMIT 500
 #define DELTA_PAGES 8
 static void job_cursor(Job *j);
@@ -1594,7 +1595,8 @@ static void *merge_thread(void *a) {
       continue;
     const cJSON *previous = js_arr(j->seen, syncKeys[k]);
     cJSON *history = previous ? cJSON_Duplicate(previous, 1) : cJSON_CreateArray();
-    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history) : NULL;
+    cJSON *acknowledged = cJSON_GetObjectItemCaseSensitive(j->seen, deleteAcks[k]);
+    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history, acknowledged) : NULL;
     if (rows && (!previous ? cJSON_AddItemToObject(j->seen, syncKeys[k], history) :
                              cJSON_ReplaceItemInObjectCaseSensitive(j->seen, syncKeys[k], history))) {
       /* A partial log may end with an event superseded by another page. Keep its history but
@@ -1726,6 +1728,22 @@ static cJSON *edit_parent(const NmWrite *w, const NmEdit *e) {
 static const char *edit_key(const NmWrite *w, const NmEdit *e) {
   return e->key ? e->key : w->field;
 }
+static cJSON *find_sync_key(cJSON *keys, const char *key) {
+  cJSON *item;
+  cJSON_ArrayForEach(item, keys)
+    if (cJSON_IsString(item) && !strcmp(item->valuestring, key))
+      return item;
+  return NULL;
+}
+static int add_sync_key(cJSON *keys, const char *key) {
+  if (find_sync_key(keys, key))
+    return 1;
+  cJSON *item = cJSON_CreateString(key);
+  if (cJSON_AddItemToArray(keys, item))
+    return 1;
+  cJSON_Delete(item);
+  return 0;
+}
 static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
   Job *j = ud;
   (void)b;
@@ -1744,15 +1762,23 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
     return;
   }
   NmWrite *w = j->write;
-  const char *collection = !strcmp(w->field, NM_LIBRARY_EDIT) ? "ids" :
-                           !strcmp(w->field, NM_PROGRESS_EDIT) ? "p" : "w";
-  cJSON *seen = store_node("nvSyncState"), *keys = cJSON_GetObjectItemCaseSensitive(seen, collection);
+  NmCollection collection = !strcmp(w->field, NM_LIBRARY_EDIT) ? NM_LIBRARY :
+                            !strcmp(w->field, NM_PROGRESS_EDIT) ? NM_PROGRESS : NM_WATCHED;
+  cJSON *seen = store_node("nvSyncState"), *keys = cJSON_GetObjectItemCaseSensitive(seen, syncKeys[collection]);
   int dirty = 0, learned = 0;
   for (NmEdit *e = w->edits; e; e = e->next) {
     if (e->seenKey) {
-      cJSON *key = cJSON_CreateString(e->seenKey);
-      if (!cJSON_AddItemToArray(keys, key)) {
-        cJSON_Delete(key);
+      if (e->stamp < 0) {
+        cJSON *acks = cJSON_GetObjectItemCaseSensitive(seen, deleteAcks[collection]);
+        if (!acks)
+          acks = cJSON_AddArrayToObject(seen, deleteAcks[collection]);
+        const char *server = e->serverKey ? e->serverKey : e->seenKey;
+        if (!add_sync_key(acks, server)) {
+          nv_push_soon();
+          continue;
+        }
+        cJSON_Delete(cJSON_DetachItemViaPointer(keys, find_sync_key(keys, e->seenKey)));
+      } else if (!add_sync_key(keys, e->seenKey)) {
         nv_push_soon();
         continue; /* keep this edit until its acknowledged key can be remembered */
       }
@@ -1845,11 +1871,18 @@ static void job_tick(Job *j) {
   /* J_APPLY: into the live library; a title changed here since the walk began is left for the next sync */
   cJSON *lib = lib_all();
   NmOut *o = &j->out;
-  for (int k = 0; k < APPLY_SLICE && j->at < o->nChanged; k++, j->at++) {
+  /* Consuming a deletion clears the pending revision and retires the key together. An edit
+     made while the worker ran must be reconciled against the same history before we retire it. */
+  if (o->retired && lib_version() != j->libV) {
+    nv_push_soon();
+    job_end(j, 0);
+    return;
+  }
+  for (int k = 0; (o->retired || k < APPLY_SLICE) && j->at < o->nChanged; k++, j->at++) {
     cJSON *it = o->changed[j->at];
     const char *id = js_str(it, "_id", "");
     cJSON *live = lib_get(id);
-    if (live && nm_row_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >= j->snapMs)
+    if (!o->retired && live && nm_row_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >= j->snapMs)
       continue;
     cJSON_DetachItemViaPointer(j->snap, it);
     if (live)
@@ -1871,6 +1904,16 @@ static void job_tick(Job *j) {
       *keys[k] = NULL;
     else
       kept = 0;
+    if (j->deltaFailed[k] || j->deltaMore[k]) {
+      const cJSON *old = js_arr(j->seen, deleteAcks[k]);
+      if (old) {
+        cJSON *acks = cJSON_Duplicate(old, 1);
+        if (!cJSON_AddItemToObject(seen, deleteAcks[k], acks)) {
+          cJSON_Delete(acks);
+          kept = 0;
+        }
+      }
+    }
     cJSON *cursor = cJSON_CreateNumber(j->deltaFailed[k] ? j->cursor[k] : j->nextCursor[k]);
     if (!cJSON_AddItemToArray(cursors, cursor)) {
       cJSON_Delete(cursor);
