@@ -13,6 +13,7 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/diag.h"
+#include "core/trackorder.h"
 #include "core/net.h"
 #include "core/store.h"
 #include "core/subs.h"
@@ -1312,26 +1313,26 @@ static struct {
   double at, checkAt;
   int wait, tv, mkv, failed, shown, retry, ready, pendingEnc;
 } SL;
-static int embKind[EMB_MAX]; /* the listed embedded tracks: 1 plain text, 2 SubStation, 0 unknown (the TV's list) */
-/* an embedded track's name in the lists: its own title, else its language, else "Track 3" and what it is (some files
-   name and tag none of their tracks: a bare "#" said nothing) */
+static int embKind[EMB_MAX], embSdh[EMB_MAX]; /* the listed embedded tracks: 1 plain text, 2 SubStation, 0 unknown (the TV's list) */
+static void subtitle_flags(char *out, size_t cap, int flags) {
+  size_t n = strlen(out);
+  snprintf(out + n, cap - n, "%s%s%s%s", flags & TRACK_FORCED ? " · " : "",
+           flags & TRACK_FORCED ? T("Forced") : "", flags & TRACK_SDH ? " · " : "",
+           flags & TRACK_SDH ? T("SDH") : "");
+}
 static void emb_label(int i, char *out, size_t cap) {
   const VidTrack *t = &P.emb[i];
   const char *ln = lang_name(t->lang);
-  char num[8];
-  snprintf(num, sizeof num, "%d", i + 1);
-  if (t->name[0] && strcmp(t->name, "#"))
-    snprintf(out, cap, "%s", t->name);
-  else if (*ln)
+  if (*ln)
     snprintf(out, cap, "%s", ln);
-  else if (t->lang[0] && strcmp(t->lang, "und"))
+  else if (*t->lang && strcmp(t->lang, "und"))
     snprintf(out, cap, "%s", t->lang);
+  else if (*t->name && strcmp(t->name, "#"))
+    snprintf(out, cap, "%s", t->name);
   else
-    snprintf(out, cap, "%s", T1("Track {n}", "n", num));
-  if (!(t->name[0] && strcmp(t->name, "#")) && i < EMB_MAX && embKind[i]) {
-    size_t l = strlen(out);
-    snprintf(out + l, cap - l, " · %s", embKind[i] == 2 ? "ASS" : T("Text"));
-  } /* (the format's own short name: the column is narrow) */
+    snprintf(out, cap, "%s %d", T("Track"), i + 1);
+  int flags = track_subtitle_flags(t->name) | (t->forced ? TRACK_FORCED : 0) | (embSdh[i] ? TRACK_SDH : 0);
+  subtitle_flags(out, cap, flags);
 }
 static void sub_begin(void) {
   SL.tok++;
@@ -1879,6 +1880,7 @@ static void load_emb_tracks(void) {
     for (int i = 0; i < n && k < EMB_MAX; i++) {
       if (!t[i].text)
         continue;
+      embSdh[k] = t[i].sdh;
       embKind[k] = strstr(t[i].codec, "ASS") || strstr(t[i].codec, "SSA") ? 2 : 1;
       VidTrack *v = &P.emb[k++];
       memset(v, 0, sizeof *v);
@@ -1893,6 +1895,7 @@ static void load_emb_tracks(void) {
   } else {
     P.nEmb = video_text_tracks(P.emb, EMB_MAX);
     memset(embKind, 0, sizeof embKind);
+    memset(embSdh, 0, sizeof embSdh);
     P.mkvTracksOk = 0;
     if (P.nEmb || video_live())
       P.embKnown = 1;
@@ -3215,6 +3218,24 @@ static void audio_id(int key, char *out, size_t cap) {
   else
     snprintf(out, cap, "%d", key);
 }
+static int audio_commentary(const char *name) {
+  return strcasestr(name, "commentary") != NULL || !strcasecmp(name, "director");
+}
+static TrackOrder audio_order_key(const AudioTracks *a, int i, const char *const want[], int nw) {
+  const MkvAudio *f = a->nFile ? &a->file[i] : NULL;
+  const VidTrack *v = !f ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
+  const char *lang = f && *f->lang ? f->lang : v ? v->lang : "";
+  const char *name = f && *f->name ? f->name : v ? v->name : "";
+  int codec = sound_codec(f ? f->codec : v->codec);
+  int immersive = (v && (v->atmos || sound_immersive(v->immersive) == SOUND_IMMERSIVE_ATMOS)) ||
+                  aud_atmos_named(name);
+  int atmos = immersive && (codec == SOUND_EAC3 ||
+                            (codec == SOUND_TRUEHD && sound_codec_passes(codec, best_audio_passthrough())));
+  int commentary = audio_commentary(name) || (v && audio_commentary(v->name));
+  int main = f ? audio_file_main(a, i) : aud_main_name(name);
+  return (TrackOrder){ .role = commentary ? 2 : !main, .language = audio_language_rank(lang, want, nw),
+                       .atmos = atmos };
+}
 static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char *detail, size_t detailCap) {
   const MkvAudio *file = a->nFile ? &a->file[i] : NULL;
   const VidTrack *v = !file ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
@@ -3230,7 +3251,12 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
     aud_format(file->codec, file->channels, fmt, sizeof fmt);
   else
     aud_label(v, fmt, sizeof fmt);
-  if (!*name || !strcasecmp(name, label) || (file && !strcasecmp(name, aud_codec_name(file->codec))))
+  TrackOrder key = audio_order_key(a, i, NULL, 0);
+  if (key.role == 2)
+    snprintf(detail, detailCap, "%s%s%s", T("Commentary"), *fmt ? " · " : "", fmt);
+  else if (key.atmos)
+    snprintf(detail, detailCap, "%s%s%s", T("Atmos"), *fmt ? " · " : "", fmt);
+  else if (!*name || !strcasecmp(name, label) || (file && !strcasecmp(name, aud_codec_name(file->codec))))
     snprintf(detail, detailCap, "%s", fmt);
   else if (!*fmt || !strncasecmp(name, fmt, strlen(fmt)))
     snprintf(detail, detailCap, "%s", name);
@@ -5283,8 +5309,18 @@ static void tray_data(void) {
         } /* the file's head is still being read */ else if (!P.nEmb) {
           x = col_add(c1, 0);
           snprintf(x->lb, 200, "%s", T("None in this file"));
-        } else
+        } else {
+          TrackOrder keys[EMB_MAX];
+          int order[EMB_MAX];
+          const char *wanted = want_sub();
           for (int i = 0; i < P.nEmb; i++) {
+            const char *name = lang_name(P.emb[i].lang);
+            keys[i] = (TrackOrder){ .language = lang_match(P.emb[i].lang, wanted),
+                                   .label = *name ? name : P.emb[i].lang };
+          }
+          track_order(keys, order, P.nEmb);
+          for (int j = 0; j < P.nEmb; j++) {
+            int i = order[j];
             char k[16];
             snprintf(k, sizeof k, "emb:%d", P.emb[i].idx);
             if (!sub_lang_shown(P.emb[i].lang) && strcmp(P.curSub, k))
@@ -5296,6 +5332,7 @@ static void tray_data(void) {
             x->spin = x->on && SL.wait;
             snprintf(x->u, 1024, "%s", k);
           }
+        }
         if (P.nEmb && c1->n == 1) { /* only Off: the file's tracks are all in other languages */
           x = col_add(c1, 0);
           snprintf(x->lb, 200, "%s", T("None in your languages"));
@@ -5315,6 +5352,7 @@ static void tray_data(void) {
           snprintf(x->lb, 200, "%s %d", T(P.ext[i].name), P.ext[i].n); /* the page's two spaces show as one */
         else
           snprintf(x->lb, 200, "%s", T(P.ext[i].name));
+        subtitle_flags(x->lb, sizeof x->lb, track_subtitle_flags(P.ext[i].rel) | track_subtitle_flags(P.ext[i].label));
         x->on = i == onExt;
         x->spin = x->on && SL.wait;
         x->ls = 1;
@@ -5427,12 +5465,13 @@ static void tray_data(void) {
           continue;
         x = col_add(c2, 4);
         if (e->label[0])
-          snprintf(x->lb, 200, "%s", e->label);
+          snprintf(x->lb, 200, "%s · %s", T(e->name), e->label);
         else if (e->n > 1)
           snprintf(x->lb, 200, "%s %d", T(e->name), e->n);
         else
           snprintf(x->lb, 200, "%s", T(e->name));
         snprintf(x->sub, 120, "%s", P.browseProvider ? T(e->name) : e->addon);
+        subtitle_flags(x->sub, sizeof x->sub, track_subtitle_flags(e->label) | track_subtitle_flags(e->rel));
         x->on = i == onAdx;
         x->spin = x->on && SL.wait;
         x->ls = 2;
@@ -5516,9 +5555,16 @@ static void tray_data(void) {
     AudioTracks a;
     audio_read(&a);
     int n = a.nFile ? a.nFile : a.nNative, sel = audio_selected_id(&a);
+    TrackOrder keys[AUDIO_MAX];
+    int order[AUDIO_MAX];
+    const char *want[4];
+    int nw = want_order(want);
+    for (int i = 0; i < n; i++)
+      keys[i] = audio_order_key(&a, i, want, nw);
+    track_order(keys, order, n);
     for (int i = 0; i < n; i++) {
       TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
-      x->i = audio_row(&a, i, x->lb, sizeof x->lb, x->sub, sizeof x->sub);
+      x->i = audio_row(&a, order[i], x->lb, sizeof x->lb, x->sub, sizeof x->sub);
       x->on = x->i == sel;
     }
     if (!n) {
