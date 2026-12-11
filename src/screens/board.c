@@ -449,7 +449,7 @@ static void slide_row_k(Row *r, int force) {
   float off = r->col > 0 ? r->col * step_of(r) : 0;
   if (force || !app_ptr_hold()) {
     tween_to(&r->off, off, 0.18f, EASE_ROW);
-    tween_to(&r->pos, r->col > 0 ? (float)r->col : 0, 0.18f, EASE_ROW);
+    tween_to(&r->pos, r->col > 0 ? (float)r->col : 0, 0.22f, GLIDE_EASE);
   }
   if (r->popCol != r->col) {
     r->popCol = r->col;
@@ -3282,7 +3282,7 @@ static void board_tick(float dt) {
   else
 #endif
   {
-    tween_to(&b->hostY, -y, 0.22f, EASE_ROW);
+    tween_to(&b->hostY, -y, GLIDE_DUR, GLIDE_EASE);
     tween_tick(&b->hostY, dt);
   }
   int nx = first_visible_row(b, vi + 1, 1);

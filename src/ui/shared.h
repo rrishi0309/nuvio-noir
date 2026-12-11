@@ -7,7 +7,7 @@ void sx_frame_begin(void); /* once a frame, before anything is drawn */
 void sx_begin(int toLayer); /* a hand-over starts: what the last frame showed may fly to the new page (toLayer 0) or the
                                player (1) */
 void sx_begin_quick(
-    int toLayer); /* the same, as a quick dash (into and out of the player): 0.22 s, eased out, a light trail */
+    int toLayer); /* the same, as a quick dash (into and out of the player): 0.18 s */
 void sx_layer(int l); /* what is drawn now: 0 the page, 1 the player */
 int sx_flying(void);
 double sx_since(void); /* seconds since the hand-over started */

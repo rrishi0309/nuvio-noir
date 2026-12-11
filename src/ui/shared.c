@@ -34,8 +34,8 @@ typedef struct {
 } Late;
 static Late late[16];
 static int nlate;
-#define SX_DUR 0.2 /* the shortest move; a long one takes up to SX_DUR_MAX (sx_k) */
-#define SX_DUR_MAX 0.38
+#define SX_DUR 0.22f /* the shortest move; a long one takes up to SX_DUR_MAX (sx_k) */
+#define SX_DUR_MAX 0.32f
 #define SX_HOLD                                                                                                     \
   0.5 /* it stays drawn over the page, at full strength, until the page's own fade-in is over: handing back earlier \
          dimmed it and brought it back (a pulse) */
@@ -91,26 +91,13 @@ void sx_ghost(int on) {
 static int ghost_hides(const char *key) {
   return key && *key && active && find(from, nfrom, key) != NULL;
 }
-/* how far along a move is: a quick eased dash with a light trail, everywhere */
-#define SX_QUICK 0.18
-static float sx_k_at(const Mark *f, float x0, float y0, float w, float h, double t);
+/* Text, images and metadata share one progress curve. Long trips get
+   another tenth of a second. The player always gets the short trip. */
 static float sx_k(const Mark *f, float x0, float y0, float w, float h) {
-  return sx_k_at(f, x0, y0, w, h, app_now() - t0);
-}
-static float sx_k_at(const Mark *f, float x0, float y0, float w, float h, double t) {
-  if (quick) {
-    float x = (float)(t / SX_QUICK);
-    x = x < 0 ? 0 : x > 1 ? 1 : x;
-    return ease_bezier(.25f, .8f, .3f, 1, x);
-  } /* a quick ease-out */
-  /* page to page: the same quick eased dash, a touch longer the farther it goes (0.2 s near, 0.28 s across the screen)
-   */
-  float dx = (x0 + w / 2) - (f->x + f->w / 2), dy = (y0 + h / 2) - (f->y + f->h / 2),
-        d = sqrtf(dx * dx + dy * dy) / 1100.0f;
-  float dur = 0.2f + 0.08f * (d > 1 ? 1 : d);
-  float x = (float)(t / dur);
-  x = x < 0 ? 0 : x > 1 ? 1 : x;
-  return ease_bezier(.3f, .7f, .25f, 1, x);
+  float dx = (x0 + w / 2) - (f->x + f->w / 2), dy = (y0 + h / 2) - (f->y + f->h / 2);
+  float d = fminf(sqrtf(dx * dx + dy * dy) / 1100.0f, 1);
+  float dur = quick ? 0.18f : lerpf(SX_DUR, SX_DUR_MAX, d);
+  return spring_progress((float)(app_now() - t0) / dur);
 }
 static int sx_image_(const char *key, GLuint tex, float x, float y, float w, float h, float radius, uint32_t tint,
                      float u0, float v0, float u1, float v1, int fade);
@@ -164,29 +151,6 @@ static int sx_image_(const char *key, GLuint tex, float x, float y, float w, flo
   } /* the new one, in place, fading up */
   if (!t || nlate >= 16)
     return 1;
-  /* a quick dash leaves a light trail: four faint copies 11 ms apart behind it, along the same path (plain quads) */
-  if (!fade && k < 0.98f && nlate <= 11)
-    for (int g = 4; g >= 1; g--) { /* (every flight: the player's and page to page) */
-      float kg = sx_k_at(f, x0, y0, x1 - x0, y1 - y0, app_now() - t0 - 0.011 * g);
-      if (k - kg < 0.006f)
-        continue;
-      Late *q = &late[nlate++];
-      q->tex = t;
-      q->x = f->x + (x0 - f->x) * kg;
-      q->y = f->y + (y0 - f->y) * kg;
-      q->w = f->w + ((x1 - x0) - f->w) * kg;
-      q->h = f->h + ((y1 - y0) - f->h) * kg;
-      q->r = radius;
-      q->tint = 0x00FFFFFFu | ((uint32_t)(g == 1   ? 96
-                                          : g == 2 ? 66
-                                          : g == 3 ? 40
-                                                   : 20)
-                               << 24); /* four copies, fainter further back: a smooth smear */
-      q->u0 = u0;
-      q->v0 = v0;
-      q->u1 = u1;
-      q->v1 = v1;
-    }
   Late *l = &late[nlate++];
   l->tex = t;
   l->x = f->x + (x0 - f->x) * k;
