@@ -118,16 +118,23 @@ that need lip-sync correction.
 
 ## M2: The look (Nuvio + Netflix-style browsing)
 
-Design is discussed first (Opus and Gemini proposals → one spec in `docs/design/`), then built.
+Spec: [docs/design/SPEC.md](design/SPEC.md) (merged from the Opus and Gemini proposals and
+their reviews). Built on the Mac, opt-in as the **Noir** layout (Settings › Home Studio ›
+Layout) until it holds 60 fps on the C6. Not yet verified on the C6.
 
-- Nuvio TV's visual language: typography, spacing, colour, cards, hero, detail and
-  sources screens, as a starting point
-- Netflix-style browsing: full-bleed hero, rows that reorder by what you watch,
-  "Because you watched…", Top 10, a focused card that grows and plays a muted preview,
-  Continue Watching with progress
-- Recommendations built on Origin's Taste (Love / Like / Not for me) plus watch history
-  and Trakt, computed on the TV
-- OLED-aware: true black backgrounds, no static bright UI left on screen, smooth motion
+- [x] Foundations: tokens, Reduce Motion, tabular figures, Noir widgets, true black, hero box
+- [x] Home: hero box, nav pill and drawer, dwell growth with a muted in-card preview, Top 10
+      rows, Home and Appearance switches (Gemini's review fixed or answered:
+      `docs/reviews/noir-home-review-response.md`)
+- [x] Recommendations: row planner with "why" kickers, rows never move on screen, 40 TMDB
+      requests a day, a cold-start row for new profiles
+- [x] Title page, episodes and a full-screen Sources page with honest format chips
+- [x] Player: format strip (only what the TV reports), trays and Info sheet, pause screen;
+      lip sync points to the TV's own setting (webOS has no audio offset for apps)
+- [ ] Noir becomes the default (B6), after frame timing on the C6
+- [ ] Search, Library, Profiles and Settings in the Noir style (E1–E4)
+- [ ] People in the taste graph and row engagement (C4, C5)
+- [ ] Remote shortcuts once the C6 logs its key codes (G1, G2)
 
 ## M3: LG C6 hardware and remote
 

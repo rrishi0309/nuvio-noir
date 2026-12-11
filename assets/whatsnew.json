@@ -2,14 +2,24 @@
   "version": "0.1.0",
   "items": [
     {
+      "icon": "wn_new",
+      "title": "The Noir look",
+      "text": "Nuvio's style on true black: a hero, Top 10, rows that explain themselves. Turn it on in Settings › Home Studio › Layout › Noir."
+    },
+    {
       "icon": "wn_av",
       "title": "Dolby Vision + Atmos first",
-      "text": "The best pick prefers Dolby Vision with Dolby Atmos, and says why a source plays without Atmos on your setup."
+      "text": "The best pick prefers Dolby Vision with DD+ Atmos, and Dolby Vision files are re-streamed so Atmos can come through."
     },
     {
       "icon": "ps_picture",
       "title": "Sound system",
       "text": "Settings › Audio: TV speakers or LG FlexConnect speakers, or an eARC receiver. Auto follows the TV."
+    },
+    {
+      "icon": "wn_best",
+      "title": "Honest sources",
+      "text": "Sources shows what your TV will really play: TrueHD on FlexConnect says DD 5.1, and \"?\" means the TV hasn't confirmed it yet."
     },
     {
       "icon": "g_bug",

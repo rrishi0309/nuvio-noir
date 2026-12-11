@@ -11,8 +11,9 @@ UI stays at 60 fps and the TV itself decodes the picture and sound. On a C6 with
 LG FlexConnect speakers or the TV speakers, Dolby Atmos arrives as Dolby Digital Plus
 (E-AC-3 JOC); with an eARC receiver, TrueHD Atmos can pass through too.
 
-> Status: early. Forked from Stremio Origin 1.2.1; the work below is in progress. See
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: 0.1.0, the first release. Built and tested on a Mac and in CI; not yet
+> verified on a C6. The new **Noir** look is opt-in (Settings › Home Studio › Layout ›
+> Noir) until its frame timing is measured on the TV. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Why this exists
 
