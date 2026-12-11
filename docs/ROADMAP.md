@@ -9,8 +9,8 @@ Default picture and sound preference: **Dolby Vision + Dolby Atmos**.
 
 - [x] Fork Stremio Origin 1.2.1 with full history, `upstream` remote kept for merges
 - [x] Own app ID (`io.github.rrishi0309.nuvionoir`), title, and updater pointed at this repo
-- [ ] Toolchain in `~/origin-build` (Zig, webOS buildroot SDK, Mac SDL2): Mac preview + webOS `.ipk`
-- [ ] GitHub Actions: build the `.ipk` on every tag and attach it to a release, plus a Homebrew Channel repo file
+- [x] Toolchain in `~/origin-build` (Zig, webOS buildroot SDK, Mac SDL2): Mac preview + webOS `.ipk`
+- [x] GitHub Actions: build the `.ipk` on every tag and attach it to a release, plus a Homebrew Channel repo file
 
 ## M1: Atmos and Dolby Vision first
 
