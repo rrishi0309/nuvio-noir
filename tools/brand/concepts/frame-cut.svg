@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 160 160">
+  <title>Frame cut</title>
+  <defs>
+    <radialGradient id="tile" cx=".34" cy=".27" r=".72">
+      <stop stop-color="#25252d"/>
+      <stop offset="1" stop-color="#121214"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="44" y1="40" x2="108" y2="125" gradientUnits="userSpaceOnUse">
+      <stop offset=".25" stop-color="#f8f7f2"/>
+      <stop offset="1" stop-color="#afbcf0"/>
+    </linearGradient>
+  </defs>
+  <rect width="160" height="160" fill="url(#tile)"/>
+  <path fill="url(#ink)" fill-rule="evenodd"
+    d="M37 43H117Q124 43 129 48L141 63H104L74 96H139L123 112Q118 117 112 117H37Q23 117 23 103V57Q23 43 37 43Z
+       M49 63Q44 63 44 68V96H50L80 63Z"/>
+</svg>

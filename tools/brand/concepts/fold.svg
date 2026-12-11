@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 160 160">
+  <title>Fold</title>
+  <defs>
+    <radialGradient id="tile" cx=".34" cy=".27" r=".72">
+      <stop stop-color="#25252d"/>
+      <stop offset="1" stop-color="#121214"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="52" y1="33" x2="114" y2="129" gradientUnits="userSpaceOnUse">
+      <stop offset=".23" stop-color="#f8f7f2"/>
+      <stop offset="1" stop-color="#afbcf0"/>
+    </linearGradient>
+  </defs>
+  <rect width="160" height="160" fill="url(#tile)"/>
+  <path fill="url(#ink)" d="M31 119V43Q31 36 38 36H50Q55 36 58 40L99 87V57L121 36H125Q130 36 130 41V117Q130 124 123 124H111Q106 124 103 120L62 73V103L40 124H36Q31 124 31 119Z"/>
+</svg>
