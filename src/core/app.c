@@ -1363,11 +1363,13 @@ static void page_draw(void) {
 }
 /* the page as it shows under the sheets and cards (its backdrop, the screen, the top bar), for their glass: drawn once
    into the glass's own small picture; what it adds for the pointer is dropped */
+static int underNow; /* the page being drawn for a sheet's glass (app_drawing_under) */
+int app_drawing_under(void) { return underNow; }
 void app_draw_under(void) {
-  int hn = hit_count(); sx_ghost(1); int occWas = occOn; occOn = 0; /* (the glass sees the whole page) */
+  int hn = hit_count(); sx_ghost(1); int occWas = occOn; occOn = 0; underNow++; /* (the glass sees the whole page) */
   bg_draw(); glass_draw(); if (!ambGuide) ambient_draw();
   if (screens[SCR] && screens[SCR]->draw) screens[SCR]->draw();
-  topnav_draw(); sx_ghost(0); hit_trim(hn); occOn = occWas;
+  topnav_draw(); sx_ghost(0); hit_trim(hn); occOn = occWas; underNow--;
 }
 void app_draw(void) {
   occOn = occNOn && !btr_under(); occX = occNX; occY = occNY; occW = occNW; occH = occNH; occNOn = 0; /* (last frame's still panel; never over the trailer's zoom) */

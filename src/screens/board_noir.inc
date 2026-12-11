@@ -14,15 +14,22 @@
    The pill and drawer over it are ui/navpill.c. Not here yet: Top 10 (B4). */
 
 static struct { Tween y; int base, set; Tween g; int gr, gc; char gid[SB_ID]; } NR = { { 0 }, -1, 0, { 0 }, -1, -1, "" }; /* y: the page's scroll (the rows' heights above the one on 518); g: the dwelled poster grown, 0..1 (row gr, card gc, its title gid) */
-/* the focused card may grow (SPEC 3.1, Dwell): a row of posters on Noir's Home, the focus in it, nothing over the page,
-   Reduce Motion off (never Continue Watching: its 16:9 cards are wide already, a trailer there could spoil) */
-static int nr_grow_ok(Board *b) {
-  if (b->kind != 0 || style_shown() != LY_NOIR || !focusOn(b) || ui_reduce_motion() || app_overlay || navpill_dim() > 0.001f || b->rowIdx < 0 || b->rowIdx >= b->n) return 0;
-  const Row *r = &b->rows[b->rowIdx]; return tr_can(r) && !WIDE(r) && !badge(r) && r->col >= 0 && r->col < r->items.n; }
 /* the row the page stands on: the focused one (the pointer holding it where it was) */
 static int nr_base(Board *b) { int base = b->ptrHold ? b->holdRow : b->rowIdx; if (!row_on(b, base)) base = first_visible_row(b, base > 0 ? base : 0, 1); if (base < 0) base = first_visible_row(b, 0, 1); return base; }
 /* the rows' heights above row i, as they are now (a row opening or closing among them: as far as it has) */
 static float nr_cum(Board *b, int i) { float y = 0; for (int q = 0; q < i && q < b->n; q++) if (row_on(b, q)) y += row_h(&b->rows[q]); return y; }
+/* the focused card where it comes to rest: its leading edge (mirrored right to left) and its top */
+static void nr_card_at(Board *b, const Row *r, float *x, float *top) { float cw = card_w(r), cx = row_x0(r) + r->col * step_of(r) - r->off.to; if (app_rtl()) cx = SB_W - cx - cw;
+  *x = cx; *top = NX_ROWS_Y + nr_cum(b, b->rowIdx) - NR.y.to + cards_dy(r); }
+/* the focused card may grow (SPEC 3.1, Dwell): a row of posters on Noir's Home, the focus in it, nothing over the page,
+   Reduce Motion off (never Continue Watching: its 16:9 cards are wide already, a trailer there could spoil); and only
+   where the grown card stays on the screen (the pointer can rest on the sixth card, or on a row peeking at the foot:
+   none grows there, and the TV's plane is never asked to sit off the screen) */
+static int nr_grow_ok(Board *b) {
+  if (b->kind != 0 || style_shown() != LY_NOIR || !focusOn(b) || ui_reduce_motion() || app_overlay || navpill_dim() > 0.001f || b->rowIdx < 0 || b->rowIdx >= b->n) return 0;
+  const Row *r = &b->rows[b->rowIdx]; if (!tr_can(r) || WIDE(r) || badge(r) || r->col < 0 || r->col >= r->items.n) return 0;
+  float x, top, GW = NX_DWELL_W * RK(r), cw = card_w(r), ch = card_h(r), s = 1 + NX_LIFT; nr_card_at(b, r, &x, &top); float gx = app_rtl() ? x + cw - GW : x;
+  return gx - GW * (s - 1) / 2 >= 0 && gx + GW * (s + 1) / 2 <= SB_W && top - ch * (s - 1) / 2 >= 0 && top + ch * (s + 1) / 2 <= SB_H; }
 static float nr_row_top(Board *b, int i) { return NX_ROWS_Y + nr_cum(b, i) - NR.y.v; }
 static void nr_tick(Board *b, float dt) {
   int base = b->kind == 0 && ED.arr && NR.base >= 0 ? NR.base : nr_base(b), held = app_key_held(); float to = base >= 0 ? nr_cum(b, base) : 0; /* (Arrange rows: the page stays where it was under it) */
@@ -54,7 +61,7 @@ static void nr_grown(Board *b, Row *r, int i, float x, float cy, float cw, float
   char u[512]; float asp = 0; const char *bu = sb_bg_mid(it, u, sizeof u); GLuint t = bu && *bu ? img_get(bu, (int)GW, (int)ch, &asp) : 0;
   if (t && asp > 0) { float u0, v0, u1, v1, f = w / GW; img_cover_uv(asp, GW / ch, 0, &u0, &v0, &u1, &v1); if (rtl) u0 = u1 - (u1 - u0) * f; else u1 = u0 + (u1 - u0) * f; gfx_image(t, gx, cy, w, ch, cr, WHITE_A(255), u0, v0, u1, v1); }
   { float pa = t ? 1 - g : 1; if (pa > 0.003f) { int hold; const CardPrep *cp = row_prep(r, i, 1, &hold, NULL); if (pa < 1) gfx_opacity_push(pa); card_at(r, it, cp, x, cy, cw, ch, 1, focused, 0); if (pa < 1) gfx_opacity_pop(); } } /* (no backdrop yet: the poster stays, the rest the card's grey) */
-  { float tk = NR.g.to > 0.5f && g >= 0.999f ? btr_card_k(it->id) : 0; if (tk > 0.001f) gfx_hole(gx, cy, w, ch, cr, tk); }
+  { float tk = NR.g.to > 0.5f && g >= 0.999f ? btr_card_k(it->id) : 0; if (tk > 0.001f && !app_drawing_under()) gfx_hole(gx, cy, w, ch, cr, tk); } /* (a sheet's glass baking the page: the card's picture, never a hole in its glass) */
   float ca = clampf((g - 0.55f) / 0.45f, 0, 1);
   if (ca > 0.003f) { gfx_opacity_push(ca); gfx_clip_push(gx, cy, w, ch);
     gfx_rrect_v(gx, cy + ch * 0.38f, w, ch * 0.62f, cr, BLACK_A(0), BLACK_A(204)); /* (the words' shade, over the picture or the trailer) */
@@ -67,8 +74,7 @@ static void nr_grown(Board *b, Row *r, int i, float x, float cy, float cw, float
 /* where the preview plays: the dwelled poster as it stands grown, its lift included (none before it grows) */
 static int nr_trailer_rect(Board *b, float *x, float *y, float *w, float *h) {
   if (NR.g.to < 0.5f || !nr_grow_ok(b) || NR.gr != b->rowIdx) return 0; Row *r = &b->rows[b->rowIdx]; if (NR.gc != r->col) return 0;
-  float cw = card_w(r), ch = card_h(r), GW = NX_DWELL_W * RK(r), cx = row_x0(r) + r->col * step_of(r) - r->off.to, top = NX_ROWS_Y + nr_cum(b, b->rowIdx) - NR.y.to + cards_dy(r), s = 1 + ui_motion_zoom(NX_LIFT);
-  if (app_rtl()) cx = SB_W - cx - cw; float gx = app_rtl() ? cx + cw - GW : cx;
+  float cx, top, cw = card_w(r), ch = card_h(r), GW = NX_DWELL_W * RK(r), s = 1 + ui_motion_zoom(NX_LIFT); nr_card_at(b, r, &cx, &top); float gx = app_rtl() ? cx + cw - GW : cx;
   *w = GW * s; *h = ch * s; *x = gx + GW / 2 - *w / 2; *y = top + ch / 2 - *h / 2; return 1; }
 /* a row: its title at the gutter, its cards from 46 under it, left-anchored; the focused card drawn last (its lift over
    its neighbours), noirkit's ring round it */
