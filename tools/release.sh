@@ -5,17 +5,21 @@
 # repository users add to the Homebrew Channel:
 #   <id>_<version>_arm.ipk, icon.png, api/apps/<id>/manifest.json (+ releases/latest.json,
 #   full_description.html) and the repository list (apps.json + api/apps.json).
-# The app's own update check reads the same manifest (src/core/update.c). No git, no push: review the
-# site folder, then commit and push it yourself. The version must go up every time.
+# The app's own update check reads the same manifest (src/core/update.c). The workflow uploads the
+# generated site to GitHub Pages. The version must go up every time.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export SB_RELEASE=1 # (built for people: development-only switches, such as the launch params devPlay, are left out)
 VER="${1:?usage: tools/release.sh VERSION [site-dir]}"
-SITE="${2:-$ROOT/../stremioorigin-site}"
+SITE="${2:-$ROOT/dist/site}"
 ID=io.github.rrishi0309.nuvionoir
-BASE="https://stremio-origin.github.io/webos"
-SRC="https://github.com/stremio-origin/webos"
+TITLE="Nuvio Noir"
+BASE="https://rrishi0309.github.io/nuvio-noir"
+SRC="https://github.com/rrishi0309/nuvio-noir"
 [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.0.1"; exit 1; }
+for lib in libsbdts.so libsbengine.so; do
+  [ -s "$ROOT/build/webos/$lib" ] || { echo "build/webos/$lib is missing; build both native libraries before releasing" >&2; exit 1; }
+done
 mkdir -p "$SITE"
 
 python3 - "$ROOT" "$VER" <<'EOF'
@@ -27,9 +31,8 @@ for f in ('pkg/appinfo.json',): # the version alone, the file as it is written (
     open(p, 'w', encoding='utf-8').write(n[0])
 EOF
 
-"$ROOT/tools/build.sh" webos # always built now: the version just set is the one inside, and its debug build is kept below
 rm -f "$ROOT/dist/${ID}_${VER}_arm.ipk"
-"$ROOT/tools/package.sh" >/dev/null
+APPID="$ID" TITLE="$TITLE" "$ROOT/tools/package.sh"
 IPK="$ROOT/dist/${ID}_${VER}_arm.ipk"
 [ -f "$IPK" ] || { echo "no $IPK"; exit 1; }
 SHA=$(shasum -a 256 "$IPK" | cut -d' ' -f1)
@@ -38,14 +41,14 @@ mkdir -p "$ROOT/dist/dbg/$VER" && cp "$ROOT/build/webos/stremioorigin.dbg" "$ROO
 rm -f "$SITE"/${ID}_*_arm.ipk
 cp "$IPK" "$SITE/"
 cp "$ROOT/pkg/largeIcon.png" "$SITE/icon.png"
-python3 - "$SITE" "$ID" "$VER" "$SHA" "$BASE" "$SRC" "$ROOT/tools/homebrew" <<'EOF'
+python3 - "$SITE" "$ID" "$TITLE" "$VER" "$SHA" "$BASE" "$SRC" "$ROOT/tools/homebrew" <<'EOF'
 import json, os, sys
-site, pid, ver, sha, base, src, hb = sys.argv[1:]
+site, pid, title, ver, sha, base, src, hb = sys.argv[1:]
 # the Homebrew Channel listing text, approved as written: tools/homebrew/ (the one place it lives, so it cannot drift)
 short = open(os.path.join(hb, 'shortDescription.txt'), encoding='utf-8').read().strip()
 full = open(os.path.join(hb, 'full_description.html'), encoding='utf-8').read()
 manifest = {
-  'id': pid, 'version': ver, 'type': 'native', 'title': 'Stremio Origin',
+  'id': pid, 'version': ver, 'type': 'native', 'title': title,
   'appDescription': 'A native app for Stremio addons, written in C. You bring the account and addons; it ships empty. 28 languages. Unofficial.',
   'iconUri': base + '/icon.png', 'sourceUrl': src, 'rootRequired': False,
   'ipkUrl': '%s/%s_%s_arm.ipk' % (base, pid, ver), 'ipkHash': {'sha256': sha}}
@@ -54,7 +57,7 @@ os.makedirs(os.path.join(d, 'releases'), exist_ok=True)
 for f in (os.path.join(d, 'manifest.json'), os.path.join(d, 'releases', 'latest.json')):
     open(f, 'w').write(json.dumps(manifest, indent=2) + '\n')
 listing = {'paging': {'page': 1, 'count': 1, 'maxPage': 1, 'itemsTotal': 1}, 'packages': [{
-  'id': pid, 'title': 'Stremio Origin', 'iconUri': base + '/icon.png', 'pool': 'main',
+  'id': pid, 'title': title, 'iconUri': base + '/icon.png', 'pool': 'main',
   'manifestUrl': '%s/api/apps/%s/manifest.json' % (base, pid), 'shortDescription': short,
   'fullDescriptionUrl': 'apps/%s/full_description.html' % pid, 'manifest': manifest}]}
 open(os.path.join(site, 'api', 'apps.json'), 'w').write(json.dumps(listing, indent=2) + '\n')
