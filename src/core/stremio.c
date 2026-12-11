@@ -13,6 +13,7 @@
 #include "core/addons.h"
 #include "core/anime_addon.h"
 #include "core/nuvio.h"
+#include "core/nuvio_merge.h"
 #include "core/stprof.h"
 #include "core/nuvio_home.h"
 #include "core/best.h"
@@ -1578,7 +1579,7 @@ static void push_item(cJSON *it) {
   if (acct_is_nuvio()) {
     nv_push_soon();
     return;
-  } /* Nuvio takes whole lists: the next sync carries it */
+  } /* the next sync carries the recorded Nuvio edits */
   const char *ak = sb_auth_key();
   if (!ak || sp_local_only())
     return; /* (a profile that is not the account's own keeps its list on this device) */
@@ -1595,7 +1596,10 @@ static void push_item(cJSON *it) {
 }
 static void lib_store(cJSON *it, int push) {
   char iso[40];
-  now_iso(iso, sizeof iso);
+  if (acct_is_nuvio())
+    nm_ms_iso(nm_now_ms(), iso, sizeof iso);
+  else
+    now_iso(iso, sizeof iso);
   cJSON_DeleteItemFromObjectCaseSensitive(it, "_mtime");
   cJSON_AddStringToObject(it, "_mtime", iso);
   libVer++;
@@ -1613,6 +1617,11 @@ static void set_str(cJSON *o, const char *k, const char *v) {
 static void set_bool(cJSON *o, const char *k, int v) {
   cJSON_DeleteItemFromObjectCaseSensitive(o, k);
   cJSON_AddBoolToObject(o, k, v);
+}
+static void nv_stamp(cJSON *o, const char *field, int on) {
+  cJSON_DeleteItemFromObjectCaseSensitive(o, field);
+  double t = nm_now_ms();
+  cJSON_AddNumberToObject(o, field, on ? t : -t);
 }
 /* the year as the title's metadata gives it ("2019", "2019–2021"), when that metadata is at hand */
 static void meta_year(const Item *it, char *out, size_t cap) {
@@ -1659,6 +1668,8 @@ void lib_toggle(const Item *it) {
   const cJSON *rm = cJSON_GetObjectItemCaseSensitive(l, "removed");
   if (l && cJSON_IsFalse(rm)) {
     set_bool(l, "removed", 1);
+    if (acct_is_nuvio())
+      nv_stamp(l, NM_LIBRARY_EDIT, 0);
     lib_save(l);
     return;
   } /* removing leaves temp as it was */
@@ -1676,6 +1687,8 @@ void lib_toggle(const Item *it) {
   set_str(l, "background", it->background[0] ? it->background : js_str(l, "background", ""));
   set_str(l, "logo", it->logo[0] ? it->logo : js_str(l, "logo", ""));
   set_str(l, "year", yr[0] ? yr : js_str(l, "year", ""));
+  if (acct_is_nuvio())
+    nv_stamp(l, NM_LIBRARY_EDIT, 1);
   lib_save(l);
 }
 static void item_from_lib(Item *out, const cJSON *l) {

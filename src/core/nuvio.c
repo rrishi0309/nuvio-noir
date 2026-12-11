@@ -2,9 +2,7 @@
    token, the data calls are RPCs under /rest/v1/rpc. The address and key come from the private keys file
    (tools/build.sh), never from the repo.
 
-   Sync rule: Nuvio replaces a profile's whole list on each push, so a sync always pulls first, merges what changed
-   on this TV into what came down, and pushes the merged whole. What came down last time is kept ("nvLibIds",
-   "nvW") so a removal on either side can be told from something the other side has not seen yet. */
+   Sync pulls before sending local edits. The keys from the previous pull help track removals made on the phone. */
 #include "core/nuvio.h"
 #include "core/app.h"
 #include "core/sync.h"
@@ -66,11 +64,6 @@ int nv_configured(void) {
   return nvUrl[0] && nvKey[0];
 }
 
-/* ---- time ------------------------------------------------------------------------------------ */
-static double now_ms(void) {
-  return (double)time(NULL) * 1000.0;
-}
-
 /* ---- requests -------------------------------------------------------------------------------- */
 enum { BEAR_KEY, BEAR_USER, BEAR_QR };
 typedef void (*RawCb)(int st, const cJSON *j, void *ud);
@@ -79,13 +72,14 @@ typedef void (*BodyCb)(int st, const unsigned char *b, size_t n,
 typedef struct NvReq {
   char path[400];
   char *body;
-  int bear, retried, fb, get;
+  int bear, retried, fb, get, writeGen;
   RawCb cb;
   BodyCb bcb;
   void *ud;
 } NvReq;
 static char qrBearer[2048];
 static int lost;
+static int syncGen = 1; /* moves with the profile */
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
 static void finish(NvReq *r, int st, const cJSON *j) {
@@ -98,7 +92,7 @@ static void finish(NvReq *r, int st, const cJSON *j) {
 }
 static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   NvReq *r = ud;
-  if ((st == 0 || st == 408 || st >= 500) && !r->fb && nvFallback[0]) {
+  if (!r->writeGen && (st == 0 || st == 408 || st >= 500) && !r->fb && nvFallback[0]) {
     r->fb = 1;
     send_req(r);
     return;
@@ -121,6 +115,10 @@ static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON_Delete(j);
 }
 static void send_req(NvReq *r) {
+  if (r->writeGen && r->writeGen != syncGen) {
+    finish(r, 0, NULL);
+    return;
+  }
   char url[700], hdr[3000];
   snprintf(url, sizeof url, "%s%s", r->fb ? nvFallback : nvUrl, r->path);
   const char *bearer = r->bear == BEAR_USER ? store_get("nvAccess", nvKey) : r->bear == BEAR_QR ? qrBearer : nvKey;
@@ -130,7 +128,7 @@ static void send_req(NvReq *r) {
   else
     net_post_hdr_t(url, r->body, "application/json", hdr, 25000, on_resp, r);
 }
-static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, BodyCb bcb, void *ud) {
+static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, BodyCb bcb, void *ud, int writeGen) {
   init();
   NvReq *r = calloc(1, sizeof *r);
   snprintf(r->path, sizeof r->path, "%s", path);
@@ -139,6 +137,7 @@ static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, Body
   r->cb = cb;
   r->bcb = bcb;
   r->ud = ud;
+  r->writeGen = writeGen;
   if (!nv_configured()) {
     finish(r, 0, NULL);
     return;
@@ -156,7 +155,7 @@ static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, Body
 static void post(const char *path, cJSON *body, int bear, RawCb cb, void *ud) { /* takes body */
   char *t = body ? cJSON_PrintUnformatted(body) : strdup("{}");
   cJSON_Delete(body);
-  post_str(path, t, bear, cb, NULL, ud);
+  post_str(path, t, bear, cb, NULL, ud, 0);
 }
 static void table_get(const char *table, const char *query, RawCb cb,
                       void *ud) { /* a table read: GET /rest/v1/<table>?<query> */
@@ -183,10 +182,10 @@ static void rpc(const char *fn, cJSON *params, RawCb cb, void *ud) {
   snprintf(p, sizeof p, "/rest/v1/rpc/%s", fn);
   post(p, params ? params : cJSON_CreateObject(), BEAR_USER, cb, ud);
 }
-static void rpc_body(const char *fn, char *body, BodyCb cb, void *ud) {
+static void rpc_body(const char *fn, char *body, BodyCb cb, void *ud, int writeGen) {
   char p[128];
   snprintf(p, sizeof p, "/rest/v1/rpc/%s", fn);
-  post_str(p, body, BEAR_USER, NULL, cb, ud);
+  post_str(p, body, BEAR_USER, NULL, cb, ud, writeGen);
 }
 
 /* the session: kept fresh with the refresh token; requests that arrive meanwhile wait for it */
@@ -269,7 +268,6 @@ int nv_session_lost(void) {
 const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
-static int syncGen = 1; /* moves with the profile: anything still out for the old one is dropped */
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed",
                                       "nvLastSync", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
                                       "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats" };
@@ -1210,7 +1208,7 @@ void nv_sync_addons(void (*cb)(int, void *), void *ud) {
 /* ---- library, progress, watched ----------------------------------------------------------------
    Pulled here (bodies copied, not parsed), the device library copied a few titles a frame, the rest on a thread:
    parsing, merging and building what goes back. The results come back a few titles a frame. No frame pays for it. */
-enum { J_PULL, J_SNAP, J_MERGE, J_APPLY };
+enum { J_PULL, J_SNAP, J_MERGE, J_APPLY, J_PUSH };
 typedef struct Job {
   void (*cb)(int, void *);
   void *ud;
@@ -1219,12 +1217,13 @@ typedef struct Job {
   int kind[24], nb;
   cJSON *snap, *walk;
   unsigned libV;
-  double startMs, last;
+  double startMs, snapMs, last;
   char scope[160], client[48];
-  int done;
+  int done, invalid, writing;
   cJSON *rows[3], *prevIds, *prevW;
   NmIn in;
   NmOut out;
+  NmWrite *write;
 } Job;
 static Job *J;
 static int pendSync;
@@ -1324,6 +1323,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     j->snap = cJSON_CreateObject();
     j->walk = lib_all()->child;
     j->libV = lib_version();
+    j->snapMs = nm_now_ms();
     j->phase = J_SNAP;
     return;
   }
@@ -1342,7 +1342,7 @@ static void job_step(Job *j) {
     fn = "sync_pull_watched_items";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_page\":%d,\"p_page_size\":900}", j->profile, j->page);
   }
-  rpc_body(fn, strdup(body), on_pull, j);
+  rpc_body(fn, strdup(body), on_pull, j, 0);
 }
 static cJSON *read_json(const char *p) {
   FILE *f = fopen(p, "rb");
@@ -1371,12 +1371,17 @@ static void *merge_thread(void *a) {
     free(j->bodies[i]);
     j->bodies[i] = NULL;
     cJSON *to = j->rows[j->kind[i]];
-    if (t) {
+    if (cJSON_IsArray(t)) {
       cJSON *e;
       while ((e = t->child))
         cJSON_AddItemToArray(to, cJSON_DetachItemViaPointer(t, e));
-      cJSON_Delete(t);
-    }
+    } else
+      j->invalid = 1;
+    cJSON_Delete(t);
+  }
+  if (j->invalid) {
+    __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
+    return NULL;
   }
   char p[1400];
   snprintf(p, sizeof p, "%s/acct/%s.keys.json", store_data_dir(), j->scope);
@@ -1446,7 +1451,7 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
     if (o->cb)
       o->cb(0, o->ud);
     o->cb = NULL;
-    if (o->phase == J_PULL)
+    if (o->phase == J_PULL || o->writing)
       o->orphan = 1;
     else
       job_free(o);
@@ -1468,7 +1473,7 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
   j->ud = ud;
   j->gen = syncGen;
   j->profile = nv_profile_current();
-  j->startMs = now_ms();
+  j->startMs = nm_now_ms();
   nv_scope(j->profile, j->scope, sizeof j->scope);
   snprintf(j->client, sizeof j->client, "%s", store_get("nvClient", ""));
   J = j;
@@ -1509,10 +1514,69 @@ static void fill_names(void) {
 static void send_body(const char *fn, char **body, int n, const char *what) {
   if (!*body)
     return;
-  rpc_body(fn, *body, NULL, NULL);
+  rpc_body(fn, *body, NULL, NULL, 0);
   *body = NULL;
   if (n)
     fprintf(stderr, "[nuvio] %s pushed: %d\n", what, n);
+}
+static cJSON *edit_parent(const NmWrite *w, const NmEdit *e) {
+  cJSON *it = lib_get(e->id);
+  return e->key ? cJSON_GetObjectItemCaseSensitive(it, w->field) : it;
+}
+static const char *edit_key(const NmWrite *w, const NmEdit *e) {
+  return e->key ? e->key : w->field;
+}
+static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
+  Job *j = ud;
+  (void)b;
+  (void)n;
+  j->writing = 0;
+  if (j->orphan) {
+    job_free(j);
+    return;
+  }
+  if (j->gen != syncGen)
+    return;
+  if (st < 200 || st >= 300) {
+    if (!pushAt)
+      pushAt = SDL_GetTicks() / 1000.0 + 30;
+    j->write = NULL;
+    return;
+  }
+  NmWrite *w = j->write;
+  int dirty = 0;
+  for (NmEdit *e = w->edits; e; e = e->next) {
+    cJSON *parent = edit_parent(w, e);
+    const char *key = edit_key(w, e);
+    if (js_num(parent, key, 0) == e->stamp) {
+      cJSON_DeleteItemFromObjectCaseSensitive(parent, key);
+      dirty = 1;
+    }
+  }
+  if (dirty)
+    store_set_node("lib", lib_all());
+  j->write = w->next;
+}
+static void job_push(Job *j) {
+  if (j->writing)
+    return;
+  NmWrite *w = j->write;
+  if (!w) {
+    fill_names();
+    job_end(j, 1);
+    return;
+  }
+  for (const NmEdit *e = w->edits; e; e = e->next)
+    if (js_num(edit_parent(w, e), edit_key(w, e), 0) != e->stamp) {
+      /* An edit changed after the merge. Fetch fresh rows before sending this batch. */
+      j->write = w->next;
+      nv_push_soon();
+      return;
+    }
+  char *body = w->body;
+  w->body = NULL;
+  j->writing = 1;
+  rpc_body(w->rpc, body, on_write, j, j->gen);
 }
 static void job_tick(Job *j) {
   if (j->phase == J_PULL)
@@ -1523,8 +1587,14 @@ static void job_tick(Job *j) {
     j->phase = J_APPLY;
     j->at = 0;
   }
-  if (j->gen != syncGen) {
+  if (j->writing)
+    return;
+  if (j->gen != syncGen || j->invalid) {
     job_end(j, 0);
+    return;
+  }
+  if (j->phase == J_PUSH) {
+    job_push(j);
     return;
   }
   if (j->phase == J_SNAP) {
@@ -1537,6 +1607,7 @@ static void job_tick(Job *j) {
       j->snap = cJSON_CreateObject();
       j->walk = lib_all()->child;
       j->libV = lib_version();
+      j->snapMs = nm_now_ms();
       return;
     } /* changed under the walk (it holds a pointer in) */
     for (int k = 0; k < SNAP_SLICE && j->walk; k++, j->walk = j->walk->next) {
@@ -1564,7 +1635,7 @@ static void job_tick(Job *j) {
     cJSON *it = o->changed[j->at];
     const char *id = js_str(it, "_id", "");
     cJSON *live = lib_get(id);
-    if (live && nm_row_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >= j->startMs - 1000)
+    if (live && nm_row_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >= j->snapMs)
       continue;
     cJSON_DetachItemViaPointer(j->snap, it);
     if (live)
@@ -1577,9 +1648,6 @@ static void job_tick(Job *j) {
     store_set_node("lib", lib); /* (the store's serial moves: whoever walks the library starts its walk again) */
   if (j->at < o->nChanged)
     return;
-  if (o->refusedShrink)
-    fprintf(stderr, "[nuvio] library push refused: it would have emptied most of the list\n");
-  send_body("sync_push_library", &o->pushLib, o->nLib, "library");
   send_body("sync_delete_watch_progress", &o->delProg, 0, "");
   send_body("sync_push_watch_progress", &o->pushProg, o->nProg, "progress");
   send_body("sync_delete_watched_items", &o->delW, 0, "");
@@ -1589,8 +1657,9 @@ static void job_tick(Job *j) {
   store_set("nvLastSync", t);
   if (j->changed)
     lib_commit();
-  fill_names();
-  job_end(j, 1);
+  j->phase = J_PUSH;
+  j->write = o->writes;
+  job_push(j);
 }
 void nv_tick(void) {
   double now = SDL_GetTicks() / 1000.0;

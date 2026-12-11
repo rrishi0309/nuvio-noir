@@ -75,7 +75,7 @@ static void t_pull_new_title(void) {
   CHECK(l && !js_bool(l, "removed", 1), "a saved title comes down visible");
   CHECK(has_changed(&o, "tt1"), "and is reported");
   CHECK(!strcmp(js_str(l, "poster", ""), "p"), "with its poster");
-  CHECK(o.pushLib == NULL, "nothing to send back");
+  CHECK(!o.writes, "nothing to send back");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(rl);
@@ -88,10 +88,15 @@ static void t_removed_here_stays(void) {
         *ids = J("[\"tt1\"]");
   NmIn in = base(lib, rl, e, e);
   in.prevIds = ids;
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(lib, "tt1"), NM_LIBRARY_EDIT, -NOW);
   NmOut o;
   nm_merge(&in, &o);
   CHECK(js_bool(cJSON_GetObjectItem(lib, "tt1"), "removed", 0), "removed on the TV stays removed");
-  CHECK(!o.pushLib || !strstr(o.pushLib, "tt1"), "and the push drops it");
+  NmWrite *w = o.writes;
+  CHECK(w && !strcmp(w->rpc, "sync_delete_library_items") && !w->next, "one per-item delete");
+  CHECK(w && !strcmp(w->body,
+                     "{\"p_profile_id\":2,\"p_origin_client_id\":\"c1\",\"p_keys\":[{\"content_id\":\"tt1\",\"content_type\":\"movie\"}]}"),
+        "delete uses the typed key, profile and client");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(rl);
@@ -110,21 +115,30 @@ static void t_removed_on_phone(void) {
   cJSON_Delete(e);
   cJSON_Delete(ids);
 }
-static void t_shrink_refused(void) {
-  cJSON *lib = cJSON_CreateObject(), *rl = cJSON_CreateArray(), *e = J("[]"), *ids = cJSON_CreateArray();
-  for (int i = 0; i < 40; i++) {
-    char b[120];
-    snprintf(b, sizeof b, "{\"content_id\":\"tt%d\",\"content_type\":\"movie\",\"name\":\"x\"}", i);
-    cJSON_AddItemToArray(rl, J(b));
-    snprintf(b, sizeof b, "tt%d", i);
-    cJSON_AddItemToArray(ids, cJSON_CreateString(b));
-    cJSON_AddItemToObject(lib, b, item(b, "movie", i >= 5, NEW, OLD, 0, 0, ""));
-  }
+static void t_library_edits_only(void) {
+  cJSON *lib = obj_with(item("tv-add", "series", 0, NEW, OLD, 0, 0, "")),
+        *rl = J("[{\"content_id\":\"phone-add\",\"content_type\":\"movie\"},"
+                "{\"content_id\":\"old-tombstone\",\"content_type\":\"movie\"},"
+                "{\"content_id\":\"phone-readd\",\"content_type\":\"movie\",\"added_at\":1800000000001}]"),
+        *e = J("[]"), *ids = J("[\"old-tombstone\",\"phone-readd\"]");
+  cJSON_AddItemToObject(lib, "old-tombstone", item("old-tombstone", "movie", 1, NEW, NEW, 0, 0, ""));
+  cJSON_AddItemToObject(lib, "phone-readd", item("phone-readd", "movie", 1, NEW, NEW, 0, 0, ""));
+  cJSON_AddItemToObject(lib, "old-cache", item("old-cache", "movie", 0, NEW, NEW, 0, 0, ""));
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(lib, "phone-readd"), NM_LIBRARY_EDIT, -NOW);
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(lib, "tv-add"), NM_LIBRARY_EDIT, NOW);
   NmIn in = base(lib, rl, e, e);
   in.prevIds = ids;
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(o.refusedShrink && !o.pushLib, "a push that empties most of the list is not sent");
+  NmWrite *w = o.writes;
+  CHECK(w && !strcmp(w->rpc, "sync_push_library_items") && !w->next, "one per-item upsert");
+  cJSON *body = w ? J(w->body) : NULL;
+  const cJSON *rows = js_arr(body, "p_items");
+  CHECK(cJSON_GetArraySize(rows) == 1 && !strcmp(js_str(rows->child, "content_id", ""), "tv-add"),
+        "only the TV addition goes up");
+  CHECK(!js_bool(cJSON_GetObjectItem(lib, "old-tombstone"), "removed", 1), "untracked tombstone cannot remove a phone title");
+  CHECK(!js_bool(cJSON_GetObjectItem(lib, "phone-readd"), "removed", 1), "newer phone re-addition wins");
+  cJSON_Delete(body);
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(rl);
@@ -136,9 +150,10 @@ static void t_capped_no_push(void) {
   NmIn in = base(lib, e, e, e);
   in.prevIds = ids;
   in.libCapped = 1;
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(lib, "tt9"), NM_LIBRARY_EDIT, NOW);
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(!o.pushLib, "a partly fetched library is never pushed");
+  CHECK(!o.writes, "absence on a capped pull does not justify an upsert");
   CHECK(!js_bool(cJSON_GetObjectItem(lib, "tt9"), "removed", 0), "nor anything inferred from it");
   nm_out_free(&o);
   cJSON_Delete(lib);
@@ -261,7 +276,7 @@ int main(void) {
   t_pull_new_title();
   t_removed_here_stays();
   t_removed_on_phone();
-  t_shrink_refused();
+  t_library_edits_only();
   t_capped_no_push();
   t_progress_down();
   t_progress_up();
