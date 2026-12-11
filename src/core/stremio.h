@@ -5,12 +5,13 @@
 #define SB_STREMIO_H
 #include "cJSON.h"
 #include "core/addons.h"
+#include "core/catalog.h"
 
 #define CINEMETA "https://v3-cinemeta.strem.io"
 #define STREMIO_API "https://api.strem.io"
 
 /* a catalog entry / library card */
-typedef struct {
+typedef struct Item {
   char id[64], type[16], name[256], poster[512], background[512], logo[512], description[1024], metaLine[96];
   char videoId[80];
   float progress, left;
@@ -18,8 +19,9 @@ typedef struct {
   int up, upSe, upEp; /* Continue Watching's "Up next": videoId is the episode after the finished one, numbered so */
   int ep, anime;
   char epName[256]; /* an episode card on a title page: its menu offers the streams */
+  CatalogMetrics catalog;
 } Item;
-typedef struct {
+typedef struct ItemList {
   Item *items;
   int n;
   int total; /* total: the metas in the answer (a page may hold more than kept); -1: the source did not answer */
@@ -28,7 +30,7 @@ typedef struct {
 /* url: the first page as asked (also the cache's name); path: the address before the extra part, extra: what the
    first page is asked with (a required property's first option, or none), skip: the catalog takes "skip" (pages) */
 typedef struct {
-  char title[96], type[16], url[ADDON_URL_MAX + 256], key[48], path[ADDON_URL_MAX], extra[200];
+  char title[96], type[16], url[ADDON_URL_MAX + 256], key[48], path[ADDON_URL_MAX], extra[CATALOG_EXTRA_CAP];
   int skip, noAnime;
 } CatalogDef;
 
@@ -83,6 +85,9 @@ unsigned sb_search_catalog(const char *url, const char *type, int n, int bg,
 /* the next page of a catalog that pages: everything from item `skip` on (never cached). list NULL: the request failed
    (it can be asked again); list->n 0: the end. more: the answer's hasMore (1 / 0), -1 when it did not say */
 void sb_catalog_page(const CatalogDef *def, int skip, void (*cb)(ItemList *list, int more, void *ud), void *ud);
+/* The matching installed manifest entry, borrowed. Grid replies can hold up to CATALOG_GRID_LIMIT items. */
+const cJSON *sb_catalog_manifest(const CatalogDef *def);
+unsigned sb_catalog_grid_page(const CatalogDef *def, int skip, void (*cb)(ItemList *, int, void *), void *ud);
 /* every installed catalog that searches (its other properties optional), asked for q; 0 when none (Cinemeta's then) */
 int sb_source_def(const char *addonId, const char *base, const char *type, const char *catalog, const char *genre,
                   const char *title, CatalogDef *d);

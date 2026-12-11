@@ -1,240 +1,766 @@
-/* Catgrid: a paged grid of one addon catalog (a row's See All). The first page comes the same way as the others
-   (skip=0, not sb_catalog): that one keeps 16 items of what the addon sent and its skip passes over the rest. */
+/* One grid for addon catalogues and native TMDB Discover. Provider order stays in items; view is a local index. */
 #include "screens/catgrid.h"
-#include "core/keys.h"
+#include "core/hit.h"
 #include "core/i18n.h"
 #include "core/json.h"
+#include "core/keys.h"
+#include "core/tmdb.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
 #include "ui/img.h"
-#include "screens/sheet.h"
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
+#include <limits.h>
 #include <math.h>
-#include "core/hit.h"
-#include "core/net.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 #define COLS 6
+#define ROWH (CARD_H + 26.0f)
+#define GRID_TOP 224
+#define MAX_PROVIDER_FIELDS 16
+#define SHEET_ROWS 8
+
+enum { HEADER_FILTERS, HEADER_MORE };
+enum {
+  FIELD_TYPE, FIELD_GENRE, FIELD_YEAR, FIELD_SORT, FIELD_SCORE_SOURCE, FIELD_SCORE,
+  FIELD_VOTES, FIELD_RUNTIME_MIN, FIELD_RUNTIME_MAX, FIELD_UNRATED, FIELD_PROVIDER
+};
+
+typedef struct {
+  DiscoverQuery query;
+  CatalogOrder order, score;
+  int floor, includeUnrated;
+  char extra[CATALOG_EXTRA_CAP];
+  int option[MAX_PROVIDER_FIELDS];
+} Filters;
+
+typedef struct {
+  const char *name;
+  const char **options;
+  int noptions, required;
+} ProviderField;
+
 static struct {
   CatParams p;
+  Filters active, draft;
   ItemList items;
-  int idx, loading, empty, paging, more, skipAt;
-  double loadT0, pageAt;
-  struct {
-    float x, y;
-    int shown;
-    Timer1 pop;
-  } ring;
+  cJSON *manifest;
+  ProviderField provider[MAX_PROVIDER_FIELDS];
+  int view[CATALOG_GRID_LIMIT], nview;
+  int nprovider, editRow, editScroll, yearNow;
+  unsigned orders, editOrders;
+  int idx, header, loading, paging, more, failed, skipAt, duplicatePages;
+  unsigned gen, request, resolve, tmdbGen;
+  Item opening, restore;
+  double loadT0;
   Tween gridY;
   Timer1 fade;
   Nudge nudge;
-  unsigned gen;
 } G;
-#define MAXITEMS 1000
-static void on_page(ItemList *l, int more, void *ud) {
+
+static Screen filterSheet;
+static void ask_page(void);
+static void load(void);
+
+static const Item *at(int i) {
+  return i >= 0 && i < G.nview ? &G.items.items[G.view[i]] : NULL;
+}
+
+static const Item *focused_card(void) {
+  return !topNav.active && G.header < 0 && app_overlay != &filterSheet ? at(G.idx) : NULL;
+}
+
+/* The generic long-press menu assumes the item already has a playable ID. */
+static const Item *focused(void) {
+  return G.p.discover ? NULL : focused_card();
+}
+
+static int same_item(const Item *a, const Item *b) {
+  return !strcmp(a->id, b->id) && !strcmp(a->type, b->type);
+}
+
+static void update_view(void) {
+  const Item *current = at(G.idx);
+  const Item *wanted = G.restore.id[0] ? &G.restore : current;
+  G.nview = catalog_index(G.items.items, G.items.n, G.view,
+                          G.p.discover ? (G.active.query.order == CAT_ORDER_RUNTIME ? CAT_ORDER_RUNTIME
+                                                                                   : CAT_ORDER_ORIGINAL)
+                                       : G.active.order,
+                          G.active.score, G.active.floor, G.active.includeUnrated);
+  G.idx = 0;
+  for (int i = 0; wanted && i < G.nview; i++)
+    if (same_item(at(i), wanted)) {
+      G.idx = i;
+      G.restore.id[0] = 0;
+      break;
+    }
+  if (!G.nview || G.idx < COLS)
+    tween_set(&G.gridY, 0);
+}
+
+static void on_page(ItemList *page, int lastPage, void *ud) {
   if ((unsigned)(uintptr_t)ud != G.gen) {
-    itemlist_free(l);
+    itemlist_free(page);
     return;
   }
   G.paging = 0;
-  if (!l) {
-    if (G.items.n == 0) {
-      G.loading = 0;
-      G.empty = 1;
-      G.more = 0;
-    } else
-      G.pageAt = app_now() + 10;
-    return;
-  }
-  int wasLoading = G.loading;
-  Item *a = realloc(G.items.items, (G.items.n + l->n + 1) * sizeof(Item));
-  if (!a) {
-    itemlist_free(l);
-    G.more = 0;
+  G.request = 0;
+  int oldCount = G.items.n;
+  int added = page ? catalog_append(&G.items, page) : -1;
+  if (added < 0) {
+    G.failed = 1;
     G.loading = 0;
-    G.empty = G.items.n == 0;
+    itemlist_free(page);
     return;
   }
-  G.items.items = a;
-  int add = 0;
-  for (int i = 0; i < l->n && G.items.n < MAXITEMS; i++) {
-    const Item *it = &l->items[i];
-    if (!it->id[0])
-      continue;
-    int dup = 0;
-    for (int j = 0; j < G.items.n; j++)
-      if (!strcmp(G.items.items[j].id, it->id)) {
-        dup = 1;
+  for (int i = oldCount; i < G.items.n; i++)
+    for (int order = CAT_ORDER_POPULARITY; order < CAT_ORDER_COUNT; order++)
+      if (catalog_has_order(&G.items.items[i].catalog, (CatalogOrder)order))
+        G.orders |= 1u << order;
+  update_view();
+  int raw = page->total;
+  if (G.p.discover)
+    G.more = raw > 0 && G.skipAt++ < lastPage;
+  else if (raw > INT_MAX - G.skipAt)
+    G.more = 0;
+  else {
+    G.skipAt += raw;
+    G.more = G.p.def.skip && raw > 0; /* some addons report hasMore=false before the end */
+  }
+  G.duplicatePages = added ? 0 : G.duplicatePages + 1;
+  if (G.items.n >= CATALOG_GRID_LIMIT || G.duplicatePages >= 3)
+    G.more = 0;
+  if (!G.more)
+    G.restore.id[0] = 0;
+  if (!G.more && G.header == HEADER_MORE)
+    G.header = G.nview ? -1 : HEADER_FILTERS;
+  if (G.loading)
+    timer_start(&G.fade, 0.24f);
+  G.loading = 0;
+  itemlist_free(page);
+}
+
+static void on_discover(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if ((unsigned)(uintptr_t)ud != G.gen)
+    return;
+  cJSON *j = status == 200 ? net_json(body) : NULL;
+  int last = 0;
+  ItemList *items = j ? discover_parse(j, G.active.query.tv, G.skipAt, &last) : NULL;
+  net_json_free(j);
+  on_page(items, last, ud);
+}
+
+static void ask_page(void) {
+  if (G.paging || !G.more || (G.p.discover && !tmdb_has_user_key()))
+    return;
+  G.paging = 1;
+  G.failed = 0;
+  void *ud = (void *)(uintptr_t)G.gen;
+  if (G.p.discover) {
+    char path[384];
+    const char *lang = i18n_lang();
+    if (discover_path(path, sizeof path, &G.active.query, !strcmp(lang, "pt") ? "pt-BR" : lang, G.skipAt))
+      G.request = tmdb_request(path, on_discover, ud);
+    if (!G.request)
+      on_page(NULL, 0, ud);
+  } else {
+    CatalogDef def = G.p.def;
+    memcpy(def.extra, G.active.extra, sizeof def.extra);
+    G.request = sb_catalog_grid_page(&def, G.skipAt, on_page, ud);
+  }
+}
+
+static void cancel_requests(void) {
+  G.gen++;
+  if (G.request)
+    net_cancel(G.request);
+  if (G.resolve)
+    net_cancel(G.resolve);
+  G.request = G.resolve = 0;
+}
+
+static void load(void) {
+  cancel_requests();
+  itemlist_clear(&G.items);
+  G.idx = G.nview = G.orders = 0;
+  G.skipAt = G.p.discover ? 1 : 0;
+  G.more = !G.p.discover || tmdb_has_user_key();
+  G.paging = G.failed = G.duplicatePages = 0;
+  G.loading = G.more;
+  G.loadT0 = app_now();
+  tween_set(&G.gridY, 0);
+  ask_page();
+}
+
+static Filters defaults(void) {
+  Filters f = { .query = { .tv = G.p.tv, .order = CAT_ORDER_POPULARITY }, .score = CAT_ORDER_IMDB };
+  memcpy(f.extra, G.p.def.extra, sizeof f.extra);
+  for (int i = 0; i < G.nprovider; i++) {
+    const ProviderField *p = &G.provider[i];
+    f.option[i] = -1;
+    for (int j = 0; j < p->noptions; j++)
+      if (catalog_extra_selected(f.extra, p->name, p->options[j])) {
+        f.option[i] = j;
         break;
       }
-    if (dup)
+    if (p->required && f.option[i] < 0) {
+      char without[CATALOG_EXTRA_CAP];
+      memcpy(without, f.extra, sizeof without);
+      if (catalog_extra_replace(without, p->name, NULL) && !strcmp(without, f.extra) &&
+          catalog_extra_replace(f.extra, p->name, p->options[0]))
+        f.option[i] = 0;
+    }
+  }
+  return f;
+}
+
+static void provider_clear(void) {
+  for (int i = 0; i < G.nprovider; i++)
+    free(G.provider[i].options);
+  G.nprovider = 0;
+  cJSON_Delete(G.manifest);
+  G.manifest = NULL;
+}
+
+static void provider_fields(void) {
+  const cJSON *e;
+  cJSON_ArrayForEach(e, js_arr(G.manifest, "extra")) {
+    if (G.nprovider == MAX_PROVIDER_FIELDS)
+      break;
+    const char *name = js_str(e, "name", "");
+    const cJSON *opts = NULL;
+    int req = 0;
+    if (!*name || !strcmp(name, "skip") || !strcmp(name, "search") ||
+        !addon_cat_extra(G.manifest, name, &req, &opts, NULL) || !opts)
       continue;
-    G.items.items[G.items.n++] = *it;
-    add++;
+    int existing = 0;
+    while (existing < G.nprovider && strcmp(name, G.provider[existing].name))
+      existing++;
+    if (existing < G.nprovider)
+      continue;
+    const char **options = calloc((size_t)cJSON_GetArraySize(opts), sizeof *options);
+    if (!options)
+      continue;
+    const cJSON *v;
+    int count = 0;
+    cJSON_ArrayForEach(v, opts) {
+      char extra[CATALOG_EXTRA_CAP] = "";
+      if (cJSON_IsString(v) && catalog_extra_replace(extra, name, v->valuestring))
+        options[count++] = v->valuestring;
+    }
+    if (count)
+      G.provider[G.nprovider++] = (ProviderField){ name, options, count, req };
+    else
+      free(options);
   }
-  (void)more;
-  G.skipAt += l->total;
-  if (!l->total || !add || G.items.n >= MAXITEMS)
-    G.more = 0; /* the end: nothing new. hasMore is not believed: Cinemeta says false on any page it filtered to 49,
-                   then has hundreds more */
-  if (getenv("SB_SLOWLOG"))
-    fprintf(stderr, "[cat] grid page of %s: %d new, %d on the grid%s\n", G.p.title, add, G.items.n,
-            G.more ? "" : " (the end)");
-  if (wasLoading) {
-    G.loading = 0;
-    G.empty = G.items.n == 0;
-    timer_start(&G.fade, 0.3f);
-  }
-  itemlist_free(l);
 }
-static void page_ask(void) {
-  G.paging = 1;
-  sb_catalog_page(&G.p.def, G.skipAt, on_page, (void *)(uintptr_t)G.gen);
-}
-static void load(void) {
-  G.gen++;
-  itemlist_clear(&G.items);
-  G.idx = 0;
-  G.skipAt = 0;
-  G.more = 1;
-  G.paging = 0;
-  G.pageAt = 0;
-  G.loading = 1;
-  G.empty = 0;
-  G.loadT0 = app_now();
-  G.ring.shown = 0;
-  tween_set(&G.gridY, 0);
-  page_ask();
-}
+
 static void enter(const void *pp) {
   if (pp) {
     G.p = *(const CatParams *)pp;
+    provider_clear();
+    G.manifest = G.p.discover ? NULL : cJSON_Duplicate(sb_catalog_manifest(&G.p.def), 1);
+    provider_fields();
+    G.active = defaults();
+    G.restore.id[0] = 0;
+    G.header = G.p.discover ? HEADER_FILTERS : -1;
+    G.tmdbGen = G.p.discover ? tmdb_generation() : 0;
     load();
-    return;
+  } else if (G.p.discover && G.tmdbGen != tmdb_generation()) {
+    G.tmdbGen = tmdb_generation();
+    load();
   }
-  if (!G.items.n && !G.loading && G.p.def.path[0])
-    load(); /* back from a title's page: everything stays, the focus too */
 }
-static const Item *focused(void) {
-  return G.idx < G.items.n ? &G.items.items[G.idx] : NULL;
+
+void catgrid_open_discover(int tv) {
+  CatParams p = { .discover = 1, .tv = tv != 0 };
+  app_go(SCR_CAT, &p, 0);
 }
-static void open_it(const Item *it) {
-  DetailParams p;
-  memset(&p, 0, sizeof p);
-  p.it = *it;
+
+static void open_detail(const Item *it) {
+  DetailParams p = { .it = *it };
   app_go(SCR_DETAIL, &p, 0);
 }
+
+static void on_external_ids(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if ((unsigned)(uintptr_t)ud != G.gen)
+    return;
+  G.resolve = 0;
+  const Item *it = focused_card();
+  if (SCR != SCR_CAT || !it || !same_item(it, &G.opening))
+    return;
+  cJSON *j = status == 200 ? net_json(body) : NULL;
+  const char *id = js_str(j, "imdb_id", "");
+  if (id[0] == 't' && id[1] == 't' && id[2] && strlen(id) < sizeof G.opening.id &&
+      !id[2 + strspn(id + 2, "0123456789")]) {
+    snprintf(G.opening.id, sizeof G.opening.id, "%s", id);
+    net_json_free(j);
+    open_detail(&G.opening);
+    return;
+  }
+  net_json_free(j);
+  toast(T(status == 200 ? "No compatible title ID found." : "Couldn't open this title. Try again."), 2200, NULL);
+}
+
+static void open_it(const Item *it) {
+  if (!G.p.discover) {
+    open_detail(it);
+    return;
+  }
+  if (G.resolve || !tmdb_has_user_key())
+    return;
+  char path[96];
+  G.opening = *it;
+  snprintf(path, sizeof path, "/%s/%s/external_ids", !strcmp(it->type, "series") ? "tv" : "movie", it->id + 5);
+  G.resolve = tmdb_request(path, on_external_ids, (void *)(uintptr_t)G.gen);
+  if (!G.resolve)
+    toast(T("Couldn't open this title. Try again."), 2200, NULL);
+}
+
+static int card_menu(void) {
+  return G.p.discover; /* Discover cards keep their native IDs until a title is opened. */
+}
+
+static int has_order(CatalogOrder order) {
+  return (G.editOrders & (1u << order)) != 0;
+}
+
+static int controls(int *rows, int *providers) {
+  int n = 0;
+  if (G.p.discover) {
+    rows[n++] = FIELD_TYPE;
+    rows[n++] = FIELD_GENRE;
+    rows[n++] = FIELD_YEAR;
+    rows[n++] = FIELD_SORT;
+    rows[n++] = FIELD_SCORE;
+    rows[n++] = FIELD_VOTES;
+    rows[n++] = FIELD_RUNTIME_MIN;
+    rows[n++] = FIELD_RUNTIME_MAX;
+  } else {
+    for (int p = 0; p < G.nprovider; p++) {
+      providers[n] = p;
+      rows[n++] = FIELD_PROVIDER;
+    }
+    int imdb = has_order(CAT_ORDER_IMDB) || (G.draft.floor && G.draft.score == CAT_ORDER_IMDB);
+    int tmdb = has_order(CAT_ORDER_TMDB) || (G.draft.floor && G.draft.score == CAT_ORDER_TMDB);
+    rows[n++] = FIELD_SORT;
+    if (imdb && tmdb)
+      rows[n++] = FIELD_SCORE_SOURCE;
+    if (imdb || tmdb) {
+      rows[n++] = FIELD_SCORE;
+      rows[n++] = FIELD_UNRATED;
+    }
+  }
+  return n;
+}
+
+static const char *order_label(CatalogOrder order) {
+  switch (order) {
+  case CAT_ORDER_POPULARITY:
+    return T("Popularity");
+  case CAT_ORDER_TMDB:
+    return T("TMDB score");
+  case CAT_ORDER_VOTES:
+    return T("Vote count");
+  case CAT_ORDER_YEAR:
+    return T("Newest year");
+  case CAT_ORDER_RUNTIME:
+    return T("Longest runtime (loaded titles)");
+  case CAT_ORDER_IMDB:
+    return T("IMDb score");
+  default:
+    return T("Original order");
+  }
+}
+
+static const char *provider_label(const char *name) {
+  if (!strcmp(name, "genre"))
+    return T("Genre");
+  if (!strcmp(name, "sort"))
+    return T("Provider sort");
+  if (!strcmp(name, "year"))
+    return T("Year");
+  return name;
+}
+
+static int choices(int field, int *v, const char **labels) {
+  DiscoverQuery *q = &G.draft.query;
+  static const int scores[] = { 0, 6, 7, 8, 9 }, votes[] = { 0, 50, 100, 300, 500, 1000, 5000 };
+  static const int minutes[] = { 0, 15, 20, 30, 45, 60, 90, 120, 150, 180, 240 };
+  int count = 0;
+  if (field == FIELD_GENRE) {
+    int n;
+    const DiscoverGenre *g = discover_genres(q->tv, &n);
+    v[count] = 0;
+    labels[count++] = T("Any");
+    for (int i = 0; i < n; i++) {
+      v[count] = g[i].id;
+      labels[count++] = T(g[i].name);
+    }
+  } else if (field == FIELD_SORT) {
+    for (int i = 0; i < CAT_ORDER_COUNT; i++) {
+      int available = G.p.discover ? (i >= CAT_ORDER_POPULARITY && i <= CAT_ORDER_YEAR)
+                                    : (i == CAT_ORDER_ORIGINAL || has_order((CatalogOrder)i));
+      if (available || (i == CAT_ORDER_RUNTIME && has_order(CAT_ORDER_RUNTIME)) ||
+          i == (int)(G.p.discover ? q->order : G.draft.order)) {
+        v[count] = i;
+        labels[count++] = order_label((CatalogOrder)i);
+      }
+    }
+  } else if (field == FIELD_TYPE || field == FIELD_UNRATED) {
+    v[0] = 0;
+    v[1] = 1;
+    labels[0] = field == FIELD_TYPE ? T("Movies") : T("Off");
+    labels[1] = field == FIELD_TYPE ? T("TV Shows") : T("On");
+    count = 2;
+  } else if (field == FIELD_SCORE_SOURCE) {
+    v[0] = CAT_ORDER_IMDB;
+    v[1] = CAT_ORDER_TMDB;
+    labels[0] = "IMDb";
+    labels[1] = "TMDB";
+    count = 2;
+  } else {
+    const int *values = scores;
+    size_t n = sizeof scores / sizeof *scores;
+    if (field == FIELD_VOTES) {
+      values = votes;
+      n = sizeof votes / sizeof *votes;
+    } else if (field == FIELD_RUNTIME_MIN || field == FIELD_RUNTIME_MAX) {
+      values = minutes;
+      n = sizeof minutes / sizeof *minutes;
+    }
+    for (size_t i = 0; i < n; i++) {
+      v[count] = values[i];
+      labels[count++] = values[i] ? NULL : T("Any");
+    }
+  }
+  return count;
+}
+
+static int field_get(int field) {
+  DiscoverQuery *q = &G.draft.query;
+  switch (field) {
+  case FIELD_TYPE:
+    return q->tv;
+  case FIELD_GENRE:
+    return q->genre;
+  case FIELD_YEAR:
+    return q->year;
+  case FIELD_SORT:
+    return G.p.discover ? q->order : G.draft.order;
+  case FIELD_SCORE_SOURCE:
+    return G.draft.score;
+  case FIELD_SCORE:
+    return G.p.discover ? q->minScore : G.draft.floor;
+  case FIELD_VOTES:
+    return q->minVotes;
+  case FIELD_RUNTIME_MIN:
+    return q->minRuntime;
+  case FIELD_RUNTIME_MAX:
+    return q->maxRuntime;
+  case FIELD_UNRATED:
+    return G.draft.includeUnrated;
+  default:
+    break;
+  }
+  return 0;
+}
+
+static void field_set(int field, int value) {
+  DiscoverQuery *q = &G.draft.query;
+  switch (field) {
+  case FIELD_TYPE:
+    if (q->tv != value) {
+      q->tv = value;
+      q->genre = 0;
+      if (q->order == CAT_ORDER_RUNTIME)
+        q->order = CAT_ORDER_POPULARITY;
+    }
+    break;
+  case FIELD_GENRE:
+    q->genre = value;
+    break;
+  case FIELD_YEAR:
+    q->year = value;
+    break;
+  case FIELD_SORT:
+    if (G.p.discover) {
+      q->order = (CatalogOrder)value;
+      if (q->order == CAT_ORDER_TMDB && !q->minVotes)
+        q->minVotes = 100;
+    } else
+      G.draft.order = (CatalogOrder)value;
+    break;
+  case FIELD_SCORE_SOURCE:
+    G.draft.score = (CatalogOrder)value;
+    break;
+  case FIELD_SCORE:
+    if (G.p.discover)
+      q->minScore = value;
+    else
+      G.draft.floor = value;
+    break;
+  case FIELD_VOTES:
+    q->minVotes = value;
+    break;
+  case FIELD_RUNTIME_MIN:
+    q->minRuntime = value;
+    if (q->maxRuntime && value > q->maxRuntime)
+      q->maxRuntime = value;
+    break;
+  case FIELD_RUNTIME_MAX:
+    q->maxRuntime = value;
+    if (value && value < q->minRuntime)
+      q->minRuntime = value;
+    break;
+  case FIELD_UNRATED:
+    G.draft.includeUnrated = value;
+    break;
+  default:
+    break;
+  }
+}
+
+static void field_change(int field, const ProviderField *p, int dir) {
+  if (field == FIELD_PROVIDER) {
+    int *selected = &G.draft.option[p - G.provider];
+    int first = p->required ? 0 : -1;
+    int next = *selected + dir;
+    if (next < first)
+      next = p->noptions - 1;
+    if (next >= p->noptions)
+      next = first;
+    if (catalog_extra_replace(G.draft.extra, p->name, next < 0 ? NULL : p->options[next]))
+      *selected = next;
+    else
+      toast(T("These provider filters are too long together."), 2200, NULL);
+    return;
+  }
+  int current = field_get(field);
+  if (field == FIELD_YEAR) {
+    int year = current ? current - dir : dir > 0 ? G.yearNow + 1 : 1874;
+    field_set(field, year >= 1874 && year <= G.yearNow + 1 ? year : 0);
+    return;
+  }
+  int vals[32];
+  const char *labels[32];
+  int n = choices(field, vals, labels), i = 0;
+  while (i < n && vals[i] != current)
+    i++;
+  if (n)
+    field_set(field, vals[i == n ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n]);
+}
+
+static void apply(void) {
+  const Item *it = at(G.idx);
+  if (it)
+    G.restore = *it;
+  char before[384], after[384];
+  int refresh;
+  if (G.p.discover)
+    refresh = !discover_path(before, sizeof before, &G.active.query, "en", 1) ||
+              !discover_path(after, sizeof after, &G.draft.query, "en", 1) || strcmp(before, after);
+  else
+    refresh = strcmp(G.active.extra, G.draft.extra) != 0;
+  G.active = G.draft;
+  app_overlay = NULL;
+  if (refresh)
+    load();
+  else {
+    update_view();
+    G.restore.id[0] = 0;
+  }
+}
+
+static void edit_focus(int row, int unused) {
+  (void)unused;
+  G.editRow = row;
+}
+
+static void edit_act(int row, int dir) {
+  int rows[MAX_PROVIDER_FIELDS + 8], providers[MAX_PROVIDER_FIELDS + 8];
+  int n = controls(rows, providers);
+  if (row == n)
+    apply();
+  else if (row == n + 1) {
+    G.draft = defaults();
+    G.draft.query.tv = G.active.query.tv;
+    if (!has_order(CAT_ORDER_IMDB) && has_order(CAT_ORDER_TMDB))
+      G.draft.score = CAT_ORDER_TMDB;
+    G.editRow = G.editScroll = 0;
+  } else if (row >= 0 && row < n)
+    field_change(rows[row], rows[row] == FIELD_PROVIDER ? &G.provider[providers[row]] : NULL, dir);
+}
+
+static int edit_key(int k) {
+  int rows[MAX_PROVIDER_FIELDS + 8], providers[MAX_PROVIDER_FIELDS + 8];
+  int n = controls(rows, providers);
+  if (k == K_BACK) {
+    app_overlay = NULL;
+    return 1;
+  }
+  if (k == K_DOWN && G.editRow < n + 1)
+    G.editRow++;
+  if (k == K_UP && G.editRow > 0)
+    G.editRow--;
+  if (G.editRow < n) {
+    if (G.editRow < G.editScroll)
+      G.editScroll = G.editRow;
+    if (G.editRow >= G.editScroll + SHEET_ROWS)
+      G.editScroll = G.editRow - SHEET_ROWS + 1;
+  }
+  if (k == K_OK || ((k == K_LEFT || k == K_RIGHT) && G.editRow < n))
+    edit_act(G.editRow, k == K_LEFT ? -1 : 1);
+  return 1;
+}
+
+static int more_button(void) {
+  return G.more || G.failed;
+}
+
+static void open_filters(void) {
+  G.draft = G.active;
+  G.editOrders = G.orders;
+  if (!G.draft.floor && !has_order(CAT_ORDER_IMDB) && has_order(CAT_ORDER_TMDB))
+    G.draft.score = CAT_ORDER_TMDB;
+  else if (!G.draft.floor && !has_order(G.draft.score) && has_order(CAT_ORDER_IMDB))
+    G.draft.score = CAT_ORDER_IMDB;
+  G.editRow = G.editScroll = 0;
+  time_t now = time(NULL);
+  struct tm t;
+  G.yearNow = gmtime_r(&now, &t) ? t.tm_year + 1900 : 2026;
+  app_overlay = &filterSheet;
+}
+
+static void header_focus(int id, int unused) {
+  (void)unused;
+  topnav_leave();
+  G.header = id;
+}
+
+static void header_act(int id, int unused) {
+  (void)unused;
+  header_focus(id, 0);
+  if (id == HEADER_FILTERS)
+    open_filters();
+  else
+    ask_page();
+}
+
 static int key(int k) {
   if (k == K_BACK) {
-    G.gen++;
+    cancel_requests();
     itemlist_clear(&G.items);
-    G.loading = 0;
-    G.paging = 0;
+    provider_clear();
+    G.nview = G.paging = G.loading = 0;
     return 0;
   }
-  if (!G.items.n) {
+  if (G.header >= 0 || !G.nview) {
     if (k == K_UP)
       topnav_focus();
+    else if (k == K_DOWN && G.nview)
+      G.header = -1;
+    else if (k == K_LEFT)
+      G.header = HEADER_FILTERS;
+    else if (k == K_RIGHT && more_button())
+      G.header = HEADER_MORE;
+    else if (k == K_OK)
+      header_act(G.header == HEADER_MORE && more_button() ? HEADER_MORE : HEADER_FILTERS, 0);
     return 1;
   }
-  int i0 = G.idx;
-  if (k == K_RIGHT)
-    G.idx = G.idx + 1 < G.items.n ? G.idx + 1 : G.idx;
-  else if (k == K_LEFT) {
-    if (G.idx > 0)
-      G.idx--;
-  } else if (k == K_DOWN)
-    G.idx = G.idx + COLS < G.items.n
-                ? G.idx + COLS
-                : (G.items.n - 1 > G.idx && G.idx / COLS < (G.items.n - 1) / COLS ? G.items.n - 1 : G.idx);
-  else if (k == K_UP) {
-    if (G.idx - COLS >= 0)
+  if (k == K_OK && G.p.discover) {
+    open_it(at(G.idx));
+    return 1;
+  }
+  int before = G.idx;
+  if (k == K_RIGHT && G.idx + 1 < G.nview)
+    G.idx++;
+  else if (k == K_LEFT && G.idx > 0)
+    G.idx--;
+  else if (k == K_DOWN) {
+    if (G.idx + COLS < G.nview)
+      G.idx += COLS;
+    else if (G.idx / COLS < (G.nview - 1) / COLS)
+      G.idx = G.nview - 1;
+    else if (more_button())
+      G.header = HEADER_MORE;
+  } else if (k == K_UP) {
+    if (G.idx >= COLS)
       G.idx -= COLS;
     else {
-      topnav_focus();
+      G.header = HEADER_FILTERS;
       return 1;
     }
-  } else if (k == K_OK) {
-    open_it(&G.items.items[G.idx]);
-    return 1;
   }
-  if (G.idx == i0)
+  if (G.idx != before)
+    G.restore.id[0] = 0;
+  else if (G.header < 0)
     nudge_start(&G.nudge, k);
   return 1;
 }
-#define ROWH (CARD_H + 26.0f)
 /* the text art of the titles around the focus, for their pages (drawn there at 520x175): ready when one opens */
 static void logos_ahead(void) {
+  if (G.p.discover)
+    return;
   static double at0;
   double now = app_now();
   if (now - at0 < 0.5)
     return;
   at0 = now;
   for (int i = G.idx - COLS; i <= G.idx + COLS; i++) {
-    if (i < 0 || i >= G.items.n)
+    if (i < 0 || i >= G.nview)
       continue;
     char lu[512];
-    sb_logo_of(&G.items.items[i], lu, sizeof lu);
+    sb_logo_of(at(i), lu, sizeof lu);
     if (lu[0])
       img_prefetch_pri(lu, 520, 175);
   }
 }
 static void tick(float dt) {
+  if (G.p.discover && G.tmdbGen != tmdb_generation()) {
+    G.tmdbGen = tmdb_generation();
+    load();
+  }
+  if (!G.p.discover && G.nview && G.more && !G.paging && !G.failed && !G.active.floor &&
+      G.active.order == CAT_ORDER_ORIGINAL && G.header < 0 && !app_overlay && G.nview - G.idx <= COLS * 3)
+    ask_page();
   logos_ahead();
-  if (G.more && !G.paging && !G.loading && G.items.n - G.idx <= COLS * 3 && app_now() >= G.pageAt)
-    page_ask();
-  timer_tick(&G.ring.pop, dt);
   tween_tick(&G.gridY, dt);
   timer_tick(&G.fade, dt);
   nudge_tick(&G.nudge, dt);
   int row = G.idx / COLS;
-  float y = row > 1 ? (row - 1) * ROWH : 0;
+  float offset = row > 1 ? (row - 1) * ROWH : 0;
   if (!app_scroll_hold())
-    tween_to(&G.gridY, -y, 0.3f, EASE_OUT); /* (a desktop's hover: the grid stays put) */
-  /* the ring jumps to the card and lands with a small pop (never glides across the others) */
-  if (G.items.n) {
-    int rtl = app_rtl();
-    float cx = 48 + 14 + (G.idx % COLS) * (CARD_W + CARD_GAP), cy = 16 + row * ROWH;
-    if (rtl)
-      cx = SB_W - cx - CARD_W;
-    if (!G.ring.shown || G.ring.x != cx || G.ring.y != cy) {
-      static double last;
-      int pop = !G.ring.shown || focus_pops(&last);
-      G.ring.x = cx;
-      G.ring.y = cy;
-      G.ring.shown = 1;
-      if (pop)
-        timer_start(&G.ring.pop, 0.2f);
-      else
-        G.ring.pop.on = 0;
-    }
-  } /* held: it jumps, lit */
+    tween_to(&G.gridY, -offset, 0.3f, EASE_OUT);
 }
 static int origin(float *x, float *y) {
-  if (topNav.active || G.idx >= G.items.n)
+  if (!focused_card())
     return 0;
   int row = G.idx / COLS;
   float cx = 48 + 14 + (G.idx % COLS) * (CARD_W + CARD_GAP);
   if (app_rtl())
     cx = SB_W - cx - CARD_W;
   *x = cx + CARD_W / 2;
-  *y = 120 + 104 + G.gridY.v + 16 + row * ROWH + CARD_H / 2;
+  *y = GRID_TOP + G.gridY.v + 16 + row * ROWH + CARD_H / 2;
   return 1;
 }
 static void cat_focus(int i, int b) {
   (void)b;
-  int was = topNav.active;
   topnav_leave();
-  if (was || G.idx != i)
-    G.idx = i;
+  G.header = -1;
+  if (G.idx != i)
+    G.restore.id[0] = 0;
+  G.idx = i;
 }
+static void draw_header(void);
 static void draw(void) {
   int rtl = app_rtl();
-  text_draw(G.p.title, rtl ? SB_W - 48 : 48, 120, 44, 800, WHITE_A(255), -0.8f, SB_W - 96,
-            rtl ? ALIGN_RIGHT : ALIGN_LEFT);
-  float top = 120 + 104;
+  draw_header();
+  float top = GRID_TOP;
   gfx_clip_push(34, top, SB_W - 34, SB_H - top);
   float fa = G.fade.on ? 1 - powf(1 - timer_x(&G.fade), 2) : 1;
   gfx_opacity_push(fa);
@@ -254,19 +780,21 @@ static void draw(void) {
       gfx_opacity_pop();
     }
   } /* the stroke enters and leaves at the line's ends */
-  if (G.empty && !G.loading)
-    text_draw(T("Nothing found."), rtl ? SB_W - 48 - 40 : 48 + 40, 40, 27, 400, WHITE_A(191), 0, 0,
-              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  if (!G.nview && !G.loading) {
+    const char *msg = G.p.discover && !G.more && !tmdb_has_user_key() ? T("Add a TMDB key in Settings to use Discover.")
+                     : G.failed ? T("Couldn't load titles. Try again.") : T("Nothing found.");
+    text_draw(msg, rtl ? SB_W - 88 : 88, 40, 27, 400, WHITE_A(191), 0, 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  }
   /* the cards; the focused one last, over its neighbours as it grows */
-  int fi = !topNav.active && G.idx < G.items.n ? G.idx : -1;
+  int fi = focused_card() ? G.idx : -1;
   float hp = app_hold_progress();
   int r0 = (int)((-G.gridY.v - 16) / ROWH) - 1;
   if (r0 < 0)
     r0 = 0;
   int r1 = (int)((-G.gridY.v + SB_H - top) / ROWH) + 1;
   int a = r0 * COLS, z = (r1 + 1) * COLS;
-  if (z > G.items.n)
-    z = G.items.n;
+  if (z > G.nview)
+    z = G.nview;
   for (int pass = 0; pass < 2; pass++)
     for (int i = a; i < z; i++) {
       if ((i == fi) != pass)
@@ -278,9 +806,9 @@ static void draw(void) {
       float x = 48 + 14 + (i % COLS) * (CARD_W + CARD_GAP);
       if (rtl)
         x = SB_W - x - CARD_W;
-      unsigned long long lk = lift_key(&G, i);
+      unsigned long long lk = lift_key(&G, G.view[i]);
       lift_begin(lk, pass, pass ? hp : 0, x, y, CARD_W, CARD_H, CARD_R);
-      card_draw(&G.items.items[i], x, y, 0, 1, abs(row - G.idx / COLS) <= 2);
+      card_draw(at(i), x, y, 0, 1, abs(row - G.idx / COLS) <= 2);
       if (pass && hp > 0)
         hold_trace_draw(x, y, CARD_W, CARD_H, CARD_R, ease_apply(EASE_IN_OUT, hp));
       lift_end(lk, x, y, CARD_W, CARD_H, CARD_R);
@@ -290,4 +818,153 @@ static void draw(void) {
   gfx_opacity_pop();
   gfx_clip_pop();
 }
-Screen catScreen = { enter, NULL, key, tick, draw, focused, open_it, NULL, origin };
+
+static float mirrored(float x, float w) {
+  return app_rtl() ? SB_W - x - w : x;
+}
+
+static void button(const char *label, float x, float y, float w, float h, int focus) {
+  gfx_rrect(x, y, w, h, 14, focus ? WHITE_A(247) : WHITE_A(26));
+  text_draw(label, x + w / 2, y + h / 2 - 14, 25, 650, focus ? 0x131720ff : WHITE_A(225),
+            0, w - 24, ALIGN_CENTER);
+}
+
+static void draw_header(void) {
+  int rtl = app_rtl();
+  const char *title = G.p.discover ? T("TMDB Discover") : G.p.title;
+  text_draw(title, rtl ? SB_W - 48 : 48, 120, 44, 800, WHITE_A(255), -0.8f, SB_W - 595,
+            rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  char shown[16], loaded[16], count[16];
+  snprintf(shown, sizeof shown, "%d", G.nview);
+  snprintf(loaded, sizeof loaded, "%d", G.items.n);
+  const char *scope = G.resolve ? T("Opening title…")
+                    : G.p.discover ? (G.active.query.tv ? T("TV Shows") : T("Movies"))
+                                 : T2("{shown} of {loaded} loaded titles", "shown", shown, "loaded", loaded);
+  text_draw(scope, rtl ? SB_W - 48 : 48, 175, 24, 450, WHITE_A(185), 0, SB_W - 595,
+            rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  const DiscoverQuery *q = &G.active.query;
+  int active;
+  if (G.p.discover)
+    active = (q->genre != 0) + (q->year != 0) + (q->minScore != 0) + (q->minVotes != 0) +
+             (q->minRuntime != 0) + (q->maxRuntime != 0) + (q->order != CAT_ORDER_POPULARITY);
+  else {
+    active = (G.active.floor != 0) + (G.active.order != CAT_ORDER_ORIGINAL);
+    if (strcmp(G.p.def.extra, G.active.extra))
+      active++;
+  }
+  snprintf(count, sizeof count, "%d", active);
+  const char *filter = active ? T1("Filters ({count})", "count", count) : T("Filters");
+  float w = 218, moreX = SB_W - 48 - w, filterX = more_button() ? moreX - w - 16 : moreX;
+  float x = mirrored(filterX, w);
+  int hf = !topNav.active && app_overlay != &filterSheet;
+  button(filter, x, 127, w, 56, hf && (G.header == HEADER_FILTERS || (!G.nview && G.header < 0)));
+  hit_add(x, 127, w, 56, header_focus, header_act, HEADER_FILTERS, 0);
+  if (more_button()) {
+    x = mirrored(moreX, w);
+    const char *label = G.failed ? T("Retry") : G.paging ? T("Loading…") : T("Load more");
+    button(label, x, 127, w, 56, hf && G.header == HEADER_MORE);
+    hit_add(x, 127, w, 56, header_focus, header_act, HEADER_MORE, 0);
+  }
+}
+
+static const char *field_label(int field, const ProviderField *p) {
+  switch (field) {
+  case FIELD_TYPE:
+    return T("Media type");
+  case FIELD_GENRE:
+    return T("Genre");
+  case FIELD_YEAR:
+    return G.draft.query.tv ? T("First aired year") : T("Release year");
+  case FIELD_SORT:
+    return T("Sort by");
+  case FIELD_SCORE_SOURCE:
+    return T("Score source");
+  case FIELD_SCORE:
+    return G.p.discover || G.draft.score == CAT_ORDER_TMDB ? T("Minimum TMDB score") : T("Minimum IMDb score");
+  case FIELD_VOTES:
+    return T("Minimum vote count");
+  case FIELD_RUNTIME_MIN:
+    return G.draft.query.tv ? T("Shortest episode (min)") : T("Shortest film (min)");
+  case FIELD_RUNTIME_MAX:
+    return G.draft.query.tv ? T("Longest episode (min)") : T("Longest film (min)");
+  case FIELD_UNRATED:
+    return T("Include unrated");
+  case FIELD_PROVIDER:
+    return provider_label(p->name);
+  }
+  return "";
+}
+
+static const char *field_value(int field, const ProviderField *p, char *scratch, size_t cap) {
+  if (field == FIELD_PROVIDER) {
+    int selected = G.draft.option[p - G.provider];
+    return selected >= 0 ? p->options[selected] : p->required ? T("Catalog default") : T("Any");
+  }
+  int value = field_get(field);
+  if (field == FIELD_YEAR) {
+    if (!value)
+      return T("Any");
+    snprintf(scratch, cap, "%d", value);
+    return scratch;
+  }
+  int vals[32];
+  const char *labels[32];
+  int n = choices(field, vals, labels);
+  for (int i = 0; i < n; i++) {
+    if (vals[i] != value)
+      continue;
+    if (labels[i])
+      return labels[i];
+    snprintf(scratch, cap, "%d", value);
+    return scratch;
+  }
+  return T("Catalog default");
+}
+
+static void edit_draw(void) {
+  int rtl = app_rtl();
+  int rows[MAX_PROVIDER_FIELDS + 8], providers[MAX_PROVIDER_FIELDS + 8];
+  int n = controls(rows, providers);
+  const float w = 780, h = 802, y = 145, inset = 30;
+  float x = mirrored(SB_W - 88 - w, w), edge = rtl ? x + w - inset : x + inset;
+  int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+  gfx_rect(0, 0, SB_W, SB_H, 0x06080bc0);
+  hit_shield(0, 0, SB_W, SB_H);
+  gfx_rrect(x, y, w, h, 24, 0x202631ff);
+  text_draw(T("Filters"), edge, y + 27, 40, 750, WHITE_A(255), -0.6f, w - inset * 2, align);
+  char loaded[16];
+  snprintf(loaded, sizeof loaded, "%d", G.items.n);
+  const char *scope = G.p.discover ? T("TMDB catalog") :
+                      G.nprovider ? T("Provider filters · Sort and score apply to loaded titles") :
+                                    T1("Loaded titles ({count})", "count", loaded);
+  text_draw(scope, edge, y + 79, 22, 450, WHITE_A(188), 0, w - inset * 2, align);
+  int start = G.editScroll, end = start + SHEET_ROWS < n ? start + SHEET_ROWS : n;
+  for (int i = start; i < end; i++) {
+    const ProviderField *p = rows[i] == FIELD_PROVIDER ? &G.provider[providers[i]] : NULL;
+    int chosen = G.editRow == i;
+    float fy = y + 122 + (i - start) * 69;
+    char scratch[24];
+    const char *label = field_label(rows[i], p);
+    const char *value = field_value(rows[i], p, scratch, sizeof scratch);
+    uint32_t fg = chosen ? 0x111722ff : WHITE_A(235);
+    gfx_rrect(x + inset, fy, w - inset * 2, 57, 12, chosen ? WHITE_A(247) : WHITE_A(12));
+    text_draw(label, rtl ? edge - 17 : edge + 17, fy + 13, 25, 600, fg, 0, 305, align);
+    float tx = rtl ? x + inset + 58 : x + w - inset - 58;
+    text_draw(value, tx, fy + 13, 24, 500, fg, 0, 300, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+    text_draw(rtl ? "‹" : "›", rtl ? tx - 28 : tx + 28, fy + 10, 29, 600, fg, 0, 0, ALIGN_CENTER);
+    hit_add(x + inset, fy, w - inset * 2, 57, edit_focus, edit_act, i, 1);
+  }
+  float fy = y + h - 84;
+  float applyX = rtl ? x + inset : x + w - inset - 222;
+  float resetX = rtl ? applyX + 236 : applyX - 236;
+  button(T("Apply"), applyX, fy, 222, 56, G.editRow == n);
+  hit_add(applyX, fy, 222, 56, edit_focus, edit_act, n, 0);
+  button(T("Reset"), resetX, fy, 222, 56, G.editRow == n + 1);
+  hit_add(resetX, fy, 222, 56, edit_focus, edit_act, n + 1, 0);
+}
+
+static Screen filterSheet = { .key = edit_key, .draw = edit_draw };
+Screen catScreen = {
+  .enter = enter, .key = key, .tick = tick, .draw = draw, .focused = focused, .open = open_it, .origin = origin,
+  .menu = card_menu
+};

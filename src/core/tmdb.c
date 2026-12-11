@@ -890,6 +890,10 @@ int tmdb_has_key(void) {
   drain();
   return key[0] != 0;
 }
+int tmdb_has_user_key(void) {
+  drain();
+  return key[0] && strcmp(key, builtin);
+}
 void tmdb_key_clear(void) {
   if (!inited)
     tmdb_init();
