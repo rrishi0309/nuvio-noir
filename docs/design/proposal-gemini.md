@@ -178,7 +178,7 @@ Built on Origin's `src/screens/whos.c` animated vector faces + PIN lock, refined
 |           (---)                 \=========/                 (---)                 (---)          |
 |          220x220                242x242 (+6px)             220x220               220x220         |
 |                                 + soft glow                                                      |
-|           Rishi                    Alex                    Guests                 Add            | y=656 (28px 600)
+|           Sam                      Alex                    Guests                 Add            | y=656 (28px 600)
 |         ★ Primary                🔒 Locked                                                       | y=694 (20px)
 |         4K DV · Atmos            Kids Safe                                                       | y=724 (18px dim)
 |                                                                                                  |
@@ -226,7 +226,7 @@ Built on Origin's `src/screens/whos.c` animated vector faces + PIN lock, refined
 |         | ██████████░░░░░░░░  | | █████████████░░░░░  | | (New Episode badge) | |              | |
 |         +---------------------+ +---------------------+ +---------------------+ +--------------+ |
 |                                                                                                  |
-|  y=842  Top Picks for Rishi                                                 (28px 600, x=104)    |
+|  y=842  Top Picks for Sam                                                   (28px 600, x=104)    |
 |  y=888  +-----------+ +-----------+ +-----------+ +-----------+ +-----------+ +-----------+ +--+ |
 |         | 216 x 324 | | 216 x 324 | | 216 x 324 | | 216 x 324 | | 216 x 324 | | 216 x 324 | |  | |
 |         |  (2:3)    | | [FOCUSED] | |  (2:3)    | |  (2:3)    | |  (2:3)    | |  (2:3)    | |  | |
@@ -239,7 +239,7 @@ Built on Origin's `src/screens/whos.c` animated vector faces + PIN lock, refined
 +-----------------------------------+
 |  (28, 32)  416 x 1016, r=40       |  Baked frosted glass (`sglass_bake`)
 |  +-----------------------------+  |  over dimmed Home (scrim BLACK_A(128))
-|  | (◉)  Rishi             [⇄]  |  |  Profile switcher row (92px tall)
+|  | (◉)  Sam               [⇄]  |  |  Profile switcher row (92px tall)
 |  +-----------------------------+  |
 |                                   |
 |  +-----------------------------+  |
