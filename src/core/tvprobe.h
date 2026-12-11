@@ -9,4 +9,8 @@ void tvprobe_refresh(void);
 /* A caller-owned copy of the last completed report, even during refresh. With a revision pointer, only
    copy on change. A caller with no report yet starts with revision 0. Safe on the phone server thread. */
 char *tvprobe_read(unsigned *revision, int *busy);
+typedef struct {
+  char release[64], model[96];
+} TvProbeIdentity;
+void tvprobe_identity(TvProbeIdentity *out);
 #endif

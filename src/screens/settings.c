@@ -43,6 +43,8 @@
 #include "ui/qrcard.h"
 #include "core/update.h"
 #include "screens/logcard.h"
+#include "screens/diagcard.h"
+#include "core/diag.h"
 #include "screens/tvreport.h"
 #include "screens/confirmcard.h"
 #include "screens/welcome.h"
@@ -386,7 +388,7 @@ static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[11];
+static Setting supS[12];
 static Setting profS[16];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -765,6 +767,9 @@ static void on_trakt_card(int on, void *ud) {
 }
 /* About: the update rows (as the update stands now) and Share logs */
 static unsigned aboutSeen;
+#if SB_WEBOS || SB_PREVIEW
+static int aboutDiag;
+#endif
 static int about_opts(void) {
   int n = 0;
   const char *av = update_avail();
@@ -800,6 +805,10 @@ static int about_opts(void) {
   set_s(&supS[n++], "updAuto", "Check for updates automatically",
         "When the app starts and every 6 hours. Off: only when you choose Check for updates", OO, 2, "true");
   set_act(&supS[n++], "__logs", "Share logs", "Open recent logs on your phone over Wi-Fi");
+#if SB_WEBOS || SB_PREVIEW
+  aboutDiag = diag_left() > 0;
+  set_act(&supS[n++], "__diag", "Remote diagnostics", aboutDiag ? "On · Home network only" : "Off");
+#endif
   set_act(&supS[n++], "__report", "Report a problem", "Open this project's GitHub issues");
   set_act(&supS[n++], "__tvreport", "This TV", "Display, sound and system capabilities");
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
@@ -2475,6 +2484,10 @@ static int key(int k) {
           }
       } else if (!strcmp(op->k, "__logs"))
         logcard_show();
+#if SB_WEBOS || SB_PREVIEW
+      else if (!strcmp(op->k, "__diag"))
+        diagcard_show();
+#endif
 #if SB_WEBOS
       else if (!strcmp(op->k, "__resetDolby")) {
         best_reset_dolby_lessons();
@@ -2543,7 +2556,11 @@ static void tick(float dt) {
     play_layout();
     S.dirty = 1;
   } /* a drive came or went, or its switch moved */
-  if (update_serial() != aboutSeen) {
+  if (update_serial() != aboutSeen
+#if SB_WEBOS || SB_PREVIEW
+      || (diag_left() > 0) != aboutDiag
+#endif
+  ) {
     for (int i = 0; i < ncat; i++)
       if (cats[i].opts == supS) {
         cats[i].n = about_opts();

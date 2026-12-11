@@ -1,6 +1,11 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "items": [
+    {
+      "icon": "g_phone",
+      "title": "Remote diagnostics",
+      "text": "Share live playback status and scrubbed logs with a watcher on your home network for 2 or 8 hours."
+    },
     {
       "icon": "wn_new",
       "title": "Nuvio Noir",

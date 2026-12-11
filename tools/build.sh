@@ -71,7 +71,8 @@ app() {
       *.m) o="$B/obj/$(echo "${f#$ROOT/src/}" | tr / _).o"; fl="$CFLAGS -fobjc-arc";;   # (Objective-C: UIKit calls, Apple targets)
       *) o="$B/obj/$(echo "${f#$ROOT/src/}" | tr / _).o"; fl="$CFLAGS";;
     esac
-    if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ -n "$newh" ] || [ "$B/sbkeys.h" -nt "$o" ]; then
+    if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ -n "$newh" ] || [ "$B/sbkeys.h" -nt "$o" ] ||
+       { [ "$f" = "$ROOT/src/core/diag.c" ] && [ "$B/diagbuild.h" -nt "$o" ]; }; then
       echo "$CC $fl -c '$f' -o '$o' 2>&1 | grep -v '^\$' || true; [ -f '$o' ]" >> "$c"; rm -f "$o"
     fi
     OBJS+=("$o")
@@ -93,6 +94,12 @@ build_one() {   # one target, or one CPU type of Android
   mkdir -p "$B/tp/ass" "$B/obj"
   if declare -F prepare_target >/dev/null; then prepare_target; fi
   python3 "$ROOT/tools/sbkeys.py" "$KEYS" "$B/sbkeys.h"
+  local commit diag_define
+  commit="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
+  diag_define="#define SB_DIAG_COMMIT \"$commit\""
+  if [ "$(cat "$B/diagbuild.h" 2>/dev/null)" != "$diag_define" ]; then
+    printf '%s\n' "$diag_define" > "$B/diagbuild.h"
+  fi
   CFLAGS="$OPT -std=c11 -D_GNU_SOURCE '-DSB_APP_ID=\"$APPID\"' -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $TFLAGS -I$ROOT/src/platform/$PLAT -include target.h -I$ROOT/src $DEP_INC -I$TP/freetype/include -I$TP/harfbuzz/src -I$TP/fribidi/lib -I$TP/config/fribidi -I$TP/cjson -I$TP/stb -I$TP/qrcodegen -I$TP/webp -I$TP/crypto -I$TP/libass -I$B"
   third_party
   app

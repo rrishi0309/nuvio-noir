@@ -10,6 +10,7 @@ expects it to read Dolby Vision from MKV.
 
 0. Put the TV on FlexConnect and set **Settings › Audio › Sound system** to
    **TV speakers or LG FlexConnect**.
+   Turn on **Remote diagnostics** if someone is watching remotely.
    Turn on **Stats for nerds** in **Settings › About**. Set **Dolby Vision route**
    and **Atmos declaration** to **Auto**. Use **Reset Dolby Vision lessons** there
    before each run. Replay the exact file that previously missed Atmos and

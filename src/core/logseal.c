@@ -452,6 +452,124 @@ char *logscrub_share(const char *text) {
   return s;
 }
 
+static size_t diag_private_field(const char *s) {
+  static const char *const keys[] = {
+    "account", "accountName", "account_name", "account name", "user", "username", "userId", "displayName",
+    "profileName", "email", "authorization", "cookie", "auth", "authKey", "auth_key", "apikey", "api_key",
+    "token", "access_token", "accessToken", "refresh_token", "refreshToken", "debridToken", "debrid_token",
+    "rd_token", "password", "passwd", "secret", "bearer", "serial", "serialNumber", "mac", "macAddress",
+    "device_name", "hardware_id", "mediaId", "sessionId"
+  };
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+    size_t n = strlen(keys[i]);
+    if (strncasecmp(s, keys[i], n) || is_word((unsigned char)s[n]))
+      continue;
+    const char *p = s + n;
+    if (*p == '"' || *p == '\'')
+      p++;
+    while (*p == ' ' || *p == '\t')
+      p++;
+    if (*p == ':' || *p == '=' || (!strcmp(keys[i], "bearer") && p > s + n))
+      return n;
+  }
+  return 0;
+}
+static int diag_url(const char *s) {
+  if ((s[0] == '/' && s[1] == '/') || !strncasecmp(s, "magnet:?", 8) ||
+      !strncmp(s, "/Users/", 7) || !strncmp(s, "/home/", 6))
+    return 1;
+  if (!is_alpha((unsigned char)*s))
+    return 0;
+  s++;
+  while (is_alnum((unsigned char)*s) || (*s && strchr("+.-", *s)))
+    s++;
+  return !strncmp(s, "://", 3);
+}
+static size_t diag_colon_address(const char *s) {
+  const char *p = s;
+  int colons = 0;
+  for (; is_hex((unsigned char)*p) || *p == ':' || *p == '.'; p++)
+    colons += *p == ':';
+  /* Ignore time-of-day in the app log's ISO timestamp and human timestamps. */
+  if (colons < 2 || (colons == 2 && p - s >= 8 && s[2] == ':' && s[5] == ':' &&
+                     is_digit(s[0]) && is_digit(s[1]) && is_digit(s[3]) && is_digit(s[4]) &&
+                     is_digit(s[6]) && is_digit(s[7]) && (p - s == 8 || s[8] == '.')))
+    return 0;
+  if (*p == '%') {
+    p++;
+    while (is_word((unsigned char)*p) || *p == '-' || *p == '.')
+      p++;
+  }
+  return (size_t)(p - s);
+}
+static size_t diag_dash_mac(const char *s) {
+  const char *p = s;
+  for (int i = 0; i < 6; i++) {
+    if (!is_hex((unsigned char)p[0]) || !is_hex((unsigned char)p[1]) || (i < 5 && p[2] != '-'))
+      return 0;
+    p += i < 5 ? 3 : 2;
+  }
+  return !is_hex((unsigned char)*p) ? (size_t)(p - s) : 0;
+}
+char *logscrub_diag(const char *text) {
+  Buf b = { 0 };
+  const char *p = text;
+  while (*p) {
+    const char *end = strchr(p, '\n');
+    const char *tag = *p == '[' ? p : strchr(p, ' ');
+    if (tag && *tag == ' ')
+      tag++;
+    /* Some producers log a truncated addon address without its scheme, or an arbitrary service payload. */
+    if (tag && (!end || tag < end) &&
+        (!strncmp(tag, "[nuvio] addon waiting for its manifest:", sizeof "[nuvio] addon waiting for its manifest:" - 1) ||
+         !strncmp(tag, "[nuvio] manifest failed ", sizeof "[nuvio] manifest failed " - 1) ||
+         !strncmp(tag, "[video] ev {", sizeof "[video] ev {" - 1) ||
+         !strncmp(tag, "[video] reply {", sizeof "[video] reply {" - 1) ||
+         !strncmp(tag, "[video] load {", sizeof "[video] load {" - 1))) {
+      if (tag > p)
+        b_put(&b, p, (size_t)(tag - p));
+      b_str(&b, "[private service data]");
+      p = end ? end : p + strlen(p);
+    }
+    while (*p && *p != '\n') {
+      int n;
+      size_t key = p == text || !is_word((unsigned char)p[-1]) ? diag_private_field(p) : 0;
+      size_t addr = p == text || !is_hex((unsigned char)p[-1]) ? diag_colon_address(p) : 0;
+      if (!addr && (p == text || !is_hex((unsigned char)p[-1])))
+        addr = diag_dash_mac(p);
+      if (key) {
+        /* A labeled value can contain spaces. Drop it and the rest of that line. */
+        b_put(&b, p, key);
+        b_str(&b, "=[redacted]");
+        p += strcspn(p, "\n");
+      } else if (diag_url(p)) {
+        while (link_ch((const unsigned char *)p, NULL, &n))
+          p += n;
+        b_str(&b, "[link]");
+      } else if (addr) {
+        b_str(&b, "[ip]");
+        p += addr;
+      } else {
+        uint32_t cp;
+        n = u8((const unsigned char *)p, &cp);
+        static const uint32_t min[] = { 0, 0, 0x80, 0x800, 0x10000 };
+        if ((cp < 0x20 && cp != '\t') || cp == 0x7f)
+          b_str(&b, " ");
+        else if ((n == 1 && cp >= 0x80) || cp < min[n] || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+          b_str(&b, "\xef\xbf\xbd");
+        else
+          b_put(&b, p, (size_t)n);
+        p += n;
+      }
+    }
+    if (*p)
+      b_put(&b, p++, 1);
+  }
+  char *strict = b_done(&b), *shared = logscrub_share(strict);
+  free(strict);
+  return shared;
+}
+
 /* ---- the code and the seal ---- */
 int plat_random(void *buf, int n); /* (platform/plat.h) */
 static int rnd(unsigned char *b, size_t n) {

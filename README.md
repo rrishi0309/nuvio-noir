@@ -23,6 +23,8 @@ Run `tools/build.sh mac --run` for the Mac preview. Run `tools/build.sh webos` f
 
 Nuvio Noir has no analytics, crash uploader or developer log relay. **Settings → About → Share logs** saves a scrubbed snapshot and shows a QR code for a local HTTP page that expires after 15 minutes. **This TV** keeps its own report and offers a separate 15-minute phone link. Your settings, account session and logs are stored on your device. Opening **Report a problem** takes you to GitHub Issues. You choose what to submit.
 
+**Remote diagnostics** is off by default. If enabled, the time-limited feed and watcher stay on your home network. [Remote diagnostics guide](docs/DIAGNOSTICS.md)
+
 Requests reveal your IP address to the recipient. Most app requests also identify the version and platform in the User-Agent. Which services receive requests depends on the features you use:
 
 | External hosts | Why the app contacts them |

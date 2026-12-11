@@ -12,6 +12,7 @@
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/json.h"
+#include "core/diag.h"
 #include "core/net.h"
 #include "core/store.h"
 #include "core/subs.h"
@@ -347,6 +348,11 @@ static struct {
   char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], sname[600], saddon[96], url[SB_URL_MAX],
       alt[SB_URL_MAX];
   int altTried, p2pRetried;
+#if SB_WEBOS || SB_PREVIEW
+  const char *diagFallback;
+  char diagError[300], diagVideoCodec[32];
+  int diagHeaderProxy;
+#endif
   double lastPos;
   int isTrailer, isHls;
   cJSON *meta;
@@ -813,11 +819,23 @@ static void xline_draw(XLine *x, const char *t, float tx, float y, int px, uint3
 static void set_status(const char *t) {
   snprintf(status, sizeof status, "%s", t ? t : "");
 }
+#if SB_WEBOS || SB_PREVIEW
+static void diag_video_error(char *out, int cap) {
+#if SB_WEBOS
+  video_error_copy(out, cap);
+#else
+  snprintf(out, (size_t)cap, "%s", video_error());
+#endif
+}
+#endif
 /* a stream the app chose (the best one, the next episode's, Resume's remembered one) rather than one picked from a
    list: when it fails before its picture ever ran, the next best is tried by itself, a few times at most */
 #define AUTO_TRIES 5
 static int autoPick, autoTries, autoFromStart; /* autoFromStart: "Watch from the beginning", kept by the retries */
 static void fail(const char *t) {
+#if SB_WEBOS || SB_PREVIEW
+  snprintf(P.diagError, sizeof P.diagError, "%s", t);
+#endif
   fprintf(stderr, "[player] %s | %s %s %s\n", t, P.type, P.id, P.vid);
   P.failed = 1;
   video_unload();
@@ -2644,6 +2662,17 @@ static const char *dv_route_label(int route) {
     return "TS";
   }
 }
+static void dv_profile(char out[20], int p) {
+  int compat = p == 8 ? mkv_dovi_compat(mkv) : 0;
+  if (p == 7 && P.dts.conv == 2 && P.dts.dvOut == 8)
+    snprintf(out, 20, "7 → 8.1");
+  else if (p == 8 && (compat == 1 || compat == 4))
+    snprintf(out, 20, "8.%d", compat);
+  else if (p > 0)
+    snprintf(out, 20, "%d", p);
+  else
+    snprintf(out, 20, "?");
+}
 static void dv_report_tick(void) {
   if (P.isTrailer || !P.live || P.dts.conv == 1)
     return;
@@ -2653,16 +2682,8 @@ static void dv_report_tick(void) {
     if (!video_hdr(hdr, sizeof hdr) || !strcasestr(hdr, "dolby"))
       return;
   }
-  int compat = p == 8 ? mkv_dovi_compat(mkv) : 0;
   char profile[20];
-  if (p == 7 && P.dts.conv == 2 && P.dts.dvOut == 8)
-    snprintf(profile, sizeof profile, "7 → 8.1");
-  else if (p == 8 && (compat == 1 || compat == 4))
-    snprintf(profile, sizeof profile, "8.%d", compat);
-  else if (p > 0)
-    snprintf(profile, sizeof profile, "%d", p);
-  else
-    snprintf(profile, sizeof profile, "?");
+  dv_profile(profile, p);
   const char *route = P.dts.conv == 2 ? dv_route_label(P.dts.fmp4) : "Direct";
   VidTrack audio = audio_playing_report();
   const char *codec = audio.codec;
@@ -2904,6 +2925,9 @@ static void audio_restore_native(int ord, double at) {
     return;
   }
   P.dts.priorProxy = dv_proxy_stats();
+#if SB_WEBOS || SB_PREVIEW
+  P.diagFallback = "Direct file";
+#endif
   hls_conv_stop();
   if (P.prompt.k == PR_DV_ATMOS)
     dismiss_prompt();
@@ -2920,6 +2944,10 @@ static int dv_retry_ts(const char *why) {
   if (!P.dts.fmp4)
     return 0;
   int retry = dv_ts_allowed(P.dts.dv);
+#if SB_WEBOS || SB_PREVIEW
+  snprintf(P.diagError, sizeof P.diagError, "%s", why);
+  P.diagFallback = retry ? "MPEG-TS" : "Direct file";
+#endif
   fprintf(stderr, "[dv] %s failed (%s), trying %s\n", dv_route_label(P.dts.fmp4), why,
           retry ? "MPEG-TS" : "the original file");
   if (!retry)
@@ -2950,6 +2978,10 @@ static void dts_fallback_native(int reload, double at, const char *why) {
   }
   if (P.dts.fellBack)
     return; /* (once: nothing converts after a fallback, so nothing calls it again) */
+#if SB_WEBOS || SB_PREVIEW
+  P.diagFallback = "Direct file";
+  snprintf(P.diagError, sizeof P.diagError, "%s", why);
+#endif
   P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop(); /* (a converter's late answer is dropped with it) */
   P.dts.conv = 0;
@@ -3160,13 +3192,17 @@ static void dts_conv_tick(void) {
     /* the whole opening, a Dolby Vision retry included (convT0 is set once for it); P2P: the file's parts come slower
      */
     if (now_() - P.dts.convT0 > (P.isP2p ? 60 : 30) / (P.dts.forced ? 2 : 1)) {
-      if (dv_retry_ts("the converter took too long to open the file"))
+      const char *whyTimeout = "the converter took too long to open the file";
+#if SB_WEBOS || SB_PREVIEW
+      snprintf(P.diagError, sizeof P.diagError, "%s", whyTimeout);
+#endif
+      if (dv_retry_ts(whyTimeout))
         return;
       if (P.dts.copyA && P.dts.dv) {
         audio_restore_native(P.dts.convOrd, P.dts.convAt);
         return;
       }
-      dts_fallback_native(1, P.dts.convAt, "the converter took too long to open the file");
+      dts_fallback_native(1, P.dts.convAt, whyTimeout);
       return;
     }
     int st = hls_conv_poll(url, sizeof url, why, sizeof why, &ci);
@@ -3181,12 +3217,18 @@ static void dts_conv_tick(void) {
       return;
     }
     if (st < 0) {
+#if SB_WEBOS || SB_PREVIEW
+      snprintf(P.diagError, sizeof P.diagError, "%s", why);
+#endif
       fprintf(stderr, "[dts] audio track %d: %s\n", P.dts.convOrd, why);
       if (dv_retry_ts(why))
         return;
       if (P.dts.copyA) {
         audio_restore_native(P.dts.convOrd, P.dts.convAt);
       } else if (P.dts.dv == 7) { /* (profile 5 has no such retry: the stream would be the same) */
+#if SB_WEBOS || SB_PREVIEW
+        P.diagFallback = "Re-stream without Dolby Vision conversion";
+#endif
         P.dts.dv = 0;
         audio_open_conversion();
       } else {
@@ -3210,6 +3252,9 @@ static void dts_conv_tick(void) {
     P.dts.played = 0;
     refresh_tray(3);
     P.dts.hevc = strstr(ci.vcodec, "hevc") != NULL;
+#if SB_WEBOS || SB_PREVIEW
+    snprintf(P.diagVideoCodec, sizeof P.diagVideoCodec, "%s", ci.vcodec);
+#endif
     /* (the codec the converter found decides: HEVC known only now clears the "no" all the same when its picture runs;
        a name that said HEVC for H.264, or one stream rather than segments (not what the "no" is about): the usual
        wait) */
@@ -3306,6 +3351,9 @@ static int hls_video_refused(const char *why, int videoErr) {
   return strcasestr(why, "codec") != NULL;
 }
 static void dts_conv_failed(const char *why, int videoErr) {
+#if SB_WEBOS || SB_PREVIEW
+  snprintf(P.diagError, sizeof P.diagError, "%s", why);
+#endif
   if (P.r81.on) { /* (#81: no retry, no original stream) */
     r81_fail(why);
     return;
@@ -3334,6 +3382,9 @@ static void dts_conv_failed(const char *why, int videoErr) {
     return;
   }
   if (P.dts.dv == 7) {
+#if SB_WEBOS || SB_PREVIEW
+    P.diagFallback = "Re-stream without Dolby Vision conversion";
+#endif
     video_unload();
     audio_reload_at(at);
     P.dts.conv = 1;
@@ -6974,7 +7025,12 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   snprintf(P.alt, sizeof P.alt, "%s", nextAlt);
   nextAlt[0] = 0;
   if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) {
-    hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url);
+    int proxied = hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url);
+#if SB_WEBOS || SB_PREVIEW
+    P.diagHeaderProxy = proxied;
+#else
+    (void)proxied;
+#endif
     fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url);
   } /* every request for it carries them */
   char info[700];
@@ -8093,6 +8149,10 @@ void player_tick(float dt) {
       p2p_moved_recently()) { /* the P2P stream's storage moved (a USB drive pulled out): the same stream once more,
                                  same moment */
     P.p2pRetried = 1;
+#if SB_WEBOS || SB_PREVIEW
+    P.diagFallback = "Retry after P2P storage moved";
+    diag_video_error(P.diagError, sizeof P.diagError);
+#endif
     P.startAt = P.loadAt > 0 ? P.loadAt : P.lastPos > 0 ? P.lastPos : 0;
     P.didResume = 0;
     P.loadAt = 0;
@@ -8104,6 +8164,10 @@ void player_tick(float dt) {
   if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
     if (P.alt[0] && !P.altTried) {
       P.altTried = 1;
+#if SB_WEBOS || SB_PREVIEW
+      P.diagFallback = "Alternative source";
+      diag_video_error(P.diagError, sizeof P.diagError);
+#endif
       P.r81.release = 0;
       fprintf(stderr, "[player] error, the fallback URL\n");
       /* the place asked and not yet reached, else the last one reached */
@@ -11828,6 +11892,121 @@ void player_touch2(int type, float x0, float y0, float x1, float y1) {
     GS.pinchDone = 0;
   }
 }
+
+#if SB_WEBOS || SB_PREVIEW
+void player_diag(cJSON *status) {
+  cJSON *sound = cJSON_AddObjectToObject(status, "soundPath");
+  cJSON *lessons = cJSON_AddObjectToObject(status, "dolbyVisionLessons");
+  const char *output = "", *immersive = "", *declaration = "", *evidence = "";
+#if SB_WEBOS
+  const SoundPath *path = best_sound_path();
+  output = path->rawOutput;
+  diag_string(sound, "path", dv_sound_path());
+  diag_string(sound, "digitalSoundOutput", path->rawDigital);
+  diag_string(sound, "eArcSupport", path->rawEarc);
+#else
+  diag_string(sound, "path", "");
+  diag_string(sound, "digitalSoundOutput", "");
+  diag_string(sound, "eArcSupport", "");
+#endif
+  diag_string(sound, "soundOutput", output);
+  cJSON_AddNumberToObject(sound, "passthroughMask", best_audio_passthrough());
+  static const char *const keys[] = { "dv81Fmp4", "dv5Fmp4", "dv81Hls", "dv5Hls", "hlsHevcOk",
+                                      "dv81Fmp4Atmos", "dv5Fmp4Atmos", "dv81TsAtmos", "dv5TsAtmos" };
+  for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+    int value = best_learned(keys[i]);
+    if (value < 0)
+      cJSON_AddNullToObject(lessons, keys[i]);
+    else
+      cJSON_AddBoolToObject(lessons, keys[i], value);
+  }
+  cJSON_AddBoolToObject(lessons, "nativeMkv", best_native_dv_mkv(plat_device_name()));
+  if (!P.open || P.closing || (!P.started && !P.failed) || P.isTrailer) {
+    cJSON_AddNullToObject(status, "nowPlaying");
+    return;
+  }
+  cJSON *p = cJSON_AddObjectToObject(status, "nowPlaying");
+  int converted = P.dts.conv == 2;
+  VidState state = video_state();
+  const char *st = P.failed || state == VID_ERROR ? "error"
+                   : state == VID_BUFFERING      ? "buffering"
+                   : P.ended                    ? "ended"
+                   : paused()                   ? "paused"
+                   : P.live                     ? "playing"
+                                                 : "starting";
+  char codec[32] = "", hdr[32] = "", profile[20] = "", lang[16] = "";
+#if SB_WEBOS
+  VidDolbyReport v;
+  video_dolby_report(&v);
+  immersive = v.audioImmersive;
+  declaration = v.declared;
+  evidence = v.evidence;
+  video_codec(codec, sizeof codec);
+#endif
+  if (!codec[0] && converted)
+    snprintf(codec, sizeof codec, "%s", P.diagVideoCodec);
+  if (!codec[0])
+    mkv_video_codec(mkv, codec, sizeof codec);
+  video_hdr(hdr, sizeof hdr);
+  int dv = mkv_dovi(mkv, NULL);
+  if (dv <= 0 && converted)
+    dv = P.dts.dv;
+  if (dv > 0 || strcasestr(hdr, "dolby"))
+    dv_profile(profile, dv);
+
+  VidTrack a = audio_playing_report();
+  AudioTracks tracks;
+  audio_read(&tracks);
+  int index = converted ? P.dts.convOrd : audio_native_current();
+  int ord = audio_file_current(&tracks);
+  for (int i = 0; !converted && i < tracks.nNative; i++)
+    if (tracks.native[i].idx == index) {
+      snprintf(lang, sizeof lang, "%s", tracks.native[i].lang);
+      break;
+    }
+  if (!*lang && ord >= 0 && ord < tracks.nFile)
+    snprintf(lang, sizeof lang, "%s", tracks.file[ord].lang);
+  if (!*lang && converted && index >= 0 && index < P.dts.nOriginal)
+    snprintf(lang, sizeof lang, "%s", P.dts.original[index].lang);
+  const char *audio = converted ? (P.dts.copyA ? P.dts.copiedCodec : "AC3") : a.codec;
+  int channels = converted && P.dts.outCh > 0 ? P.dts.outCh : a.channels;
+  HlsConvStats proxy = dv_proxy_stats();
+  const char *route = "Direct";
+  if (converted)
+    route = P.dts.indexed ? dv_route_label(P.dts.fmp4) : "Continuous proxy";
+  else if (P.isP2p)
+    route = "P2P";
+  else if (P.diagHeaderProxy && !P.altTried)
+    route = "Direct through header proxy";
+  else if (P.isHls)
+    route = "Direct HLS";
+  char error[sizeof P.diagError] = "";
+  if (state == VID_ERROR)
+    diag_video_error(error, sizeof error);
+
+  diag_string(p, "playbackState", st);
+  diag_string(p, "route", route);
+  diag_string(p, "dolbyVisionProfile", profile);
+  diag_string(p, "videoCodec", codec);
+  diag_string(p, "hdrType", hdr);
+  cJSON_AddNumberToObject(p, "fps", video_fps());
+  diag_string(p, "audioCodec", audio);
+  cJSON_AddNumberToObject(p, "audioChannels", channels);
+  cJSON_AddNumberToObject(p, "audioTrackIndex", index);
+  diag_string(p, "audioLanguage", lang);
+  diag_string(p, "atmosDeclaration", declaration);
+  diag_string(p, "atmosEvidence", evidence);
+  diag_string(p, "immersive", immersive);
+  diag_string(p, "soundOutput", output);
+  cJSON_AddNumberToObject(p, "positionSeconds", video_time());
+  cJSON_AddNumberToObject(p, "durationSeconds", dur());
+  cJSON_AddBoolToObject(p, "buffering", state == VID_LOADING || state == VID_BUFFERING || P.dts.conv == 1);
+  cJSON_AddNumberToObject(p, "proxyRequests", (double)proxy.playlists + proxy.inits + proxy.video + proxy.audio);
+  cJSON_AddNumberToObject(p, "proxyCuts", proxy.cuts);
+  diag_string(p, "fallback", P.r81.on ? "Continuous proxy for resume" : P.diagFallback);
+  diag_string(p, "lastError", *error ? error : *P.diagError ? P.diagError : proxy.packError);
+}
+#endif
 
 /* Stats for nerds: what plays and how, a few short lines (n of them filled) */
 int player_nerd_lines(char (*out)[120], int max) {
