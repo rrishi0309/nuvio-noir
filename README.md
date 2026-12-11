@@ -29,6 +29,10 @@ style with Netflix-style browsing and recommendations.
 The Mac preview and LG webOS ARMv7 package use tools installed outside the repo
 in `~/origin-build`. [Build and release instructions](docs/BUILDING.md)
 
+**Never commit keys or personal data.** TMDB/Trakt keys, debrid tokens, account
+sessions and your TV's address belong in `~/origin-build/keys.env` or your shell
+environment, never in this repository, and published releases are built without keys.
+
 ## Install on the TV
 
 Install through Developer Mode or the Homebrew Channel. The app ID is
