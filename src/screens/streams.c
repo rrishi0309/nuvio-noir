@@ -952,12 +952,15 @@ static void layout(void) {
   const char *sound = T("Sound output unknown");
 #if SB_WEBOS
   const SoundPath *path = best_sound_path();
-  if (path->out == SOUND_OUT_LOCAL)
+  const char *mode = store_get("soundSystem", "auto");
+  if (path->out == SOUND_OUT_LOCAL || (path->out == SOUND_OUT_UNKNOWN && !strcmp(mode, "speakers")))
     sound = T("TV speakers or FlexConnect");
+  else if (path->out == SOUND_OUT_ARC || path->link == SOUND_LINK_ARC)
+    sound = T("HDMI ARC");
   else if (path->out == SOUND_OUT_EARC)
     sound = T("HDMI eARC");
-  else if (path->out == SOUND_OUT_ARC)
-    sound = T("HDMI ARC");
+  else if (path->out == SOUND_OUT_UNKNOWN && !strcmp(mode, "receiver"))
+    sound = T("eARC selected");
 #endif
   const char *hdr = !in.caps ? T("HDR support unknown") : in.caps->dv && in.caps->hdr ? T("Dolby Vision / HDR10") :
                     in.caps->dv ? T("Dolby Vision") : in.caps->hdr ? T("HDR10") : T("SDR");

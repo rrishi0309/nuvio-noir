@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef SB_BEST_PURE
+#include "core/hproxy.h"
 #include "core/store.h"
 #include "platform/plat.h"
 
@@ -15,12 +16,17 @@ FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
                        .nativeDvMkv = best_native_dv_mkv(plat_device_name()), .durMin = durMin,
                        .mbps = best_net_mbps(), .audioLang = audioLang, .immersive = -1 };
 #if SB_WEBOS
+  static int noConverter = -1;
+  if (noConverter < 0)
+    noConverter = !hls_conv_available();
+  in.noConverter = noConverter;
   const char *route = store_get("dvRoute", "auto");
-  in.keepDv7 = !strcmp(route, "direct") || (!strcmp(route, "auto") &&
+  in.keepDv7 = in.noConverter || !strcmp(route, "direct") || (!strcmp(route, "auto") &&
                (best_dv_prefer() || !strcmp(store_get("dv7Convert", "true"), "false")));
-  in.forceDvRestream = strcmp(route, "auto") && strcmp(route, "direct");
+  in.forceDvRestream = !in.noConverter && strcmp(route, "auto") && strcmp(route, "direct");
   const SoundPath *path = best_sound_path();
-  in.noAtmos = path->out == SOUND_OUT_ARC ||
+  in.noAtmos = (path->out == SOUND_OUT_UNKNOWN && !strcmp(store_get("soundSystem", "auto"), "auto")) ||
+               path->out == SOUND_OUT_ARC || path->link == SOUND_LINK_ARC ||
                (path->out == SOUND_OUT_EARC && path->digital == SOUND_DIGITAL_PCM);
 #endif
   return in;
@@ -100,7 +106,7 @@ static FmtRoute route_of(const Stream *s, const FmtFactsInput *in, const char *l
   if (dv && mkv) {
     if (in->nativeDvMkv && (*profile == '5' || *profile == '8'))
       return FMT_ROUTE_DIRECT;
-    return *profile == '5' ? FMT_ROUTE_LOCAL : FMT_ROUTE_AUTO;
+    return *profile == '5' && !in->noConverter ? FMT_ROUTE_LOCAL : FMT_ROUTE_AUTO;
   }
   if (dv && !extension(s->filename, ".mp4", 0) && !extension(s->url, ".mp4", 1) && !word_at(label, "mp4"))
     return FMT_ROUTE_AUTO;
@@ -200,6 +206,10 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
   if (convert) {
     char companion[32], plays[32];
     int other = best_dolby_companion(label, companion, sizeof companion);
+    if (!other && in->noConverter) {
+      chip(c, FMT_UNKNOWN, name, NULL);
+      return 0;
+    }
     dolby_word(other ? companion : best_converted_audio(audio), plays, sizeof plays, 1);
     if (other && route == FMT_ROUTE_LOCAL && strstr(plays, "Atmos") && immersive <= 0) {
       char *at = strstr(plays, " Atmos");
@@ -315,7 +325,8 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   char companion[32];
   int namedCompanion = convert && best_dolby_companion(label, companion, sizeof companion);
   FmtRoute route = in->route == FMT_ROUTE_AUTO
-                       ? route_of(s, in, label, !strncmp(hdr, "DV", 2), prof, convert && !namedCompanion)
+                       ? route_of(s, in, label, !strncmp(hdr, "DV", 2), prof,
+                                  convert && !namedCompanion && !in->noConverter)
                        : in->route;
   if (!in->observed && !strcmp(prof, "7") && codec == SOUND_TRUEHD && receiver)
     route = FMT_ROUTE_DIRECT;

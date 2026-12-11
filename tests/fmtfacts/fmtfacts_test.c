@@ -268,6 +268,10 @@ int main(void) {
   f = facts("HDR10+ DTS 5.1", "example.mkv");
   fmtfacts_badges(&f, badges, sizeof badges);
   assert(!strcmp(badges, "HDR10+ → HDR10 · DTS → DD 5.1"));
+  in.noConverter = 1;
+  f = facts("DTS 5.1", "example.mkv");
+  assert(f.audio.state == FMT_UNKNOWN);
+  in.noConverter = 0;
   f = facts("DV Opus", "example.mkv");
   fmtfacts_badges(&f, badges, sizeof badges);
   assert(!*badges);

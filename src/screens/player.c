@@ -1251,12 +1251,18 @@ static struct {
 } SL;
 static int embKind[EMB_MAX], embSdh[EMB_MAX]; /* the listed embedded tracks: 1 plain text, 2 SubStation, 0 unknown (the TV's list) */
 static void subtitle_flags(char *out, size_t cap, int flags) {
+  if (!flags)
+    return;
   size_t n = strlen(out);
-  snprintf(out + n, cap - n, "%s%s%s%s", flags & TRACK_FORCED ? " · " : "",
-           flags & TRACK_FORCED ? T("Forced") : "", flags & TRACK_SDH ? " · " : "",
+  snprintf(out + n, cap - n, "%s%s%s%s", n ? " · " : "",
+           flags & TRACK_FORCED ? T("Forced") : "", flags == (TRACK_FORCED | TRACK_SDH) ? " · " : "",
            flags & TRACK_SDH ? T("SDH") : "");
 }
-static void emb_label(int i, char *out, size_t cap) {
+static int emb_flags(int i) {
+  const VidTrack *t = &P.emb[i];
+  return track_subtitle_flags(t->name) | (t->forced ? TRACK_FORCED : 0) | (embSdh[i] ? TRACK_SDH : 0);
+}
+static void emb_language(int i, char *out, size_t cap) {
   const VidTrack *t = &P.emb[i];
   const char *ln = lang_name(t->lang);
   if (*ln)
@@ -1267,8 +1273,10 @@ static void emb_label(int i, char *out, size_t cap) {
     snprintf(out, cap, "%s", t->name);
   else
     snprintf(out, cap, "%s %d", T("Track"), i + 1);
-  int flags = track_subtitle_flags(t->name) | (t->forced ? TRACK_FORCED : 0) | (embSdh[i] ? TRACK_SDH : 0);
-  subtitle_flags(out, cap, flags);
+}
+static void emb_label(int i, char *out, size_t cap) {
+  emb_language(i, out, cap);
+  subtitle_flags(out, cap, emb_flags(i));
 }
 static void sub_begin(void) {
   SL.tok++;
@@ -3188,10 +3196,14 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
   else
     aud_label(v, fmt, sizeof fmt);
   TrackOrder key = audio_order_key(a, i, NULL, 0);
-  if (key.role == 2)
-    snprintf(detail, detailCap, "%s%s%s", T("Commentary"), *fmt ? " · " : "", fmt);
-  else if (key.atmos)
-    snprintf(detail, detailCap, "%s%s%s", T("Atmos"), *fmt ? " · " : "", fmt);
+  if (key.role == 2 || key.atmos) {
+    int commentary = key.role == 2;
+    FmtChip format;
+    fmtfacts_track(file ? file->codec : v->codec, file ? file->channels : v->channels, key.atmos ? 1 : -1, 0,
+                   &format);
+    snprintf(detail, detailCap, "%s%s%s", commentary ? T("Commentary") : "",
+             commentary && format.text[0] ? " · " : "", format.text);
+  }
   else if (!*name || !strcasecmp(name, label) || (file && !strcasecmp(name, aud_codec_name(file->codec))))
     snprintf(detail, detailCap, "%s", fmt);
   else if (!*fmt || !strncasecmp(name, fmt, strlen(fmt)))
@@ -5318,7 +5330,8 @@ static void tray_data(void) {
             if (!sub_lang_shown(P.emb[i].lang) && strcmp(P.curSub, k))
               continue; /* (Subtitles shown: the one on stays) */
             x = col_add(c1, 4);
-            emb_label(i, x->lb, 200);
+            emb_language(i, x->lb, sizeof x->lb);
+            subtitle_flags(x->sub, sizeof x->sub, emb_flags(i));
             x->i = P.emb[i].idx;
             x->on = !strcmp(P.curSub, k);
             x->spin = x->on && SL.wait;
@@ -5344,7 +5357,7 @@ static void tray_data(void) {
           snprintf(x->lb, 200, "%s %d", T(P.ext[i].name), P.ext[i].n); /* the page's two spaces show as one */
         else
           snprintf(x->lb, 200, "%s", T(P.ext[i].name));
-        subtitle_flags(x->lb, sizeof x->lb, track_subtitle_flags(P.ext[i].rel) | track_subtitle_flags(P.ext[i].label));
+        subtitle_flags(x->sub, sizeof x->sub, track_subtitle_flags(P.ext[i].rel) | track_subtitle_flags(P.ext[i].label));
         x->on = i == onExt;
         x->spin = x->on && SL.wait;
         x->ls = 1;
