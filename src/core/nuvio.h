@@ -15,6 +15,7 @@ void nv_logout(void); /* ends the session and forgets everything kept for it her
 int nv_session_lost(void); /* the server refused the kept session: once true, the app shows sign-in again */
 
 /* the code on the TV: cb(ok, err) then nv_qr_code() / nv_qr_link() hold what to show */
+void nv_login_cancel(void); /* discard replies from an abandoned sign-in attempt */
 void nv_qr_start(NvDoneCb cb, void *ud);
 const char *nv_qr_code(void);
 const char *nv_qr_link(void);

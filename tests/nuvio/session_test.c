@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_REQUESTS 40
+#define MAX_REQUESTS 64
 static struct {
   char url[700], headers[3000], body[1000];
   NetCb cb;
@@ -36,6 +36,7 @@ unsigned net_send(const char *method, const char *url, const char *headers, cons
 
 void lib_invalidate(void) {}
 void recs_account_changed(void) {}
+const char *plat_device_name(void) { return "fixture"; }
 void plat_thread_background(int nice) { (void)nice; }
 #include <SDL2/SDL.h>
 Uint64 SDL_GetPerformanceFrequency(void) { return 1000; }
@@ -131,6 +132,29 @@ static void profile_locks(void) {
   nv_logout();
 }
 
+static void abandoned_login(int exchanging) {
+  int ok = -1;
+  unsigned start = count;
+  nv_qr_start(done, &ok);
+  reply(start, 200, "{\"access_token\":\"anon\"}");
+  reply(start + 1, 200, "{\"device_code\":\"dc\",\"user_code\":\"user\",\"verification_uri_complete\":\"https://account.invalid\"}");
+  assert(ok == 1);
+  unsigned poll = count;
+  ok = -1;
+  nv_qr_poll(done, &ok);
+  if (exchanging) {
+    reply(poll, 200, "{\"status\":\"approved\"}");
+    assert(count == poll + 2 && strstr(requests[poll + 1].url, "tv-logins-exchange"));
+  }
+  nv_login_cancel(); /* switching services abandons this login before the callback */
+  unsigned after = count;
+  if (exchanging)
+    reply(poll + 1, 200, "{\"access_token\":\"stale-session\",\"refresh_token\":\"stale-refresh\"}");
+  else
+    reply(poll, 200, "{\"status\":\"approved\"}");
+  assert(count == after && !nv_signed_in() && ok == -1);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
@@ -141,5 +165,7 @@ int main(int argc, char **argv) {
   late_refresh(0);
   late_refresh(1);
   profile_locks();
+  abandoned_login(0);
+  abandoned_login(1);
   puts("account session and profile tests passed");
 }

@@ -73,14 +73,14 @@ typedef struct NvReq {
   char path[400];
   char *body;
   int bear, retried, fb, get, writeGen, refresh;
-  unsigned authGen;
+  unsigned authGen, loginGen;
   RawCb cb;
   BodyCb bcb;
   void *ud;
 } NvReq;
 static char qrBearer[2048];
 static int lost;
-static unsigned authGen = 1;
+static unsigned authGen = 1, loginGen = 1;
 static int syncGen = 1; /* moves with the profile */
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
@@ -97,6 +97,10 @@ static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   if (r->authGen && r->authGen != authGen) {
     if (r->refresh)
       r->cb = NULL;
+    finish(r, -1, NULL);
+    return;
+  }
+  if (r->loginGen && r->loginGen != loginGen) {
     finish(r, -1, NULL);
     return;
   }
@@ -136,7 +140,7 @@ static void send_req(NvReq *r) {
   else
     net_post_hdr_t(url, r->body, "application/json", hdr, 25000, on_resp, r);
 }
-static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, BodyCb bcb, void *ud, int writeGen) {
+static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, BodyCb bcb, void *ud, int writeGen, unsigned attempt) {
   init();
   NvReq *r = calloc(1, sizeof *r);
   snprintf(r->path, sizeof r->path, "%s", path);
@@ -148,6 +152,7 @@ static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, Body
   r->bcb = bcb;
   r->ud = ud;
   r->writeGen = writeGen;
+  r->loginGen = attempt;
   if (!nv_configured()) {
     finish(r, 0, NULL);
     return;
@@ -165,7 +170,7 @@ static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, Body
 static void post(const char *path, cJSON *body, int bear, RawCb cb, void *ud) { /* takes body */
   char *t = body ? cJSON_PrintUnformatted(body) : strdup("{}");
   cJSON_Delete(body);
-  post_str(path, t, bear, cb, NULL, ud, 0);
+  post_str(path, t, bear, cb, NULL, ud, 0, 0);
 }
 static void table_get(const char *table, const char *query, RawCb cb,
                       void *ud) { /* a table read: GET /rest/v1/<table>?<query> */
@@ -196,7 +201,7 @@ static void rpc(const char *fn, cJSON *params, RawCb cb, void *ud) {
 static void rpc_body(const char *fn, char *body, BodyCb cb, void *ud, int writeGen) {
   char p[128];
   snprintf(p, sizeof p, "/rest/v1/rpc/%s", fn);
-  post_str(p, body, BEAR_USER, NULL, cb, ud, writeGen);
+  post_str(p, body, BEAR_USER, NULL, cb, ud, writeGen, 0);
 }
 
 /* the session: kept fresh with the refresh token; requests that arrive meanwhile wait for it */
@@ -307,6 +312,7 @@ void nv_scope(int index, char *out, size_t cap) { /* the file names of a profile
   snprintf(out, cap, "nv-%s-p%d", o, index);
 }
 void nv_logout(void) {
+  nv_login_cancel();
   const char *access = store_get("nvAccess", NULL);
   if (access && *access && !lost && nv_configured()) {
     char url[700], headers[3000];
@@ -404,10 +410,21 @@ int acct_restore_kept(void) {
 typedef struct {
   NvDoneCb cb;
   void *ud;
-  char email[128];
+  unsigned attempt;
+  int triedAnonymous;
 } Box;
 static char qrNonce[48], qrDevice[160], qrUser[32], qrLink[400];
 static double qrPoll = 3;
+void nv_login_cancel(void) {
+  loginGen++;
+  qrBearer[0] = qrNonce[0] = qrDevice[0] = qrUser[0] = qrLink[0] = 0;
+}
+
+static void login_post(const char *path, cJSON *body, int bear, RawCb cb, Box *x) {
+  char *text = body ? cJSON_PrintUnformatted(body) : strdup("{}");
+  cJSON_Delete(body);
+  post_str(path, text, bear, cb, NULL, x, 0, x->attempt);
+}
 const char *nv_qr_code(void) {
   return qrUser;
 }
@@ -428,6 +445,10 @@ static void make_nonce(void) {
 }
 static void on_qr_session(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *dc = js_str(row, "device_code", NULL), *uc = js_str(row, "user_code", NULL),
              *link = js_str(row, "verification_uri_complete", NULL);
@@ -452,29 +473,34 @@ static void start_session(Box *x) {
   cJSON_AddStringToObject(p, "p_redirect_base_url", nvLinkBase);
   cJSON_AddStringToObject(p, "p_device_type", "tv");
   cJSON_AddStringToObject(p, "p_device_name", plat_device_name());
-  post("/rest/v1/rpc/start_device_login_session", p, BEAR_QR, on_qr_session, x);
+  login_post("/rest/v1/rpc/start_device_login_session", p, BEAR_QR, on_qr_session, x);
 }
 static void on_anon(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const char *at = js_str(j, "access_token", NULL);
   if (st == 200 && at) {
     snprintf(qrBearer, sizeof qrBearer, "%s", at);
     start_session(x);
     return;
   }
-  if (!x->email[0]) {
-    x->email[0] = 1;
-    post("/auth/v1/token?grant_type=anonymous", NULL, BEAR_KEY, on_anon, x);
+  if (!x->triedAnonymous) {
+    x->triedAnonymous = 1;
+    login_post("/auth/v1/token?grant_type=anonymous", NULL, BEAR_KEY, on_anon, x);
     return;
   } /* (the second way in, once) */
   x->cb(0, "Couldn\xe2\x80\x99t reach Nuvio", x->ud);
   free(x);
 }
 void nv_qr_start(NvDoneCb cb, void *ud) {
+  nv_login_cancel();
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
-  qrUser[0] = qrLink[0] = 0;
+  x->attempt = loginGen;
   if (!nv_configured()) {
     cb(0, "This build has no Nuvio settings", ud);
     free(x);
@@ -483,7 +509,7 @@ void nv_qr_start(NvDoneCb cb, void *ud) {
   cJSON *b = cJSON_CreateObject();
   cJSON *d = cJSON_AddObjectToObject(b, "data");
   cJSON_AddStringToObject(d, "tv_client", "webos");
-  post("/auth/v1/signup", b, BEAR_KEY, on_anon, x);
+  login_post("/auth/v1/signup", b, BEAR_KEY, on_anon, x);
 }
 static void replace_session(const cJSON *j) {
   lost = 0;
@@ -495,9 +521,14 @@ static void replace_session(const cJSON *j) {
 }
 static void on_exchange(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const cJSON *s = js_obj(j, "session");
   const cJSON *src = js_str(j, "access_token", NULL) ? j : s;
   if (st == 200 && js_str(src, "access_token", NULL) && js_str(src, "refresh_token", NULL)) {
+    nv_login_cancel();
     replace_session(j);
     x->cb(1, NULL, x->ud);
   } else
@@ -506,13 +537,17 @@ static void on_exchange(int st, const cJSON *j, void *ud) {
 }
 static void on_poll(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *status = js_str(row, "status", "");
   if (st == 200 && !strcmp(status, "approved")) {
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "code", qrDevice);
     cJSON_AddStringToObject(b, "device_nonce", qrNonce);
-    post("/functions/v1/tv-logins-exchange", b, BEAR_QR, on_exchange, x);
+    login_post("/functions/v1/tv-logins-exchange", b, BEAR_QR, on_exchange, x);
     return;
   }
   double pi = js_num(row, "poll_interval_seconds", 0);
@@ -528,6 +563,7 @@ void nv_qr_poll(NvDoneCb cb, void *ud) {
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
+  x->attempt = loginGen;
   if (!qrDevice[0]) {
     cb(0, "expired", ud);
     free(x);
@@ -536,11 +572,16 @@ void nv_qr_poll(NvDoneCb cb, void *ud) {
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "p_code", qrDevice);
   cJSON_AddStringToObject(p, "p_device_nonce", qrNonce);
-  post("/rest/v1/rpc/poll_tv_login_session", p, BEAR_QR, on_poll, x);
+  login_post("/rest/v1/rpc/poll_tv_login_session", p, BEAR_QR, on_poll, x);
 }
 static void on_password(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (x->attempt != loginGen) {
+    free(x);
+    return;
+  }
   if (st == 200 && js_str(j, "access_token", NULL) && js_str(j, "refresh_token", NULL)) {
+    nv_login_cancel();
     replace_session(j);
     x->cb(1, NULL, x->ud);
   } else {
@@ -550,13 +591,15 @@ static void on_password(int st, const cJSON *j, void *ud) {
   free(x);
 }
 void nv_login_email(const char *email, const char *password, NvDoneCb cb, void *ud) {
+  nv_login_cancel();
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
+  x->attempt = loginGen;
   cJSON *b = cJSON_CreateObject();
   cJSON_AddStringToObject(b, "email", email);
   cJSON_AddStringToObject(b, "password", password);
-  post("/auth/v1/token?grant_type=password", b, BEAR_KEY, on_password, x);
+  login_post("/auth/v1/token?grant_type=password", b, BEAR_KEY, on_password, x);
 }
 
 /* ---- profiles -------------------------------------------------------------------------------- */

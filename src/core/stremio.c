@@ -142,6 +142,10 @@ typedef struct {
 } CbBox;
 static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
   CbBox *x = ud;
+  if (st == -1) {
+    free(x);
+    return;
+  }
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *r = js_obj(j, "result");
   const char *ak = js_str(r, "authKey", NULL);
@@ -159,7 +163,7 @@ static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
   net_json_free(j);
   free(x);
 }
-void sb_login(const char *email, const char *password, SbCb cb, void *ud) {
+unsigned sb_login(const char *email, const char *password, SbCb cb, void *ud) {
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "email", email);
   cJSON_AddStringToObject(o, "password", password);
@@ -168,8 +172,9 @@ void sb_login(const char *email, const char *password, SbCb cb, void *ud) {
   CbBox *x = malloc(sizeof *x);
   x->cb = cb;
   x->ud = ud;
-  net_post_json(STREMIO_API "/api/login", body, on_login, x);
+  unsigned req = net_post_json(STREMIO_API "/api/login", body, on_login, x);
   free(body);
+  return req;
 }
 static void on_user(int st, const unsigned char *b, size_t n, void *ud) {
   CbBox *x = ud;
