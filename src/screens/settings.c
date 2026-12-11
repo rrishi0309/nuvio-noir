@@ -386,7 +386,7 @@ static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[10];
+static Setting supS[11];
 static Setting profS[16];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -807,6 +807,7 @@ static int about_opts(void) {
 #if SB_WEBOS
   set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Compare playback routes for Dolby Vision profiles 7 and 5",
         DVROUTES, sizeof DVROUTES / sizeof *DVROUTES, "auto");
+  set_act(&supS[n++], "__resetDolby", "Reset Dolby Vision lessons", "Clear the Dolby Vision and Atmos playback results");
   set_s(&supS[n++], "atmosDeclaration", "Atmos declaration", "Compare what the app tells the TV about DD+ Atmos",
         ATMOS_DECLARATIONS, sizeof ATMOS_DECLARATIONS / sizeof *ATMOS_DECLARATIONS, "auto");
 #endif
@@ -2474,6 +2475,12 @@ static int key(int k) {
           }
       } else if (!strcmp(op->k, "__logs"))
         logcard_show();
+#if SB_WEBOS
+      else if (!strcmp(op->k, "__resetDolby")) {
+        best_reset_dolby_lessons();
+        toast(T("Dolby Vision lessons reset"), 3000, NULL);
+      }
+#endif
       else if (!strcmp(op->k, "__guide"))
         welcome_show_guide();
       else if (!strcmp(op->k, "__tvreport"))

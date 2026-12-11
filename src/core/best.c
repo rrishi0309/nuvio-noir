@@ -2049,6 +2049,46 @@ void best_learn(const char *what, int yes) {
     caps.dts = yes != 0;
   fprintf(stderr, "[best] learned: %s %s\n", what, yes ? "yes" : "no");
 }
+static const char *const dolbyLessons[] = { "hlsHevcOk", "dv81Hls", "dv5Hls", "dv81Fmp4", "dv5Fmp4",
+                                            "dv81Fmp4Atmos", "dv5Fmp4Atmos", "dv81TsAtmos", "dv5TsAtmos" };
+static const char *const fmp4Refusals[] = { "dv81Fmp4RefusedAt", "dv5Fmp4RefusedAt" };
+void best_fmp4_result(int profile, int yes) {
+  const char *lesson = profile == 5 ? "dv5Fmp4" : "dv81Fmp4";
+  const char *pending = fmp4Refusals[profile == 5];
+  if (yes) {
+    store_remove(pending);
+    best_learn(lesson, 1);
+  } else if (best_learned(lesson) < 0) {
+    const cJSON *at = store_node(pending);
+    double now = (double)time(NULL);
+    double age = cJSON_IsNumber(at) ? now - at->valuedouble : -86400;
+    if (age > -86400 && age < LEARNED_NO_DAYS * 86400.0) {
+      store_remove(pending);
+      best_learn(lesson, 0);
+    } else {
+      store_set_node(pending, cJSON_CreateNumber(now));
+      fprintf(stderr, "[best] %s: first TV refusal\n", lesson);
+    }
+  }
+}
+void best_reset_dolby_lessons(void) {
+  const cJSON *o = store_node("tvCaps2");
+  if (cJSON_IsObject(o)) {
+    cJSON *n = cJSON_Duplicate(o, 1);
+    if (!n)
+      return;
+    for (size_t i = 0; i < sizeof dolbyLessons / sizeof *dolbyLessons; i++) {
+      char k[48];
+      at_key(dolbyLessons[i], k, sizeof k);
+      cJSON_DeleteItemFromObjectCaseSensitive(n, dolbyLessons[i]);
+      cJSON_DeleteItemFromObjectCaseSensitive(n, k);
+    }
+    store_set_node("tvCaps2", n);
+  }
+  for (size_t i = 0; i < sizeof fmp4Refusals / sizeof *fmp4Refusals; i++)
+    store_remove(fmp4Refusals[i]);
+  fprintf(stderr, "[best] Dolby Vision lessons reset\n");
+}
 /* a luna answer read the web's way: anything set and not false counts */
 static int truthy(const cJSON *v) {
   return cJSON_IsTrue(v) || (cJSON_IsNumber(v) && v->valuedouble != 0) ||
@@ -2183,15 +2223,14 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
     if (dtsCfg >= 0)
       cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
     /* what playback taught stays */
-    static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk",     "dv81Hls",      "dv5Hls",      "dv81Fmp4",
-                                        "dv5Fmp4",    "dv81Fmp4Atmos", "dv5Fmp4Atmos", "dv81TsAtmos", "dv5TsAtmos" };
-    for (size_t i = 0; i < sizeof KEEP / sizeof KEEP[0]; i++) {
-      int v = best_learned(KEEP[i]); /* (an expired "no" is dropped) */
+    for (size_t i = 0; i <= sizeof dolbyLessons / sizeof *dolbyLessons; i++) {
+      const char *key = i ? dolbyLessons[i - 1] : "dtsLearned";
+      int v = best_learned(key); /* (an expired "no" is dropped) */
       if (v >= 0)
-        cJSON_AddBoolToObject(n, KEEP[i], v);
+        cJSON_AddBoolToObject(n, key, v);
       if (v == 0) { /* with the day it was learned */
         char k[48];
-        at_key(KEEP[i], k, sizeof k);
+        at_key(key, k, sizeof k);
         const cJSON *at = cJSON_GetObjectItemCaseSensitive(store_node("tvCaps2"), k);
         if (cJSON_IsNumber(at))
           cJSON_AddNumberToObject(n, k, at->valuedouble);

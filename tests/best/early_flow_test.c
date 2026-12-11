@@ -6,6 +6,7 @@ static double now;
 static char speed[32];
 static int calls;
 static unsigned frame;
+static cJSON *settings;
 
 double app_now(void) {
   return now;
@@ -33,13 +34,16 @@ void store_set(const char *key, const char *value) {
     snprintf(speed, sizeof speed, "%s", value);
 }
 cJSON *store_node(const char *key) {
-  (void)key;
-  return NULL;
+  return cJSON_GetObjectItemCaseSensitive(settings, key);
 }
 int store_set_node(const char *key, cJSON *value) {
-  (void)key;
-  cJSON_Delete(value);
-  return 1;
+  if (!settings)
+    settings = cJSON_CreateObject();
+  cJSON_DeleteItemFromObjectCaseSensitive(settings, key);
+  return cJSON_AddItemToObject(settings, key, value);
+}
+void store_remove(const char *key) {
+  cJSON_DeleteItemFromObjectCaseSensitive(settings, key);
 }
 void sb_stream_info(const Stream *s, char *out, size_t cap) {
   snprintf(out, cap, "%s %s", s->name, s->title);
@@ -154,7 +158,29 @@ static void next_episode_flow(void) {
   assert(calls == 1 && strstr(lastTitle, "First addon"));
 }
 
+static void dolby_lessons(void) {
+  best_fmp4_result(7, 0);
+  assert(best_learned("dv81Fmp4") == -1);
+  best_fmp4_result(7, 0);
+  assert(best_learned("dv81Fmp4") == 0 && best_learned("dv5Fmp4") == -1);
+  best_fmp4_result(5, 0);
+  best_fmp4_result(5, 1);
+  assert(best_learned("dv5Fmp4") == 1 && !store_node("dv5Fmp4RefusedAt"));
+  best_learn("dv81Fmp4Atmos", 0);
+  best_learn("dts", 0);
+  best_reset_dolby_lessons();
+  assert(best_learned("dv81Fmp4") == -1 && best_learned("dv5Fmp4") == -1);
+  assert(best_learned("dv81Fmp4Atmos") == -1 && best_learned("dts") == 0);
+  best_fmp4_result(5, 0);
+  best_reset_dolby_lessons();
+  best_fmp4_result(5, 0);
+  assert(best_learned("dv5Fmp4") == -1);
+  cJSON_Delete(settings);
+  settings = NULL;
+}
+
 int main(void) {
+  dolby_lessons();
   next_episode_flow();
   start("0");
   offer();

@@ -556,9 +556,13 @@ static struct {
     VidTrack original[AUDIO_MAX]; /* platform inventory when Matroska metadata is unavailable */
     int dv, copyA, dvTried, dvSeen; /* dv: the Dolby Vision profile sent through the local stream (7 or 5), else 0 */
     int dvOut; /* the profile the local stream signals (0 none) */
-    int fmp4, joc; /* CMAF route, and JOC from the copied audio packets */
+    int fmp4, fmp4Refused, joc, jocComplexity, jocNamed;
     char copiedCodec[16], dvInfo[104];
     double dvAt;
+    double immersiveAt;
+    unsigned immersiveGen;
+    int immersiveTrack;
+    char immersive[48];
     int fellBack; /* the sound couldn't be converted: the original stream plays the TV's own way, no conversion again */
     int prevPick; /* the file track the TV was playing before one picked in Audio was converted, plus one */
     int pickAlt; /* after a fallback: a track the TV plays is to be chosen once its tracks are known */
@@ -2580,6 +2584,15 @@ static int dv_route(void) {
       return i;
   return DV_AUTO;
 }
+static int dv_auto_learns(void) {
+  return dv_route() == DV_AUTO && !strcmp(store_get("atmosDeclaration", "auto"), "auto");
+}
+static void dv_fmp4_result(int yes) {
+  if (P.dts.fmp4 != DV_FMP4 || !dv_auto_learns() || (!yes && P.dts.fmp4Refused))
+    return;
+  P.dts.fmp4Refused |= !yes;
+  best_fmp4_result(P.dts.dv, yes);
+}
 static const char *dv_route_label(int route) {
   switch (route) {
   case DV_DVH1:
@@ -3046,26 +3059,39 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
 }
 static void dv_immersive_tick(void) {
 #if SB_WEBOS
-  if (!P.dts.dv || !P.dts.copyA || !P.liveT0 || now_() - P.liveT0 < 5 || !best_tv_decodes_audio())
+  if (!dv_auto_learns() || !P.dts.dv || !P.dts.copyA || !P.liveT0 || now_() - P.liveT0 < 5 ||
+      !best_tv_decodes_audio())
     return;
   if (!P.dts.joc || video_state() != VID_PLAYING || !video_live())
     return;
   VidTrack track;
-  if (!video_audio_report(&track) || !track.immersive[0])
+  if (!video_audio_report(&track) || !track.immersive[0]) {
+    P.dts.immersiveAt = 0;
     return; /* An absent field says nothing about what the TV rendered. */
-  int profile5 = P.dts.dv == 5;
-  if (dv_route() == DV_AUTO) {
-    const char *lesson =
-        P.dts.fmp4 ? (profile5 ? "dv5Fmp4Atmos" : "dv81Fmp4Atmos") : (profile5 ? "dv5TsAtmos" : "dv81TsAtmos");
-    if (best_learned(lesson) != track.atmos)
-      best_learn(lesson, track.atmos);
   }
+  unsigned gen = video_load_generation();
+  double now = now_();
+  if (!P.dts.immersiveAt || gen != P.dts.immersiveGen || track.idx != P.dts.immersiveTrack ||
+      strcasecmp(P.dts.immersive, track.immersive)) {
+    P.dts.immersiveAt = now;
+    P.dts.immersiveGen = gen;
+    P.dts.immersiveTrack = track.idx;
+    snprintf(P.dts.immersive, sizeof P.dts.immersive, "%s", track.immersive);
+    return;
+  }
+  if (now - P.dts.immersiveAt < 3)
+    return;
+  int profile5 = P.dts.dv == 5;
+  const char *lesson =
+      P.dts.fmp4 ? (profile5 ? "dv5Fmp4Atmos" : "dv81Fmp4Atmos") : (profile5 ? "dv5TsAtmos" : "dv81TsAtmos");
+  if (best_learned(lesson) != track.atmos)
+    best_learn(lesson, track.atmos);
   if (track.atmos || profile5 || P.mode > 1 || P.seekT >= 0 || P.ended || P.prompt.k || P.ssOn)
     return;
   const char *pref = store_get("dvAtmosPreference", "auto");
-  if (dv_route() == DV_AUTO && !strcmp(pref, "atmos"))
+  if (!strcmp(pref, "atmos"))
     audio_restore_native(P.dts.convOrd, audio_position());
-  else if (!strcmp(pref, "auto") && !strcmp(store_get("dvAtmosAsked", "false"), "false"))
+  else if (!strcmp(pref, "auto") && !P.dismissed[PR_DV_ATMOS])
     dv_ask_preference();
 #endif
 }
@@ -3112,12 +3138,15 @@ static void dts_conv_tick(void) {
       return;
     }
     P.dts.conv = 2;
+    P.dts.joc = P.dts.jocNamed = P.dts.jocComplexity = 0;
     if (P.dts.copyA) {
       snprintf(P.dts.copiedCodec, sizeof P.dts.copiedCodec, "%s", ci.acodec);
       MkvAudio tracks[AUDIO_MAX];
       int n = mkv_audio_tracks(mkv, tracks, AUDIO_MAX);
-      P.dts.joc = ci.joc || (sound_codec(ci.acodec) == SOUND_EAC3 && P.dts.convOrd >= 0 && P.dts.convOrd < n &&
-                             aud_atmos_named(tracks[P.dts.convOrd].name));
+      P.dts.jocNamed = sound_codec(ci.acodec) == SOUND_EAC3 && P.dts.convOrd >= 0 && P.dts.convOrd < n &&
+                      aud_atmos_named(tracks[P.dts.convOrd].name);
+      P.dts.jocComplexity = ci.joc;
+      P.dts.joc = P.dts.jocComplexity || P.dts.jocNamed;
     }
     P.dts.outCh = ci.outCh;
     P.dts.indexed = ci.indexed && !ci.continuous; /* (HLS segments) */
@@ -3161,7 +3190,7 @@ static void dts_conv_tick(void) {
     dts_conv_failed(why, 0);
     return;
   }
-  if (P.dts.conv == 2 && !P.dts.fmp4 && P.dts.hevc && P.dts.indexed &&
+  if (P.dts.conv == 2 && !P.dts.fmp4 && P.dts.hevc && P.dts.indexed && dv_auto_learns() &&
       best_learned("hlsHevcOk") != 1) { /* HEVC in local HLS: plays here or not, learned once (a conversion that
                                            plays replaces the "no") */
     if (video_state() == VID_PLAYING && video_live()) {
@@ -3188,14 +3217,13 @@ static void dts_conv_tick(void) {
           /* (profile 5 is learned only when the stream went out signalled as profile 5; shown as anything but Dolby
              Vision, "none" too, it brings nothing on this TV) */
           if (P.dts.fmp4) {
-            if (P.dts.fmp4 == DV_FMP4)
-              best_learn(dv_fmp4_lesson(P.dts.dv), yes);
+            dv_fmp4_result(yes);
             if (!yes && dv_route() == DV_AUTO) {
               if (!dv_retry_ts("TV reported a different picture mode"))
                 audio_restore_native(P.dts.convOrd, audio_position());
               return;
             }
-          } else if (P.dts.dv == 5 ? P.dts.dvOut == 5 : (yes || strcasestr(h, "hdr")))
+          } else if (dv_auto_learns() && (P.dts.dv == 5 ? P.dts.dvOut == 5 : (yes || strcasestr(h, "hdr"))))
             best_learn(dv_lesson(P.dts.dv), yes);
           if (!P.dts.fmp4 && !yes && P.dts.copyA && (P.dts.dv == 5 || dv_route() == DV_AUTO))
             audio_restore_native(P.dts.convOrd, audio_position());
@@ -3222,20 +3250,21 @@ static void dts_conv_failed(const char *why, int videoErr) {
   }
   fprintf(stderr, "[dts] audio track %d did not play (%s)\n", P.dts.convOrd, why);
   double at = audio_position();
+  char packError[160];
+  int refused = dv_auto_learns() && hls_video_refused(why, videoErr) &&
+                !hls_conv_pack_failure(packError, sizeof packError);
   if (P.dts.fmp4) {
-    const char *lesson = dv_fmp4_lesson(P.dts.dv);
-    if (P.dts.fmp4 == DV_FMP4 && best_learned(lesson) != 1 &&
-        (hls_conv_lesson_ready() || hls_video_refused(why, videoErr)))
-      best_learn(lesson, 0);
+    if (refused)
+      dv_fmp4_result(0);
     if (!dv_retry_ts(why))
       audio_restore_native(P.dts.convOrd, at);
     return;
   }
-  if (P.dts.dv == 7 && hls_video_refused(why, videoErr))
+  if (P.dts.dv == 7 && refused)
     best_learn("dv81Hls", 0);
   /* (profile 5 only when the TV refused the picture before any: a sound refused, another error or a timeout is this
      film's trouble, not the TV's) */
-  else if (P.dts.dv == 5 && P.dts.dvOut == 5 && !P.dts.played && hls_video_refused(why, videoErr) &&
+  else if (P.dts.dv == 5 && P.dts.dvOut == 5 && !P.dts.played && refused &&
            best_learned("dv5Hls") != 1)
     best_learn("dv5Hls", 0);
   if (P.dts.copyA) {
@@ -3255,7 +3284,7 @@ static void dts_conv_failed(const char *why, int videoErr) {
   /* HEVC from local HLS doesn't play here: learned only when the TV's player refused the HLS segments' video format
      before any picture (webOS: 201, or a codec named). Any other error (a source that broke off, a file it couldn't
      open, a timeout) says nothing about the TV */
-  if (P.dts.hevc && P.dts.indexed && !P.dts.played && !P.dts.dv && hls_video_refused(why, videoErr))
+  if (P.dts.hevc && P.dts.indexed && !P.dts.played && !P.dts.dv && refused)
     best_learn("hlsHevcOk", 0);
   dts_fallback_native(1, at, why);
 }
@@ -4133,7 +4162,6 @@ static void dismiss_prompt(void) {
 }
 #if SB_WEBOS
 static void dv_ask_preference(void) {
-  store_set("dvAtmosAsked", "true");
   hide_osd();
   P.prompt = (PPrompt){ .k = PR_DV_ATMOS, .big = 1, .nbtn = 2, .idx = 1 };
   snprintf(P.prompt.b[0].lb, sizeof P.prompt.b[0].lb, "%s", T("Prefer Atmos"));
