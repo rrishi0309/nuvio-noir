@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo-pill.png" width="160" alt="Nuvio Noir icon"></p>
+<p align="center"><img src="docs/logo-pill.png" width="160" alt="Nuvio Noir icon: a cobalt glass N"></p>
 
 # Nuvio Noir
 
