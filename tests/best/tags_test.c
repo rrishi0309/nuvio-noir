@@ -115,6 +115,10 @@ static void cross_addon_releases(void) {
   const Stream *rows[] = { &a, &b, &remux, &distinct, &generic, &generic2 };
   unsigned char duplicate[sizeof rows / sizeof *rows];
   best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && !duplicate[1]); /* formatted title and rounded size are insufficient */
+  snprintf(b.filename, sizeof b.filename, "%s", a.filename);
+  b.size = a.size;
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
   assert(duplicate[0] && !duplicate[1] && !duplicate[2] && !duplicate[3] && !duplicate[4] && !duplicate[5]);
 
   b.size = 19e9;
@@ -135,6 +139,15 @@ static void cross_addon_releases(void) {
   a.cache = STREAM_CACHE_READY;
   best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
   assert(!duplicate[0] && duplicate[1]); /* byte size + video hash with an explicitly cached representative */
+  snprintf(b.audioTrack, sizeof b.audioTrack, "EAC3 5.1");
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && !duplicate[1]); /* preserve different track evidence */
+  b.audioTrack[0] = 0;
+  snprintf(a.releaseFile, sizeof a.releaseFile, "0123456789abcdef0123456789abcdef01234567/0");
+  snprintf(b.releaseFile, sizeof b.releaseFile, "0123456789abcdef0123456789abcdef01234567/1");
+  best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
+  assert(!duplicate[0] && !duplicate[1]); /* same pack, different member */
+  snprintf(b.releaseFile, sizeof b.releaseFile, "%s", a.releaseFile);
   a.addonKey = b.addonKey = 1;
   best_stream_duplicates(rows, (int)sizeof duplicate, duplicate);
   assert(!duplicate[0] && !duplicate[1]); /* only cross-addon rows */

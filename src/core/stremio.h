@@ -172,6 +172,8 @@ typedef struct Stream {
   StreamCache cache;
   int debridVerified; /* the addon said so itself (behaviorHints.cached), not a label's guess */
   char labelTitle[256]; /* the separate addon title, when a description occupies title */
+  char videoTrack[128], audioTrack[64], companionTrack[64]; /* bounded structured media fields, when supplied */
+  char releaseFile[56]; /* validated torrent hash and file index, for grouping displayed routes */
 } Stream;
 typedef struct {
   char name[96];
@@ -185,7 +187,7 @@ typedef struct {
 typedef void (*StreamPartCb)(StreamGroup *g, int groupIdx, void *ud);
 typedef void (*StreamDoneCb)(int total, void *ud);
 void sb_streams_warm(const char *type, const char *vid);
-void sb_streams_warm_clear(void); /* after cancelling the current page's prefetch */
+void sb_streams_warm_clear(void); /* leave the detail target; foreground readers keep their requests */
 unsigned sb_streams_warm_version(void);
 unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud);
 /* a preview's lookup: on the previews' own network lane, 5 s per addon, addons that keep failing left out for a while,

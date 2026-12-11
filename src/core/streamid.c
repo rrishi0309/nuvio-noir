@@ -45,12 +45,16 @@ int sb_stream_refresh(Stream *old, const Stream *fresh) {
     return 0;
   int changed = old->cache != fresh->cache || old->debridVerified != fresh->debridVerified ||
                 strcmp(old->title, fresh->title) || strcmp(old->name, fresh->name) ||
-                strcmp(old->labelTitle, fresh->labelTitle);
+                strcmp(old->labelTitle, fresh->labelTitle) || strcmp(old->videoTrack, fresh->videoTrack) ||
+                strcmp(old->audioTrack, fresh->audioTrack) || strcmp(old->companionTrack, fresh->companionTrack);
   old->cache = fresh->cache;
   old->debridVerified = fresh->debridVerified;
   memcpy(old->title, fresh->title, sizeof old->title);
   memcpy(old->name, fresh->name, sizeof old->name);
   memcpy(old->labelTitle, fresh->labelTitle, sizeof old->labelTitle);
+  memcpy(old->videoTrack, fresh->videoTrack, sizeof old->videoTrack);
+  memcpy(old->audioTrack, fresh->audioTrack, sizeof old->audioTrack);
+  memcpy(old->companionTrack, fresh->companionTrack, sizeof old->companionTrack);
   return changed;
 }
 int sb_stream_refresh_first(Stream *old, const Stream *items, int n) {

@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT="${OUT:-$ROOT/build}"
+mkdir -p "$OUT"
+case "$(uname -s)" in
+  Darwin) dead_strip=-Wl,-dead_strip ;;
+  *) dead_strip=-Wl,--gc-sections ;;
+esac
+"${CC:-cc}" -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -DSB_APP_ID='"test"' -DSB_GL_ES=1 -g -O1 \
+  -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -ffunction-sections -fdata-sections \
+  ${SB_ASAN:+-fsanitize=address,undefined} -I"$ROOT/src" -I"$ROOT/third_party/cjson" $(sdl2-config --cflags) \
+  "$ROOT/tests/streams/streams_test.c" "$ROOT/src/core/addons.c" "$ROOT/src/core/prefetch.c" \
+  "$ROOT/src/core/best.c" "$ROOT/src/core/soundpath.c" "$ROOT/src/core/streamid.c" \
+  "$ROOT/src/core/url.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$OUT/streams_test"
+"$OUT/streams_test"

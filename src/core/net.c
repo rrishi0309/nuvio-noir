@@ -199,7 +199,7 @@ typedef struct Req {
   double total; /* net_size: only the headers are read (2: net_resolve, the final address kept) */
   int bg; /* the previews' lane */
   size_t maxBody; /* 0: no limit; a longer answer fails the transfer */
-  int addon, retryTimedOut;
+  int addon, retryTimedOut, addonTimedOut;
   unsigned long long retryAt; /* first attempt: reserve time to recover when no body starts */
   char *eff;
   int file; /* net_file: url is a local path */
@@ -804,6 +804,7 @@ static void read_result(CURL *c, Req *r, CURLcode rc) {
   long code = 0;
   f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   r->status = rc == CURLE_OK ? (int)code : 0;
+  r->addonTimedOut = r->addon && rc == CURLE_OPERATION_TIMEDOUT && code < 400;
   if (r->size == 2) {
     char *e = NULL;
     f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &e);
@@ -1654,6 +1655,30 @@ static int cancel_queued(unsigned id, Req **head, Req **tail) {
   }
   return 0;
 }
+/* A foreground reader can take a queued warm listing out of the preview lane.
+   Once a worker has picked it up the same transfer continues on that worker. */
+void net_promote_queued(unsigned id) {
+  pthread_mutex_lock(&mu);
+  Req *prev = NULL;
+  for (Req *r = bgQ; r; prev = r, r = r->next) {
+    if (r->id != id)
+      continue;
+    if (prev)
+      prev->next = r->next;
+    else
+      bgQ = r->next;
+    if (bgTail == r)
+      bgTail = prev;
+    r->bg = 0;
+    r->next = queue;
+    queue = r;
+    if (!queueTail)
+      queueTail = r;
+    pthread_cond_signal(&cv);
+    break;
+  }
+  pthread_mutex_unlock(&mu);
+}
 /* A running request finishes so its connection can be reused. */
 void net_cancel_queued(unsigned id) {
   pthread_mutex_lock(&mu);
@@ -1746,6 +1771,10 @@ void net_json_free(cJSON *j) {
 }
 static const unsigned char *curBody;
 static cJSON *curJson;
+static int curAddonTimedOut;
+int net_addon_timed_out(void) {
+  return curAddonTimedOut;
+}
 cJSON *net_json(const unsigned char *body) {
   if (body && body == curBody && curJson) {
     cJSON *j = curJson;
@@ -1766,6 +1795,7 @@ void net_pump(void) {
     pthread_mutex_unlock(&mu);
     curBody = r->body;
     curJson = r->json;
+    curAddonTimedOut = !cancelled && r->addonTimedOut;
     r->json = NULL;
     {
       static int slowLog = -1;
@@ -1789,6 +1819,7 @@ void net_pump(void) {
       net_json_free(curJson);
     curJson = NULL;
     curBody = NULL; /* the callback did not want the tree */
+    curAddonTimedOut = 0;
     free(r->url);
     free(r->hdr);
     free(r->post);

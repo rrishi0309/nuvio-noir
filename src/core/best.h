@@ -132,6 +132,12 @@ typedef struct {
   double sizeMB;
   int seeds, multi;
 } StreamTags;
+typedef struct {
+  const char *res, *source, *codec;
+  char hdr[32], audio[32], companion[32];
+  int dvProfile, dv7Hint, hdrBase, otherAudio, hi10;
+} StreamFormat;
+void best_stream_format(const Stream *s, StreamFormat *out);
 void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title, StreamTags *out);
 /* the raw text, for the details: the addon's name and description on one line each, without the invisible joiners and
    selectors addons put between symbols. Always ends in a terminator inside cap, however many short lines it has */

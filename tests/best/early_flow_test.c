@@ -83,6 +83,10 @@ unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, Str
   lookup.ud = ud;
   return 1;
 }
+void sb_streams_warm_clear(void) {}
+void sb_streams_cancel(unsigned tok) {
+  (void)tok;
+}
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
   (void)uri;
   (void)payload;
