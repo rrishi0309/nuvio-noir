@@ -1,4 +1,5 @@
 #include "core/fmtfacts.h"
+#include "screens/source_label.h"
 #include "core/soundpath.h"
 #include <assert.h>
 #include <stdio.h>
@@ -81,7 +82,16 @@ static void addon_formats(void) {
   assert(!strcmp(badge, "DV · HDR10+ · DD+ Atmos 5.1 · 4K"));
   assert(f.instant && !strcmp(f.service, "TB+") && !f.needsDownload);
   fmtfacts_badges(&f, badge, sizeof badge);
-  assert(!strcmp(badge, "DV · HDR10+? · DD+ Atmos 5.1? · 4K"));
+  assert(!strcmp(badge, "File · DV · HDR10+ · DD+ Atmos 5.1 · 4K"));
+  SourceLabel row;
+  setup.title = "Fixture";
+  source_label(&row, &web, &setup, 0);
+  assert(!strcmp(row.name, "WEB-DL · HEVC · TEST"));
+  assert(strstr(row.caption, "Comet") && strstr(row.caption, "EN"));
+  Stream special = web;
+  snprintf(special.filename, sizeof special.filename, "Fixture.2026.Extended.2160p.WEB-DL.DDP5.1.DV-TEST.mkv");
+  source_label(&row, &special, &setup, 0);
+  assert(strstr(row.name, "Extended"));
   FmtFacts observed = f;
   observed.observed = 1;
   fmtfacts_badges(&observed, badge, sizeof badge);
@@ -334,7 +344,7 @@ int main(void) {
   in.noConverter = 0;
   f = facts("DV Opus", "example.mkv");
   fmtfacts_badges(&f, badges, sizeof badges);
-  assert(!strcmp(badges, "DV?"));
+  assert(!strcmp(badges, "File · Dolby Vision"));
   Stream sharp = { .name = "2160p HDR10 AAC", .url = "http://fixture.invalid/4k" };
   Stream dolby = { .name = "1080p DV 8.1 EAC3 JOC", .url = "http://fixture.invalid/dolby.mp4" };
   Stream trhd = { .name = "1080p DV 8.1 TrueHD Atmos", .url = "http://fixture.invalid/truehd.mp4" };

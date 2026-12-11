@@ -42,7 +42,7 @@
  "Debrid and P2P": "Debrid и P2P",
  "Debrid only": "Только Debrid",
  "Prefer P2P": "Предпочитать P2P",
- "Debrid only never autoplays P2P. They stay in the list": "При «Только Debrid» P2P никогда не включается автоматически. Они остаются в списке",
+ "Debrid only blocks P2P playback": "В режиме «Только Debrid» воспроизведение P2P заблокировано",
  "Stream type": "Тип потока",
  "Play automatically": "Включать автоматически",
  "Over a higher resolution": "Важнее более высокого разрешения",

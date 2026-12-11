@@ -1,6 +1,7 @@
 /* Source predictions and playback observations for the format strip. */
 #include "core/fmtfacts.h"
 #include "core/soundpath.h"
+#include "core/i18n.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -331,6 +332,9 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   out->out |= hi10 || dv5WithoutDv || (av1 && in->caps && !in->caps->av1) ||
               (!out->needsDownload && !eligible) || (eligible && rate.mute && out->audio.state == FMT_UNKNOWN);
   snprintf(out->release, sizeof out->release, "%s", tags.release);
+  snprintf(out->source, sizeof out->source, "%s", tags.source);
+  snprintf(out->codec, sizeof out->codec, "%s", tags.codec);
+  snprintf(out->languages, sizeof out->languages, "%s", tags.langs);
   snprintf(out->addon, sizeof out->addon, "%s", s->addon);
   if (tags.sizeMB >= 1024)
     snprintf(out->size, sizeof out->size, "%.1f GB", tags.sizeMB / 1024);
@@ -355,15 +359,23 @@ static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
     return;
   const FmtChip *chips[] = { &f->range, &f->audio, &f->res };
   const char *labels[] = { f->labelRange, f->labelAudio, f->res.state == FMT_EXACT ? f->res.text : "" };
+  /* Attribute unverified claims to the file once. Observations always
+     take precedence and a known fallback still gets its arrow. */
+  int claims[] = { f->range.state == FMT_UNKNOWN &&
+                   (!strncmp(labels[0], "DV", 2) || !strncmp(labels[0], "HDR10", 5)),
+                   f->audio.state == FMT_UNKNOWN && !strncmp(labels[1], "DD+", 3), 0 };
   size_t used = 0;
+  int listing = !source && !f->observed && (claims[0] || claims[1]);
+  if (listing) {
+    const char *file = T("File");
+    if (strlen(file) + 1 >= cap)
+      return;
+    strcpy(out, file);
+    used = strlen(file);
+  }
   for (size_t i = 0; i < sizeof chips / sizeof *chips; i++) {
     const FmtChip *c = chips[i];
-    /* The recommendation and the warm title strip describe a release.
-       Keep unverified picture and sound claims visible with a question
-       mark. A decoder observation always takes precedence. */
-    int claim = !source && !f->observed && c->state == FMT_UNKNOWN &&
-                ((i == 0 && (!strncmp(labels[i], "DV", 2) || !strncmp(labels[i], "HDR10", 5))) ||
-                 (i == 1 && !strncmp(labels[i], "DD+", 3)));
+    int claim = listing && claims[i];
     int named = claim || (source && (f->out || c->state == FMT_UNKNOWN));
     const char *word = named ? labels[i] : c->text;
     if (!*word || (c->state == FMT_UNKNOWN && !named) || (!source && !strcmp(word, "HDR")))
@@ -379,7 +391,7 @@ static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
                    (int)((!source && from && from < arrow ? from : arrow) - word),
                    word, arrow + 3);
     } else
-      n = snprintf(out + used, cap - used, "%s%s%s", sep, word, claim ? "?" : "");
+      n = snprintf(out + used, cap - used, "%s%s", sep, claim && !strcmp(word, "DV") ? "Dolby Vision" : word);
     if (n < 0 || (size_t)n >= cap - used) {
       out[used] = 0;
       break;

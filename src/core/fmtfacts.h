@@ -28,6 +28,7 @@ typedef struct {
 typedef struct {
   FmtChip res, range, audio, video; /* video is for codec warnings and Info, empty when unlabelled */
   char size[24], bitrate[24], service[24], release[256], addon[96], why[128];
+  char source[12], codec[8], languages[40];
   char labelRange[32], labelAudio[32]; /* formats named by the addon */
   int out, needsDownload, instant;
   int dvHere, atmosHere, observed;

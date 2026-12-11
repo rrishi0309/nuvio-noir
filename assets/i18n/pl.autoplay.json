@@ -42,7 +42,7 @@
  "Debrid and P2P": "Debrid i P2P",
  "Debrid only": "Tylko Debrid",
  "Prefer P2P": "Preferuj P2P",
- "Debrid only never autoplays P2P. They stay in the list": "Tylko Debrid nigdy nie odtwarza P2P automatycznie. Zostają na liście",
+ "Debrid only blocks P2P playback": "Tryb Tylko Debrid blokuje odtwarzanie P2P",
  "Stream type": "Typ strumienia",
  "Play automatically": "Odtwarzaj automatycznie",
  "Over a higher resolution": "Przed wyższą rozdzielczością",
