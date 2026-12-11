@@ -945,6 +945,15 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   if (hd[0])
     sc += c->hdr ? 12 : -10;
   int dv = dv_named(l), hdrBase = hdr_base_named(l);
+  int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL, dm = best_dts_mode();
+  int thd = codec == SOUND_TRUEHD, truehdPass = sound_codec_passes(codec, c->pass);
+  int otherProfile = has_word(l, "dvp5") || has_word(l, "p5") || has_word(l, "dvp8") || has_word(l, "p8");
+  int profile7 = has_word(l, "dvp7") || has_word(l, "p7") ||
+                 (!otherProfile && (qrank == 4 || has_word(l, "fel") || has_word(l, "mel")));
+  if (dv && thd && truehdPass && profile7) {
+    dv = 0; /* The player uses the HDR10 base for profile 7 with TrueHD passthrough. */
+    hdrBase = 1;
+  }
   int weak = dv && !c->dv && !hdrBase;
   int hdr10First =
       c->dv && c->hdr && best_dv_prefer(); /* (the setting: HDR10 streams stand where Dolby Vision ones did;
@@ -954,8 +963,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
                                                                    base plays */
   else if (hdr10First && hdrBase)
     sc += 92;
-  int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL, dm = best_dts_mode();
-  int dts = dm != 2 && (codec == SOUND_DTS || codec == SOUND_DTSHD), thd = codec == SOUND_TRUEHD;
+  int dts = dm != 2 && (codec == SOUND_DTS || codec == SOUND_DTSHD);
   int cdts = dm != 1 && (c->dts || sound_codec_passes(codec, c->pass));
   int truehd = c->truehd || (c->pass & SOUND_PASS_TRUEHD);
   int dd = !dts && !thd &&

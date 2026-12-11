@@ -208,7 +208,10 @@ int main(void) {
     best_rate(&dolby[3], &tv, 500, 100, &plus);
     want("HDR10+ and HDR10 have the same score", hdr10.sc == plus.sc, 1);
     tv.pass = SOUND_PASS_TRUEHD;
-    want("eARC: Dolby Vision and TrueHD Atmos first", pick("picture", "", "eng", dolby, 4), 0);
+    want("eARC: profile 7 looking TrueHD remux loses the Dolby Vision bonus", pick("picture", "", "eng", dolby, 4), 1);
+    Stream hybrid = mk("A", "Movie 2160p BluRay REMUX DVP8 FEL TrueHD Atmos 7.1 / DD 5.1", 20, 0);
+    Stream both[] = { hybrid, dolby[1] };
+    want("eARC: a named profile 8 remux keeps the Dolby Vision bonus", pick("picture", "", "eng", both, 2), 0);
     tvc = &TV4K;
   }
   /* ---- the headroom: a sized direct file needs 2.5 times its average bitrate (P2P and unsized streams 1.3) ---- */

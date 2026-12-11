@@ -2891,8 +2891,9 @@ static int dv7_defer_wanted(void) {
   if (!p7 && (has_word(l, "p7") || has_word(l, "dvp7")))
     return 0;
   int dv = has_word(l, "dv") || has_word(l, "dovi") || strstr(l, "dolby vision") || has_word(l, "dolbyvision");
-  int profile7 = has_word(l, "p7") || has_word(l, "dvp7") || has_word(l, "fel") || has_word(l, "mel") ||
-                 (dv && (strstr(l, "remux") || strstr(l, "bluray") || strstr(l, "blu-ray") || has_word(l, "bdmv")));
+  int profile7 = has_word(l, "p7") || has_word(l, "dvp7") ||
+                 (dv && (has_word(l, "fel") || has_word(l, "mel") || strstr(l, "remux") || strstr(l, "bluray") ||
+                         strstr(l, "blu-ray") || has_word(l, "bdmv")));
   if (route == DV_AUTO && modern)
     return p7 && profile7;
   return (p7 && profile7) || (p5 && (has_word(l, "p5") || has_word(l, "dvp5")));

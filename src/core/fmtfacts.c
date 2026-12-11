@@ -1,3 +1,4 @@
+/* The format strip's data model. App builds compile it, and the host tests exercise it until the strip is wired in. */
 #include "core/fmtfacts.h"
 #include "core/soundpath.h"
 #include <ctype.h>
