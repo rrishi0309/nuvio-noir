@@ -187,9 +187,10 @@ const char *best_converted_audio(const char *audio) {
     (ch[1] < '5' || ch[3] == '0') ? "AC3 2.0" : "AC3 5.1";
 }
 static const char *atmos_fallback(const char *audio) {
-  if (!*audio) return T("Atmos needs eARC");
-  char dd[32]; snprintf(dd, sizeof dd, "%s%s", !strncmp(audio, "AC3", 3) ? "DD" : "DD+", audio + (!strncmp(audio, "AC3", 3) ? 3 : 4));
-  return T1("Atmos needs eARC — plays as {audio} here", "audio", dd);
+  if (!*audio) audio = best_converted_audio("TrueHD");
+  int ac3 = !strncmp(audio, "AC3", 3);
+  char dd[32]; snprintf(dd, sizeof dd, "%s%s", ac3 ? "DD" : "DD+", audio + (ac3 ? 3 : 4));
+  return T1("Plays as {audio} here", "audio", dd);
 }
 
 /* ---- the score ------------------------------------------------------------------------------------ */
@@ -283,7 +284,6 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   if (hd[0]) sc += c->hdr ? 12 : -10;
   int dv = prefer ? !strncmp(hd, "DV", 2) : has_word(l, "dv") || has_word(l, "dovi") || has_word(l, "dolby vision");
   if (dv) sc += c->dv ? (prefer ? 92 : 20) : (strstr(l, "hdr") ? -5 : -30); /* without Dolby Vision the HDR base may play */
-  if (prefer && c->hdr && !strncmp(hd, "HDR10+", 6)) sc += 3;
   int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL;
   int cdts = dm != 1 && (c->dts || sound_codec_passes(sound_codec(au), c->pass));
   int mute = ((dts && !cdts && dm != 1) || (thd && !c->truehd)) && !other_audio(l); /* nothing else named: the sound is the one this TV can't decode (DTS set to Convert: it will be) */
@@ -356,9 +356,10 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
   char t[2048], l[2048]; best_stream_info(s, t, sizeof t); lower(t, l, sizeof l); blank(l, "._-[]()");
   const char *rl = best_res_of(t); int r = res_n(rl); char hd[32], au[32]; best_hdr_of(t, hd, sizeof hd); best_audio_of(t, au, sizeof au);
   char fallback[32] = ""; int lostAtmos = !c->truehd && strstr(au, "TrueHD") && strstr(au, "Atmos");
-  if (lostAtmos) { if (best_dolby_companion(t, fallback, sizeof fallback)) snprintf(au, sizeof au, "%s", fallback);
-    else { char *at = strstr(au, " Atmos"); memmove(at, at + 6, strlen(at + 6) + 1); }
-    lostAtmos = !strstr(fallback, "Atmos"); }
+  if (lostAtmos) {
+    if (!best_dolby_companion(t, fallback, sizeof fallback)) snprintf(fallback, sizeof fallback, "%s", best_converted_audio(au));
+    snprintf(au, sizeof au, "%s", fallback); lostAtmos = !strstr(au, "Atmos");
+  }
   { char h2[32]; size_t k = 0; for (const char *p = hd; *p && k + 1 < sizeof h2; ) { if (!strncmp(p, " \xc2\xb7 ", 4)) { h2[k++] = ' '; p += 4; } else h2[k++] = *p++; } h2[k] = 0; snprintf(hd, sizeof hd, "%s", h2); }
   /* the languages it names (as the score reads them), three at most; "Multi" when it says so and names none */
   char lg[32] = ""; { LangSet m = langs_named(t, l); int n = 0; size_t o = 0; for (int i = 0; i < NLANG && n < 3; i++) if (m & (1ull << i)) { o += snprintf(lg + o, sizeof lg - o, "%s%s", n ? " " : "", LANG2[i]); n++; }
