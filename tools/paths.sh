@@ -1,6 +1,6 @@
 # Where things are, for every build and packaging script. Sourced, not run. Each one can be set from outside.
 #   ROOT          this checkout
-#   ORIGIN_BUILD  private folder outside the repo: toolchains, SDK, keys, the official IPK's unpacked files
+#   ORIGIN_BUILD  private folder outside the repo: toolchains, SDK, keys and dependency sources
 #   KEYS          the private keys file (see tools/sbkeys.py)
 #   AB            what every Android build shares: dependencies, P2P engine, Gradle, test media
 #   WB            the same for the Windows build

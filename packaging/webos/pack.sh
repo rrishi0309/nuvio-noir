@@ -1,8 +1,39 @@
 #!/bin/bash
-# packaging/webos/pack.sh [--clean]: the webOS app compiled, then its IPK and .sha256 in OUT (default dist/).
-# Needs $ORIGIN_BUILD/official: the official IPK unpacked (data/, ctl/control, data.tar.gz, debian-binary), which holds the
-# P2P engine and DTS converter libraries. Use --clean for a release.
+# Build and package webOS with the engine and converter from this checkout.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../../tools/paths.sh"
-bash "$ROOT/tools/build.sh" webos "$@"
-python3 "$ROOT/packaging/webos/pack.py" "$ROOT" "$BUILD_ROOT/webos/stremioorigin" "$ORIGIN_BUILD/official" "${OUT:-$ROOT/dist}"
+V="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+OUT="${OUT:-$ROOT/dist}"
+ENGINE="${ENGINE:-$ROOT/build/webos/libsbengine.so}"
+DTS="${DTS:-$ROOT/build/webos/libsbdts.so}"
+for lib in "$ENGINE" "$DTS"; do
+  [ -s "$lib" ] || { echo "Missing native library: $lib" >&2; exit 1; }
+done
+
+"$ROOT/tools/build.sh" webos "$@"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+APP="$STAGE/app"
+mkdir -p "$APP"
+python3 - "$ROOT/packaging/webos/appinfo.json" "$APP/appinfo.json" "$APPID" "$V" <<'PY'
+import json
+from pathlib import Path
+import sys
+source, dest, appid, version = sys.argv[1:]
+info = json.loads(Path(source).read_text(encoding="utf-8"))
+info.update(id=appid, version=version)
+Path(dest).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+PY
+cp "$BUILD_ROOT/webos/stremioorigin" "$APP/"
+cp "$ENGINE" "$APP/libsbengine.so"
+cp "$DTS" "$APP/libsbdts.so"
+cp "$ROOT/packaging/webos/"{icon,largeIcon}.png "$APP/"
+cp -R "$ROOT/assets" "$APP/assets"
+cp -R "$ROOT/third_party/licenses" "$APP/licenses"
+cp "$ROOT/LICENSE" "$APP/licenses/Nuvio-Noir-GPL-3.0.txt"
+
+mkdir -p "$OUT"
+ares-package -n -o "$OUT" "$APP"
+IPK="$OUT/${APPID}_${V}_arm.ipk"
+python3 "$ROOT/tools/scrub_ipk.py" "$IPK"
+(cd "$OUT" && shasum -a 256 "$(basename "$IPK")" > "$(basename "$IPK").sha256")

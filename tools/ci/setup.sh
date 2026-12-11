@@ -4,9 +4,6 @@
 #   zig        Zig 0.17.0                         -> $ORIGIN_BUILD/zig-<host>-0.17.0
 #   webos-sdk  the webOS buildroot SDK            -> $ORIGIN_BUILD/sdk/arm-webos-linux-gnueabi_sdk-buildroot
 #              (openlgtv/buildroot-nc4 2026.08-webos; the app and the engine use its sysroot only)
-#   official   the official Stremio Origin 1.0.0 IPK, unpacked -> $ORIGIN_BUILD/official (data/, ctl/, data.tar.gz,
-#              debian-binary), with the DTS converter Origin ships in place of 1.0.0's: libsbdts.so from Origin 3.0.13's
-#              IPK, checked against packaging/webos/libsbdts.sha256
 #   tizen      the Samsung build's sources in $ORIGIN_BUILD/src (SDL 2.30.12, zlib 1.3.1) and its sysroot, the webOS
 #              SDK's (EGL, GLES2, curl and PulseAudio for ARM soft-float: docs/tizen.md) -> $ORIGIN_BUILD/tizen/sysroot
 # A part already in place is left as it is. Downloads are kept in $ORIGIN_BUILD/dl.
@@ -45,25 +42,6 @@ part_webos_sdk() {
     [ -e "$ORIGIN_BUILD/sdk/$n/arm-webos-linux-gnueabi/sysroot/$f" ] || die "the webOS SDK has no $f"; done
 }
 
-part_official() {
-  local o="$ORIGIN_BUILD/official" a=usr/palm/applications/tv.stremioorigin.app want t
-  want="$(cut -c1-64 "$ROOT/packaging/webos/libsbdts.sha256")"
-  if [ -d "$o/data" ] && [ "$(sha "$o/data/$a/libsbdts.so")" = "$want" ]; then return 0; fi
-  fetch https://github.com/stremio-origin/webos/releases/download/v1.0.0/tv.stremioorigin.app_1.0.0_arm.ipk \
-    949d4eabafb7290258eae8ad9e405e7f8f31f4c030071039258f382ca7769a42 official-1.0.0.ipk
-  fetch https://github.com/betterstremio/origin/releases/download/v3.0.13/io.github.betterstremio.origin_3.0.13_arm.ipk \
-    51d298b2254ceec40cbb4d4b825286be77a97f46146e30966c3bb7916eacbf13 origin-3.0.13.ipk
-  t="$(mktemp -d)"; trap 'rm -rf "$t"' RETURN
-  rm -rf "$o"; mkdir -p "$o/ctl" "$o/data" "$t/dts"
-  (cd "$o" && ar x "$DL/official-1.0.0.ipk" debian-binary control.tar.gz data.tar.gz)
-  tar -xzf "$o/control.tar.gz" -C "$o/ctl"; rm "$o/control.tar.gz"
-  tar -xzf "$o/data.tar.gz" -C "$o/data"
-  (cd "$t" && ar x "$DL/origin-3.0.13.ipk" data.tar.gz && tar -xzf data.tar.gz -C dts --wildcards '*/libsbdts.so')
-  cp "$(find "$t/dts" -name libsbdts.so | head -1)" "$o/data/$a/libsbdts.so"
-  [ "$(sha "$o/data/$a/libsbdts.so")" = "$want" ] || die "libsbdts.so from 3.0.13 does not match packaging/webos/libsbdts.sha256"
-  echo "official: 1.0.0 unpacked in $o, libsbdts.so $(cut -c1-12 <<<"$want")"
-}
-
 part_tizen() {
   local s="$ORIGIN_BUILD/sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot" f
   [ -d "$s/usr/include" ] || die "tizen needs the webOS SDK first (webos-sdk)"
@@ -76,6 +54,6 @@ part_tizen() {
     [ -e "$ORIGIN_BUILD/tizen/sysroot/$f" ] || die "the Tizen sysroot has no $f"; done
 }
 
-[ $# -gt 0 ] || die "usage: tools/ci/setup.sh zig|webos-sdk|official|tizen ..."
-for p in "$@"; do case "$p" in zig) part_zig;; webos-sdk) part_webos_sdk;; official) part_official;; tizen) part_tizen;; *) die "unknown part $p";; esac; done
+[ $# -gt 0 ] || die "usage: tools/ci/setup.sh zig|webos-sdk|tizen ..."
+for p in "$@"; do case "$p" in zig) part_zig;; webos-sdk) part_webos_sdk;; tizen) part_tizen;; *) die "unknown part $p";; esac; done
 echo SETUP_OK

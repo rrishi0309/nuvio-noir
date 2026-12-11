@@ -20,7 +20,7 @@ The app tells you when a newer version is out (Settings > About), but you instal
 
 ## Build
 
-`tools/release.sh build X.Y.Z` builds the TPK with the other packages. For the TPK alone, run `bash packaging/tizen/pack.sh --clean`; it writes the TPK and its `.sha256` to `dist/` (or `$OUT`).
+To build the TPK, run `bash packaging/tizen/pack.sh --clean`; it writes the TPK and its `.sha256` to `dist/` (or `$OUT`).
 
 You need Bash on Linux or WSL with Zig 0.17.0, CMake, Ninja, pkg-config, Python 3, `shasum`, `unzip` and the .NET 8 SDK (`DOTNET` if it is not on PATH). `TIZEN_SYSROOT` (default `$ORIGIN_BUILD/tizen/sysroot`) must point at an ARM soft-float sysroot with EGL, GLES2, curl and PulseAudio headers, an ARM `usr/lib/libGLESv2.so` and the PulseAudio pkg-config files. Put the [SDL 2.30.12](https://www.libsdl.org/release/SDL2-2.30.12.tar.gz) and [zlib 1.3.1](https://zlib.net/fossils/zlib-1.3.1.tar.gz) tarballs in `$ORIGIN_BUILD/src` (default `~/origin-build/src`); the build checks both hashes.
 

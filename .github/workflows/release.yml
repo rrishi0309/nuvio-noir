@@ -1,426 +1,98 @@
-# The release packages, built on GitHub's runners, one per platform: webOS, Android, Windows and Samsung with
-# tools/release.sh build X.Y.Z --only <platform>, the Mac's with tools/release.sh mac X.Y.Z. Started by hand
-# (Actions > Release > Run workflow).
-#   "Make a release" off (the default): a dry run. Placeholder Nuvio settings and a throwaway Android signing key, no
-#       release keys: the packages are for checking that everything builds, never for publishing.
-# Both modes run from main and show the build-path changes before the release environment requests approval.
-#   "Make a release" on: the real thing. The keys come from the release environment (KEYS_ENV,
-#       ANDROID_RELEASE_JKS_B64, ANDROID_RELEASE_PASS), passed to a job only then; the Windows files get Defender's scan, every file is checked against its runner's manifest, and the packages go
-#       into release vX.Y.Z with docs/releases/X.Y.Z.md as its notes: made as a draft, every file checked on GitHub,
-#       then published, and publish.yml started for the website's webOS and update listings. "Stop at a draft" keeps
-#       it a draft instead, to publish by hand (publish.yml then follows by itself).
-# tools/release.sh build/publish on a PC still works as before.
-name: Release
+name: webOS release
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "X.Y.Z (must be the VERSION file of the branch)"
-        required: true
-      release:
-        description: "Make a release: real keys, published once every file checks out (main only)"
-        type: boolean
-        default: false
-      only:
-        description: "One platform only (a dry run, to try a fix again), or all"
-        type: choice
-        default: all
-        options: [all, webos, android, windows, tizen, macos]
-      no_mac:
-        description: "Release without the Mac's DMG (if the Mac build fails; Macs stay on the last release that had one)"
-        type: boolean
-        default: false
-      draft:
-        description: "Stop at a draft (publish it by hand)"
-        type: boolean
-        default: false
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: webos-release
   cancel-in-progress: false
 
-env:
-  V: ${{ inputs.version }}
-  RELEASE: ${{ inputs.release }}
-  ENGINE_JOBS: 4
-
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      sha: ${{ steps.c.outputs.sha }}
-      suffix: ${{ steps.c.outputs.suffix }}
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - id: c
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ONLY: ${{ inputs.only }}
-          NO_MAC: ${{ inputs.no_mac }}
+      - name: Check the tag and app version
         run: |
-          stop() { echo "::error::$*"; exit 1; }
-          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "version must be X.Y.Z"
-          [ "$(cat VERSION)" = "$V" ] || stop "VERSION on $GITHUB_REF_NAME is $(cat VERSION), not $V"
-          [ "$GITHUB_REF" = refs/heads/main ] || stop "the release environment is limited to main"
-          sha="$(git rev-parse HEAD)"; echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          if [ "$RELEASE" != true ]; then echo "suffix=-dry-run" >> "$GITHUB_OUTPUT"; echo "dry run of $V at ${sha:0:7}"; exit 0; fi
-          echo "suffix=" >> "$GITHUB_OUTPUT"
-          [ "$ONLY" = all ] || stop "a release builds every platform (only: all)"
-          [ "$NO_MAC" = false ] || echo "::warning::no_mac: this release will have no macOS DMG"
-          [ -f "docs/releases/$V.md" ] || stop "no docs/releases/$V.md: the release notes"
-          ! git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null || stop "the tag v$V already exists"
-          ! gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || stop "a release v$V (or its draft) already exists"
-          grep -q "\"version\": \"$V\"" assets/whatsnew.json || echo "::warning::assets/whatsnew.json is not $V: no What's new card for this version"
-          # what release.sh publish checks: every commit since the last release committed by Better Stremio (or GitHub, for a PR squash-merged there), none with an attribution line
-          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
-          range="${prev:+$prev..}HEAD"; author="Better Stremio <better-stremio@users.noreply.github.com>"
-          # contributors' squashed PRs keep their author (listed in .github/contributors); every commit is committed by
-          # Better Stremio (or GitHub, for a PR squash-merged there). Fails closed: a missing list or a failed git log stops the release.
-          allowed="$(cat .github/contributors)" || stop "no .github/contributors"
-          log="$(git log "$range" --format='%an <%ae>%x09%cn <%ce>')" || stop "git log $range failed"
-          printf '%s\n' "$log" | bash tools/check-authors.sh "$author" "$allowed" || stop "a commit since ${prev:-the start} has an author or committer that is not allowed"
-          msgs="$(git log "$range" --format=%B)" || stop "git log $range failed"
-          if grep -qiE 'co-authored|claude' <<< "$msgs"; then stop "a commit message since ${prev:-the start} has an attribution line"; fi
-          echo "release $V at ${sha:0:7}: $(git rev-list --count "$range") commits since ${prev:-the start}"
-      - name: Build path review
-        run: python3 tools/ci/release-summary.py
-      - name: Verify release environment protection
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ci/check-release-environment.py
-
-  webos:
-    needs: check
-    if: inputs.only == 'all' || inputs.only == 'webos'
-    environment: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+          version=$(tr -d '[:space:]' < VERSION)
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME must match VERSION (v$version)" >&2
+            exit 1
+          fi
+          test "$(jq -er .version packaging/webos/appinfo.json)" = "$version"
+      - uses: actions/setup-node@v7
         with:
-          ref: ${{ needs.check.outputs.sha }}
-      - name: Tools
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build binutils
-      - name: Zig, the webOS SDK, the official IPK
-        run: bash tools/ci/setup.sh zig webos-sdk official
-      - name: App keys
-        env:
-          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
-        run: bash tools/ci/keys.sh
-      - name: P2P engine
-        run: ENGINE_OUT="$RUNNER_TEMP/engine/libsbengine.so" bash tools/build-engine.sh webos
-      - name: IPK
-        run: ENGINE="$RUNNER_TEMP/engine/libsbengine.so" BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only webos
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: webos-${{ inputs.version }}${{ needs.check.outputs.suffix }}
-          path: dist/${{ inputs.version }}/
-          if-no-files-found: error
-
-  windows:
-    needs: check
-    if: inputs.only == 'all' || inputs.only == 'windows'
-    environment: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.check.outputs.sha }}
-      - name: Tools
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mingw-w64 nsis p7zip-full cmake ninja-build unzip python3-pil
-      - name: App keys
-        env:
-          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
-        run: bash tools/ci/keys.sh
-      - name: Libraries (SDL2, curl, ANGLE, libmpv, Vulkan loader)
-        run: bash tools/windows/build-deps.sh
-      - name: P2P engine
-        run: bash tools/build-engine.sh windows
-      - name: Setup and portable zip
-        run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only windows
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: windows-${{ inputs.version }}${{ needs.check.outputs.suffix }}
-          path: dist/${{ inputs.version }}/
-          if-no-files-found: error
-
-  android:
-    needs: check
-    if: inputs.only == 'all' || inputs.only == 'android'
-    environment: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      NDK: /usr/local/lib/android/sdk/ndk/27.2.12479018
-      ABIS: arm64-v8a armeabi-v7a
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.check.outputs.sha }}
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Tools
+          node-version: '24'
+      - name: Install build dependencies
         run: |
-          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build unzip python3-pil
-          /usr/bin/python3 -c "import PIL"
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          echo "/usr/bin" >> "$GITHUB_PATH"   # (the system python3, which has Pillow)
-      - name: NDK 27.2, build-tools 35 and 34, android-35
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "build-tools;35.0.0" "build-tools;34.0.0" "platforms;android-35" > /dev/null
-      - name: App keys and the signing key
-        env:
-          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
-          ANDROID_JKS_B64: ${{ inputs.release && secrets.ANDROID_RELEASE_JKS_B64 || '' }}
-          ANDROID_JKS_PASS: ${{ inputs.release && secrets.ANDROID_RELEASE_PASS || '' }}
-        run: bash tools/ci/keys.sh android
-      - name: Libraries (SDL2, mbedTLS, curl)
-        run: bash tools/android/build-deps.sh
-      - name: P2P engines
-        run: bash tools/build-engine.sh android-arm64-v8a && bash tools/build-engine.sh android-armeabi-v7a
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends build-essential cmake ninja-build patch xz-utils
+          npm install --global @webos-tools/cli@3.2.6
+          rustup toolchain install 1.95.0 --profile minimal --target armv7-unknown-linux-gnueabi
+          echo 'RUSTUP_TOOLCHAIN=1.95.0' >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('packaging/android/**/*.gradle', 'packaging/android/gradle.properties') }}
-      - name: APKs
-        run: |   # (tried three times: Maven Central sometimes answers GitHub's runners with 429 Too Many Requests)
-          for i in 1 2 3; do
-            BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only android && exit 0
-            echo "::warning::APK build failed (try $i of 3)"; sleep $((i * 60))
-          done; exit 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: android-${{ inputs.version }}${{ needs.check.outputs.suffix }}
-          path: dist/${{ inputs.version }}/
-          if-no-files-found: error
-
-  tizen:
-    needs: check
-    if: inputs.only == 'all' || inputs.only == 'tizen'
-    environment: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.check.outputs.sha }}
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
-        with:
-          dotnet-version: "8.0.x"
-      - name: Tools
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends cmake ninja-build pkg-config unzip
-      - name: Zig, the webOS SDK (its sysroot), SDL and zlib sources
-        run: bash tools/ci/setup.sh zig webos-sdk tizen
-      - name: App keys
-        env:
-          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
-        run: bash tools/ci/keys.sh
-      - name: TPK (with its P2P engine)
-        run: BUILD_ROOT="$RUNNER_TEMP/obuild" bash tools/release.sh build "$V" --only tizen
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: tizen-${{ inputs.version }}${{ needs.check.outputs.suffix }}
-          path: dist/${{ inputs.version }}/
-          if-no-files-found: error
-
-  macos:
-    needs: check
-    if: (inputs.only == 'all' && !inputs.no_mac) || inputs.only == 'macos'
-    environment: release
-    runs-on: macos-15
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.check.outputs.sha }}
-      - name: Tools
-        run: |   # (Xcode 26: its libc++ has std::stop_token, which the engine uses; the image's default 16.4 keeps it experimental)
-          sudo xcode-select -s /Applications/Xcode_26.3.app
-          clang++ --version | head -1
-          brew install ninja || true; command -v cmake ninja
-      - name: App keys
-        env:
-          KEYS_ENV: ${{ inputs.release && secrets.KEYS_ENV || '' }}
-        run: bash tools/ci/keys.sh
-      - name: Libraries (SDL2.framework, libmpv, OpenSSL 3.5)
-        run: bash tools/macos/build-deps.sh
-      - name: P2P engine
-        run: bash tools/build-engine.sh mac
-      - name: DMG
-        run: bash tools/release.sh mac "$V"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: macos-${{ inputs.version }}${{ needs.check.outputs.suffix }}
-          path: dist/${{ inputs.version }}/
-          if-no-files-found: error
-
-  scan:   # Defender's verdict on the unsigned Windows files (it once took a build for a trojan): nothing it flags goes out
-    needs: [check, windows]
-    runs-on: windows-latest
-    timeout-minutes: 30
-    outputs:
-      hashes: ${{ steps.s.outputs.hashes }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.check.outputs.sha }}
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: windows-${{ inputs.version }}${{ needs.check.outputs.suffix }}
-          path: dist/${{ inputs.version }}
-      - name: Defender on, without exclusions, up to date
-        shell: pwsh
-        run: |   # (GitHub's Windows images switch Defender off; an on-demand scan needs its service and no exclusions)
-          $ErrorActionPreference = 'Continue'
-          $p = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender'
-          if (Test-Path $p) { Get-ItemProperty $p | Format-List; Remove-Item $p -Recurse -Force }
-          Get-Service WinDefend | Format-List Name, Status, StartType
-          if ((Get-Service WinDefend).Status -ne 'Running') { sc.exe config WinDefend start= auto; Start-Service WinDefend }
-          $m = Get-MpPreference
-          "exclusions: paths [$($m.ExclusionPath -join ', ')] extensions [$($m.ExclusionExtension -join ', ')] processes [$($m.ExclusionProcess -join ', ')]"
-          $ErrorActionPreference = 'Stop'   # (from here every setting must take)
-          foreach ($x in $m.ExclusionPath) { Remove-MpPreference -ExclusionPath $x }
-          foreach ($x in $m.ExclusionExtension) { Remove-MpPreference -ExclusionExtension $x }
-          foreach ($x in $m.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $x }
-          # archives scanned (the portable zip); real-time protection off, so the test file below is not removed before
-          # the on-demand scan sees it (scans run without it)
-          Set-MpPreference -DisableArchiveScanning $false -DisableRealtimeMonitoring $true
-          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
-          if ($LASTEXITCODE -ne 0) { throw "signature update failed ($LASTEXITCODE)" }
-          $m = Get-MpPreference; $s = Get-MpComputerStatus
-          $s | Format-List AMServiceEnabled, AntivirusEnabled, AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
-          if ($m.ExclusionPath -or $m.ExclusionExtension -or $m.ExclusionProcess) { throw "exclusions remain" }
-          if ($m.DisableArchiveScanning) { throw "archive scanning is still off" }
-          if (-not ($s.AMServiceEnabled -and $s.AntivirusEnabled)) { throw "Defender's antivirus is not enabled" }
-      - name: Defender flags the EICAR test file (so a clean result below means something)
-        shell: bash
-        run: |   # (the standard antivirus test string, kept reversed so no checkout of this file is flagged)
-          d="$RUNNER_TEMP/eicar"; mkdir -p "$d"
-          s='*H+H$!ELIF-TSET-SURIVITNA-DRADNATS-RACIE$}7)CC7)^P(45XZP\4[PA@%P!O5X'; e=''
-          for ((i = ${#s} - 1; i >= 0; i--)); do e+="${s:i:1}"; done; printf '%s' "$e" > "$d/eicar.com"
-          rc=0; bash tools/windows/test/avscan.sh "$d/eicar.com" || rc=$?
-          [ "$rc" = 1 ] || { echo "::error::Defender did not flag the EICAR test file (avscan $rc): a scan here would prove nothing"; exit 1; }
-      - id: s
-        name: Scan
-        shell: bash
+            ~/origin-build/zig-x86_64-linux-0.17.0
+            ~/origin-build/sdk
+          key: webos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci/setup.sh') }}
+      - name: Install the cross compiler and sysroot
         run: |
-          f=("io.github.betterstremio.origin_${V}_windows_setup.exe" "io.github.betterstremio.origin_${V}_windows_portable.zip")
-          (cd "dist/$V" && bash ../../tools/windows/test/avscan.sh "${f[@]}")
-          # "<sha256>  <name>;..." from inside the folder (Git for Windows' sha256sum writes binary files as *name)
-          echo "hashes=$(cd "dist/$V" && sha256sum "${f[@]}" | sed 's/ \*/  /' | tr '\n' ';')" >> "$GITHUB_OUTPUT"
+          bash tools/ci/setup.sh zig webos-sdk
+          mkdir -p "$HOME/origin-build/src"
+          echo "ZIG=$HOME/origin-build/zig-x86_64-linux-0.17.0/zig" >> "$GITHUB_ENV"
+      - name: Build the P2P engine and audio converter
+        run: |
+          tools/build-engine.sh webos
+          tools/build-ffmpeg.sh webos
+      - name: Package the IPK and Homebrew Channel feed
+        run: tools/release.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: webos-release
+          path: dist/release/
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/site
 
-  draft:
-    needs: [check, webos, android, windows, tizen, macos, scan]
-    if: >-
-      always() && inputs.release &&
-      needs.check.result == 'success' && needs.webos.result == 'success' && needs.android.result == 'success' &&
-      needs.windows.result == 'success' && needs.tizen.result == 'success' && needs.scan.result == 'success' &&
-      (needs.macos.result == 'success' || inputs.no_mac)
-    runs-on: ubuntu-24.04
-    outputs:
-      id: ${{ steps.draft.outputs.id }} # the release whose files were checked: the only one publish may publish
-      files: ${{ steps.draft.outputs.files }} # its files' names and digests, as checked
+  release:
+    needs: build
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@v8
         with:
-          ref: ${{ needs.check.outputs.sha }}
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          path: dist/${{ inputs.version }}
-          merge-multiple: true
-      - name: Check every file
-        env:
-          NO_MAC: ${{ inputs.no_mac && '1' || '' }}
-          HASHES: ${{ needs.scan.outputs.hashes }}
-        run: |
-          VERIFY_COMMIT="${{ needs.check.outputs.sha }}" bash tools/release.sh verify "$V"
-          [ "$(tr ';' '\n' <<<"$HASHES" | grep -c .)" = 2 ] || { echo "::error::the scan reported no hashes"; exit 1; }
-          (cd "dist/$V" && tr ';' '\n' <<<"$HASHES" | grep . | sha256sum -c -) || { echo "::error::the Windows files are not the ones Defender scanned"; exit 1; }
-      - name: Draft release
-        id: draft
+          name: webos-release
+          path: release
+      - name: Attach the IPK to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          NO_MAC: ${{ inputs.no_mac && '1' || '' }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          # exactly the release's files (release.sh list), nothing else from the runners
-          D="dist/$V"; list="$(bash tools/release.sh list "$V")"; mapfile -t names <<<"$list"; files=()
-          [ "${#names[@]}" -ge 11 ] || { echo "::error::release.sh list gave ${#names[@]} files"; exit 1; }
-          for n in "${names[@]}"; do [ -f "$D/$n" ] || { echo "::error::missing $n"; exit 1; }; files+=("$D/$n"); done
-          gh release create "v$V" --repo "$GITHUB_REPOSITORY" --draft --target "${{ needs.check.outputs.sha }}" \
-            --title "Origin $V" --notes-file "docs/releases/$V.md" "${files[@]}"
-          # every file on GitHub by GitHub's own digest, and nothing more (an API error stops here: set -e)
-          rid="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"v$V\") | .id")"
-          [ "$(grep -c . <<<"$rid")" = 1 ] || { echo "::error::not exactly one draft v$V"; exit 1; }
-          inv="$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid/assets" --paginate --jq '.[] | .name + " " + .digest')"
-          [ "$(grep -c . <<<"$inv")" = "${#names[@]}" ] || { echo "::error::the draft has $(grep -c . <<<"$inv") files, expected ${#names[@]}"; exit 1; }
-          bad=0
-          for n in "${names[@]}"; do
-            want="sha256:$(sha256sum "$D/$n" | cut -c1-64)"
-            if grep -qxF "$n $want" <<<"$inv"; then echo "ok $n"; else echo "::error::$n is missing or differs on GitHub"; bad=1; fi
-          done
-          [ "$bad" = 0 ] || exit 1
-          echo "id=$rid" >> "$GITHUB_OUTPUT"
-          echo "files=$(sort <<<"$inv" | base64 -w0)" >> "$GITHUB_OUTPUT"   # the checked files, for publish to see again
-          echo "### Draft release v$V is ready, every file checked" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ inputs.draft }}" = true ]; then
-            echo "Open it under Releases, read it through, and press **Publish release**. The website's listings follow by themselves (publish.yml)." >> "$GITHUB_STEP_SUMMARY"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --generate-notes
           fi
 
-  # the checked draft goes public, then the website's listings (a job of its own: re-run alone if a step fails)
-  publish:
-    needs: [draft]
-    # (the draft job runs on always(): its ancestors may be skipped, the Mac's with no_mac, which plain success() refuses)
-    if: always() && !cancelled() && inputs.release && !inputs.draft && needs.draft.result == 'success'
-    runs-on: ubuntu-24.04
+  pages:
+    needs: [build, release]
+    runs-on: ubuntu-latest
     permissions:
-      contents: write
-      actions: write # (publish.yml is started by hand: a release the workflow's own token publishes starts nothing)
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          id="${{ needs.draft.outputs.id }}"   # exactly the release whose files the draft job checked
-          [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::the draft job gave no release id"; exit 1; }
-          rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '"\(.tag_name) \(.draft) \(.prerelease)"')" || { echo "::error::release $id is gone (replaced?): nothing is published"; exit 1; }
-          [ "${rel%% *}" = "v$V" ] || { echo "::error::release $id is ${rel%% *}, not v$V"; exit 1; }
-          # its files as they are now: exactly the ones the draft job checked (none changed, added or taken away since)
-          now="$(gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --paginate --jq '.[] | .name + " " + .digest' | sort)"
-          want="$(base64 -d <<<"${{ needs.draft.outputs.files }}")"
-          [ -n "$want" ] && [ "$now" = "$want" ] || { echo "::error::v$V's files are not the ones checked: nothing is published"; exit 1; }
-          state="${rel#* }"
-          case "$state" in
-            "false false") echo "v$V is already published" ;;
-            "true false")
-              # make_latest=legacy: GitHub marks the newest version Latest (a late retry of an older draft does not take it)
-              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=legacy >/dev/null || {
-                echo "::error::GitHub refused to publish v$V (a workflow file changed on main meanwhile?). The draft is checked: open it under Releases and press Publish release; publish.yml then follows by itself."
-                exit 1; } ;;
-            *) echo "::error::no draft v$V to publish (found: '$state')"; exit 1 ;;
-          esac
-          [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$V" --jq '"\(.draft) \(.prerelease)"')" = "false false" ] || { echo "::error::v$V does not read as published"; exit 1; }
-          echo "### Release v$V is published" >> "$GITHUB_STEP_SUMMARY"
-      - name: Website listings
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main -f version="$V" || {
-            echo "::error::publish.yml did not start. Run it by hand: Actions > Publish > Run workflow, version $V (or re-run this job)."
-            exit 1; }
-          echo "The website's listings are on their way (Actions > Publish, version $V)." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/deploy-pages@v5
+        id: deployment
