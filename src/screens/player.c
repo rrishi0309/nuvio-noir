@@ -563,6 +563,7 @@ static struct {
     unsigned immersiveGen;
     int immersiveTrack;
     char immersive[48];
+    HlsConvStats priorProxy;
     int fellBack; /* the sound couldn't be converted: the original stream plays the TV's own way, no conversion again */
     int prevPick; /* the file track the TV was playing before one picked in Audio was converted, plus one */
     int pickAlt; /* after a fallback: a track the TV plays is to be chosen once its tracks are known */
@@ -2511,6 +2512,42 @@ static int audio_file_current(const AudioTracks *a) {
       return i;
   return -1;
 }
+#if SB_WEBOS
+static const char *dv_named_audio(void) {
+  if (P.dts.conv == 2)
+    return P.dts.jocNamed ? "yes" : "no";
+  MkvAudio tracks[AUDIO_MAX];
+  int ord = P.audioFilePick - 1;
+  int n = ord >= 0 ? mkv_audio_tracks(mkv, tracks, AUDIO_MAX) : 0;
+  return ord >= 0 && ord < n ? (aud_atmos_named(tracks[ord].name) ? "yes" : "no") : "?";
+}
+static const char *dv_sound_path(void) {
+  return best_tv_decodes_audio()                     ? "TV decodes"
+         : best_audio_passthrough() & SOUND_PASS_TRUEHD ? "TrueHD passes"
+                                                        : "receiver";
+}
+static const char *dv_value(const char *s) {
+  return *s ? s : "unreported";
+}
+static const char *dv_lesson_value(const char *key) {
+  int v = best_learned(key);
+  return v < 0 ? "?" : v ? "yes" : "no";
+}
+static void dv_lesson_lines(char video[120], char audio[120]) {
+  snprintf(video, 120, "dv81Fmp4=%s dv5Fmp4=%s dv81Hls=%s dv5Hls=%s hlsHevcOk=%s",
+           dv_lesson_value("dv81Fmp4"), dv_lesson_value("dv5Fmp4"), dv_lesson_value("dv81Hls"),
+           dv_lesson_value("dv5Hls"), dv_lesson_value("hlsHevcOk"));
+  snprintf(audio, 120, "dv81Fmp4Atmos=%s dv5Fmp4Atmos=%s dv81TsAtmos=%s dv5TsAtmos=%s",
+           dv_lesson_value("dv81Fmp4Atmos"), dv_lesson_value("dv5Fmp4Atmos"), dv_lesson_value("dv81TsAtmos"),
+           dv_lesson_value("dv5TsAtmos"));
+}
+static const char *dv_observed_at(double seconds, char out[24]) {
+  if (seconds < 0)
+    return "unreported";
+  snprintf(out, 24, "%.1f s", seconds);
+  return out;
+}
+#endif
 static void aud_format(const char *codec, int channels, char *out, size_t cap) {
   char c[32], ch[16] = "";
   snprintf(c, sizeof c, "%s", aud_codec_name(codec));
@@ -2678,7 +2715,19 @@ static void audio_reload_at(double at) {
   P.dts.dvInfo[0] = 0;
   P.infoKey[0] = 0;
 }
+static HlsConvStats dv_proxy_stats(void) {
+  HlsConvStats s = hls_conv_stats();
+  s.playlists += P.dts.priorProxy.playlists;
+  s.inits += P.dts.priorProxy.inits;
+  s.video += P.dts.priorProxy.video;
+  s.audio += P.dts.priorProxy.audio;
+  s.cuts += P.dts.priorProxy.cuts;
+  if (!s.packError[0])
+    snprintf(s.packError, sizeof s.packError, "%s", P.dts.priorProxy.packError);
+  return s;
+}
 static void audio_open_conversion(void) {
+  P.dts.priorProxy = dv_proxy_stats();
   if (P.r81.on) { /* (#81: the file has Cues, only out of LG's reach; one stream, never segments) */
     hls_conv_start(P.url, P.dts.convOrd, HC_CONTINUOUS | (P.dts.copyA ? HC_COPYAUDIO : 0));
     return;
@@ -2853,6 +2902,7 @@ static void audio_restore_native(int ord, double at) {
     r81_fail("the converted stream did not play");
     return;
   }
+  P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop();
   if (P.prompt.k == PR_DV_ATMOS)
     dismiss_prompt();
@@ -2899,6 +2949,7 @@ static void dts_fallback_native(int reload, double at, const char *why) {
   }
   if (P.dts.fellBack)
     return; /* (once: nothing converts after a fallback, so nothing calls it again) */
+  P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop(); /* (a converter's late answer is dropped with it) */
   P.dts.conv = 0;
   P.dts.dv = P.dts.fmp4 = P.dts.joc = 0;
@@ -6448,6 +6499,7 @@ static int r81_start(void) {
 }
 static void r81_fail(const char *why) {
   fprintf(stderr, "[player] #81: the converted stream failed (%s): the TV's error stands\n", why);
+  P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop();
   P.r81.on = P.r81.armed = P.r81.holding = 0;
   P.dts.conv = 0;
@@ -7374,6 +7426,34 @@ static double closeAt,
 static void close_player(int goNext, int goSim) {
   if (!P.open || P.closing)
     return;
+#if SB_WEBOS
+  if (P.started && !P.isTrailer) {
+    VidDolbyReport v;
+    video_dolby_report(&v);
+    HlsConvStats proxy = dv_proxy_stats();
+    const SoundPath *sound = best_sound_path();
+    const char *dev = plat_device_name();
+    char rc[16] = "unreported", joc[16] = "unreported", picture[120], audio[120], so[24], au[24], hdr[24];
+    if (v.hasResult)
+      snprintf(rc, sizeof rc, "%d", v.result);
+    if (P.dts.jocComplexity)
+      snprintf(joc, sizeof joc, "%d", P.dts.jocComplexity);
+    dv_lesson_lines(picture, audio);
+    fprintf(stderr,
+            "[dv] summary route=%s routeSetting=%s AtmosDeclaration=%s declared=%s evidence=\"%s\" rc=%s "
+            "sourceInfo.immersive=\"%s\" at=%s audioInfo.immersive=\"%s\" at=%s JOC=%s namedAtmos=%s "
+            "soundOutput=\"%s\" digitalSoundOutput=\"%s\" eArcSupport=\"%s\" path=\"%s\" "
+            "release=\"%s\" mkvDolbyVision=%s hdrType=\"%s\" firstDV=%s "
+            "playlists=%u inits=%u video=%u audio=%u cuts=%u packFailure=\"%s\" lessons={%s %s}\n",
+            P.dts.conv == 2 ? dv_route_label(P.dts.fmp4) : "Direct", store_get("dvRoute", "auto"),
+            store_get("atmosDeclaration", "auto"), v.declared, v.evidence, rc, dv_value(v.sourceImmersive),
+            dv_observed_at(v.sourceAt, so), dv_value(v.audioImmersive), dv_observed_at(v.audioAt, au), joc,
+            dv_named_audio(), dv_value(sound->rawOutput), dv_value(sound->rawDigital), dv_value(sound->rawEarc),
+            dv_sound_path(), dev, best_native_dv_mkv(dev) ? "yes" : "no", dv_value(v.hdr),
+            dv_observed_at(v.firstDolbyAt, hdr), proxy.playlists, proxy.inits, proxy.video, proxy.audio, proxy.cuts,
+            proxy.packError, picture, audio);
+  }
+#endif
   if (bestTok) {
     best_choose_cancel(bestTok);
     bestTok = 0;
@@ -11769,6 +11849,46 @@ int player_nerd_lines(char (*out)[120], int max) {
   }
   if (n < max && P.dts.dvInfo[0])
     snprintf(out[n++], 120, "dolby  %s", P.dts.dvInfo);
+#if SB_WEBOS
+  if (P.started && !P.isTrailer) {
+    VidDolbyReport v;
+    video_dolby_report(&v);
+    HlsConvStats proxy = dv_proxy_stats();
+    const SoundPath *sound = best_sound_path();
+    const char *dev = plat_device_name();
+    char rc[24] = "", joc[16] = "unreported", picture[120], audio[120], stamp[24];
+    if (v.hasResult)
+      snprintf(rc, sizeof rc, " · rc %d", v.result);
+    if (P.dts.jocComplexity)
+      snprintf(joc, sizeof joc, "%d", P.dts.jocComplexity);
+    if (n < max)
+      snprintf(out[n++], 120, "declared  %s · %s%s", v.declared, v.evidence, rc);
+    if (n < max)
+      snprintf(out[n++], 120, "sourceInfo  %s · %s", dv_value(v.sourceImmersive), dv_observed_at(v.sourceAt, stamp));
+    if (n < max)
+      snprintf(out[n++], 120, "audioInfo  %s · %s", dv_value(v.audioImmersive), dv_observed_at(v.audioAt, stamp));
+    if (n < max)
+      snprintf(out[n++], 120, "Atmos  JOC %s · named %s", joc, dv_named_audio());
+    if (n < max)
+      snprintf(out[n++], 120, "sound output  %s · %s", dv_value(sound->rawOutput), dv_sound_path());
+    if (n < max)
+      snprintf(out[n++], 120, "digital output  %s · eARC %s", dv_value(sound->rawDigital), dv_value(sound->rawEarc));
+    if (n < max)
+      snprintf(out[n++], 120, "release  %s · DV from MKV %s", dev, best_native_dv_mkv(dev) ? "yes" : "no");
+    if (n < max)
+      snprintf(out[n++], 120, "HDR type  %s · first DV %s", dv_value(v.hdr), dv_observed_at(v.firstDolbyAt, stamp));
+    if (n < max && (P.dts.conv || proxy.playlists || proxy.video || proxy.audio))
+      snprintf(out[n++], 120, "HLS proxy  playlists %u · inits %u · video %u · audio %u · cuts %u",
+               proxy.playlists, proxy.inits, proxy.video, proxy.audio, proxy.cuts);
+    if (n < max && proxy.packError[0])
+      snprintf(out[n++], 120, "pack error  %.107s", proxy.packError);
+    dv_lesson_lines(picture, audio);
+    if (n < max)
+      snprintf(out[n++], 120, "DV lessons  %.107s", picture);
+    if (n < max)
+      snprintf(out[n++], 120, "Atmos lessons  %.104s", audio);
+  }
+#endif
   if (n < max)
     snprintf(out[n++], 120, "buffer  %.0f s ahead  ·  %s", buf > 0 ? buf : 0,
              P.isP2p   ? "P2P"

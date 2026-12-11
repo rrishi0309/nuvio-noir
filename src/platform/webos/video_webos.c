@@ -669,7 +669,7 @@ static double since_load_locked(void) {
   return (SDL_GetTicks() - S.loadedAt) / 1000.0;
 }
 static void source_immersive_locked(void) {
-  int idx = S.curAud ? S.curAud : S.hasAudioReport ? S.audioReport.idx : 0;
+  int idx = !S.audioSelected && S.atmosHint.idx < 0 && S.hasAudioReport ? S.audioReport.idx : S.curAud;
   const VidTrack *t = audio_source_track_locked(idx);
   const char *raw = t ? t->immersive : "";
   if (strcmp(S.dolby.sourceImmersive, raw)) {
@@ -822,7 +822,14 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     }
     if ((v = num_of(p, "\"bitRate\":")) > 0)
       S.bits = (long)v;
-    str_in(p, NULL, "\"hdrType\":\"", S.hdr, sizeof S.hdr);
+    if (strstr(p, "\"hdrType\"")) {
+      char hdr[sizeof S.hdr];
+      str_in(p, NULL, "\"hdrType\":\"", hdr, sizeof hdr);
+      if (strcmp(S.hdr, hdr)) {
+        snprintf(S.hdr, sizeof S.hdr, "%s", hdr);
+        fprintf(stderr, "[video] hdrType=\"%s\" at %.1f s\n", S.hdr, since_load_locked());
+      }
+    }
     if (S.dolby.firstDolbyAt < 0 && strcasestr(S.hdr, "dolby"))
       S.dolby.firstDolbyAt = since_load_locked();
     str_in(p, NULL, "\"scanType\":\"", S.scan, sizeof S.scan);

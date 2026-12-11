@@ -1863,6 +1863,9 @@ static void on_sound(const char *payload, void *ud) {
     sound.probedAt = 0;
   }
 }
+const SoundPath *best_sound_path(void) {
+  return &soundPath;
+}
 static void *sound_worker(void *arg) {
   char *r = plat_luna_call("luna://com.webos.service.arccontroller/getARCState", "{}", 1500);
   SoundPath p = { 0 };

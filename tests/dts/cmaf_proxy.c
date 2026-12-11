@@ -99,6 +99,9 @@ int main(int argc, char **argv) {
   puts(url);
   fflush(stdout);
   getchar();
+  HlsConvStats stats = hls_conv_stats();
+  fprintf(stderr, "proxy totals: playlists=%u inits=%u video=%u audio=%u cuts=%u pack=%s\n",
+          stats.playlists, stats.inits, stats.video, stats.audio, stats.cuts, stats.packError[0] ? stats.packError : "none");
   hls_conv_stop();
   return 0;
 }

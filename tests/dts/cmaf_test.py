@@ -183,23 +183,29 @@ def check_audio_ahead(root):
            '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params',
            'keyint=24:min-keyint=24:scenecut=0:open-gop=0:pools=1:log-level=error:qp=18',
            '-c:a', 'eac3', '-b:a', '768k', source)
-    with proxy(root, source) as url, ThreadPoolExecutor() as pool:
-        assert fetch(urljoin(url, 'a0.m4s'))
-        target = urlsplit(urljoin(url, '0.m4s'))
-        with contextlib.closing(HTTPConnection(target.netloc, timeout=10)) as conn:
-            conn.connect()
-            conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
-            conn.request('GET', target.path)
-            with conn.getresponse() as video:
-                first = video.read(1)
-                assert first
-                # The client's small receive buffer keeps the video run open while audio jumps ahead.
-                with urlopen(urljoin(url, 'a3.m4s'), timeout=10) as audio:
-                    audio_body = pool.submit(audio.read)
-                    body = first + video.read()
-                    assert len(body) > 1024 * 1024
-                    assert fragment_info(body)[0] == 1
-                    assert fragment_info(audio_body.result(timeout=10))[0] == 4
+    with tempfile.TemporaryFile(mode='w+') as log:
+        with proxy(root, source, log=log) as url, ThreadPoolExecutor() as pool:
+            assert fetch(urljoin(url, 'audio.m3u8'))
+            assert fetch(urljoin(url, 'audio-init.mp4'))
+            assert fetch(urljoin(url, 'a0.m4s'))
+            target = urlsplit(urljoin(url, '0.m4s'))
+            with contextlib.closing(HTTPConnection(target.netloc, timeout=10)) as conn:
+                conn.connect()
+                conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+                conn.request('GET', target.path)
+                with conn.getresponse() as video:
+                    first = video.read(1)
+                    assert first
+                    # The client's small receive buffer keeps the video run open while audio jumps ahead.
+                    with urlopen(urljoin(url, 'a3.m4s'), timeout=10) as audio:
+                        audio_body = pool.submit(audio.read)
+                        body = first + video.read()
+                        assert len(body) > 1024 * 1024
+                        assert fragment_info(body)[0] == 1
+                        assert fragment_info(audio_body.result(timeout=10))[0] == 4
+        log.seek(0)
+        trace = log.read()
+        assert 'playlists=1 inits=1 video=1 audio=2 cuts=0 pack=none' in trace, trace
 
 
 def check_audio_ends_early(root, source):
