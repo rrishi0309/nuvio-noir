@@ -3196,20 +3196,21 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
   else
     aud_label(v, fmt, sizeof fmt);
   TrackOrder key = audio_order_key(a, i, NULL, 0);
+  FmtChip format;
+  fmtfacts_track(file ? file->codec : v->codec, file ? file->channels : v->channels, key.atmos ? 1 : -1, 0, &format);
+  const char *shown = format.text[0] ? format.text : fmt; /* "DD 5.1", never a raw codec id such as "ac3" */
   if (key.role == 2 || key.atmos) {
     int commentary = key.role == 2;
-    FmtChip format;
-    fmtfacts_track(file ? file->codec : v->codec, file ? file->channels : v->channels, key.atmos ? 1 : -1, 0,
-                   &format);
-    snprintf(detail, detailCap, "%s%s%s", commentary ? T("Commentary") : "",
-             commentary && format.text[0] ? " · " : "", format.text);
+    snprintf(detail, detailCap, "%s%s%s", commentary ? T("Commentary") : "", commentary && *shown ? " · " : "",
+             shown);
   }
-  else if (!*name || !strcasecmp(name, label) || (file && !strcasecmp(name, aud_codec_name(file->codec))))
-    snprintf(detail, detailCap, "%s", fmt);
-  else if (!*fmt || !strncasecmp(name, fmt, strlen(fmt)))
+  else if (!*name || !strcasecmp(name, label) || (file && !strcasecmp(name, aud_codec_name(file->codec))) ||
+           (*fmt && !strncasecmp(name, fmt, strlen(fmt))))
+    snprintf(detail, detailCap, "%s", shown); /* a name that only repeats the format */
+  else if (!*shown)
     snprintf(detail, detailCap, "%s", name);
   else
-    snprintf(detail, detailCap, "%s · %s", name, fmt);
+    snprintf(detail, detailCap, "%s · %s", name, shown);
   if (file && P.dts.conv == 2 && !P.dts.copyA && i == P.dts.convOrd) {
     size_t len = strlen(detail);
     snprintf(detail + len, detailCap - len, "%s%s", len ? " · " : "",
@@ -7792,7 +7793,7 @@ static void health_update(void) {
   if (now_() < P.healthAt)
     return;
   P.healthAt = now_() + 0.5;
-  const char *picture = T("Picture mode unreported"), *audio = T("Atmos unreported"), *range = "";
+  const char *picture = T("Picture mode unknown"), *audio = T("Atmos not confirmed"), *range = "";
   char hdr[32];
   if (video_hdr(hdr, sizeof hdr) && *hdr && strcasecmp(hdr, "unknown")) {
     int dv = strcasestr(hdr, "dolby") != NULL || !strcasecmp(hdr, "DV");
@@ -9880,8 +9881,9 @@ static float item_w(TItem *it, int ak) {
     return 400;
   float tw = text_width(it->lb, 27, 700, 0),
         sw = it->sub[0] ? text_width(it->sub, 23, 600, 0) : 0; /* (a chip's two lines: the wider one) */
+  /* the chip drawing gives text x + 20 + tick to x + w - 26 - 4 (less value and swatch): match it, plus 8 of air */
   float w = 20 + (it->tool ? 0 : 36) + (tw > sw ? tw : sw) + (it->vl[0] ? 16 + text_width(it->vl, 22, 700, 0) : 0) +
-            (it->sw ? 14 + 22 : 0) + 28;
+            (it->sw ? 14 + 22 : 0) + 26 + 4 + 8;
   (void)ak;
   return it->ww = w < 240 ? 240 : w;
 }
