@@ -4,6 +4,7 @@
 #include "platform/plat.h"
 #include "core/net.h"
 #include "core/url.h"
+#include "core/tmdb_routes.h"
 #include "core/update.h"
 #include "cJSON.h"
 #include <stdio.h>
@@ -342,6 +343,17 @@ static void share_make(void) {
   f_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
 }
 static int nReq, nConn, nShake, nDns;
+static unsigned tmdbWire[TR_COUNT], tmdbHits, tmdbJoined, tmdbH2;
+static void tmdb_report(void) { /* under mu */
+  static const char *const name[TR_COUNT] = { "find", "detail", "ids", "season", "discover", "trending", "search",
+                                              "person", "ratings", "config", "other" };
+  fprintf(stderr, "[tmdb] wire");
+  for (int i = 0; i < TR_COUNT; ++i)
+    if (tmdbWire[i])
+      fprintf(stderr, " %s=%u", name[i], tmdbWire[i]);
+  fprintf(stderr, " h2=%u hit=%u joined=%u\n", tmdbH2, __atomic_load_n(&tmdbHits, __ATOMIC_RELAXED),
+          __atomic_load_n(&tmdbJoined, __ATOMIC_RELAXED));
+}
 static double shakeSum, dnsSum, waitSum;
 /* per host, for the line every 40 requests: which hosts the time went to, and which never answered */
 #define NHOST 24
@@ -661,6 +673,15 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
   if (netLog < 0)
     netLog = getenv("SB_NETLOG") != NULL;
   nReq++;
+  if (!strcmp(host, FIX_HOSTS[0])) {
+    const char *scheme = eff ? strstr(eff, "://") : NULL;
+    ++tmdbWire[tmdb_route(scheme ? strchr(scheme + 3, '/') : NULL)];
+#if LIBCURL_VERSION_NUM >= 0x073200
+    long protocol = 0;
+    if (!f_easy_getinfo(c, CURLINFO_HTTP_VERSION, &protocol) && protocol == CURL_HTTP_VERSION_2_0)
+      ++tmdbH2;
+#endif
+  }
   if (nc > 0)
     nConn++;
   if (nc > 0 && tls > con && con > 0) {
@@ -695,6 +716,7 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
             (long long)(got / 1024), nc > 0 ? ", new connection" : "");
   }
   if (nReq % 40 == 0) {
+    tmdb_report();
     fprintf(stderr,
             "[net] %d requests, %d opened a connection, handshake average %.0f ms, dns average %.0f ms, queued average "
             "%.0f ms\n",
@@ -1001,6 +1023,7 @@ static CachedGet *cache_begin(Req *r, int *hit) {
     }
     if (strcmp(r->cacheKey, e->key) || (!e->pending && e->expires <= now))
       continue;
+    int joined = e->pending;
     e->waiters++;
     while (e->pending)
       pthread_cond_wait(&cacheCv, &cacheMu);
@@ -1014,6 +1037,8 @@ static CachedGet *cache_begin(Req *r, int *hit) {
       if (!e->body || r->body) {
         r->status = e->status;
         *hit = 1;
+        if (!strncmp(r->cacheKey, "tmdb:", 5))
+          __atomic_fetch_add(joined ? &tmdbJoined : &tmdbHits, 1u, __ATOMIC_RELAXED);
       }
       e->used = ms_now();
     }

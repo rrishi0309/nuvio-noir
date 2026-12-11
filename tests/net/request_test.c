@@ -1,5 +1,6 @@
 #include "core/net.h"
 #include "core/tmdb.h"
+#include "core/tmdb_routes.h"
 #include <SDL2/SDL.h>
 #include <assert.h>
 #include <stdio.h>
@@ -83,6 +84,12 @@ static void check_tmdb(const char *path, int status, int valid) {
 }
 
 int main(int argc, char **argv) {
+  assert(tmdb_route("/3/tv/24/season/2?language=fr") == TR_SEASON);
+  assert(tmdb_route("/movie/46/external_ids") == TR_IDS);
+  assert(tmdb_route("/3/movie/121?append_to_response=external_ids") == TR_DETAILS);
+  assert(tmdb_route("/3/discover/tv?sort_by=popularity.desc") == TR_DISCOVER);
+  assert(tmdb_route("/search/movie?query=/external_ids") == TR_SEARCH);
+  assert(tmdb_route(NULL) == TR_OTHER);
   assert(argc == 3 && net_init(NULL));
   dataDir = argv[2];
   check_addon(argv[1], "/addon/reset", 3000, 0, 0, 200);
