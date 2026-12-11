@@ -27,3 +27,4 @@ if ! {
 fi
 echo "Diagnostics routes, same-boot persistence, clock rollback, scrubbing and paging passed"
 python3 tests/diag/watch_test.py
+python3 tests/diag/install_test.py
