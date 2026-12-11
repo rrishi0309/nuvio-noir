@@ -6,6 +6,22 @@ eARC receiver. Auto uses direct MKV playback for profiles 5 and 8 on firmware
 release 10.3 and later. Stats shows the firmware release and whether the app
 expects it to read Dolby Vision from MKV.
 
+## Direct observation on webOS 11.2.0
+
+A Direct profile 8.1 MKV with E-AC-3 showed Dolby Vision and **ATMOS** in
+both `audioInfo` (2.9 s) and `sourceInfo` (3.5 s) on the C6 with FlexConnect.
+Stats showed `declared=unavailable` because ACB was unavailable. The TV
+recognised immersive audio on its own. The independent JOC field remained
+unreported. This observation does not establish what a receiver rendered
+or guarantee detection with other tracks, containers or firmware.
+
+Keep Direct for eligible files. There is no need to re-stream a working
+file just to obtain a declaration. The controls and playback badge use
+the current audio report. A filename, a source-wide capability, or a
+successful declaration alone cannot confirm what the selected track is
+playing. Leave Auto and the manual comparison modes available for other
+routes. Repeat after a language switch and wait for a fresh audio report.
+
 ## One evening on the TV
 
 0. Put the TV on FlexConnect and set **Settings › Audio › Sound system** to

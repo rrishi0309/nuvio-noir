@@ -2546,6 +2546,9 @@ static VidTrack audio_playing_report(void) {
           snprintf(report.codec, sizeof report.codec, "%s", tracks[i].codec);
         if (!report.channels)
           report.channels = tracks[i].channels;
+#if SB_PREVIEW
+        snprintf(report.immersive, sizeof report.immersive, "%s", tracks[i].immersive);
+#endif
         break;
       }
   }
@@ -7800,25 +7803,27 @@ static void health_update(void) {
     picture = T(dv ? "Dolby Vision active" : "Dolby Vision inactive");
     range = dv ? "Dolby Vision" : !strcasecmp(hdr, "none") ? "" : hdr;
   }
-#if SB_WEBOS
-  VidDolbyReport v;
-  video_dolby_report(&v);
-  int declared = v.hasResult && !strcmp(v.declared, "ATMOS");
-  SoundImmersive reported = sound_immersive(v.audioImmersive);
+  VidTrack track = audio_playing_report();
+  SoundImmersive reported = sound_immersive(track.immersive);
   if (reported == SOUND_IMMERSIVE_ATMOS)
     audio = T("TV reports Atmos");
-  else if (declared)
-    audio = v.result == 0 ? T("Atmos declared") : T("Atmos declaration attempted");
   else if (reported == SOUND_IMMERSIVE_NONE)
     audio = T("TV reports no Atmos");
-  else if (v.hasResult && !strcmp(v.declared, "none"))
-    audio = T("Atmos not declared");
+#if SB_WEBOS
+  else {
+    VidDolbyReport v;
+    video_dolby_report(&v);
+    if (v.hasResult && !strcmp(v.declared, "ATMOS"))
+      audio = v.result == 0 ? T("Atmos declared") : T("Atmos declaration attempted");
+    else if (v.hasResult && !strcmp(v.declared, "none"))
+      audio = T("Atmos not declared");
+  }
 #endif
   snprintf(P.health, sizeof P.health, "%s · %s", picture, audio);
-  VidTrack track = audio_playing_report();
   FmtChip format;
-  fmtfacts_track(track.codec, track.channels, -1, 0, &format);
-  const char *codec = format.state == FMT_EXACT ? format.text : "";
+  fmtfacts_track(track.codec, track.channels, reported == SOUND_IMMERSIVE_ATMOS ? 1 : -1, 0, &format);
+  const char *codec = format.state == FMT_EXACT ? format.text :
+                      reported == SOUND_IMMERSIVE_ATMOS ? "Atmos" : "";
   char words[sizeof P.healthFormat];
   snprintf(words, sizeof words, "%.27s%s%.60s", range, *range && *codec ? " · " : "", codec);
   if (strcmp(words, P.healthFormat)) {
