@@ -23,7 +23,7 @@ TrueHD to the TV, which passes it to an eARC receiver.
 - [ ] Detect the sound path: `com.webos.settingsservice` `soundOutput` /
       `digitalSoundOutput` (plus the eARC setting). With ARC/eARC + passthrough, TrueHD is
       playable: no conversion, no ranking penalty
-- [ ] Settings › Audio › **Sound system**: Auto / TV speakers / eARC receiver (TrueHD + Atmos)
+- [ ] Settings › Audio › **Sound system**: Auto / TV speakers or LG wireless speakers (FlexConnect) / eARC receiver (TrueHD + Atmos)
 - [ ] DD+ Atmos (E-AC-3 JOC) never converted or remuxed
 - [ ] Source ranking: **Dolby Vision + Atmos** preferred by default (DV > HDR10+ > HDR10 >
       SDR; TrueHD Atmos when eARC passthrough is on, otherwise DD+ Atmos), always within
@@ -37,7 +37,13 @@ hardware pipeline. Rows marked "verify" are settled by the This TV report on the
 Conversions run through `libsbdts` (FFmpeg) into the local HLS stream upstream already
 uses. FFmpeg's E-AC-3 encoder tops out at 5.1, so 7.1 sources come out as 5.1 when converted.
 
-| Source | Receiver (eARC) supports it | TV speakers / plain ARC |
+The primary setup is **Dolby Atmos FlexConnect** (LG Sound Suite M5 wireless speakers):
+the TV decodes the sound itself, so it follows the "TV speakers / FlexConnect" column, and
+Atmos means DD+ Atmos (E-AC-3 JOC). The default ranking puts Dolby Vision + DD+ Atmos
+sources first there, above TrueHD-Atmos remuxes that would only play their DD 5.1
+companion track. The eARC receiver path stays supported for other setups.
+
+| Source | Receiver (eARC) supports it | TV speakers / FlexConnect / plain ARC |
 |---|---|---|
 | DD+ Atmos (E-AC-3 JOC) | Passed through untouched | TV decodes Atmos itself |
 | TrueHD Atmos | Passed through (Atmos intact) | Prefer a DD+ Atmos source or the file's DD+/DD track; else convert to E-AC-3 5.1 (Atmos can't survive re-encoding) |
