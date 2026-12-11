@@ -99,6 +99,14 @@
 
 --- a/libavformat/movenc.c
 +++ b/libavformat/movenc.c
+@@ -118,6 +118,7 @@
+     { "movie_timescale", "set movie timescale", offsetof(MOVMuxContext, movie_timescale), AV_OPT_TYPE_INT, {.i64 = MOV_TIMESCALE}, 1, INT_MAX, AV_OPT_FLAG_ENCODING_PARAM},
+     FF_RTP_FLAG_OPTS(MOVMuxContext, rtp_flags),
+     { "skip_iods", "Skip writing iods atom.", offsetof(MOVMuxContext, iods_skip), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM},
++    { "sb_media_only", "Write fragments using an already published init segment", offsetof(MOVMuxContext, moov_written), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM},
+     { "use_editlist", "use edit list", offsetof(MOVMuxContext, use_editlist), AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, AV_OPT_FLAG_ENCODING_PARAM},
+     { "use_stream_ids_as_track_ids", "use stream ids as track ids", offsetof(MOVMuxContext, use_stream_ids_as_track_ids), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, AV_OPT_FLAG_ENCODING_PARAM},
+     { "video_track_timescale", "set timescale of all video tracks", offsetof(MOVMuxContext, video_track_timescale), AV_OPT_TYPE_INT, {.i64 = 0}, 0, INT_MAX, AV_OPT_FLAG_ENCODING_PARAM},
 @@ -363,6 +363,7 @@
  }
  
@@ -148,6 +156,13 @@
  
              mov_write_moof_tag(s->pb, mov, moof_tracks, mdat_size);
              mov->fragments++;
+@@ -8256,4 +8269,6 @@
++    if (mov->moov_written)
++        mov_setup_track_ids(mov, s);
+     if (mov->flags & FF_MOV_FLAG_EMPTY_MOOV &&
+         !(mov->flags & FF_MOV_FLAG_DELAY_MOOV)) {
+         if ((ret = mov_write_moov_tag(pb, mov, s)) < 0)
+             return ret;
 @@ -8584,6 +8596,7 @@
      { AV_CODEC_ID_HEVC,            MKTAG('h', 'e', 'v', '1') },
      { AV_CODEC_ID_HEVC,            MKTAG('h', 'v', 'c', '1') },

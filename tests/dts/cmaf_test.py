@@ -202,6 +202,32 @@ def check_audio_ahead(root):
                     assert fragment_info(audio_body.result(timeout=10))[0] == 4
 
 
+def check_audio_ends_early(root, source):
+    short_audio = root / 'short.eac3'
+    fixture = root / 'short-audio.mkv'
+    ffmpeg('-i', source, '-map', '0:a', '-t', '3', '-c', 'copy', short_audio)
+    ffmpeg('-i', source, '-i', short_audio, '-map', '0:v', '-map', '1:a', '-c', 'copy', fixture)
+    with proxy(root, fixture) as url:
+        # Open on the gap itself, then fetch the matching cached audio fragment.
+        assert fragment_info(fetch(urljoin(url, '2.m4s')))[0] == 3
+        empty = fetch(urljoin(url, 'a2.m4s'))
+        seq, times = fragment_info(empty)
+        assert seq == 3 and times.keys() == {2}
+        assert abs(times[2] - 4 * 48000) < 48000
+        moof, end = child(empty, b'moof')
+        traf, end = child(empty, b'traf', moof + 8, end)
+        trun, _ = child(empty, b'trun', traf + 8, end)
+        assert struct.unpack_from('>I', empty, trun + 12)[0] == 0
+        audio = [fetch(urljoin(url, f'a{i}.m4s')) for i in (0, 1)]
+        output = root / 'short.m4a'
+        output.write_bytes(fetch(urljoin(url, 'audio-init.mp4')) + b''.join(audio) + empty)
+        assert packet_hashes(fixture) == packet_hashes(output)
+    with proxy(root, fixture, variant='muxed') as url:
+        for i, tracks in enumerate(({1, 2}, {1, 2}, {1})):
+            seq, times = fragment_info(fetch(urljoin(url, f'{i}.m4s')), len(tracks))
+            assert seq == i + 1 and times.keys() == tracks
+
+
 def check_muxed(root, url, init, source, master):
     assert '#EXT-X-MEDIA:' not in master and 'AUDIO=' not in master and 'CHANNELS=' not in master and 'audio.m3u8' not in master, master
     assert [line for line in master.splitlines() if line and not line.startswith('#')] == ['index.m3u8'], master
@@ -291,6 +317,7 @@ def check(root, source, profile, complexity, seek=False, convert=False, variant=
 root = Path(sys.argv[1])
 check_audio_first(root, root / "input.mkv")
 check_audio_ahead(root)
+check_audio_ends_early(root, root / "input.mkv")
 check(root, root / "input.mkv", 0, 0, seek=True)
 ffmpeg("-i", root / "input.mkv", "-map", "0:v", "-c", "copy", root / "video.mp4")
 ffmpeg("-i", root / "input.mkv", "-map", "0:a", "-c", "copy", "-f", "eac3", root / "audio.eac3")
