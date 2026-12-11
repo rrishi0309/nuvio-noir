@@ -1180,6 +1180,24 @@ static void caps_known(const TvCaps *c, void *ud) {
 static char profKeys[SP_MAX][16];
 static const Opt PROFCOL[] = { { "1E88E5", "Blue" },   { "E53935", "Red" },    { "43A047", "Green" },
                                { "FB8C00", "Orange" }, { "8E24AA", "Purple" }, { "00ACC1", "Teal" } };
+static void nv_sync_words(char *out, size_t cap) {
+  NvSyncStatus status = nv_sync_status();
+  char last[64];
+  snprintf(last, sizeof last, "%s", T("No completed sync yet"));
+  struct tm local;
+  if (status.last > 0 && localtime_r(&status.last, &local)) {
+    char date[32];
+    if (strftime(date, sizeof date, "%b %d, %H:%M", &local))
+      snprintf(last, sizeof last, "%s %s", T("Last synced"), date);
+  }
+  char count[16];
+  snprintf(count, sizeof count, "%d", status.pending);
+  const char *error = status.error == NV_SYNC_ERROR_WRITE ? T("Some changes couldn’t sync")
+                      : status.error == NV_SYNC_ERROR_READ ? T("Last sync couldn’t finish")
+                                                           : "";
+  snprintf(out, cap, "%s · %s%s%s%s%s", last, T1("{n} pending", "n", count), status.busy ? " · " : "",
+           status.busy ? T("Syncing…") : "", *error ? " · " : "", error);
+}
 static int prof_opts(void) {
   int nprof = 0;
   {
@@ -1197,6 +1215,10 @@ static int prof_opts(void) {
   }
   if (acct_is_nuvio()) {
     set_act(&profS[nprof++], "__profiles", "Switch profile", "See who\xe2\x80\x99s watching");
+    set_act(&profS[nprof], "__nvSync", T("Nuvio sync · Sync now"), "");
+    profS[nprof].raw = 1;
+    nv_sync_words(profS[nprof].ds, sizeof profS[nprof].ds);
+    nprof++;
     set_s(&profS[nprof++], "askProfile", "Ask who\xe2\x80\x99s watching at start",
           "Off: straight into the last profile", OO, 2, "true");
   } else if (sb_signed_in()) { /* Stremio has no profiles of its own: these are kept on this device */
@@ -2463,6 +2485,8 @@ static int key(int k) {
         acct_add();
       else if (!strcmp(op->k, "__sync"))
         sync_now();
+      else if (!strcmp(op->k, "__nvSync"))
+        sb_pull_library(on_sync_lib, NULL);
       else if (!strcmp(op->k, "__profiles"))
         profiles_open(PF_SWITCH);
       else if (!strcmp(op->k, "__profadd"))
@@ -2571,6 +2595,23 @@ static void tick(float dt) {
       }
     S.dirty = 1;
   } /* the update moved on: its rows follow */
+  if (acct_is_nuvio() && S.cat >= 0 && S.cat < ncat && cats[S.cat].opts == profS) {
+    static double checked;
+    if (app_now() >= checked) {
+      checked = app_now() + 0.5;
+      for (int i = 0; i < cats[S.cat].n; i++) {
+        Setting *row = &profS[i];
+        if (!strcmp(row->k, "__nvSync")) {
+          char words[sizeof row->ds];
+          nv_sync_words(words, sizeof words);
+          if (strcmp(words, row->ds)) {
+            snprintf(row->ds, sizeof row->ds, "%s", words);
+            S.dirty = 1;
+          }
+        }
+      }
+    }
+  }
   if (S.dirty)
     layout();
   nudge_tick(&S.nudge, dt);

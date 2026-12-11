@@ -5,6 +5,7 @@
 #ifndef SB_NUVIO_H
 #define SB_NUVIO_H
 #include <stddef.h>
+#include <time.h>
 
 typedef void (*NvDoneCb)(int ok, const char *err, void *ud);
 
@@ -55,6 +56,12 @@ void nv_addons_force_next(void); /* the next addon sync asks every manifest agai
 int nv_addons_pending(void); /* an addon sync is out */
 void nv_sync_addons(void (*cb)(int changed, void *ud), void *ud);
 void nv_sync_library(void (*cb)(int changed, void *ud), void *ud);
+enum { NV_SYNC_ERROR_NONE, NV_SYNC_ERROR_READ, NV_SYNC_ERROR_WRITE };
+typedef struct {
+  time_t last;
+  int pending, busy, error;
+} NvSyncStatus;
+NvSyncStatus nv_sync_status(void);
 unsigned nv_lib_sync_age(void); /* ms since the last library sync began (huge when none yet) */
 void nv_push_soon(void); /* a change here: synced a few seconds later */
 int nv_has_tmdb_key(void); /* the signed-in account keeps a TMDB key (seen at the last sync) */

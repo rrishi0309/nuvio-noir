@@ -301,7 +301,7 @@ const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed",
-                                      "nvLastSync", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
+                                      "nvLastSync", "nvLastSyncError", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
                                       "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats" };
 /* (For You's languages are each profile's own: one watches Hindi and Malayalam, another Tamil. The ones chosen before
    this stay with the profile that was in use; the others start on Automatic. The region stays the TV's) */
@@ -347,7 +347,7 @@ void nv_logout(void) {
    never comes here */
 static const char *const ACCT_KEYS[] = {
   "authKey",         "user",        "addons",     "lib",        "streams",  "recsDismissed",
-  "recsDismissedTT", "cwDismissed", "nvLastSync", "nvSyncState", "spProfiles", "spProfile"
+  "recsDismissedTT", "cwDismissed", "nvLastSync", "nvLastSyncError", "nvSyncState", "spProfiles", "spProfile"
 }; /* (a Stremio account's profiles go with it) */
 #define NACCT ((int)(sizeof ACCT_KEYS / sizeof *ACCT_KEYS))
 static int stremio_file(void) {
@@ -1345,7 +1345,7 @@ typedef struct Job {
   unsigned libV;
   double startMs, snapMs;
   char scope[160], client[48];
-  int done, invalid, writing;
+  int done, invalid, writing, writeFailed;
   cJSON *rows[NM_COLLECTIONS], *events[NM_COLLECTIONS], *seen;
   double cursor[NM_COLLECTIONS], nextCursor[NM_COLLECTIONS];
   int deltaKind, deltaPages, deltaFailed[NM_COLLECTIONS], deltaMore[NM_COLLECTIONS];
@@ -1361,6 +1361,27 @@ static Uint32 syncT;
 static double pushAt, lastSyncDone;
 static int fillDirty;
 static double fillAt;
+NvSyncStatus nv_sync_status(void) {
+  static unsigned version, serial;
+  static int pending, loaded;
+  unsigned v = lib_version(), s = store_serial();
+  if (!loaded || v != version || s != serial) {
+    const cJSON *item, *all = lib_all();
+    pending = 0;
+    cJSON_ArrayForEach(item, all) {
+      pending += js_num(item, NM_LIBRARY_EDIT, 0) != 0;
+      pending += js_num(item, NM_PROGRESS_EDIT, 0) != 0;
+      const cJSON *edit, *watched = js_obj(item, NM_WATCHED_EDITS);
+      cJSON_ArrayForEach(edit, watched)
+        pending += cJSON_IsNumber(edit) && edit->valuedouble != 0;
+    }
+    version = v;
+    serial = s;
+    loaded = 1;
+  }
+  return (NvSyncStatus){ .last = (time_t)strtoll(store_get("nvLastSync", "0"), NULL, 10), .pending = pending,
+                         .busy = J && J->gen == syncGen, .error = atoi(store_get("nvLastSyncError", "0")) };
+}
 unsigned nv_lib_sync_age(void) {
   return syncT ? SDL_GetTicks() - syncT : 0xffffffffu;
 }
@@ -1385,6 +1406,23 @@ static void job_end(Job *j, int ok) {
   void (*cb)(int, void *) = j->cb;
   void *ud = j->ud;
   int ch = ok && j->changed;
+  if (j->gen == syncGen) {
+    int readFailed = !ok, more = 0;
+    for (int k = 0; k < NM_COLLECTIONS; k++) {
+      readFailed |= j->deltaFailed[k];
+      more |= j->deltaMore[k];
+    }
+    int error = j->writeFailed ? NV_SYNC_ERROR_WRITE : readFailed ? NV_SYNC_ERROR_READ : NV_SYNC_ERROR_NONE;
+    if (error || !more) {
+      char value[32];
+      snprintf(value, sizeof value, "%d", error);
+      store_set("nvLastSyncError", value);
+      if (!error) {
+        snprintf(value, sizeof value, "%lld", (long long)time(NULL));
+        store_set("nvLastSync", value);
+      }
+    }
+  }
   J = NULL;
   job_free(j);
   lastSyncDone = SDL_GetTicks() / 1000.0;
@@ -1851,6 +1889,7 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
   if (st < 200 || st >= 300) {
     if (!pushAt)
       pushAt = SDL_GetTicks() / 1000.0 + 30;
+    j->writeFailed = 1;
     j->write = NULL;
     return;
   }
