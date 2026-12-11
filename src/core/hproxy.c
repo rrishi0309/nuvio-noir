@@ -1281,23 +1281,24 @@ static void *serve(void *a) {
       }
     pthread_mutex_unlock(&mu);
     if (found) {
-      char hdrs[1024];
-      snprintf(hdrs, sizeof hdrs, "%s", e.req);
-      const char *rg = strcasestr(req, "\r\nrange:");
-      if (rg) {
-        rg += 8;
-        while (*rg == ' ')
-          rg++;
-        size_t l = strcspn(rg, "\r\n");
-        size_t hl = strlen(hdrs);
-        snprintf(hdrs + hl, sizeof hdrs - hl, "Range: %.*s\n", (int)(l < 200 ? l : 200), rg);
+      char range[200] = "";
+      const char *header = strcasestr(req, "\r\nrange:");
+      if (header) {
+        header += 8;
+        header += strspn(header, " \t");
+        if (!strncasecmp(header, "bytes=", 6)) {
+          header += 6;
+          size_t len = strcspn(header, "\r\n");
+          if (len < sizeof range && strspn(header, "0123456789-, ") == len)
+            snprintf(range, sizeof range, "%.*s", (int)len, header);
+        }
       }
       Conn c;
       memset(&c, 0, sizeof c);
       c.fd = fd;
       c.e = &e;
       c.head = !strcmp(method, "HEAD");
-      int st = net_pipe_sync(e.url, hdrs, c.head, on_hdr, on_body, &c, 60);
+      int st = net_pipe_sync(e.url, e.req, range, c.head, on_hdr, on_body, &c, 60);
       if (!c.sent) {
         char b[128];
         int k = snprintf(b, sizeof b, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

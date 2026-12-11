@@ -16,22 +16,15 @@ static struct {
 } requests[MAX_REQUESTS];
 static unsigned count;
 
-unsigned net_post_hdr_t(const char *url, const char *body, const char *type, const char *headers, int timeoutMs,
-                        NetCb cb, void *ud) {
+unsigned net_account(const char *url, const char *headers, const char *body, int timeoutMs, NetCb cb, void *ud) {
   assert(count < sizeof requests / sizeof requests[0]);
-  assert(!strcmp(type, "application/json") && timeoutMs > 0);
+  assert(timeoutMs > 0);
   snprintf(requests[count].url, sizeof requests[count].url, "%s", url);
   snprintf(requests[count].headers, sizeof requests[count].headers, "%s", headers);
-  snprintf(requests[count].body, sizeof requests[count].body, "%s", body);
+  snprintf(requests[count].body, sizeof requests[count].body, "%s", body ? body : "");
   requests[count].cb = cb;
   requests[count].ud = ud;
   return ++count;
-}
-
-unsigned net_send(const char *method, const char *url, const char *headers, const void *body, size_t len, int timeoutMs,
-                  NetCb cb, void *ud) {
-  assert(!strcmp(method, "GET") && len == 0);
-  return net_post_hdr_t(url, body, "application/json", headers, timeoutMs, cb, ud);
 }
 
 void lib_invalidate(void) {}

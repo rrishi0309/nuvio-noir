@@ -135,10 +135,7 @@ static void send_req(NvReq *r) {
   snprintf(url, sizeof url, "%s%s", r->fb ? nvFallback : nvUrl, r->path);
   const char *bearer = r->bear == BEAR_USER ? store_get("nvAccess", nvKey) : r->bear == BEAR_QR ? qrBearer : nvKey;
   snprintf(hdr, sizeof hdr, "apikey: %s\nAuthorization: Bearer %s\nAccept: application/json", nvKey, bearer);
-  if (r->get)
-    net_send("GET", url, hdr, "", 0, 25000, on_resp, r);
-  else
-    net_post_hdr_t(url, r->body, "application/json", hdr, 25000, on_resp, r);
+  net_account(url, hdr, r->get ? NULL : r->body, 25000, on_resp, r);
 }
 static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, BodyCb bcb, void *ud, int writeGen, unsigned attempt) {
   init();
@@ -318,7 +315,7 @@ void nv_logout(void) {
     char url[700], headers[3000];
     snprintf(url, sizeof url, "%s/auth/v1/logout?scope=local", nvUrl);
     snprintf(headers, sizeof headers, "apikey: %s\nAuthorization: Bearer %s\nAccept: application/json", nvKey, access);
-    net_post_hdr_t(url, "{}", "application/json", headers, 25000, NULL, NULL);
+    net_account(url, headers, "{}", 25000, NULL, NULL);
   }
   static const char *const k[] = { "nvAccess",  "nvRefresh", "nvExp",    "nvUser",  "nvProfiles",
                                    "nvProfile", "nvOwner",   "acctKind", "nvAvCat", "nvAvAt" };

@@ -135,16 +135,63 @@ static unsigned long long ms_now(void) { /* monotonic, any thread */
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (unsigned long long)t.tv_sec * 1000 + (unsigned long long)(t.tv_nsec / 1000000);
 }
+typedef struct {
+  int count, stripped;
+  unsigned long long deadline;
+} Redirects;
+
+/* Curl resolves relative Location values. Every manually followed hop must be HTTP(S), and the
+   original request headers are discarded for the rest of the chain on the first origin change. */
+static int follow_get(CURL *c, const char *original, Redirects *chain, CURLcode *result) {
+  if (*result != CURLE_OK)
+    return 0;
+  char *next = NULL;
+  long code = 0;
+  f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+  if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308)
+    return 0;
+  if (f_easy_getinfo(c, CURLINFO_REDIRECT_URL, &next) != CURLE_OK || !next)
+    return 0;
+  HttpOrigin target, initial;
+  if (!http_origin(next, &target)) {
+    *result = CURLE_URL_MALFORMAT;
+    return 0;
+  }
+  if (chain->count++ >= 8) {
+    *result = CURLE_TOO_MANY_REDIRECTS;
+    return 0;
+  }
+  if (chain->deadline) {
+    unsigned long long now = ms_now();
+    if (now >= chain->deadline) {
+      *result = CURLE_OPERATION_TIMEDOUT;
+      return 0;
+    }
+    f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)(chain->deadline - now));
+  }
+  if (!chain->stripped &&
+      (!http_origin(original, &initial) || initial.https != target.https || initial.port != target.port ||
+       strcasecmp(initial.host, target.host))) {
+    *result = f_easy_setopt(c, CURLOPT_HTTPHEADER, (struct curl_slist *)NULL);
+    if (*result != CURLE_OK)
+      return 0;
+    chain->stripped = 1;
+  }
+  *result = f_easy_setopt(c, CURLOPT_URL, next);
+  return *result == CURLE_OK;
+}
+
 /* ---- requests ------------------------------------------------------------------------------- */
 typedef struct Req {
   unsigned id;
-  char *url, *hdr, *post, *ctype, *method;
+  char *url, *hdr, *post, *ctype;
   size_t postLen;
   NetCb cb;
   void *ud;
   long timeoutMs;
   cJSON *json; /* the body already parsed on the worker */
-  int status;
+  int status, noRedirect, manualGet;
+  Redirects redirects;
   unsigned char *body;
   size_t len, cap;
   int cancelled; /* under mu */
@@ -197,6 +244,8 @@ static size_t on_data(char *p, size_t s, size_t n, void *ud) {
   size_t add = s * n;
   if (r->id && is_cancelled(r))
     return 0;
+  if (r->manualGet && r->status >= 300 && r->status < 400)
+    return add;
   if (add > SIZE_MAX - r->len - 1)
     return 0;
   if (r->maxBody && (r->len > r->maxBody || add > r->maxBody - r->len))
@@ -675,11 +724,16 @@ static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
   f_easy_setopt(c, CURLOPT_URL, r->url);
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data);
   f_easy_setopt(c, CURLOPT_WRITEDATA, r);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+  r->manualGet = !r->noRedirect && r->hdr && !r->post;
+  long timeout = r->timeoutMs > 0 ? r->timeoutMs : 20000L;
+  r->redirects = (Redirects){ .deadline = ms_now() + (unsigned long long)timeout };
+  r->status = 0;
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, r->noRedirect || r->hdr ? 0L : 1L);
   f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
+  f_easy_setopt(c, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE);
   f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
-  f_easy_setopt(c, CURLOPT_TIMEOUT_MS, r->timeoutMs > 0 ? r->timeoutMs : 20000L);
+  f_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout);
   f_easy_setopt(c, CURLOPT_USERAGENT, ua());
   if (!r->size)
     f_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
@@ -690,6 +744,10 @@ static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
     r->res = NULL;
   }
   fix_apply(c, r->url, &r->res, NULL);
+  if (r->manualGet) {
+    f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+    f_easy_setopt(c, CURLOPT_HEADERDATA, r);
+  }
   if (r->size) {
     f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L);
     f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
@@ -719,10 +777,18 @@ static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
     f_easy_setopt(c, CURLOPT_POSTFIELDS, r->post);
     f_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)r->postLen);
   }
-  if (r->method)
-    f_easy_setopt(c, CURLOPT_CUSTOMREQUEST, r->method);
   return !*hs || f_easy_setopt(c, CURLOPT_HTTPHEADER, *hs) == CURLE_OK;
 }
+static int next_get(CURL *c, Req *r, CURLcode *result) {
+  if (!r->manualGet || !follow_get(c, r->url, &r->redirects, result))
+    return 0;
+  r->len = 0;
+  r->status = 0;
+  if (r->body)
+    r->body[0] = 0;
+  return 1;
+}
+
 static void read_result(CURL *c, Req *r, CURLcode rc) {
   long code = 0;
   f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
@@ -784,7 +850,11 @@ static void perform(Req *r, int slot) {
         f_easy_setopt(c, CURLOPT_XFERINFODATA, r);
         f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
       }
-      read_result(c, r, f_easy_perform(c));
+      CURLcode result;
+      do {
+        result = f_easy_perform(c);
+      } while (next_get(c, r, &result) && !is_cancelled(r));
+      read_result(c, r, result);
     }
     if (hs)
       f_slist_free_all(hs);
@@ -1071,6 +1141,13 @@ static void *slow_worker(void *arg) {
       rc = f_multi_remove_handle(m, t->easy);
       if (rc != CURLM_OK)
         goto failed;
+      if (!is_cancelled(t->req) && next_get(t->easy, t->req, &result)) {
+        rc = f_multi_add_handle(m, t->easy);
+        if (rc != CURLM_OK)
+          goto failed;
+        retry = 1;
+        continue;
+      }
       read_result(t->easy, t->req, result);
       slow_finish(t);
       active--;
@@ -1254,7 +1331,7 @@ static void push_req(Req *r) { /* under mu */
 static int bgNext; /* the next request goes to the previews' lane */
 static size_t maxNext; /* the next request's answer limit */
 static unsigned enqueue_x(const char *url, const char *hdr, const char *post, const char *ctype, long timeoutMs,
-                          int size, NetCb cb, void *ud) {
+                          int size, int noRedirect, NetCb cb, void *ud) {
   Req *r = calloc(1, sizeof *r);
   r->bg = bgNext;
   bgNext = 0;
@@ -1269,6 +1346,7 @@ static unsigned enqueue_x(const char *url, const char *hdr, const char *post, co
   r->ud = ud;
   r->timeoutMs = timeoutMs;
   r->size = size;
+  r->noRedirect = noRedirect;
   pthread_mutex_lock(&mu);
   unsigned id = r->id = nextId++;
   push_req(r);
@@ -1278,10 +1356,10 @@ static unsigned enqueue_x(const char *url, const char *hdr, const char *post, co
 }
 static unsigned enqueue_c(const char *url, const char *hdr, const char *post, const char *ctype, long timeoutMs,
                           NetCb cb, void *ud) {
-  return enqueue_x(url, hdr, post, ctype, timeoutMs, 0, cb, ud);
+  return enqueue_x(url, hdr, post, ctype, timeoutMs, 0, 0, cb, ud);
 }
 static unsigned enqueue_t(const char *url, const char *hdr, const char *post, long timeoutMs, NetCb cb, void *ud) {
-  return enqueue_x(url, hdr, post, NULL, timeoutMs, 0, cb, ud);
+  return enqueue_x(url, hdr, post, NULL, timeoutMs, 0, 0, cb, ud);
 }
 static unsigned enqueue(const char *url, const char *hdr, const char *post, NetCb cb, void *ud) {
   return enqueue_t(url, hdr, post, 0, cb, ud);
@@ -1296,20 +1374,20 @@ unsigned net_get_hdr(const char *url, const char *hdr, NetCb cb, void *ud) {
   return enqueue(url, hdr, NULL, cb, ud);
 }
 unsigned net_size(const char *url, NetCb cb, void *ud) {
-  return enqueue_x(url, NULL, NULL, NULL, 10000, 1, cb, ud);
+  return enqueue_x(url, NULL, NULL, NULL, 10000, 1, 0, cb, ud);
 }
 unsigned net_resolve(const char *url, NetCb cb, void *ud) {
   bgNext = 1;
-  return enqueue_x(url, NULL, NULL, NULL, 10000, 2, cb, ud);
+  return enqueue_x(url, NULL, NULL, NULL, 10000, 2, 0, cb, ud);
 }
 unsigned net_get_bg(const char *url, int timeoutMs, NetCb cb, void *ud) {
   bgNext = 1;
-  return enqueue_x(url, NULL, NULL, NULL, timeoutMs, 0, cb, ud);
+  return enqueue_x(url, NULL, NULL, NULL, timeoutMs, 0, 0, cb, ud);
 }
 unsigned net_get_bg_max(const char *url, int timeoutMs, size_t maxBody, NetCb cb, void *ud) {
   bgNext = 1;
   maxNext = maxBody;
-  return enqueue_x(url, NULL, NULL, NULL, timeoutMs, 0, cb, ud);
+  return enqueue_x(url, NULL, NULL, NULL, timeoutMs, 0, 0, cb, ud);
 }
 unsigned net_post_bg(const char *url, const char *body, const char *contentType, const char *headers, int timeoutMs,
                      NetCb cb, void *ud) {
@@ -1317,34 +1395,14 @@ unsigned net_post_bg(const char *url, const char *body, const char *contentType,
   return enqueue_c(url, headers, body ? body : "", contentType ? contentType : "", timeoutMs, cb, ud);
 }
 unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud) {
-  return enqueue(url, NULL, json, cb, ud);
+  return net_account(url, NULL, json, 20000, cb, ud);
 }
 unsigned net_post_hdr_t(const char *url, const char *body, const char *contentType, const char *headers, int timeoutMs,
                         NetCb cb, void *ud) {
   return enqueue_c(url, headers, body ? body : "", contentType ? contentType : "", timeoutMs, cb, ud);
 }
-unsigned net_send(const char *method, const char *url, const char *headers, const void *body, size_t len, int timeoutMs,
-                  NetCb cb, void *ud) {
-  Req *r = calloc(1, sizeof *r);
-  r->url = strdup(url);
-  r->hdr = headers ? strdup(headers) : NULL;
-  r->cb = cb;
-  r->ud = ud;
-  r->timeoutMs = timeoutMs;
-  if (len || strcmp(method, "GET")) {
-    r->method = strcmp(method, "POST") ? strdup(method) : NULL;
-    r->post = malloc(len + 1);
-    if (len)
-      memcpy(r->post, body, len);
-    r->post[len] = 0;
-    r->postLen = len;
-  }
-  pthread_mutex_lock(&mu);
-  unsigned id = r->id = nextId++;
-  push_req(r);
-  npending++;
-  pthread_mutex_unlock(&mu);
-  return id;
+unsigned net_account(const char *url, const char *headers, const char *json, int timeoutMs, NetCb cb, void *ud) {
+  return enqueue_x(url, headers, json, "application/json", timeoutMs, 0, 1, cb, ud);
 }
 /* Unlink under mu so a cancelled request can finish even when all workers are busy. */
 static int cancel_queued(unsigned id, Req **head, Req **tail) {
@@ -1499,7 +1557,6 @@ void net_pump(void) {
     free(r->hdr);
     free(r->post);
     free(r->ctype);
-    free(r->method);
     free(r->body);
     free(r);
     pthread_mutex_lock(&mu);
@@ -1626,6 +1683,9 @@ static unsigned char *fetch_sync_once(const char *url, const char *hdr, const vo
   Req r;
   memset(&r, 0, sizeof r);
   r.url = (char *)url;
+  r.manualGet = hdr && !post;
+  if (timeoutMs > 0)
+    r.redirects.deadline = ms_now() + (unsigned long long)timeoutMs;
   if (fix_down(url)) {
     *status = 0;
     *len = 0;
@@ -1657,7 +1717,12 @@ static unsigned char *fetch_sync_once(const char *url, const char *hdr, const vo
   f_easy_setopt(c, CURLOPT_URL, url);
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data);
   f_easy_setopt(c, CURLOPT_WRITEDATA, &r);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, hdr || post ? 0L : 1L);
+  f_easy_setopt(c, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE);
+  if (r.manualGet) {
+    f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+    f_easy_setopt(c, CURLOPT_HEADERDATA, &r);
+  }
   f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
   f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L);
@@ -1676,7 +1741,10 @@ static unsigned char *fetch_sync_once(const char *url, const char *hdr, const vo
   f_easy_setopt(c, CURLOPT_ERRORBUFFER, eb); /* curl's own words for a failure, for the log */
   struct curl_slist *res = NULL;
   fix_apply(c, url, &res, gen);
-  CURLcode rc = f_easy_perform(c);
+  CURLcode rc;
+  do {
+    rc = f_easy_perform(c);
+  } while (next_get(c, &r, &rc));
   long code = 0;
   f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   f_easy_setopt(c, CURLOPT_ERRORBUFFER, (char *)NULL);
@@ -1801,7 +1869,7 @@ typedef struct {
   NetHdrSink hs;
   NetSink sink;
   void *ud;
-  int stopped;
+  int stopped, status;
 } PipeCtx;
 static size_t pipe_hdr(char *p, size_t s, size_t n, void *ud) {
   PipeCtx *x = ud;
@@ -1810,11 +1878,14 @@ static size_t pipe_hdr(char *p, size_t s, size_t n, void *ud) {
   size_t k = l < sizeof line - 1 ? l : sizeof line - 1;
   memcpy(line, p, k);
   line[k] = 0;
+  sscanf(line, "HTTP/%*s %d", &x->status);
   x->hs(line, x->ud);
   return l;
 }
 static size_t pipe_data(char *p, size_t s, size_t n, void *ud) {
   PipeCtx *x = ud;
+  if (x->status >= 300 && x->status < 400)
+    return s * n;
   if (!x->sink((const unsigned char *)p, s * n, x->ud)) {
     x->stopped = 1;
     return 0;
@@ -1833,13 +1904,14 @@ static int pipe_poll(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, curl_of
   }
   return 0;
 }
-int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) {
+int net_pipe_sync(const char *url, const char *headers, const char *byteRange, int head, NetHdrSink hs, NetSink sink,
+                  void *ud, int stallSec) {
   if (!f_easy_init && !resolve())
     return 0;
   CURL *c = f_easy_init();
   if (!c)
     return 0;
-  PipeCtx x = { hs, sink, ud, 0 };
+  PipeCtx x = { .hs = hs, .sink = sink, .ud = ud };
   struct curl_slist *sl = NULL;
   char *hd = headers ? strdup(headers) : NULL;
   for (char *h = hd, *nl; h && *h; h = nl ? nl + 1 : NULL) {
@@ -1857,7 +1929,10 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
   f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, pipe_poll);
   f_easy_setopt(c, CURLOPT_XFERINFODATA, &x);
   f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, headers && *headers ? 0L : 1L);
+  f_easy_setopt(c, CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE);
+  if (byteRange && *byteRange)
+    f_easy_setopt(c, CURLOPT_RANGE, byteRange);
   f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
   f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
@@ -1871,7 +1946,12 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
     f_easy_setopt(c, CURLOPT_HTTPHEADER, sl);
   if (caPath[0])
     f_easy_setopt(c, CURLOPT_CAINFO, caPath);
-  CURLcode rc = f_easy_perform(c);
+  CURLcode rc;
+  Redirects chain = { 0 };
+  do {
+    x.status = 0;
+    rc = f_easy_perform(c);
+  } while (headers && *headers && follow_get(c, url, &chain, &rc));
   long code = 0;
   f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   f_easy_cleanup(c);

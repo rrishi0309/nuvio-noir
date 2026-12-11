@@ -144,7 +144,7 @@ static void start_qr(void) {
   if (L.svc)
     nv_qr_start(on_nv_qr, NULL);
   else
-    net_get("https://link.stremio.com/api/create", on_create, (void *)loginAttempt);
+    net_account("https://link.stremio.com/api/create", NULL, NULL, 20000, on_create, (void *)loginAttempt);
 }
 static void set_service(int v) { /* only the chosen service is asked: a Stremio user never reaches Nuvio's server */
   if (v == L.svc || (v && !nv_configured()) || L.done || L.loadingProfiles || L.adding)
@@ -544,7 +544,7 @@ static void tick(float dt) {
   } else if (L.qrOk && !L.done && !L.pollReq && app_now() >= L.pollAt) {
     char u[320];
     snprintf(u, sizeof u, "https://link.stremio.com/api/read?code=%s", L.code);
-    L.pollReq = net_get(u, on_read, (void *)loginAttempt);
+    L.pollReq = net_account(u, NULL, NULL, 20000, on_read, (void *)loginAttempt);
     L.pollAt = app_now() + 2.5;
   }
   if (L.done) {
