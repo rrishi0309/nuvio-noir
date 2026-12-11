@@ -69,6 +69,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #endif
 #include "core/castlink.h"
 #include "core/applog.h"
+#include "core/tvprobe.h"
 #include "core/crashrep.h"
 #include "core/live.h"
 #include "platform/plat.h"
@@ -317,6 +318,7 @@ int main(int argc, char **argv) {
   app_register(SCR_DETAIL, &detailScreen); app_register(SCR_SIM, &simScreen); app_register(SCR_SEARCH, &searchScreen); app_register(SCR_SET, &setScreen); app_card_menu_hook = cwmenu_show;
   if (sb_signed_in() || getenv("SB_SKIP_LOGIN")) { app_go(SCR_HOME, NULL, 1); splash_start(1, 0); } /* SB_SKIP_LOGIN: the default rows without an account (development) */
   else { app_splash_done = 1; app_go(SCR_LOGIN, NULL, 1); }
+  tvprobe_start(win);
 
   const char *shot = getenv("SB_SHOT"); int shotAt = shot ? atoi(getenv("SB_SHOT_FRAME") ? getenv("SB_SHOT_FRAME") : "40") : -1;
   const char *script = getenv("SB_SCRIPT");

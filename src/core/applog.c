@@ -264,6 +264,19 @@ static void on_asan_death(void) { drain_now(); } /* its report went into the pip
 void applog_line(const char *s) {
   if (!s || !*s) return; char b[4000]; size_t n = strlen(s); if (n > sizeof b - 2) n = sizeof b - 2; memcpy(b, s, n); b[n++] = '\n';
   if (pipeW >= 0 && !exiting) { ssize_t w = write(pipeW, b, n); (void)w; } else fprintf(stderr, "%.*s", (int)n, b); }
+/* Keep the latest sample without putting the full config dump in the rotating/shareable app log. */
+void applog_tvprobe(const char *report) {
+  const char *dir = plat_data_dir(); if (!dir || !*dir) return;
+  char path[1200], tmp[1200];
+  snprintf(path, sizeof path, "%s/applog-tvprobe.log", dir);
+  snprintf(tmp, sizeof tmp, "%s/applog-tvprobe.XXXXXX", dir);
+  int fd = mkstemp(tmp); if (fd < 0) { applog_line("[tvprobe] could not open local report log"); return; }
+  FILE *f = fdopen(fd, "w");
+  int ok = f && fputs(report, f) >= 0;
+  if (f) { if (fclose(f)) ok = 0; } else close(fd);
+  if (ok && !rename(tmp, path)) applog_line("[tvprobe] report saved to the local app log");
+  else { unlink(tmp); applog_line("[tvprobe] could not write local report log"); }
+}
 void applog_start(const char *dataDir) {
   uw_find(); /* (the unwinder looked up now: never in a signal handler) */
   static int wdOn; if (!wdOn) { wdOn = 1; mainTid = pthread_self(); struct sigaction ha; memset(&ha, 0, sizeof ha); ha.sa_sigaction = on_hang; ha.sa_flags = SA_SIGINFO | SA_RESTART; sigemptyset(&ha.sa_mask); sigaction(SIGUSR2, &ha, NULL);
