@@ -1,4 +1,5 @@
 #include "core/updlogic.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -16,6 +17,42 @@ int upd_ver_cmp(const char *a, const char *b) {
       b++;
   }
   return 0;
+}
+
+static const char releasePath[] = "https://github.com/rrishi0309/nuvio-noir/releases/download/";
+
+int upd_ver_valid(const char *version) {
+  if (!version || strlen(version) >= UPD_VERSION_CAP)
+    return 0;
+  const char *p = version;
+  for (int i = 0; i < 3; i++) {
+    if (*p < '0' || *p > '9')
+      return 0;
+    int value = 0;
+    do {
+      int digit = *p++ - '0';
+      if (value > (INT_MAX - digit) / 10)
+        return 0;
+      value = value * 10 + digit;
+    } while (*p >= '0' && *p <= '9');
+    if (*p != (i < 2 ? '.' : '\0'))
+      return 0;
+    if (i < 2)
+      p++;
+  }
+  return 1;
+}
+
+int upd_release_asset(const char *appId, const char *version, const char *kind, const char *name, const char *url,
+                      const char *sha256) {
+  if (!appId || !kind || !name || !url || !upd_ver_valid(version) || !upd_sha_match(sha256, sha256))
+    return 0;
+  char expectedName[256], expectedUrl[512];
+  int len = snprintf(expectedName, sizeof expectedName, "%s_%s%s", appId, version, kind);
+  if (len < 0 || (size_t)len >= sizeof expectedName || strcmp(name, expectedName))
+    return 0;
+  len = snprintf(expectedUrl, sizeof expectedUrl, "%sv%s/%s", releasePath, version, expectedName);
+  return len >= 0 && (size_t)len < sizeof expectedUrl && !strcmp(url, expectedUrl);
 }
 
 static int hex_val(char c) {
@@ -73,7 +110,6 @@ int upd_bundle_refusal(const char *runId, const char *runVer, const char *newId,
 }
 
 int upd_sideload_url(const char *scheme, const char *ipaUrl, char *out, size_t cap) {
-  static const char releasePath[] = "https://github.com/rrishi0309/nuvio-noir/releases/download/";
   if (!scheme || !*scheme || !ipaUrl || strncmp(ipaUrl, releasePath, sizeof releasePath - 1))
     return 0;
   const char *tag = ipaUrl + sizeof releasePath - 1;

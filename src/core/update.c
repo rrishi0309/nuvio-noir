@@ -13,6 +13,7 @@
 #include "core/keys.h"
 #include "core/hit.h"
 #include "core/updlogic.h"
+#include "core/json.h"
 #include "platform/plat.h"
 #include "screens/settings.h"
 #include "screens/player.h"
@@ -37,7 +38,6 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
 #define SB_BRIDGE (strcmp(SB_APP_ID, SB_NEW_APP_ID) != 0)
 /* this build's own package kind among the release's files: <appid>_<x.y.z><PKG_KIND> */
 #define PKG_KIND SB_PKG_KIND
-#define PKG_KIND_LEN (sizeof PKG_KIND - 1)
 
 #define UPD_GH                                                                                                 \
   "https://api.github.com/repos/rrishi0309/nuvio-noir/releases?per_page=5" /* one tag per version, one file per \
@@ -49,7 +49,7 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
 #define UPD_MAN "https://rrishi0309.github.io/nuvio-noir/api/apps/" SB_APP_ID "/manifest.json"
 #define UPD_PKG "https://rrishi0309.github.io/nuvio-noir/updates/" SB_APP_ID "/%s.json" /* %s: PKG_KIND without its "_" */
 typedef struct {
-  char ver[24], url[512], sha[72];
+  char ver[UPD_VERSION_CAP], url[512], sha[65];
   char notes[5][256];
   int nnotes;
   int newId; /* the package is under SB_NEW_APP_ID (only ever set by the bridge) */
@@ -323,33 +323,22 @@ static void on_manifest(int st, const unsigned char *body, size_t len, void *ud)
   int manual = (int)(size_t)ud;
   Rel r;
   memset(&r, 0, sizeof r);
-  int ok = 0;
-  cJSON *m = st == 200 ? cJSON_Parse((const char *)body) : NULL;
-  cJSON *v = cJSON_GetObjectItemCaseSensitive(m, "version"), *u = cJSON_GetObjectItemCaseSensitive(m, "ipkUrl"),
-        *h = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(m, "ipkHash"), "sha256");
-  if (cJSON_IsString(v) && cJSON_IsString(u) && cJSON_IsString(h) && *v->valuestring && *u->valuestring &&
-      *h->valuestring) {
-    size_t ul = strlen(u->valuestring);
-    if (ul > PKG_KIND_LEN &&
-        !strcmp(u->valuestring + ul - PKG_KIND_LEN,
-                PKG_KIND)) { /* the listing may name another build under the same id: only this package's kind */
-      ok = 1;
-      const char *fn = strrchr(u->valuestring, '/');
-      fn = fn ? fn + 1 : u->valuestring;
-      r.newId = SB_BRIDGE && !strncmp(fn, SB_NEW_APP_ID "_", sizeof SB_NEW_APP_ID);
-      snprintf(r.ver, sizeof r.ver, "%s", v->valuestring);
-      snprintf(r.url, sizeof r.url, "%s", u->valuestring);
-      snprintf(r.sha, sizeof r.sha, "%s", h->valuestring);
-      cJSON *ns = cJSON_GetObjectItemCaseSensitive(m, "notes"), *x;
-      if (cJSON_IsArray(ns)) {
-        cJSON_ArrayForEach(x, ns)
-          if (r.nnotes < 5 && cJSON_IsString(x))
-            snprintf(r.notes[r.nnotes++], 256, "%s", x->valuestring);
-      } else {
-        cJSON *rn = cJSON_GetObjectItemCaseSensitive(m, "releaseNotes");
-        r.nnotes = notes_from(cJSON_IsString(rn) ? rn->valuestring : NULL, r.notes);
-      }
-    }
+  cJSON *m = st == 200 && body ? cJSON_Parse((const char *)body) : NULL;
+  const char *id = js_str(m, "id", ""), *ver = js_str(m, "version", ""), *url = js_str(m, "ipkUrl", ""),
+             *sha = js_str(js_obj(m, "ipkHash"), "sha256", "");
+  const char *name = strrchr(url, '/');
+  int ok = !strcmp(id, SB_APP_ID) && name && upd_release_asset(SB_APP_ID, ver, PKG_KIND, name + 1, url, sha);
+  if (ok) {
+    snprintf(r.ver, sizeof r.ver, "%s", ver);
+    snprintf(r.url, sizeof r.url, "%s", url);
+    snprintf(r.sha, sizeof r.sha, "%s", sha);
+    const cJSON *ns = js_arr(m, "notes"), *x;
+    if (ns) {
+      cJSON_ArrayForEach(x, ns)
+        if (r.nnotes < 5 && cJSON_IsString(x))
+          snprintf(r.notes[r.nnotes++], 256, "%s", x->valuestring);
+    } else
+      r.nnotes = notes_from(js_str(m, "releaseNotes", NULL), r.notes);
   }
   cJSON_Delete(m);
   if (ok)
@@ -361,12 +350,6 @@ static void on_manifest(int st, const unsigned char *body, size_t len, void *ud)
     const char *gh = getenv("SB_UPD_GH");
     net_get_timeout(gh ? gh : UPD_GH, 15000, on_releases, ud);
   } /* no manifest, or none for this package: the release list */
-}
-static int is_hex64(const char *s) {
-  for (int i = 0; i < 64; i++)
-    if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')))
-      return 0;
-  return !s[64];
 }
 static void on_releases(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
@@ -381,32 +364,19 @@ static void on_releases(int st, const unsigned char *body, size_t len, void *ud)
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "draft")) ||
         cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "prerelease")))
       continue;
-    cJSON_ArrayForEach(a, cJSON_GetObjectItemCaseSensitive(r, "assets")) {
-      cJSON *nm = cJSON_GetObjectItemCaseSensitive(a, "name"), *dg = cJSON_GetObjectItemCaseSensitive(a, "digest"),
-            *du = cJSON_GetObjectItemCaseSensitive(a, "browser_download_url");
-      if (!cJSON_IsString(nm) || !cJSON_IsString(dg) || !cJSON_IsString(du))
+    const char *tag = js_str(r, "tag_name", "");
+    if (*tag != 'v' || !upd_ver_valid(tag + 1))
+      continue;
+    const char *ver = tag + 1;
+    cJSON_ArrayForEach(a, js_arr(r, "assets")) {
+      const char *name = js_str(a, "name", ""), *url = js_str(a, "browser_download_url", ""),
+                 *digest = js_str(a, "digest", "");
+      if (strncmp(digest, "sha256:", 7))
         continue;
-      const char *n = nm->valuestring;
-      int x, y, z, used = 0, nw = 0;
-      const char *pre = SB_APP_ID "_";
-      if (SB_BRIDGE && !strncmp(n, SB_NEW_APP_ID "_", sizeof SB_NEW_APP_ID))
-        pre = SB_NEW_APP_ID "_", nw = 1;
-      size_t pl = strlen(pre);
-      if (strncmp(n, pre, pl) || sscanf(n + pl, "%d.%d.%d%n", &x, &y, &z, &used) != 3 ||
-          strcmp(n + pl + used, PKG_KIND))
-        continue; /* ^<appid>_(\d+\.\d+\.\d+)_arm\.ipk$ (_android.apk on Android) */
-      {
-        const char *q = n + pl;
-        for (int i = 0; i < used; i++)
-          if (!((q[i] >= '0' && q[i] <= '9') || q[i] == '.'))
-            used = -1;
-        if (used < 0)
-          continue;
-      }
-      if (strncmp(dg->valuestring, "sha256:", 7) || !is_hex64(dg->valuestring + 7))
+      const char *sha = digest + 7;
+      int nw = SB_BRIDGE && upd_release_asset(SB_NEW_APP_ID, ver, PKG_KIND, name, url, sha);
+      if (!nw && !upd_release_asset(SB_APP_ID, ver, PKG_KIND, name, url, sha))
         continue;
-      char ver[24];
-      snprintf(ver, sizeof ver, "%.*s", used, n + pl);
       int c = has ? ver_cmp(ver, best.ver) : 1;
       if (c < 0 || (c == 0 && !(nw && !best.newId)))
         continue; /* newest wins; on the same version the new id does */
@@ -414,8 +384,8 @@ static void on_releases(int st, const unsigned char *body, size_t len, void *ud)
       has = 1;
       best.newId = nw;
       snprintf(best.ver, sizeof best.ver, "%s", ver);
-      snprintf(best.url, sizeof best.url, "%s", du->valuestring);
-      snprintf(best.sha, sizeof best.sha, "%s", dg->valuestring + 7);
+      snprintf(best.url, sizeof best.url, "%s", url);
+      snprintf(best.sha, sizeof best.sha, "%s", sha);
       cJSON *b = cJSON_GetObjectItemCaseSensitive(r, "body");
       best.nnotes = notes_from(cJSON_IsString(b) ? b->valuestring : NULL, best.notes);
     }
@@ -459,7 +429,7 @@ static void relaunch_cancel(void) {
 /* the Channel runs this as root, apart from the app: once appinfo.json shows the new version (at most 5 min), the app
  * opens again */
 static void relaunch_arm(void) {
-  if (!U.appinfo[0])
+  if (!U.appinfo[0] || !upd_ver_valid(U.avail.ver))
     return;
   /* the app to wait for and open: this one, or the new-id app that lands beside it (its appinfo.json sits in the same
      place with the id swapped in the path) */
