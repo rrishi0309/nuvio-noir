@@ -102,6 +102,14 @@ int main(void) {
     CHECK(made == 40 && n == 40 && refused > 0, "a heavy day: %d calls made (40 at most), %d refused", made, refused);
     CHECK(rowplan_calls_grant("2026-12-12", day, n, 1, RP_CALLS_DAY) == 1, "and the next day the Top 10 is asked again"); }
 
+  /* the cold start's row: its type, and twelve titles across genres (one of each first, in TMDB's order) */
+  { CHECK(rowplan_type_of("pick") == RP_COLD && NEAR(rowplan_prior(RP_COLD), 1.0f), "Pick a few you love: its own type");
+    int g[14] = { 28, 28, 18, 35, 28, 18, 878, 0, 0, 16, 35, 27, 80, 18 }, o[14];
+    int m = rowplan_spread(g, 14, o, 12); int want[12] = { 0, 2, 3, 6, 7, 8, 9, 11, 12, 1, 4, 5 };
+    CHECK(m == 12 && !memcmp(o, want, sizeof want), "one of each genre first (and those with none), then the rest in order");
+    m = rowplan_spread(g, 3, o, 12); CHECK(m == 3 && o[0] == 0 && o[1] == 2 && o[2] == 1, "fewer than asked: all of them");
+    CHECK(rowplan_spread(g, 0, o, 12) == 0 && rowplan_spread(NULL, 5, o, 12) == 0 && rowplan_spread(g, 14, o, 0) == 0, "nothing in, nothing out"); }
+
   /* nothing at all */
   { int o[1]; CHECK(rowplan_assemble(NULL, 0, o, RP_ROWS_MAX) == 0, "no rows, no plan"); }
 

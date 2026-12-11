@@ -43,6 +43,7 @@ typedef struct {
   TgPick p[120]; int n;                          /* For you, best first (variety applied) */
   TgPick lst[4][40]; int nl[4];                  /* Because 1, Because 2, Hidden gems, New for you */
   int because[2];                                /* the seeds' codes of the two Because rows (0 none) */
+  int trend[20], ntrend;                         /* a cold start's titles of the week, TMDB's order (Noir's "Pick a few you love") */
   int cold, requests, seeds, positive;
 } TgOut;
 

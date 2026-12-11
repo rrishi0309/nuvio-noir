@@ -67,7 +67,7 @@ typedef struct { char title[96]; ItemList items; int col, wide, lcat, label, hid
   CardPrep *cp; unsigned char *cpSt; int ncp; unsigned cpGen, cpLg; int pf[3][2]; unsigned char pfWait[3];
   /* a catalog that pages: where its next page starts (the items its addon sent so far), one page asked at a time */
   CatalogDef def; int hasDef, skipAt, skipAlt, more, paging; double pageAt; int retries; double retryAt;
-  unsigned char shape, answered, cpLand, home, ukSet, dim, t10, t10rank[16], planOut; short seenN; Tween uk, fc; } Row; /* (t10: Noir's Top 10 Films 1 or Series 2, t10rank its cards' places in TMDB's list; planOut: Noir's row planner left it out, made but never shown; seenN: its first cards shown this session) */ /* (dim: hidden by the person, made and shown dimmed only while Arrange rows is open) */ /* shape: a layout's own (SH_*); answered: its catalog has answered; cpLand: its cards prepared with landscape art; home: one of Home's rows (its layout applies); uk: Unfold's opening (0 compact, 1 the stage); fc: the column its unit is at, as drawn (gliding from card to card) */ /* skipAlt: the offset to try instead when the first next page brought nothing new (an addon that pages only by its page size) */
+  unsigned char shape, answered, cpLand, home, ukSet, dim, t10, t10rank[16], planOut, cold; short seenN; Tween uk, fc; } Row; /* (t10: Noir's Top 10 Films 1 or Series 2, t10rank its cards' places in TMDB's list; planOut: Noir's row planner left it out, made but never shown; cold: Noir's "Pick a few you love"; seenN: its first cards shown this session) */ /* (dim: hidden by the person, made and shown dimmed only while Arrange rows is open) */ /* shape: a layout's own (SH_*); answered: its catalog has answered; cpLand: its cards prepared with landscape art; home: one of Home's rows (its layout applies); uk: Unfold's opening (0 compact, 1 the stage); fc: the column its unit is at, as drawn (gliding from card to card) */ /* skipAlt: the offset to try instead when the first next page brought nothing new (an addon that pages only by its page size) */
 #define NFEAT 12 /* (For you's picks, or the trending titles when there are none yet) */
 /* what the hero shows: put in while it is invisible, all together */
 typedef struct { char id[SB_ID], type[24], name[256], metaName[256], metaLine[96], desc[1024], logo[512], genres[96]; int wait; unsigned sig; } HeroView; /* (genres: Noir's facts show two) */
@@ -125,6 +125,8 @@ static void nr_tick(Board *b, float dt); static void nr_draw(Board *b, float A);
 static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA); static void nr_hero_draw(Board *b, float a, float ry);
 static int nr_top10_on(void); static void nr_top10_fill(Board *b, Row *r); static void nr_top10_tick(Board *b); /* Noir's Top 10 rows: offered, filled (board_noir.inc) */
 static int nr_smart(void); static void nr_plan_tick(Board *b); static void nr_plan_slots(HomeSlot *s, int n); static void nr_plan_filter(const char *key, ItemList *l); static void nr_plan_enter(Board *b); static int nr_plan_apply(Board *b); /* Noir's row planner applied (board_noir.inc) */
+static int nr_cold_on(void); static void nr_cold_fill(Row *r); static void nr_cold_enter(Board *b); static void nr_cold_ok(Board *b, Row *r); static int nr_is_notnow(const Item *it);
+static void nr_cold_card(Row *r, int i, const CardPrep *cp, float x, float cy, float cw, float ch, float cr, int load, int focused); static void nr_love_tag(const Row *r, const Item *it, float x, float cy, float cw); /* Noir's cold start row (board_noir.inc) */
 static int LY(const Row *r) { return r->home ? style_shown() : 0; } /* (the layout drawn: it changes while the page has dipped out) */
 /* a row drawn with 16:9 cards: Continue Watching and Upcoming (wide), and a catalog whose addon gives landscape art
    (posterShape "landscape", #116: lcat), except in Cinema, whose catalogs are 16:9 already in their own way */
@@ -248,7 +250,7 @@ static int band_on(void) { live_refresh(0); return live_catalogs() > 0; } /* (th
 /* every row Home can have, in the person's order: Continue Watching, Upcoming, Live TV, then each catalog; one not in
    the saved order (an addon installed since) goes just after the row it follows by default */
 int board_home_slots(HomeSlot *out, int max) { static CatalogDef defs[MAXROWS]; int nd = sb_home_defs(defs, MAXROWS - 1), noir = home_style() == LY_NOIR;
-  int n = home_slots(out, max, defs, nd, band_on(), (nr_top10_on() ? HS_F_TOP10 : 0) | (noir ? HS_F_NOIR : 0)); if (noir) nr_plan_slots(out, n); return n; } /* (the rule: core/homeslots.c, the same on every face; Noir's smart order over it: board_noir.inc) */
+  int n = home_slots(out, max, defs, nd, band_on(), (nr_top10_on() ? HS_F_TOP10 : 0) | (noir ? HS_F_NOIR : 0) | (noir && nr_cold_on() ? HS_F_COLD : 0)); if (noir) nr_plan_slots(out, n); return n; } /* (the rule: core/homeslots.c, the same on every face; Noir's smart order over it: board_noir.inc) */
 static Row *row_add(Board *b, const char *title, int wide, int label) {
   if (b->n >= MAXROWS) return NULL; Row *r = &b->rows[b->n++]; row_clear(r); memset(r, 0, sizeof *r); prep_free(r);
   snprintf(r->title, sizeof r->title, "%s", title); r->k = b->kind == 0 ? home_cardk(home_ka()) : 1; r->wide = wide; r->label = label; r->hidden = 1; r->closing = 0; r->hk = 1; r->popCol = -1; r->home = b->kind == 0; tween_set(&r->off, 0); tween_set(&r->a, 1); return r;
@@ -459,6 +461,8 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
       if (b->n > n0) { Row *e = &b->rows[b->n - 1]; snprintf(e->key, sizeof e->key, "%s", slots[si].key); e->dim = slots[si].hidden != 0; } continue; }
     if (slots[si].kind == HS_TOP_FILMS || slots[si].kind == HS_TOP_SERIES) { Row *r = row_add(b, slots[si].title, 0, 0); if (!r) break; /* Noir's Top 10 (board_noir.inc): filled now if the list is known, else when it comes */
       r->t10 = slots[si].kind == HS_TOP_SERIES ? 2 : 1; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0; r->planOut = slots[si].dropped && !all; nr_top10_fill(b, r); if (all && !r->items.n) r->hidden = 0; if (r->planOut) r->hidden = 1; continue; }
+    if (slots[si].kind == HS_COLD) { Row *r = row_add(b, T(slots[si].title), 0, 0); if (!r) break; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0; r->cold = 1; /* Noir's cold start (board_noir.inc) */
+      nr_cold_fill(r); r->hidden = !r->items.n && !all; continue; }
     if (slots[si].kind >= HS_BECAUSE1 && slots[si].kind <= HS_NEW) { int L = slots[si].kind - HS_BECAUSE1 + TL_BECAUSE1; char t[160]; /* Noir's rows from Taste's lists (core/taste.h taste_list): Because you watched X, Hidden gems, New for you */
       if (L <= TL_BECAUSE2) { const char *nm = taste_because(L - TL_BECAUSE1); snprintf(t, sizeof t, "%s", nm[0] ? T1("Because you watched {name}", "name", nm) : T("Because you watched")); } else snprintf(t, sizeof t, "%s", T(slots[si].title));
       Row *r = row_add(b, t, 0, 0); if (!r) break; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0; r->planOut = slots[si].dropped && !all;
@@ -805,7 +809,7 @@ static void on_meta(cJSON *m, void *ud) {
       if (strcmp(dl, it->metaLine)) snprintf(it->metaLine, sizeof it->metaLine, "%s", dl); } }
   if (b->heroSet && !strcmp(b->hero.id, it->id)) { snprintf(b->hero.description, sizeof b->hero.description, "%s", it->description); snprintf(b->hero.metaLine, sizeof b->hero.metaLine, "%s", it->metaLine); b->heroVer++; }
 }
-static void meta_ask(Board *b, int row, int col) { Item *it = item_at(b, row, col); if (!it || !it->id[0]) return; /* (the details also when the catalog gave words: their facts are the title page's) */
+static void meta_ask(Board *b, int row, int col) { Item *it = item_at(b, row, col); if (!it || !it->id[0] || nr_is_notnow(it)) return; /* (the details also when the catalog gave words: their facts are the title page's) */
   sb_meta(it->type, it->id, on_meta, (void *)(uintptr_t)(((uintptr_t)(b - boards) << 31) | ((uintptr_t)row << 20) | ((uintptr_t)(col & 0xfff) << 8) | (uintptr_t)(b->gen & 0xff))); }
 static void logo_src(const Item *it, char *out, size_t cap) { const TmdbLoc *L = tmdb_loc(it->type, it->id, 1); if (L && L->logo && L->logo[0]) snprintf(out, cap, "%s", L->logo); else sb_logo_of(it, out, cap); }
 /* the text art of the titles the hero may show next, asked for well before (at the exact size it is drawn: one
@@ -1259,7 +1263,7 @@ static void hero_draw(Board *b) {
 
 /* ---- the screen ---- */
 static void board_enter_k(Board *b) {
-  if (b->kind == 0) nr_plan_enter(b); /* (Noir: a newer row plan applies on the way in, SPEC 4.3) */
+  if (b->kind == 0) { nr_cold_enter(b); nr_plan_enter(b); } /* (Noir: the cold start's row settled, and a newer row plan applies, on the way in: SPEC 4.3, 4.6) */
   int adCh = b->built && b->adSig != sb_addons_sig(); if (adCh && b->kind == 1) b->nfeat = 0; /* (made with other addons on: another profile's, or one switched since: its rows asked again, nothing kept) */
   int fresh = !b->built || adCh || (b->kind == 0 && b->libVer != lib_version()), keep = b->n > 0 && !adCh;
   if (fresh) { keepItems = b->built && keep && !adCh; b->built = 1; b->libVer = lib_version(); b->adSig = sb_addons_sig(); load_catalog_rows(b, b->kind == 1, keep); keepItems = 0; int rc = 0; for (int i = 0; i < b->n; i++) rc += b->rows[i].hasDef; fprintf(stderr, "[board] %s made: %d catalog rows (addons %08x%s)\n", b->kind ? "Discover" : "Home", rc, b->adSig, adCh ? ", changed" : ""); } /* (built before: only the library moved) */
@@ -1330,6 +1334,7 @@ static int board_key(Board *b, int k) {
   else if (k == K_LEFT) move_h(b, -1);
   else if (k == K_DOWN) { int n = first_visible_row(b, b->rowIdx + 1, 1); if (n >= 0) { grid_carry(b, b->rowIdx, n); uf_carry(b, b->rowIdx, n); b->rowIdx = n; hero_soon(b, hs_ms(b)); disc_more(b); } else nudge_start(&r->nudge, K_DOWN); }
   else if (k == K_UP) { int n = first_visible_row(b, b->rowIdx - 1, -1); if (n >= 0) { grid_carry(b, b->rowIdx, n); uf_carry(b, b->rowIdx, n); b->rowIdx = n; hero_soon(b, hs_ms(b)); } else if (b->kind == 1) { b->featOn = 1; hero_soon(b, hs_ms(b)); feat_arm(b); } else topnav_focus(); }
+  else if (k == K_OK && b->kind == 0 && r->cold) { if (!app_key_held()) nr_cold_ok(b, r); } /* (Noir's cold start: OK marks Love; held, once) */
   else if (k == K_OK) { const Item *it = focused_of(b); if (it) app_open_item(it); }
   else if (k == K_BACK && b->kind == 1 && r->grid) { int f = 0; while (f < b->n && !b->rows[f].filt) f++; if (f >= b->n) return 0; /* Discover's grid: Back goes to its top, the first pill (Back there: the bar) */
     b->rowIdx = f; b->rows[f].col = 0; hero_soon(b, hs_ms(b)); }
@@ -1342,7 +1347,7 @@ static int board_key(Board *b, int k) {
 static int edit_key(Board *b, int k);
 static int key_home(int k) { if (ED.on) return edit_key(&boards[0], k); return board_key(&boards[0], k); } /* (the studio open: every key is its own) */
 static int key_disc(int k) { return board_key(&boards[1], k); }
-static const Item *focused_cur(void) { Board *b = cur(); if (b && b->kind == 1 && FY.focus) return NULL; /* (For you's moment pill: OK is its own) */ return b && !(b->kind == 0 && ED.on) ? focused_of(b) : NULL; } /* (the studio: no card menu) */
+static const Item *focused_cur(void) { Board *b = cur(); if (b && b->kind == 1 && FY.focus) return NULL; /* (For you's moment pill: OK is its own) */ const Item *it = b && !(b->kind == 0 && ED.on) ? focused_of(b) : NULL; return it && b->kind == 0 && b->rowIdx >= 0 && b->rowIdx < b->n && b->rows[b->rowIdx].cold ? NULL : it; } /* (the studio: no card menu; nor Noir's cold start row, where OK marks Love: board_key) */
 /* the pointer on a card: the highlight moves there, the row follows as for the arrows */
 static void card_focus(int r, int c) { Board *b = cur(); if (!b || r >= b->n || (b->kind == 0 && ED.on)) return; Row *row = &b->rows[r]; if (c >= row->items.n) return; int was = topNav.active; if (!was && !spotOn(b) && r == b->rowIdx && c == row->col) return;
   if (!b->ptrHold) { b->ptrHold = 1; b->holdRow = spotOn(b) ? -1 : b->rowIdx; } /* pointed at: highlighted where it is, nothing slides or scrolls under the hand */

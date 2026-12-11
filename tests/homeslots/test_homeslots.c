@@ -45,5 +45,10 @@ int main(void) {
   store_set("homeLayout", "{\"o\":[\"cw\",\"fy\",\"c:hBBB\"],\"h\":[\"fy\"],\"m\":[\"fy\",\"c:hBBB\"]}"); n = home_slots(s, 16, D, 4, 1, HS_F_NOIR);
   { int fy = -1, bb = -1, cw = -1; for (int i = 0; i < n; i++) { if (!strcmp(s[i].key, "fy")) fy = i; if (!strcmp(s[i].key, "c:hBBB")) bb = i; if (!strcmp(s[i].key, "cw")) cw = i; }
     CHECK(fy >= 0 && s[fy].hidden && s[fy].touched, "Noir: For you hidden by the person stays hidden"); CHECK(bb >= 0 && s[bb].touched && cw == 0 && !s[cw].touched, "the rows moved are marked, the others not"); }
+  /* Noir's cold start (SPEC 4.6): "Pick a few you love" second while it shows, For you after it; never outside Noir */
+  store_set("homeLayout", ""); n = home_slots(s, 16, D, 4, 1, HS_F_NOIR | HS_F_TOP10 | HS_F_COLD);
+  CHECK(!strcmp(order(s, n), "cw,pick,fy,t10m,t10s,b1,b2,up,gem,new,live,c:hAAA,c:hBBB,c:hDDD") && s[1].kind == HS_COLD, "Noir, a new profile: cw, Pick a few you love, For you, ...");
+  n = home_slots(s, 16, D, 4, 1, HS_F_TOP10 | HS_F_COLD); { int pk = 0; for (int i = 0; i < n; i++) pk += !strcmp(s[i].key, "pick"); CHECK(!pk, "not Noir: no cold start row"); }
+  store_set("homeLayout", "{\"o\":[\"cw\",\"fy\",\"c:hBBB\"]}"); n = home_slots(s, 16, D, 4, 1, HS_F_NOIR | HS_F_COLD); CHECK(!strcmp(s[0].key, "cw") && !strcmp(s[1].key, "pick") && !strcmp(s[2].key, "fy"), "a saved order without it: it follows Continue Watching");
   if (fails) printf("%d of %d checks failed\n", fails, checks); else printf("all ok (%d checks)\n", checks);
   return fails != 0; }

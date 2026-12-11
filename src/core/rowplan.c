@@ -5,10 +5,10 @@
 int rowplan_type_of(const char *k) {
   if (!k) return RP_OTHER;
   if (!strcmp(k, "cw")) return RP_CW; if (!strcmp(k, "fy")) return RP_FORYOU; if (!strcmp(k, "t10m") || !strcmp(k, "t10s")) return RP_TOP10;
-  if (!strcmp(k, "b1") || !strcmp(k, "b2")) return RP_BECAUSE; if (!strcmp(k, "gem")) return RP_GEMS; if (!strcmp(k, "new")) return RP_NEW;
+  if (!strcmp(k, "b1") || !strcmp(k, "b2")) return RP_BECAUSE; if (!strcmp(k, "gem")) return RP_GEMS; if (!strcmp(k, "new")) return RP_NEW; if (!strcmp(k, "pick")) return RP_COLD;
   if (!strncmp(k, "c:", 2)) return RP_CATALOG; if (!strncmp(k, "trakt", 5)) return RP_TRAKT; return RP_OTHER; } /* (Upcoming, Live TV: other, as a catalog) */
 float rowplan_prior(int type) {
-  switch (type) { case RP_TOP10: return 1.0f; case RP_BECAUSE: return 0.95f; case RP_GEMS: return 0.6f; case RP_NEW: return 0.7f; case RP_CW: case RP_FORYOU: return 1.0f; default: return 0.8f; } }
+  switch (type) { case RP_TOP10: return 1.0f; case RP_BECAUSE: return 0.95f; case RP_GEMS: return 0.6f; case RP_NEW: return 0.7f; case RP_CW: case RP_FORYOU: case RP_COLD: return 1.0f; default: return 0.8f; } }
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 float rowplan_score(const RpRow *r) {
   int m = r->n < 8 ? r->n : 8; if (m <= 0) return 0; float R = 0; for (int i = 0; i < m; i++) R += r->it[i].s < 0 ? RP_UNRANKED : clamp01(r->it[i].s); R /= (float)m;
@@ -62,3 +62,8 @@ int rowplan_assemble(RpRow *rows, int n, int *order, int max) {
 /* the day's calls: what was counted on another day (or with no day) is none; what fits is what is left, never below 0 */
 int rowplan_calls_used(const char *today, const char *day, int n) { return today && day && *day && !strcmp(today, day) && n > 0 ? n : 0; }
 int rowplan_calls_grant(const char *today, const char *day, int n, int want, int cap) { int left = cap - rowplan_calls_used(today, day, n); if (left <= 0 || want <= 0) return 0; return want < left ? want : left; }
+int rowplan_spread(const int *genre, int n, int *out, int max) {
+  if (!genre || !out || n <= 0 || max <= 0) return 0; unsigned char *took = calloc((size_t)n, 1); if (!took) return 0; int m = 0;
+  for (int i = 0; i < n && m < max; i++) { int had = 0; for (int k = 0; k < m && !had; k++) had = genre[i] && genre[out[k]] == genre[i]; if (!had) { out[m++] = i; took[i] = 1; } }
+  for (int i = 0; i < n && m < max; i++) if (!took[i]) out[m++] = i;
+  free(took); return m; }

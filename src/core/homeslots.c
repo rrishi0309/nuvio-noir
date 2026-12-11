@@ -12,13 +12,13 @@ static const char *now_key(const char *k, const HomeSlot *out, int n, const Cata
   for (int i = 0; i < n; i++) if (out[i].kind == 3 && defs[out[i].d].okey[0] && !strcmp(k + 2, defs[out[i].d].okey)) return out[i].key;
   return k; }
 int home_slots(HomeSlot *out, int max, const CatalogDef *defs, int nd, int band, int flags) {
-  #define NSK 10
-  static const char *const SK[NSK] = { "cw", "up", "fy", "t10m", "t10s", "b1", "b2", "gem", "new", "live" }, *const ST[NSK] = { "Continue Watching", "Upcoming episodes", "For you", "Top 10 Films Today", "Top 10 Series Today", "Because you watched", "Because you watched", "Hidden gems", "New for you", "Live TV" };
-  static const int KD[NSK] = { 0, 1, 4, HS_TOP_FILMS, HS_TOP_SERIES, HS_BECAUSE1, HS_BECAUSE2, HS_GEMS, HS_NEW, 2 };
-  static const int NOIR[NSK] = { 0, 6, 1, 2, 3, 4, 5, 7, 8, 9 }; /* (Noir's own order, SPEC 4.1: Continue Watching, For you, Top 10, Because, then Upcoming, the gems, the new, Live TV) */
+  #define NSK 11
+  static const char *const SK[NSK] = { "cw", "up", "fy", "t10m", "t10s", "b1", "b2", "gem", "new", "live", "pick" }, *const ST[NSK] = { "Continue Watching", "Upcoming episodes", "For you", "Top 10 Films Today", "Top 10 Series Today", "Because you watched", "Because you watched", "Hidden gems", "New for you", "Live TV", "Pick a few you love" };
+  static const int KD[NSK] = { 0, 1, 4, HS_TOP_FILMS, HS_TOP_SERIES, HS_BECAUSE1, HS_BECAUSE2, HS_GEMS, HS_NEW, 2, HS_COLD };
+  static const int NOIR[NSK] = { 0, 7, 2, 3, 4, 5, 6, 8, 9, 10, 1 }; /* (Noir's own order, SPEC 4.1 and 4.6: Continue Watching, Pick a few you love while it shows, For you, Top 10, Because, then Upcoming, the gems, the new, Live TV) */
   int n = 0, noir = (flags & HS_F_NOIR) != 0;
   for (int q = 0; q < NSK && n < max; q++) { int i = q; if (noir) for (int k = 0; k < NSK; k++) if (NOIR[k] == q) i = k;
-    if (KD[i] == 2 && !band) continue; if (KD[i] == 4 && !SB_TASTE_ROW) continue; if ((KD[i] == HS_TOP_FILMS || KD[i] == HS_TOP_SERIES) && !(flags & HS_F_TOP10)) continue; if (KD[i] >= HS_BECAUSE1 && (!noir || !SB_TASTE_ROW)) continue;
+    if (KD[i] == 2 && !band) continue; if (KD[i] == 4 && !SB_TASTE_ROW) continue; if ((KD[i] == HS_TOP_FILMS || KD[i] == HS_TOP_SERIES) && !(flags & HS_F_TOP10)) continue; if (KD[i] >= HS_BECAUSE1 && (!noir || !SB_TASTE_ROW)) continue; if (KD[i] == HS_COLD && !(flags & HS_F_COLD)) continue;
     HomeSlot *h = &out[n++]; memset(h, 0, sizeof *h); snprintf(h->key, sizeof h->key, "%s", SK[i]); snprintf(h->title, sizeof h->title, "%s", ST[i]); h->kind = KD[i]; h->d = -1; }
   #undef NSK
   for (int d = 0; d < nd && n < max; d++) { if (band && live_type(defs[d].type)) continue; HomeSlot *h = &out[n++]; memset(h, 0, sizeof *h);

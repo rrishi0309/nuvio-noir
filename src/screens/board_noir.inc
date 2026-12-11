@@ -27,7 +27,7 @@ static void nr_card_at(Board *b, const Row *r, float *x, float *top) { float cw 
    none grows there, and the TV's plane is never asked to sit off the screen) */
 static int nr_grow_ok(Board *b) {
   if (b->kind != 0 || style_shown() != LY_NOIR || !focusOn(b) || ui_reduce_motion() || app_overlay || navpill_dim() > 0.001f || b->rowIdx < 0 || b->rowIdx >= b->n) return 0;
-  const Row *r = &b->rows[b->rowIdx]; if (!tr_can(r) || WIDE(r) || badge(r) || r->col < 0 || r->col >= r->items.n) return 0;
+  const Row *r = &b->rows[b->rowIdx]; if (!tr_can(r) || WIDE(r) || badge(r) || r->col < 0 || r->col >= r->items.n || nr_is_notnow(&r->items.items[r->col])) return 0;
   float x, top, GW = NX_DWELL_W * RK(r), cw = card_w(r), ch = card_h(r), s = 1 + NX_LIFT; nr_card_at(b, r, &x, &top); float gx = app_rtl() ? x + cw - GW : x;
   return gx - GW * (s - 1) / 2 >= 0 && gx + GW * (s + 1) / 2 <= SB_W && top - ch * (s - 1) / 2 >= 0 && top + ch * (s + 1) / 2 <= SB_H; }
 static float nr_row_top(Board *b, int i) { return NX_ROWS_Y + nr_cum(b, i) - NR.y.v; }
@@ -127,18 +127,21 @@ static void pl_load(void) {
   PL.seen = cJSON_DetachItemFromObjectCaseSensitive(j, "seen"); PL.sess = cJSON_DetachItemFromObjectCaseSensitive(j, "sess"); PL.cur = j;
   if ((double)time(NULL) - pl_num(j, "at") < PL_OLD) PL.want = 0; /* (a recent one: kept until something changes) */
   fprintf(stderr, "[rowplan] kept plan: %d rows\n", cJSON_GetArraySize(pl_rows(j))); }
+/* the locked top, whichever are there: Continue Watching, the cold start's row, For you (fixed -2 until placed) */
+static void pl_top(const int *type, int *fixed, int n) { static const int TOP[3] = { RP_CW, RP_COLD, RP_FORYOU }; int top = 0;
+  for (int t = 0; t < 3; t++) for (int i = 0; i < n; i++) if (fixed[i] == -2 && type[i] == TOP[t]) fixed[i] = top++; }
 /* Home's rows in the order shown (board_home_slots): the fixed ones where the person's order has them, the others in
    the applied plan's order, those it left out marked (a row it has never seen goes last, until the next plan) */
 static void nr_plan_slots(HomeSlot *s, int n) {
   if (n <= 0 || !nr_smart()) return; pl_load(); if (!PL.cur) return; if (n > MAXROWS + 3) n = MAXROWS + 3;
-  int fixed[MAXROWS + 3], ord[MAXROWS + 3]; float rk[MAXROWS + 3]; static HomeSlot tmp[MAXROWS + 3];
-  for (int i = 0; i < n; i++) { int p = pl_index(PL.cur, s[i].key), t = rowplan_type_of(s[i].key);
-    fixed[i] = s[i].touched || s[i].hidden || t == RP_OTHER ? i : t == RP_CW ? 0 : t == RP_FORYOU ? 1 : -1; /* (Upcoming and Live TV: where they are, as today) */ rk[i] = p >= 0 ? (float)p : 1000.0f + (float)i; s[i].dropped = fixed[i] < 0 && pl_dropped(PL.cur, s[i].key); }
-  rowplan_merge(fixed, rk, n, ord); for (int i = 0; i < n; i++) tmp[i] = s[ord[i]]; memcpy(s, tmp, sizeof(HomeSlot) * (size_t)n); }
+  int fixed[MAXROWS + 3], ty[MAXROWS + 3], ord[MAXROWS + 3]; float rk[MAXROWS + 3]; static HomeSlot tmp[MAXROWS + 3];
+  for (int i = 0; i < n; i++) { int p = pl_index(PL.cur, s[i].key), t = ty[i] = rowplan_type_of(s[i].key);
+    fixed[i] = s[i].touched || s[i].hidden || t == RP_OTHER ? i : t == RP_CW || t == RP_COLD || t == RP_FORYOU ? -2 : -1; /* (Upcoming and Live TV: where they are, as today) */ rk[i] = p >= 0 ? (float)p : 1000.0f + (float)i; s[i].dropped = fixed[i] == -1 && pl_dropped(PL.cur, s[i].key); }
+  pl_top(ty, fixed, n); rowplan_merge(fixed, rk, n, ord); for (int i = 0; i < n; i++) tmp[i] = s[ord[i]]; memcpy(s, tmp, sizeof(HomeSlot) * (size_t)n); }
 /* a row's titles as they come (on_catalog, Taste's rows as made, a row's kept titles): its first RP_FIRST places cleared
    of the titles the plan has in the rows above it (Continue Watching and Top 10 keep theirs) */
 static void nr_plan_filter(const char *key, ItemList *l) {
-  if (!l || l->n <= 0 || !key || !key[0] || !nr_smart() || !PL.cur) return; int t = rowplan_type_of(key); if (t == RP_CW || t == RP_TOP10) return;
+  if (!l || l->n <= 0 || !key || !key[0] || !nr_smart() || !PL.cur) return; int t = rowplan_type_of(key); if (t == RP_CW || t == RP_TOP10 || t == RP_COLD) return;
   int at = pl_index(PL.cur, key); if (at <= 0) return; int k = 0, kept = 0;
   for (int i = 0; i < l->n; i++) { int dup = 0;
     if (kept < RP_FIRST) { int q = 0; const cJSON *e; cJSON_ArrayForEach(e, pl_rows(PL.cur)) { if (q++ >= at || dup) break; const cJSON *id; cJSON_ArrayForEach(id, cJSON_GetObjectItemCaseSensitive(e, "ids")) if (cJSON_IsString(id) && !strncmp(id->valuestring, l->items[i].id, 23)) { dup = 1; break; } } }
@@ -156,16 +159,17 @@ static float pl_fresh(const RpRow *p) { static char seen[600][24]; int ns = 0; c
 static double pl_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6; } /* (the plan's own cost, for its log line) */
 /* a plan from Home's rows as they are now (PL.next), saved */
 static void nr_plan_make(Board *b) {
-  static const char *const WHY[RP_NTYPES] = { "cw", "foryou", "top10", "because", "gem", "new", "catalog", "trakt", "other" };
+  static const char *const WHY[RP_NTYPES] = { "cw", "foryou", "top10", "because", "gem", "new", "catalog", "trakt", "other", "cold" };
   static HomeSlot hs[MAXROWS + 3]; static CatalogDef defs[MAXROWS]; static RpRow rows[MAXROWS + 3]; int ord[MAXROWS + 3], nd = sb_home_defs(defs, MAXROWS - 1), n = 0; double t0 = pl_ms();
-  int ns = home_slots(hs, MAXROWS + 3, defs, nd, band_on(), (nr_top10_on() ? HS_F_TOP10 : 0) | HS_F_NOIR); /* (the person's own order: where the fixed rows stand) */
+  int ns = home_slots(hs, MAXROWS + 3, defs, nd, band_on(), (nr_top10_on() ? HS_F_TOP10 : 0) | HS_F_NOIR | (nr_cold_on() ? HS_F_COLD : 0)); /* (the person's own order: where the fixed rows stand) */
   pl_sess_add(b);
   for (int i = 0; i < ns; i++) { if (hs[i].hidden) continue; const Row *r = NULL; for (int q = 0; q < b->n && !r; q++) if (!strcmp(b->rows[q].key, hs[i].key)) r = &b->rows[q];
     if (!r || (r->hasDef && !r->answered) || (r->t10 && !r->items.n)) continue; /* (not in yet: left out of this plan, shown where it comes) */
     RpRow *p = &rows[n++]; memset(p, 0, sizeof *p); snprintf(p->key, sizeof p->key, "%s", hs[i].key); p->type = rowplan_type_of(p->key);
-    p->fixed = hs[i].touched || p->type == RP_OTHER ? i : p->type == RP_CW ? 0 : p->type == RP_FORYOU ? 1 : -1; p->keep = p->type == RP_CW || p->type == RP_TOP10 || p->type == RP_OTHER; p->E = 1; /* (E: counted from slice C5; Upcoming and Live TV where they are, as today) */
+    p->fixed = hs[i].touched || p->type == RP_OTHER ? i : p->type == RP_CW || p->type == RP_COLD || p->type == RP_FORYOU ? -2 : -1; p->keep = p->type == RP_CW || p->type == RP_TOP10 || p->type == RP_OTHER || p->type == RP_COLD; p->E = 1; /* (E: counted from slice C5; Upcoming and Live TV where they are, as today) */
     for (int c = 0; c < r->items.n && p->n < RP_ITEMS; c++) { RpItem *it = &p->it[p->n++]; snprintf(it->id, sizeof it->id, "%s", r->items.items[c].id); it->s = taste_score(it->id); }
     p->F = pl_fresh(p); }
+  { int ty[MAXROWS + 3], fx[MAXROWS + 3]; for (int i = 0; i < n; i++) { ty[i] = rows[i].type; fx[i] = rows[i].fixed; } pl_top(ty, fx, n); for (int i = 0; i < n; i++) rows[i].fixed = fx[i]; } /* (the top, whichever of its rows have titles) */
   int m = rowplan_assemble(rows, n, ord, RP_ROWS_MAX);
   cJSON *j = cJSON_CreateObject(); cJSON_AddNumberToObject(j, "at", (double)time(NULL)); cJSON *a = cJSON_AddArrayToObject(j, "rows"), *dr = cJSON_AddArrayToObject(j, "drop"); int smart = 0;
   for (int q = 0; q < m; q++) { const RpRow *r = &rows[ord[q]]; cJSON *e = cJSON_CreateObject(); cJSON_AddStringToObject(e, "k", r->key); cJSON_AddStringToObject(e, "why", WHY[r->type >= 0 && r->type < RP_NTYPES ? r->type : RP_OTHER]);
@@ -246,7 +250,7 @@ static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA)
     if (fo) continue;
     mfa *= ea; if (mfa < 1) gfx_opacity_push(mfa);
     int hold; const CardPrep *cp = row_prep(r, i, load, &hold, NULL); unsigned long long k = nk_key(r, i);
-    nk_focus_begin(k, 0, x, cy, cw, ch, cr); card_at(r, &r->items.items[i], cp, x, cy, cw, ch, !hold && (load || near), 0, 0); if (r->t10) nr_t10_tag(b, r, i, x, cy, cw); nk_focus_end(k, x, cy, cw, ch, cr, 1); /* (the one the focus just left settles back) */
+    nk_focus_begin(k, 0, x, cy, cw, ch, cr); if (r->cold) nr_cold_card(r, i, cp, x, cy, cw, ch, cr, !hold && (load || near), 0); else card_at(r, &r->items.items[i], cp, x, cy, cw, ch, !hold && (load || near), 0, 0); if (r->t10) nr_t10_tag(b, r, i, x, cy, cw); nk_focus_end(k, x, cy, cw, ch, cr, 1); /* (the one the focus just left settles back) */
     if (mfa < 1) gfx_opacity_pop(); }
   if (near) { row_prefetch(r, 0, i1 + 1, i1 + 6); row_prefetch(r, 1, i0 - 2, i0 - 1); }
   int focusRow = (active || (b->kind == 0 && ED.on && ri == b->rowIdx)) && r->col < r->items.n;
@@ -254,8 +258,8 @@ static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA)
     if (ea > 0.003f) { if (ea < 1) gfx_opacity_push(ea); nr_grown(b, r, gi, move_x(r, gi, x, step, NULL), cy, cw, ch, cr, g, 0); if (ea < 1) gfx_opacity_pop(); } }
   if (focusRow) { float x = x0 + r->col * step - off; if (rtl) x = SB_W - x - cw; x = move_x(r, r->col, x, step, NULL); if (gi >= 0 && r->col > gi) x += rtl ? -dx : dx;
     int hold, rest = !active || ED.rest.v > 0.003f; const CardPrep *cp = row_prep(r, r->col, 1, &hold, NULL); unsigned long long k = nk_key(r, r->col); float hp = active ? app_hold_progress() : 0; /* (the studio open, or closing: Home's focus resting, its quiet ring) */
-    if (r->col == gi) { nr_grown(b, r, gi, x, cy, cw, ch, cr, g, !rest); if (rtl) x -= dx; cw += dx; } /* (the trace and rings below go round it as it stands) */
-    else { nk_focus_begin(k, !rest, x, cy, cw, ch, cr); card_at(r, &r->items.items[r->col], cp, x, cy, cw, ch, 1, 1, 0); if (r->t10) nr_t10_tag(b, r, r->col, x, cy, cw); nk_focus_end(k, x, cy, cw, ch, cr, 1); }
+    if (r->col == gi) { nr_grown(b, r, gi, x, cy, cw, ch, cr, g, !rest); if (rtl) x -= dx; cw += dx; if (r->cold) nr_love_tag(r, &r->items.items[gi], x, cy, cw); } /* (the trace and rings below go round it as it stands) */
+    else { nk_focus_begin(k, !rest, x, cy, cw, ch, cr); if (r->cold) nr_cold_card(r, r->col, cp, x, cy, cw, ch, cr, 1, 1); else card_at(r, &r->items.items[r->col], cp, x, cy, cw, ch, 1, 1, 0); if (r->t10) nr_t10_tag(b, r, r->col, x, cy, cw); nk_focus_end(k, x, cy, cw, ch, cr, 1); }
     if (rest) st_rest_ring(x, cy, cw, ch, cr, 1);
     if (hp > 0) hold_trace_draw(x, cy, cw, ch, cr, ease_apply(EASE_IN_OUT, hp)); }
   card_noir(0);
@@ -286,8 +290,40 @@ static void nr_hero_draw(Board *b, float a, float ry) {
     for (int i = 0; i < nc; i++) { float w = nk_chip_w(lab[i], h); if (rtl) cx -= w; nk_chip(cx, cyy, h, lab[i], ink[i], cs[i], 1); cx += rtl ? -SP_8 : w + SP_8; } }
   if (v->desc[0] && !hero_live(&b->viewIt)) { int n; const char *d = desc_fit(v->desc, NR_DESC_W, NR_DESC_N, T_BODY.px, &n); if (n > 0) text_draw_wrapped(d, x, NR_DESC_Y, NR_DESC_W, n, T_BODY.px, T_BODY.weight, WHITE_A(219), 0, al, T_BODY.lh); } /* (86% white; measured without T_BODY's tracking, as desc_fit measures) */
   gfx_offset_pop(); gfx_opacity_pop(); }
+/* ---- the cold start (SPEC 4.6): "Pick a few you love", second while a profile is new (core/taste.h taste_cold_due).
+   Whether it shows is settled on the way into Home (and with Back to the top), never under the person's eyes. OK marks a
+   title Love (again: the mark taken away), the row's name counting them to three; "Not now" at its end, or Back on the
+   row, puts it away for good (that profile). The marks seed Taste's next build as any mark does ---- */
+#define NC_NOTNOW "noir:notnow"
+static int NC = -1; /* (shown this time; -1: not settled yet) */
+static int nr_cold_on(void) { if (home_style() != LY_NOIR) return 0; if (NC < 0) NC = taste_cold_due(); return NC == 1; }
+static int nr_is_notnow(const Item *it) { return it && !strcmp(it->id, NC_NOTNOW); }
+static void nr_cold_title(Row *r) { int c = 0; for (int i = 0; i < r->items.n; i++) c += taste_mark(r->items.items[i].id) == TASTE_LOVE;
+  if (!c) { snprintf(r->title, sizeof r->title, "%s", T("Pick a few you love")); return; } char n[8]; snprintf(n, sizeof n, "%d", c > 3 ? 3 : c);
+  snprintf(r->title, sizeof r->title, "%s  \xc2\xb7  %s", T("Pick a few you love"), T1("{n} of 3", "n", n)); }
+/* its titles (core/taste.h taste_cold_list), and "Not now" last: a card of its own, never a title (no details asked) */
+static void nr_cold_fill(Row *r) {
+  ItemList l; if (taste_cold_list(&l, 12) <= 0) { itemlist_clear(&l); return; } Item *g = realloc(l.items, sizeof(Item) * (size_t)(l.n + 1)); if (!g) { itemlist_clear(&l); return; }
+  l.items = g; Item *e = &l.items[l.n++]; memset(e, 0, sizeof *e); l.total = l.n; snprintf(e->id, sizeof e->id, "%s", NC_NOTNOW); snprintf(e->type, sizeof e->type, "other");
+  snprintf(e->name, sizeof e->name, "%s", T("Not now")); snprintf(e->description, sizeof e->description, "%s", T("Put this row away. Your Love marks stay."));
+  r->items = l; r->answered = 1; nr_cold_title(r); }
+/* Home entered: shown or not, settled again (a change made again in Home's order) */
+static void nr_cold_enter(Board *b) { if (b->kind != 0) return; int was = NC, now = home_style() == LY_NOIR && taste_cold_due(); NC = now; if (was >= 0 && was != now && b->built) board_home_relayout(); }
+static void nr_cold_away(Board *b, Row *r) { taste_cold_off(); NC = 0; r->hidden = 1; int n = first_visible_row(b, b->rowIdx + 1, 1); if (n < 0) n = first_visible_row(b, b->rowIdx - 1, -1); if (n >= 0) b->rowIdx = n; hero_soon(b, hs_ms(b)); sound_play(SND_TOGGLE); }
+/* OK on its card: Love, or no mark again; on "Not now": away */
+static void nr_cold_ok(Board *b, Row *r) { if (r->col < 0 || r->col >= r->items.n) return; const Item *it = &r->items.items[r->col];
+  if (nr_is_notnow(it)) { nr_cold_away(b, r); return; } int m = taste_mark(it->id); taste_set_mark(it->id, it->type, m == TASTE_LOVE ? TASTE_NONE : TASTE_LOVE); sound_play(SND_TOGGLE); nr_cold_title(r); hero_kick(b); }
+static void nr_love_tag(const Row *r, const Item *it, float x, float cy, float cw) { if (taste_mark(it->id) != TASTE_LOVE) return; /* (loved: a small heart in the card's top corner) */
+  float k = RK(r), d = 44 * k, hx = app_rtl() ? x + 12 * k : x + cw - 12 * k - d, hy = cy + 12 * k; gfx_rrect(hx, hy, d, d, d / 2, BLACK_A(170)); icon_draw("tm_love", hx + (d - 26 * k) / 2, hy + (d - 26 * k) / 2, 26 * k, WHITE_A(255)); }
+/* its cards: a title's (a small heart once loved), or "Not now" */
+static void nr_cold_card(Row *r, int i, const CardPrep *cp, float x, float cy, float cw, float ch, float cr, int load, int focused) {
+  const Item *it = &r->items.items[i]; float k = RK(r);
+  if (nr_is_notnow(it)) { gfx_rrect(x, cy, cw, ch, cr, C_SURF2); float lh = text_line_height(T_ROW.px), mh = text_line_height(T_META.px), y = cy + (ch - lh - 8 * k - mh) / 2;
+    text_draw(T("Not now"), x + cw / 2, y, T_ROW.px, 700, C_TEXT1, 0, cw - 32 * k, ALIGN_CENTER); text_draw(T("Hide this row"), x + cw / 2, y + lh + 8 * k, T_META.px, T_META.weight, C_TEXT2, 0, cw - 32 * k, ALIGN_CENTER); return; }
+  card_at(r, it, cp, x, cy, cw, ch, load, focused, 0); nr_love_tag(r, it, x, cy, cw); }
 /* Back on Home: first to row 1, card 1 (its scroll back to the start), then Origin's own (0: the bar, the exit prompt) */
 static int nr_back(Board *b) {
   if (topNav.active) return 0; /* (the pill: the exit question, core/app.c) */
+  if (b->rowIdx >= 0 && b->rowIdx < b->n && b->rows[b->rowIdx].cold) { nr_cold_away(b, &b->rows[b->rowIdx]); return 1; } /* (the cold start's row: Back puts it away, SPEC 4.6) */
   int n = first_visible_row(b, 0, 1); if (n < 0) return 0; Row *t = &b->rows[n]; if (b->rowIdx == n && t->col <= 0) return 0;
   b->rowIdx = n; t->col = 0; slide_row(t); hero_soon(b, hs_ms(b)); nr_plan_apply(b); /* (at the top: a newer row plan may apply, SPEC 4.3) */ return 1; }

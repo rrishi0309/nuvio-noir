@@ -12,7 +12,7 @@
 #ifndef SB_ROWPLAN_H
 #define SB_ROWPLAN_H
 
-enum { RP_CW, RP_FORYOU, RP_TOP10, RP_BECAUSE, RP_GEMS, RP_NEW, RP_CATALOG, RP_TRAKT, RP_OTHER, RP_NTYPES };
+enum { RP_CW, RP_FORYOU, RP_TOP10, RP_BECAUSE, RP_GEMS, RP_NEW, RP_CATALOG, RP_TRAKT, RP_OTHER, RP_COLD, RP_NTYPES }; /* RP_COLD: "Pick a few you love" (SPEC 4.6), second while it shows */
 #define RP_ROWS_MAX  18  /* rows on Home at most */
 #define RP_FIRST     10  /* the places of a later row cleared of titles shown above */
 #define RP_MIN_ITEMS 6   /* a smart row left with fewer is dropped */
@@ -46,4 +46,8 @@ float rowplan_fresh(const RpRow *r, const char (*seen)[24], int nseen);
 #define RP_CALLS_DAY 40
 int   rowplan_calls_used(const char *today, const char *day, int n);                     /* the calls made today */
 int   rowplan_calls_grant(const char *today, const char *day, int n, int want, int cap); /* how many of want fit (0..want) */
+
+/* the cold start's row (SPEC 4.6): n titles in their order (TMDB's trending), each with its first genre (0 none); out
+   gets up to max of their indices, one of each genre first (in their order), then the rest in order. How many */
+int   rowplan_spread(const int *genre, int n, int *out, int max);
 #endif

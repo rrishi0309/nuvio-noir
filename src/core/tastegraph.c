@@ -290,6 +290,7 @@ static int build_core(TgGraph *g, const TgInput *in, TgFetch fetch, void *ud, Tg
     if (j.ans) { const cJSON *r = cJSON_GetObjectItemCaseSensitive(j.ans, "results"), *e; int codes[20], nc2 = 0;
       cJSON_ArrayForEach(e, r) { const char *mt = jstr(e, "media_type"); if (strcmp(mt, "movie") && strcmp(mt, "tv")) continue; int code = (int)jnum(e, "id") * 2 + !strcmp(mt, "tv"); TgNode *s = tg_add(g, code); if (!s) continue; stub_from(s, e, code & 1); if (prefilter(s) && nc2 < 20) codes[nc2++] = code; }
       cJSON_Delete(j.ans); out->requests += expand(g, codes, nc2, in, fetch, ud, stop);
+      for (int i = 0; i < nc2 && out->ntrend < 20; i++) out->trend[out->ntrend++] = codes[i]; /* (kept for the cold start's row: no call more) */
       for (int i = 0; i < nc2 && ns < 64; i++) { TgNode *s = tg_get(g, codes[i]); if (!s || !s->imdb[0] || excluded(in, s->imdb)) continue; sc[ns] = codes[i]; sw[ns] = 0.25f * (s->vote / 10); st[ns] = 0; ns++; } } }
   if (fetch && !(stop && *stop)) { int fr[200], budget = in->rerank > 0 ? in->rerank : 100, nf = frontier(g, sc, sw, ns, fr, budget, in); out->requests += expand(g, fr, nf, in, fetch, ud, stop); }
   TgInput in2 = *in; { float a = 0, w = 0; for (int i = 0; i < ns; i++) { if (sw[i] <= 0 || !st[i]) continue; TgNode *n = tg_get(g, sc[i]); if (!n || !n->rel[0]) continue; struct tm r; memset(&r, 0, sizeof r);
