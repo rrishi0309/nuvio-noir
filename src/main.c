@@ -992,6 +992,12 @@ int main(int argc, char **argv) {
         : memMb < 3000 ? 256
                        : 384); /* pictures under the RAM the TV has (the shared atlas, backdrop and text add ~20 MB). A
                                   full Home of crops is ~390 MB: the C1 (2.6 GB, 500 MB idle) keeps ~20 rows, a PC all */
+#if SB_WEBOS
+  /* Picture textures share memory with video. Keep a full working set plus
+     a few adjacent rows, even when total RAM suggests we can keep most of Home. */
+  if (img_budget_mb() > 96)
+    img_set_budget_mb(96);
+#endif
   if (fill_dev_budget_pct() != 100 && img_budget_mb() > 0)
     img_set_budget_mb(img_budget_mb() * fill_dev_budget_pct() / 100); /* development: SB_DEV_BUDGET_PCT */
   i18n_init(plat_asset_dir(),
@@ -1702,12 +1708,11 @@ int main(int argc, char **argv) {
     }
 #endif
     Uint32 tSwap = SDL_GetTicks();
-    { /* the rate the screen really takes frames at: a webOS 4 TV takes 48 a second, not its panel's 60 (paced at 60, a
-         fifth of the frames were never shown and all motion ran at four fifths of its speed). Measured once, at the
-         first quiet moment (nothing pressed for 3 s, after the start): 60 frames with the driver waiting for the
-         screen, their median; then the loop paces itself again, at that rate */
 #if SB_TV_PACER
-      static int hzState = -1, hzTries, baseHz = 60, curHz = 60, follow;
+    int sampling = 0;
+    { /* Sample idle driver swaps alone. A trailer can leave the compositor at
+         50 Hz after unload, so recheck a slow reading at a later quiet moment. */
+      static int hzState = -1, hzTries, baseHz = 60, curHz = 60, follow, slowChecks;
       static Uint64 hzLast;
       static float hzIv[60];
       static int hzN;
@@ -1750,34 +1755,30 @@ int main(int argc, char **argv) {
             }
             hzIv[j + 1] = x;
           }
-          float med = hzIv[hzN / 4],
-                best = 1e9f; /* (the quicker quarter: a frame that waits on the app is not the screen) */
-          static const int R[] = { 48, 50, 60 };
-          int hz = 0;
-          for (int i = 0; i < 3; i++) {
-            float d = fabsf(1000.0f / R[i] - med);
-            if (d < best && d < 0.6f) {
-              best = d;
-              hz = R[i];
-            }
-          }
+          float med = hzIv[hzN / 4];
+          int hz = pace_refresh(med);
           fprintf(stderr, "[pace] frames reach the screen every %.1f ms (%.1f to %.1f)\n", med, hzIv[hzN / 10],
                   hzIv[hzN - 1 - hzN / 10]);
           if (hz) {
             pace_set_hz(hz);
             baseHz = curHz = hz;
+            if (hz < 60 && ++slowChecks < 3) {
+              hzState = 0;
+              hzNext = SDL_GetTicks() + 30000;
+            }
           } else if (++hzTries < 30) {
             hzState = 0;
             hzNext = SDL_GetTicks() + 20000;
           }
         }
-      } /* (no rate matched: something was still busy; again in 10 s) */
-    hzDone:;
+      }
+    hzDone:
+      sampling = hzState == 1;
       /* a 25 or 50 fps clip makes a 60 Hz TV run its screen at 50: the app follows it while the clip is loaded (the
          other rates leave the screen at 60); one comparison a frame, pace only hears of a change */
       if (follow) {
-        float vf = video_frame_rate();
-        int want = baseHz == 60 && ((vf > 24.9f && vf < 25.1f) || (vf > 49.9f && vf < 50.1f)) ? 50 : baseHz;
+        float vf = video_state() == VID_IDLE ? 0 : video_frame_rate();
+        int want = pace_for_video(baseHz, vf);
         if (want != curHz) {
           curHz = want;
           pace_set_hz(want);
@@ -1787,8 +1788,8 @@ int main(int argc, char **argv) {
             fprintf(stderr, "[pace] back at %d\n", want);
         }
       }
-#endif
     }
+#endif
     {
       static int first = 1, ms = 30;
       if (first) {
@@ -1836,7 +1837,7 @@ int main(int argc, char **argv) {
 #else
     {
       int pm = profN;
-      if (!vsyncOn)
+      if (!vsyncOn && !sampling)
         pace_wait((double)(tSwap - tCpu0) + accPreFrame);
       else
         pace_observe();

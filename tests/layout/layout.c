@@ -1,4 +1,5 @@
 #include "../../src/ui/layout.h"
+#include "core/pace.h"
 #include <assert.h>
 #include <math.h>
 
@@ -11,6 +12,12 @@ static void check(int w, int h, float expectedW, float expectedH) {
 }
 
 int main(void) {
+  assert(pace_refresh(8.33f) == 60 && pace_refresh(16.7f) == 60);
+  assert(pace_refresh(20.0f) == 50 && pace_refresh(20.83f) == 48);
+  assert(!pace_refresh(0) && !pace_refresh(95.4f));
+  assert(pace_for_video(60, 25) == 50 && pace_for_video(60, 50) == 50);
+  assert(pace_for_video(60, 24) == 60 && pace_for_video(60, 0) == 60);
+  assert(pace_for_video(48, 24) == 48 && pace_for_video(50, 0) == 50);
   check(1920, 1080, 1920, 1080);
   check(1920, 1200, 1920, 1200);
   check(2000, 1333, 1920, 1279.68f);
