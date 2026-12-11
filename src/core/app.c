@@ -19,6 +19,7 @@
 #include "ui/sound.h"
 #include "screens/revpanel.h"
 #include "ui/glass.h"
+#include "ui/tokens.h"
 #include "screens/welcome.h"
 #include "screens/whos.h"
 #include "ui/face.h"
@@ -663,13 +664,15 @@ typedef struct { char url[512]; GLuint tex; float aspect; GfxTarget baked; char 
 static BgLayer bgL[2]; static int bgTop;        /* bgL[bgTop] is above */
 static Timer1 bgFade; static int bgFadingIn, bgFadingOut;
 static char bgCur[512], bgWant[512], bgAlt[512]; static double bgNotBefore; static int bgWaiting;
-static int bgMode;                              /* 0 = the main pages' shading, 1 = a title page's */
+static int bgMode;                              /* BG_MAIN, BG_DETAIL or BG_HERO (app.h) */
 const char *bg_current(void) { return bgCur; }
 /* a change of shading is a crossfade of the same picture into a layer baked the new way (a mix of two shaded
    pictures is the mix of the shadings): no layer is baked again while the change runs (that was a full bake every
    frame for 0.3 s, the source picture reloaded for it) */
 void bg_set_mode(int detail) {
-  int m = detail ? 1 : 0; if (m == bgMode) return; bgMode = m;
+  int m = detail == BG_HERO ? BG_HERO : detail ? BG_DETAIL : BG_MAIN;
+  { static int dev = -1; if (dev < 0) dev = getenv("SB_HEROBOX") != NULL; if (dev && m == BG_MAIN) m = BG_HERO; } /* (development: the hero box on the main pages) */
+  if (m == bgMode) return; bgMode = m;
   if (bgWaiting || !bgL[bgTop].url[0]) return; /* the next picture comes with the new shading anyway */
   snprintf(bgWant, sizeof bgWant, "%s", bgL[bgTop].url); bgAlt[0] = 0; bgNotBefore = NOW; bgWaiting = 1;
 }
@@ -731,7 +734,18 @@ static const float mV[][2] = { { 0, .26f }, { .10f, 0 }, { .32f, 0 }, { .46f, .1
 static const float mH[][2] = { { 0, .84f }, { .32f, .5f }, { .62f, .12f }, { 1, 0 } };
 static const float dV[][2] = { { 0, .18f }, { .12f, 0 }, { .5f, 0 }, { .7f, .32f }, { .86f, .7f }, { 1, .92f } };
 static const float dH[][2] = { { 0, .78f }, { .34f, .42f }, { .6f, .06f }, { 1, 0 } };
+/* the hero box (Nuvio's stops, docs/design/SPEC.md 3.1): a left feather over the box's first 45% at 1 / .86 / .56 / .16 / 0
+   for 0 / 22 / 46 / 76 / 100%, a bottom feather over its last 18% at 0 / .25 / .67 / 1 for 0 / 45 / 78 / 100%; outside it the
+   page itself */
+static const float hbL[][2] = { { 0, 1 }, { .22f, .86f }, { .46f, .56f }, { .76f, .16f }, { 1, 0 } };
+static const float hbB[][2] = { { 0, 0 }, { .45f, .25f }, { .78f, .67f }, { 1, 1 } };
+#define HB_FL 0.45f /* the left feather's share of the box's width */
+#define HB_FB 0.18f /* the bottom feather's share of its height */
+static float hb_x(void) { return app_rtl() ? SB_W - NX_HERO_X - NX_HERO_W : NX_HERO_X; } /* the box's left, mirrored */
 static float vig_at(int detail, int rtl, float u, float v) {
+  if (detail == BG_HERO) { float x = (rtl ? 1 - u : u) * SB_W, y = v * SB_H; if (x < NX_HERO_X || y > NX_HERO_H) return 1;
+    float a1 = lin_at(hbL, 5, (x - NX_HERO_X) / (NX_HERO_W * HB_FL)), a2 = lin_at(hbB, 4, (y - NX_HERO_H * (1 - HB_FB)) / (NX_HERO_H * HB_FB));
+    return 1 - (1 - a1) * (1 - a2); }
   float hx = rtl ? 1 - u : u, a1, a2, a3 = 0;
   if (detail) { a1 = lin_at(dV, 6, v); a2 = lin_at(dH, 4, hx); }
   else { a1 = lin_at(mV, 9, v); a2 = lin_at(mH, 4, hx);
@@ -759,16 +773,27 @@ static void vig_draw(int mode, uint32_t c, float yMax) {
       gfx_alpha_tex_uv(t, x0, y0, x1 - x0, y1 - y0, c, x0 / SB_W, y0 / SB_H, x1 / SB_W, y1 / SB_H); tx = e; } }
 }
 static void bg_picture(const BgLayer *l, float alpha) {
-  float u0, v0, u1, v1; img_cover_uv(l->aspect, SB_W / SB_H, 1, &u0, &v0, &u1, &v1);
+  float u0, v0, u1, v1;
+  if (l->mode == BG_HERO) { img_cover_uv(l->aspect, NX_HERO_W / NX_HERO_H, 1, &u0, &v0, &u1, &v1); /* the hero box: the picture cover-cropped into it, at full strength (the feathers do the rest) */
+    gfx_image(l->tex, hb_x(), 0, NX_HERO_W, NX_HERO_H, 0, WHITE_A((int)(255 * alpha + 0.5f)), u0, v0, u1, v1); return; }
+  img_cover_uv(l->aspect, SB_W / SB_H, 1, &u0, &v0, &u1, &v1);
   gfx_image(l->tex, 0, 0, SB_W, SB_H, 0, WHITE_A((int)(255 * 0.86f * alpha + 0.5f)), u0, v0, u1, v1);
 }
-static void bg_shading(int mode, float alpha) { vig_draw(mode, PAGE_A((int)(255 * alpha + .5f)), SB_H); } /* (in the page's own colour: it melts into it) */
+/* the hero box's feathers: each stop to the next one two-stop gradient (made once per picture, in its bake) */
+static void hb_shading(float alpha) {
+  int rtl = app_rtl(); float bx = hb_x(), fw = NX_HERO_W * HB_FL, fy = NX_HERO_H * (1 - HB_FB), fh = NX_HERO_H * HB_FB;
+  for (int i = 0; i + 1 < 5; i++) { float x0 = fw * hbL[i][0], x1 = fw * hbL[i + 1][0]; uint32_t a = PAGE_A((int)(255 * alpha * hbL[i][1] + .5f)), b = PAGE_A((int)(255 * alpha * hbL[i + 1][1] + .5f));
+    if (!rtl) gfx_rrect_h(bx + x0, 0, x1 - x0, NX_HERO_H, 0, a, b); else gfx_rrect_h(bx + NX_HERO_W - x1, 0, x1 - x0, NX_HERO_H, 0, b, a); }
+  for (int i = 0; i + 1 < 4; i++) { float y0 = fy + fh * hbB[i][0], y1 = fy + fh * hbB[i + 1][0];
+    gfx_rrect_v(bx, y0, NX_HERO_W, y1 - y0, 0, PAGE_A((int)(255 * alpha * hbB[i][1] + .5f)), PAGE_A((int)(255 * alpha * hbB[i + 1][1] + .5f))); }
+}
+static void bg_shading(int mode, float alpha) { if (mode == BG_HERO) { hb_shading(alpha); return; } vig_draw(mode, PAGE_A((int)(255 * alpha + .5f)), SB_H); } /* (in the page's own colour: it melts into it) */
 /* a still backdrop as the pages draw theirs (a picture of a page: the guide's): the page's colour, the picture at its
    strength, the shading of a main page (detail 0) or a title page (1) */
-void bg_still(unsigned tex, float aspect, int detail) {
-  gfx_rect(0, 0, SB_W, SB_H, PAGE); if (tex && aspect > 0) { BgLayer l; memset(&l, 0, sizeof l); l.tex = tex; l.aspect = aspect; bg_picture(&l, 1); }
-  bg_shading(detail ? 1 : 0, 1); }
-float bg_shade_at(int detail, float u, float v) { return vig_at(detail ? 1 : 0, app_rtl(), u, v); } /* how dark that shading is there, 0..1 */
+void bg_still(unsigned tex, float aspect, int detail) { int m = detail == BG_HERO ? BG_HERO : detail ? BG_DETAIL : BG_MAIN;
+  gfx_rect(0, 0, SB_W, SB_H, PAGE); if (tex && aspect > 0) { BgLayer l; memset(&l, 0, sizeof l); l.tex = tex; l.aspect = aspect; l.mode = m; bg_picture(&l, 1); }
+  bg_shading(m, 1); }
+float bg_shade_at(int detail, float u, float v) { return vig_at(detail == BG_HERO ? BG_HERO : detail ? BG_DETAIL : BG_MAIN, app_rtl(), u, v); } /* how dark that shading is there, 0..1 */
 /* the layer as one opaque picture: shading a mix of two pictures is the mix of the two shaded
    pictures, so each layer carries its own shading and the crossfade stays exact */
 static int bg_bake(BgLayer *l) {
@@ -778,6 +803,10 @@ static int bg_bake(BgLayer *l) {
   if (!l->baked.fbo && !gfx_target_create(&l->baked, BGW, BGH)) { bgBakeBroken = 1; return 0; }
   gfx_target_begin(&l->baked, PAGE);
   bg_picture(l, 1); bg_shading(l->mode, 1);
+  if (l->mode == BG_HERO) { /* the grain (as the glass has), baked in: the feathers' dark steps never band on the panel */
+    GLuint nt = glass_grain_tex(); float ts = 128.0f * SB_W / BGW, bx = hb_x(); /* (one texel of noise per texel of the bake) */
+    for (float ty = 0; ty < NX_HERO_H; ty += ts) for (float tx = bx; tx < bx + NX_HERO_W; tx += ts) { float w = fminf(ts, bx + NX_HERO_W - tx), h = fminf(ts, NX_HERO_H - ty);
+      gfx_alpha_tex_uv(nt, tx, ty, w, h, WHITE_A(5), 0, 0, w / ts, h / ts); gfx_alpha_tex_uv(nt, tx, ty, w, h, BLACK_A(6), 1, 1, 1 - w / ts, 1 - h / ts); } }
   gfx_target_end();
   snprintf(l->bakedUrl, sizeof l->bakedUrl, "%s", l->url); l->bakedMode = l->mode; l->bakedRtl = app_rtl(); l->bakedOk = 1;
   return 1;
@@ -788,17 +817,19 @@ static int bg_bake(BgLayer *l) {
 static float occX, occY, occW, occH, occNX, occNY, occNW, occNH; static int occOn, occNOn;
 void app_occluder(float x, float y, float w, float h) { occNX = x; occNY = y; occNW = w; occNH = h; occNOn = 1; }
 void app_occluder_drop(void) { occOn = 0; occNOn = 0; } /* a panel starting to move: the backdrop under it is drawn again from this frame */
-static void bg_baked_draw(GLuint tex, float alpha) {
+static void bg_baked_draw(GLuint tex, float alpha, int mode) {
   uint32_t c = WHITE_A((int)(255 * alpha + 0.5f));
-  if (!occOn) { gfx_image(tex, 0, 0, SB_W, SB_H, 0, c, 0, 1, 1, 0); return; }
+  float X0 = 0, Y0 = 0, X1 = SB_W, Y1 = SB_H; /* the part that shows: the whole page, or only the hero box (outside it the cleared black) */
+  if (mode == BG_HERO) { X0 = hb_x(); X1 = X0 + NX_HERO_W; Y1 = NX_HERO_H; }
+  if (!occOn) { gfx_image(tex, X0, Y0, X1 - X0, Y1 - Y0, 0, c, X0 / SB_W, 1 - Y0 / SB_H, X1 / SB_W, 1 - Y1 / SB_H); return; }
   float x0 = occX, y0 = occY, x1 = occX + occW, y1 = occY + occH; /* the four bands around it, the picture's own place in each */
-  float r[4][4] = { { 0, 0, SB_W, y0 }, { 0, y1, SB_W, SB_H }, { 0, y0, x0, y1 }, { x1, y0, SB_W, y1 } };
-  for (int i = 0; i < 4; i++) { float a = r[i][0], b = r[i][1], e = r[i][2], f = r[i][3]; if (e - a <= 0 || f - b <= 0) continue;
+  float r[4][4] = { { X0, Y0, X1, y0 }, { X0, y1, X1, Y1 }, { X0, y0, x0, y1 }, { x1, y0, X1, y1 } };
+  for (int i = 0; i < 4; i++) { float a = fmaxf(r[i][0], X0), b = fmaxf(r[i][1], Y0), e = fminf(r[i][2], X1), f = fminf(r[i][3], Y1); if (e - a <= 0 || f - b <= 0) continue;
     gfx_image(tex, a, b, e - a, f - b, 0, c, a / SB_W, 1 - b / SB_H, e / SB_W, 1 - f / SB_H); }
 }
 static void bg_layer_draw(BgLayer *l, float alpha) {
   if (!l->url[0]) return;
-  if (bg_bake(l)) { bg_baked_draw(l->baked.tex, alpha); return; }
+  if (bg_bake(l)) { bg_baked_draw(l->baked.tex, alpha, l->bakedMode); return; }
   if (l->tex) { bg_picture(l, alpha); bg_shading(l->mode, alpha); } /* no offscreen drawing: shaded as drawn */
 }
 /* Home's own face (board_bg_face, asked once a frame): Unfold puts its flat page over it */
@@ -1225,6 +1256,7 @@ static GfxTarget lgF[3]; static int lgFOk, lgFWant; /* the same, the whole page 
 static void lg_layer(BgLayer *l, float a) {
   if (a <= 0.002f || !l->url[0]) return;
   if (l->bakedOk && !strcmp(l->bakedUrl, l->url)) { gfx_image(l->baked.tex, 0, 0, SB_W, LG_H, 0, WHITE_A((int)(255 * a + 0.5f)), 0, 1, 1, 1 - LG_H / SB_H); return; } /* the picture as it shows, shading and all: the glass is as dark as what is behind it */
+  if (l->tex && l->mode == BG_HERO) { bg_picture(l, a); return; } /* (the hero box: the picture where it shows) */
   if (l->tex && l->aspect > 0) { float u0, v0, u1, v1; img_cover_uv(l->aspect, SB_W / SB_H, 0, &u0, &v0, &u1, &v1); /* the picture itself, unshaded: the glass takes the backdrop's own colours (the page darkens its top for the words) */
     gfx_image(l->tex, 0, 0, SB_W, LG_H, 0, WHITE_A((int)(255 * a + 0.5f)), u0, v0, u1, v0 + (v1 - v0) * (LG_H / SB_H)); return; }
   if (!l->bakedOk || strcmp(l->bakedUrl, l->url)) return;

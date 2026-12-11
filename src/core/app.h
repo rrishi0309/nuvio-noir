@@ -122,7 +122,9 @@ void bg_set(const char *url, int delayMs, const char *alt);   /* crossfades to t
 void bg_clear(void);
 void bg_draw(void);
 void bg_tick(float dt);
-void bg_set_mode(int detail);                                  /* the shading: a title page shows more of the cover */
+enum { BG_MAIN = 0, BG_DETAIL = 1, BG_HERO = 2 };
+void bg_set_mode(int detail);                                  /* the shading: a title page shows more of the cover; BG_HERO: the picture only in
+                                                                  Nuvio Noir's hero box (1382x640 at the top right), feathered into the black page */
 const char *bg_current(void);
 void app_ambient_guide(int mode);                             /* the guide takes Settings' two glows for its page: 1 up, 2 fading out, 0 gone */
 unsigned int app_ambient_glass_tex(void); /* those glows, small, for glass over them (upside down, as targets are), 0 none */

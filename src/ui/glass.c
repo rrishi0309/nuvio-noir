@@ -16,6 +16,7 @@ static GLuint grain_tex(void) {
   for (int i = 0; i < 128 * 128; i++) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; int a = (int)(s & 255), b = (int)((s >> 8) & 255); px[i] = (unsigned char)((a + b) / 2); } /* (two summed: softer than flat noise) */
   t = gfx_tex_create(px, 128, 128, 1, 0); return t;
 }
+GLuint glass_grain_tex(void) { return grain_tex(); }
 void sglass_free(SGlass *g) { if (g->t.fbo) gfx_target_free(&g->t); memset(g, 0, sizeof *g); }
 #include <stdio.h>
 #include <stdlib.h>

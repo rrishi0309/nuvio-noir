@@ -15,6 +15,7 @@ void sglass_draw(const SGlass *g, float x, float y, float w, float h, float r);
 /* the same where the sheet changes size within the region baked (bx, by, bw, bh) */
 void sglass_draw_in(const SGlass *g, float bx, float by, float bw, float bh, float x, float y, float w, float h, float r);
 void sglass_free(SGlass *g);
+GLuint glass_grain_tex(void); /* the glass's 128x128 grain (alpha), made once: other bakes dither their dark gradients with it */
 /* liquid glass, drawn: a see-through shell (body: its colour, 0 none; k 1 at rest, more when lit), the lit accent one,
    its rim alone, and a moving pill's stretch (0..1, kept in s and last) */
 void  lglass_tint(float x, float y, float w, float h, float r, uint32_t col, float a); /* a selection's glass in any colour */
