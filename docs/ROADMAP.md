@@ -11,6 +11,13 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
   - the Dolby Vision + Atmos port, its review fixes, and the Sound system setting;
   - safer Nuvio sync and decorated-label folding;
   - local-only logs, This TV, no interface sounds and the new icon.
+- **0.3.0 interface pass:**
+  - Format badges, Best for this TV, and the sound and HDR setup summary.
+  - Sources grouped by resolution, clearer audio and subtitle pickers.
+  - Budgeted source and skip-time prefetch when opening a title or selecting an episode.
+  - Playback format reports and a shortcut to diagnostics.
+  - Per-profile library sync status and retry.
+  - Configurable OLED idle dim and an updated launcher icon.
 
 ## Next: 0.2.1
 - **Remote diagnostics**, off by default: a time-limited feed on the home network so a remote helper can watch a test
@@ -25,8 +32,6 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
 3. Measure frame timing and memory on Home and in the player.
 
 ## 0.3.0
-- Fetch streams when a title or episode opens, with a request budget, so Play starts at once.
-- Fetch skip times when a title opens.
 - Read the panel's real HDR mode and the FlexConnect readback, and compare them with the badge (if an app may read them).
 - Clear foreign Dolby Vision Level 5 offsets in the profile 7 conversion (dovi_tool's crop API).
 - Read `tv.model.edidType` as a DTS hint; actual playback still wins.
@@ -35,11 +40,6 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
 - Magic Remote MR26 checks: pointer, wheel, Back, voice typing in the TV keyboard, and wake/resume.
 - Nuvio profiles: rename, delete and avatar from the TV, following Nuvio's own TV app.
 - Use the folded labels in the player's own label checks too.
-
-## Interface pass (Opus + Gemini, in Better Stremio's design language)
-- Honest format badges on sources and title pages, showing only what this TV will actually play (src/core/fmtfacts.c).
-- "Best for this TV" and "Your setup".
-- A cleaner source picker and subtitle/audio picker.
 
 ## Keeping up with Better Stremio
 - The `betterstremio` remote is read-only here. Merge its releases on a branch, keep our identity, privacy and

@@ -1,0 +1,56 @@
+#include "core/prefetch.h"
+extern double app_now(void);
+#include <stdint.h>
+
+static struct {
+  unsigned id, generation;
+  NetCb cb;
+  void *ud;
+} jobs[PREFETCH_REQUESTS];
+static double sent[PREFETCH_REQUESTS];
+static int nSent, nextSent;
+static unsigned generation;
+
+static void on_done(int status, const unsigned char *body, size_t len, void *ud) {
+  unsigned token = (unsigned)(uintptr_t)ud;
+  unsigned i = token % PREFETCH_REQUESTS;
+  if (!jobs[i].id || jobs[i].generation != token / PREFETCH_REQUESTS)
+    return;
+  NetCb cb = jobs[i].cb;
+  void *owner = jobs[i].ud;
+  jobs[i].id = 0;
+  cb(status, body, len, owner);
+}
+
+int prefetch_get(const char *url, size_t maxBody, NetCb cb, void *ud) {
+  double now = app_now();
+  if (nSent == PREFETCH_REQUESTS && now - sent[nextSent] < 12)
+    return 0;
+  unsigned i = 0;
+  while (i < PREFETCH_REQUESTS && jobs[i].id)
+    i++;
+  if (i == PREFETCH_REQUESTS)
+    return 0;
+  generation = generation % (UINT32_MAX / PREFETCH_REQUESTS) + 1;
+  jobs[i].generation = generation;
+  jobs[i].cb = cb;
+  jobs[i].ud = ud;
+  unsigned token = generation * PREFETCH_REQUESTS + i;
+  jobs[i].id = net_get_bg_max(url, 5000, maxBody, on_done, (void *)(uintptr_t)token);
+  if (!jobs[i].id)
+    return 0;
+  sent[nextSent] = now;
+  nextSent = (nextSent + 1) % PREFETCH_REQUESTS;
+  if (nSent < PREFETCH_REQUESTS)
+    nSent++;
+  return 1;
+}
+
+void prefetch_cancel(void) {
+  for (int i = 0; i < PREFETCH_REQUESTS; i++)
+    if (jobs[i].id) {
+      unsigned id = jobs[i].id;
+      jobs[i].id = 0;
+      net_cancel(id);
+    }
+}

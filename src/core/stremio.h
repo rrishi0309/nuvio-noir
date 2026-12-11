@@ -183,6 +183,9 @@ typedef struct {
 } StreamGroup;
 typedef void (*StreamPartCb)(StreamGroup *g, int groupIdx, void *ud);
 typedef void (*StreamDoneCb)(int total, void *ud);
+void sb_streams_warm(const char *type, const char *vid);
+void sb_streams_warm_clear(void); /* after cancelling the current page's prefetch */
+unsigned sb_streams_warm_version(void);
 unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud);
 /* a preview's lookup: on the previews' own network lane, 5 s per addon, addons that keep failing left out for a while,
    and cancellable (the card left: what is still out stops) */

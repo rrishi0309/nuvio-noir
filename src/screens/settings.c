@@ -268,6 +268,8 @@ static int prepare_language_picker(const Setting *o, int all) {
   languagePicker.nopts = n;
   return 1;
 }
+static const Opt OLED_DIM[] = { { "0", "Off" }, { "2", "2 minutes" }, { "3", "3 minutes" },
+                                { "5", "5 minutes" }, { "10", "10 minutes" } };
 static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "20", "20s" }, { "30", "30s" } };
 static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
@@ -383,7 +385,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 static Setting playBase[13], playS[13];
 static Setting subsS[15];
 static Setting audS[5];
-static Setting lookS[7];
+static Setting lookS[8];
 static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
@@ -1180,6 +1182,24 @@ static void caps_known(const TvCaps *c, void *ud) {
 static char profKeys[SP_MAX][16];
 static const Opt PROFCOL[] = { { "1E88E5", "Blue" },   { "E53935", "Red" },    { "43A047", "Green" },
                                { "FB8C00", "Orange" }, { "8E24AA", "Purple" }, { "00ACC1", "Teal" } };
+static void nv_sync_words(char *out, size_t cap) {
+  NvSyncStatus status = nv_sync_status();
+  char last[64];
+  snprintf(last, sizeof last, "%s", T("No completed sync yet"));
+  struct tm local;
+  if (status.last > 0 && localtime_r(&status.last, &local)) {
+    char date[32];
+    if (strftime(date, sizeof date, "%b %d, %H:%M", &local))
+      snprintf(last, sizeof last, "%s %s", T("Last synced"), date);
+  }
+  char count[16];
+  snprintf(count, sizeof count, "%d", status.pending);
+  const char *error = status.error == NV_SYNC_ERROR_WRITE ? T("Some changes couldn’t sync")
+                      : status.error == NV_SYNC_ERROR_READ ? T("Last sync couldn’t finish")
+                                                           : "";
+  snprintf(out, cap, "%s · %s%s%s%s%s", last, T1("{n} pending", "n", count), status.busy ? " · " : "",
+           status.busy ? T("Syncing…") : "", *error ? " · " : "", error);
+}
 static int prof_opts(void) {
   int nprof = 0;
   {
@@ -1197,6 +1217,10 @@ static int prof_opts(void) {
   }
   if (acct_is_nuvio()) {
     set_act(&profS[nprof++], "__profiles", "Switch profile", "See who\xe2\x80\x99s watching");
+    set_act(&profS[nprof], "__nvSync", T("Nuvio sync · Sync now"), "");
+    profS[nprof].raw = 1;
+    nv_sync_words(profS[nprof].ds, sizeof profS[nprof].ds);
+    nprof++;
     set_s(&profS[nprof++], "askProfile", "Ask who\xe2\x80\x99s watching at start",
           "Off: straight into the last profile", OO, 2, "true");
   } else if (sb_signed_in()) { /* Stremio has no profiles of its own: these are kept on this device */
@@ -1362,6 +1386,8 @@ static void build(void) {
         "Collections and your addons\xe2\x80\x99 catalogues in their own tab", OO, 2, "true");
   set_s(&lookS[nlook++], "animeTab", "Anime tab", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2,
         "false");
+  set_s(&lookS[nlook++], "oledDim", "OLED idle dim", "Dims the interface after inactivity. Any input wakes it.",
+        OLED_DIM, sizeof OLED_DIM / sizeof *OLED_DIM, "3");
   if (saver_allowed())
     set_s(&lookS[nlook++], "ssDelay", "Screensaver",
           "After a while without a key, the titles of the moment fill the screen", SS_OPTS, 5, "5");
@@ -1899,12 +1925,12 @@ static float right_w(const Setting *o,
 }
 #define DS_PX 24 /* a setting's description: 24 px on 32 px lines, at most 3 lines */
 #define DS_LH 32.0f
-/* the words under a row: only About's rows and the best stream's (its connection measured) keep them */
+/* Rows that need their status or explanation visible on a TV. */
 static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
-         !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") ||
+         !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") || !strcmp(o->k, "__nvSync") ||
          !strncmp(o->k, "__tmdb", 6);
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it) */
 static int ds_lines(const Setting *o) {
@@ -2463,6 +2489,8 @@ static int key(int k) {
         acct_add();
       else if (!strcmp(op->k, "__sync"))
         sync_now();
+      else if (!strcmp(op->k, "__nvSync"))
+        sb_pull_library(on_sync_lib, NULL);
       else if (!strcmp(op->k, "__profiles"))
         profiles_open(PF_SWITCH);
       else if (!strcmp(op->k, "__profadd"))
@@ -2571,6 +2599,23 @@ static void tick(float dt) {
       }
     S.dirty = 1;
   } /* the update moved on: its rows follow */
+  if (acct_is_nuvio() && S.cat >= 0 && S.cat < ncat && cats[S.cat].opts == profS) {
+    static double checked;
+    if (app_now() >= checked) {
+      checked = app_now() + 0.5;
+      for (int i = 0; i < cats[S.cat].n; i++) {
+        Setting *row = &profS[i];
+        if (!strcmp(row->k, "__nvSync")) {
+          char words[sizeof row->ds];
+          nv_sync_words(words, sizeof words);
+          if (strcmp(words, row->ds)) {
+            snprintf(row->ds, sizeof row->ds, "%s", words);
+            S.dirty = 1;
+          }
+        }
+      }
+    }
+  }
   if (S.dirty)
     layout();
   nudge_tick(&S.nudge, dt);

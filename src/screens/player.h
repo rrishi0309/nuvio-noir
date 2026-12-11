@@ -3,9 +3,11 @@
    prompts, the next-up card, subtitles. */
 #ifndef SB_PLAYER_H
 #define SB_PLAYER_H
+void player_warm_skips(const char *type, const char *id, const char *vid);
 #include "core/stremio.h"
 #include "core/trailer.h"
 void player_init(void);
+int player_health_stats(void);
 void player_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
 /* the title's art at once, before anything plays (a trailer being found: type "other", trailerName for its tag); then
    player_status / player_fail say how it goes on the art, player_close takes it away, and player_play starts behind it.

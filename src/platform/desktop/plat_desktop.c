@@ -5,11 +5,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static char assetDir[1024], dataDir[1024];
 void plat_pre_init(const char *appId) {
   const char *a = getenv("SB_ASSETS");
   snprintf(assetDir, sizeof assetDir, "%s", a ? a : "assets");
+  const char *fixture = getenv("SB_DATA");
+  if (fixture && *fixture) {
+    snprintf(dataDir, sizeof dataDir, "%s", fixture);
+    mkdir(dataDir, 0700);
+    applog_start(dataDir);
+    return;
+  }
   const char *h = getenv("HOME");
   snprintf(dataDir, sizeof dataDir, "%s/Library/Application Support/%s", h ? h : "/tmp", appId);
   char cmd[1200];

@@ -41,5 +41,52 @@
       "title": "This TV",
       "text": "Your display, sound and system support, in Settings › About."
     }
+  ],
+  "releases": [
+    {
+      "version": "0.3.0",
+      "items": [
+        {
+          "icon": "wn_av",
+          "title": "Best for this TV",
+          "text": "Find a source that fits your picture and sound setup, with the supported formats shown before you play."
+        },
+        {
+          "icon": "p_src",
+          "title": "Sources by resolution",
+          "text": "Skim shorter rows grouped by resolution. Hold OK on a row to see its full details."
+        },
+        {
+          "icon": "p_subs",
+          "title": "Clearer track menus",
+          "text": "See audio languages and commentary, and spot forced and SDH subtitles more easily."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Faster Play",
+          "text": "Source lookups and skip times can start while you’re reading a title or choosing an episode."
+        },
+        {
+          "icon": "info",
+          "title": "Playback diagnostics",
+          "text": "See the TV’s Dolby Vision report and the app’s Atmos declaration. Open Playback diagnostics for more detail."
+        },
+        {
+          "icon": "g_sync",
+          "title": "Nuvio sync status",
+          "text": "In Settings › Account, see when your library last synced, what’s waiting, and use Sync now to retry."
+        },
+        {
+          "icon": "g_spark",
+          "title": "OLED idle dim",
+          "text": "The interface dims and shifts during idle time. Change the delay in Settings › Appearance."
+        },
+        {
+          "icon": "wn_new",
+          "title": "A new launcher icon",
+          "text": "Look for the blue-violet N with a play symbol in the middle."
+        }
+      ]
+    }
   ]
 }

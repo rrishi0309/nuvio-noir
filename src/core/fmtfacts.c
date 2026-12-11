@@ -1,10 +1,37 @@
-/* The format strip's data model. App builds compile it, and the host tests exercise it until the strip is wired in. */
+/* Source predictions and playback observations for the format strip. */
 #include "core/fmtfacts.h"
 #include "core/soundpath.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef SB_BEST_PURE
+#include "core/hproxy.h"
+#include "core/store.h"
+#include "platform/plat.h"
+
+FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
+  FmtFactsInput in = { .caps = best_caps(), .pass = best_audio_passthrough(), .dtsMode = best_dts_mode(),
+                       .dtsUnavailable = best_learned("dts") == 0, .learned = best_learned,
+                       .nativeDvMkv = best_native_dv_mkv(plat_device_name()), .durMin = durMin,
+                       .mbps = best_net_mbps(), .audioLang = audioLang, .immersive = -1 };
+#if SB_WEBOS
+  static int noConverter = -1;
+  if (noConverter < 0)
+    noConverter = !hls_conv_available();
+  in.noConverter = noConverter;
+  const char *route = store_get("dvRoute", "auto");
+  in.keepDv7 = in.noConverter || !strcmp(route, "direct") || (!strcmp(route, "auto") &&
+               (best_dv_prefer() || !strcmp(store_get("dv7Convert", "true"), "false")));
+  in.forceDvRestream = !in.noConverter && strcmp(route, "auto") && strcmp(route, "direct");
+  const SoundPath *path = best_sound_path();
+  in.noAtmos = (path->out == SOUND_OUT_UNKNOWN && !strcmp(store_get("soundSystem", "auto"), "auto")) ||
+               path->out == SOUND_OUT_ARC || path->link == SOUND_LINK_ARC ||
+               (path->out == SOUND_OUT_EARC && path->digital == SOUND_DIGITAL_PCM);
+#endif
+  return in;
+}
+#endif
 
 static void chip(FmtChip *c, FmtChipState state, const char *word, const char *plays) {
   c->state = state;
@@ -70,13 +97,16 @@ static FmtRoute route_of(const Stream *s, const FmtFactsInput *in, const char *l
     return FMT_ROUTE_AUTO;
   if (extension(s->url, ".m3u8", 1))
     return FMT_ROUTE_DIRECT;
-  if (converting || !strcmp(profile, "7"))
+  if (converting || (!strcmp(profile, "7") && !in->keepDv7) ||
+      (!strcmp(profile, "5") && in->forceDvRestream))
     return FMT_ROUTE_LOCAL;
+  if (!strcmp(profile, "7"))
+    return FMT_ROUTE_DIRECT;
   int mkv = extension(s->filename, ".mkv", 0) || extension(s->url, ".mkv", 1) || word_at(label, "mkv");
   if (dv && mkv) {
     if (in->nativeDvMkv && (*profile == '5' || *profile == '8'))
       return FMT_ROUTE_DIRECT;
-    return *profile == '5' ? FMT_ROUTE_LOCAL : FMT_ROUTE_AUTO;
+    return *profile == '5' && !in->noConverter ? FMT_ROUTE_LOCAL : FMT_ROUTE_AUTO;
   }
   if (dv && !extension(s->filename, ".mp4", 0) && !extension(s->url, ".mp4", 1) && !word_at(label, "mp4"))
     return FMT_ROUTE_AUTO;
@@ -131,7 +161,9 @@ static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const c
         chip(c, FMT_FALLBACK, "DV 7", "8.1");
       else
         chip(c, seen == 1 ? FMT_EXACT : FMT_UNKNOWN, seen == 1 || p7 ? name : "DV", NULL);
-    } else if (in->caps && in->caps->dv && route == FMT_ROUTE_DIRECT && !p7)
+    } else if (p7 && in->caps && in->caps->hdr && route == FMT_ROUTE_DIRECT)
+      chip(c, FMT_FALLBACK, "DV 7", "HDR10");
+    else if (in->caps && in->caps->dv && route == FMT_ROUTE_DIRECT && *prof && !p7)
       chip(c, FMT_EXACT, name, NULL);
     else if (base && in->caps && !in->caps->dv && in->caps->hdr)
       chip(c, FMT_FALLBACK, "DV", "HDR10");
@@ -154,6 +186,8 @@ static void dolby_word(const char *audio, char *out, size_t cap, int dd) {
 static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const char *label, int convert,
                  FmtRoute route) {
   int codec = sound_codec(audio), atmos = strstr(audio, "Atmos") != NULL, immersive = in->observed ? in->immersive : -1;
+  if (in->noAtmos)
+    immersive = 0;
   char name[32];
   dolby_word(audio, name, sizeof name, 0);
   if (codec == SOUND_TRUEHD)
@@ -172,6 +206,10 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
   if (convert) {
     char companion[32], plays[32];
     int other = best_dolby_companion(label, companion, sizeof companion);
+    if (!other && in->noConverter) {
+      chip(c, FMT_UNKNOWN, name, NULL);
+      return 0;
+    }
     dolby_word(other ? companion : best_converted_audio(audio), plays, sizeof plays, 1);
     if (other && route == FMT_ROUTE_LOCAL && strstr(plays, "Atmos") && immersive <= 0) {
       char *at = strstr(plays, " Atmos");
@@ -205,7 +243,7 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
     }
     return c->state == FMT_EXACT;
   }
-  if (codec == SOUND_TRUEHD && atmos && immersive == 0) {
+  if (codec == SOUND_TRUEHD && atmos && (immersive == 0 || !(in->pass & SOUND_PASS_TRUEHD))) {
     chip(c, FMT_FALLBACK, name, "TrueHD");
     return 0;
   }
@@ -271,7 +309,7 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   if (in->audioLang)
     snprintf(langs.pri, sizeof langs.pri, "%s", in->audioLang);
   StreamTags tags;
-  best_stream_tags(s, &langs, NULL, &tags);
+  best_stream_tags(s, &langs, in->title, &tags);
   const char *prof = !strncmp(hdr, "DV", 2) ? dv_profile(label) : "";
   best_audio_of(label, audio, sizeof audio);
   if (!audio[0] && word_at(label, "LPCM"))
@@ -287,8 +325,11 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   char companion[32];
   int namedCompanion = convert && best_dolby_companion(label, companion, sizeof companion);
   FmtRoute route = in->route == FMT_ROUTE_AUTO
-                       ? route_of(s, in, label, !strncmp(hdr, "DV", 2), prof, convert && !namedCompanion)
+                       ? route_of(s, in, label, !strncmp(hdr, "DV", 2), prof,
+                                  convert && !namedCompanion && !in->noConverter)
                        : in->route;
+  if (!in->observed && !strcmp(prof, "7") && codec == SOUND_TRUEHD && receiver)
+    route = FMT_ROUTE_DIRECT;
   const char *res = best_res_of(label);
   chip(&out->res, *res ? FMT_EXACT : FMT_UNKNOWN, res, NULL);
   if (*res && in->caps && in->caps->maxRes) {
@@ -303,6 +344,8 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     prediction.observed = prediction.immersive >= 0;
   }
   int atmosHere = sound(&out->audio, &prediction, audio, label, convert, route);
+  out->dvHere = dvHere || (out->range.state == FMT_FALLBACK && !strcmp(out->range.text, "DV 7 > 8.1"));
+  out->atmosHere = atmosHere;
   if (dts && !convert && !nativeDts && !sound_codec_passes(codec, in->pass) && !in->convertedAudio)
     chip(&out->audio, FMT_UNKNOWN, audio, NULL);
   int av1 = !strcmp(tags.codec, "AV1");
@@ -316,7 +359,9 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   const TvCaps anyPanel = { .maxRes = 2160, .hdr = 1, .dv = 1, .av1 = 1, .dts = 1, .truehd = 1 };
   BestRate rate;
   int eligible = best_rate(s, in->caps ? in->caps : &anyPanel, in->mbps, in->durMin, &rate);
-  out->out |= hi10 || (av1 && in->caps && !in->caps->av1) || (!out->needsDownload && !eligible);
+  int dv5WithoutDv = !strcmp(prof, "5") && in->caps && !in->caps->dv;
+  out->out |= hi10 || dv5WithoutDv || (av1 && in->caps && !in->caps->av1) ||
+              (!out->needsDownload && !eligible) || (eligible && rate.mute && out->audio.state == FMT_UNKNOWN);
   snprintf(out->release, sizeof out->release, "%s", tags.release);
   snprintf(out->addon, sizeof out->addon, "%s", s->addon);
   if (tags.sizeMB >= 1024)
@@ -339,6 +384,68 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     why_line(out->why, sizeof out->why, dvHere, atmosHere, route == FMT_ROUTE_DIRECT, out->instant,
              eligible && in->mbps > 0 && need > 0 && best_rate_fits(&rate),
              langs.pri[0] && best_lang_tier(s, &langs) == 0);
+}
+
+/* Format names describe named media and the route it can use. Unknown chips are omitted. */
+void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap) {
+  if (!cap)
+    return;
+  out[0] = 0;
+  if (f->out)
+    return;
+  const FmtChip *chips[] = { &f->range, &f->audio, &f->res };
+  size_t used = 0;
+  for (size_t i = 0; i < sizeof chips / sizeof *chips; i++) {
+    const FmtChip *c = chips[i];
+    if (c->state == FMT_UNKNOWN || !strcmp(c->text, "HDR"))
+      continue;
+    const char *word = c->text, *sep = used ? " · " : "";
+    const char *arrow = strstr(word, " > ");
+    int n;
+    if (i == 0 && f->dvHere)
+      n = snprintf(out + used, cap - used, "%sDolby Vision%s", sep, arrow ? " (8.1)" : "");
+    else if (arrow) {
+      const char *from = strstr(word, " Atmos");
+      n = snprintf(out + used, cap - used, "%s%.*s → %s", sep, (int)((from && from < arrow ? from : arrow) - word),
+                   word, arrow + 3);
+    } else
+      n = snprintf(out + used, cap - used, "%s%s", sep, word);
+    if (n < 0 || (size_t)n >= cap - used) {
+      out[used] = 0;
+      break;
+    }
+    used += (size_t)n;
+  }
+}
+
+const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
+                           int preferDvAtmos) {
+  if (n <= 0)
+    return NULL;
+  const Stream **eligible = calloc((size_t)n * 2, sizeof *eligible);
+  if (!eligible)
+    return NULL;
+  const Stream **preferred = eligible + n;
+  int count = 0, nDolby = 0;
+  for (int i = 0; i < n; i++) {
+    const Stream *s = list[i];
+    if (!s || !s->url[0])
+      continue;
+    FmtFacts f;
+    fmtfacts(s, in, &f);
+    if (f.out || f.needsDownload)
+      continue;
+    eligible[count++] = s;
+    if (preferDvAtmos && f.dvHere && f.atmosHere)
+      preferred[nDolby++] = s;
+  }
+  BestRate baseRate, dolbyRate;
+  const Stream *best = best_pick_l(eligible, count, in->durMin, in->caps, in->mbps, &baseRate, langs);
+  const Stream *dolby = best_pick_l(preferred, nDolby, in->durMin, in->caps, in->mbps, &dolbyRate, langs);
+  if (dolby && (!best || !best_rate_fits(&baseRate) || best_rate_fits(&dolbyRate)))
+    best = dolby;
+  free(eligible);
+  return best;
 }
 
 /* ---- the player (SPEC 5.5): the TV's reports first, then the app's decisions; the label alone is unknown ---- */

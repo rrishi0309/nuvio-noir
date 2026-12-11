@@ -190,7 +190,7 @@ static void refresh(void) {
   }
 }
 void nerds_draw(void) {
-  if (!nerds_on())
+  if (!nerds_on() && !player_health_stats())
     return;
   Uint32 now = SDL_GetTicks();
   if (!diskBusy && (!diskAt || now - diskAt > 15000)) {

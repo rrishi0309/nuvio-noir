@@ -2598,9 +2598,15 @@ static int load(void) {
   free(b);
   if (!j)
     return 0;
-  snprintf(W.ver, sizeof W.ver, "%s", js_str(j, "version", update_current()));
+  const cJSON *release = j, *entry, *history = js_arr(j, "releases");
+  cJSON_ArrayForEach(entry, history)
+    if (!strcmp(js_str(entry, "version", ""), update_current())) {
+      release = entry;
+      break;
+    }
+  snprintf(W.ver, sizeof W.ver, "%s", js_str(release, "version", update_current()));
   const cJSON *it;
-  cJSON_ArrayForEach(it, js_arr(j, "items")) {
+  cJSON_ArrayForEach(it, js_arr(release, "items")) {
     if (W.nnews >= MAXN)
       break;
     News *nw = &W.news[W.nnews];

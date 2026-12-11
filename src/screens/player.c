@@ -13,7 +13,10 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/diag.h"
+#include "core/fmtfacts.h"
+#include "core/trackorder.h"
 #include "core/net.h"
+#include "core/prefetch.h"
 #include "core/store.h"
 #include "core/subs.h"
 #include "core/video.h"
@@ -153,74 +156,6 @@ static const char *res_of_video(int w, int h) {
     return "720p";
   return "SD";
 }
-static void hdr_of(const char *label, char *out, size_t cap) {
-  char s[640];
-  lower(label, s, sizeof s);
-  for (char *c = s; *c; c++)
-    if (*c == '.' || *c == '_')
-      *c = ' ';
-  int dv = has_word(s, "dv") || has_word(s, "dovi") || strstr(s, "dolby vision");
-  out[0] = 0;
-  if (dv)
-    snprintf(out, cap, "DV");
-  const char *h = strstr(s, "hdr10+") || strstr(s, "hdr10 plus") || has_word(s, "hdr10p") ? "HDR10+"
-                  : has_word(s, "hdr10")                                                  ? "HDR10"
-                  : (has_word(s, "hdr") && !dv)                                           ? "HDR"
-                  : has_word(s, "hlg")                                                    ? "HLG"
-                                                                                          : "";
-  if (*h) {
-    size_t l = strlen(out);
-    snprintf(out + l, cap - l, "%s%s", l ? " · " : "", h);
-  }
-}
-static void audio_of(const char *label, char *out, size_t cap) {
-  char s[640];
-  lower(label, s, sizeof s);
-  for (char *c = s; *c; c++)
-    if (*c == '.' || *c == '_')
-      *c = ' ';
-  const char *au = "";
-  if (strstr(s, "truehd"))
-    au = "TrueHD";
-  else if (strstr(s, "dts-x") || strstr(s, "dts x") || strstr(s, "dtsx"))
-    au = "DTS:X";
-  else if (strstr(s, "dts-hd ma") || strstr(s, "dts-hd-ma") || strstr(s, "dts hd ma") || strstr(s, "dts-ma") ||
-           strstr(s, "dtshd ma"))
-    au = "DTS-HD MA";
-  else if (strstr(s, "dts-hd") || strstr(s, "dts hd") || strstr(s, "dtshd"))
-    au = "DTS-HD";
-  else if (has_word(s, "dts"))
-    au = "DTS";
-  else if (has_word(s, "ddp") || strstr(s, "dd+") || strstr(s, "e-ac-3") || strstr(s, "e-ac3") || strstr(s, "eac3") ||
-           strstr(s, "dolby digital plus"))
-    au = "EAC3";
-  else if (has_word(s, "dd") || strstr(s, "ac-3") || has_word(s, "ac3") || strstr(s, "dolby digital"))
-    au = "AC3";
-  else if (has_word(s, "aac") || strstr(s, "aac2"))
-    au = "AAC";
-  else if (has_word(s, "opus"))
-    au = "Opus";
-  else if (has_word(s, "flac"))
-    au = "FLAC";
-  else if (has_word(s, "mp3"))
-    au = "MP3";
-  char ch[8] = "";
-  for (const char *p = s; *p; p++)
-    if (p[0] >= '1' && p[0] <= '9' && (p[1] == '.' || p[1] == ' ') && (p[2] == '0' || p[2] == '1') &&
-        !isdigit((unsigned char)p[3]) && (p == s || (!isdigit((unsigned char)p[-1]) && p[-1] != '.'))) {
-      snprintf(ch, sizeof ch, "%c.%c", p[0], p[2]);
-      break;
-    }
-  int atmos = strstr(s, "atmos") != NULL;
-  if (*au && atmos)
-    snprintf(out, cap, "%s Atmos%s%s", au, ch[0] ? " " : "", ch);
-  else if (!*au && atmos)
-    snprintf(out, cap, "Atmos");
-  else if (*au)
-    snprintf(out, cap, "%s%s%s", au, ch[0] ? " " : "", ch);
-  else
-    out[0] = 0;
-}
 static void fmt_time(double s, char *out, size_t cap) {
   int t = s < 0 ? 0 : (int)s, h = t / 3600, m = (t % 3600) / 60, x = t % 60;
   if (h)
@@ -307,7 +242,7 @@ static float kf(double at, float dur, const float *c, float delay) {
 }
 
 /* ---- state ---- */
-#define MAXBTN 8
+#define MAXBTN 9
 #define MAXROW 64
 #define AUDIO_MAX MAXROW /* the Matroska reader keeps up to 64 track entries */
 typedef struct {
@@ -590,7 +525,9 @@ static struct {
   int marked;
   char aspect[8];
   const char *res;
-  char infoKey[256];
+  char infoKey[1300], health[192], healthFormat[96];
+  double healthAt;
+  int healthStats;
   int pausedShown;
   double pausedAt;
   /* P2P streams: resolved by the engine first; the file's own subtitles and chapters from the stream itself */
@@ -1312,26 +1249,34 @@ static struct {
   double at, checkAt;
   int wait, tv, mkv, failed, shown, retry, ready, pendingEnc;
 } SL;
-static int embKind[EMB_MAX]; /* the listed embedded tracks: 1 plain text, 2 SubStation, 0 unknown (the TV's list) */
-/* an embedded track's name in the lists: its own title, else its language, else "Track 3" and what it is (some files
-   name and tag none of their tracks: a bare "#" said nothing) */
-static void emb_label(int i, char *out, size_t cap) {
+static int embKind[EMB_MAX], embSdh[EMB_MAX]; /* the listed embedded tracks: 1 plain text, 2 SubStation, 0 unknown (the TV's list) */
+static void subtitle_flags(char *out, size_t cap, int flags) {
+  if (!flags)
+    return;
+  size_t n = strlen(out);
+  snprintf(out + n, cap - n, "%s%s%s%s", n ? " · " : "",
+           flags & TRACK_FORCED ? T("Forced") : "", flags == (TRACK_FORCED | TRACK_SDH) ? " · " : "",
+           flags & TRACK_SDH ? T("SDH") : "");
+}
+static int emb_flags(int i) {
+  const VidTrack *t = &P.emb[i];
+  return track_subtitle_flags(t->name) | (t->forced ? TRACK_FORCED : 0) | (embSdh[i] ? TRACK_SDH : 0);
+}
+static void emb_language(int i, char *out, size_t cap) {
   const VidTrack *t = &P.emb[i];
   const char *ln = lang_name(t->lang);
-  char num[8];
-  snprintf(num, sizeof num, "%d", i + 1);
-  if (t->name[0] && strcmp(t->name, "#"))
-    snprintf(out, cap, "%s", t->name);
-  else if (*ln)
+  if (*ln)
     snprintf(out, cap, "%s", ln);
-  else if (t->lang[0] && strcmp(t->lang, "und"))
+  else if (*t->lang && strcmp(t->lang, "und"))
     snprintf(out, cap, "%s", t->lang);
+  else if (*t->name && strcmp(t->name, "#"))
+    snprintf(out, cap, "%s", t->name);
   else
-    snprintf(out, cap, "%s", T1("Track {n}", "n", num));
-  if (!(t->name[0] && strcmp(t->name, "#")) && i < EMB_MAX && embKind[i]) {
-    size_t l = strlen(out);
-    snprintf(out + l, cap - l, " · %s", embKind[i] == 2 ? "ASS" : T("Text"));
-  } /* (the format's own short name: the column is narrow) */
+    snprintf(out, cap, "%s %d", T("Track"), i + 1);
+}
+static void emb_label(int i, char *out, size_t cap) {
+  emb_language(i, out, cap);
+  subtitle_flags(out, cap, emb_flags(i));
 }
 static void sub_begin(void) {
   SL.tok++;
@@ -1879,6 +1824,7 @@ static void load_emb_tracks(void) {
     for (int i = 0; i < n && k < EMB_MAX; i++) {
       if (!t[i].text)
         continue;
+      embSdh[k] = t[i].sdh;
       embKind[k] = strstr(t[i].codec, "ASS") || strstr(t[i].codec, "SSA") ? 2 : 1;
       VidTrack *v = &P.emb[k++];
       memset(v, 0, sizeof *v);
@@ -1893,6 +1839,7 @@ static void load_emb_tracks(void) {
   } else {
     P.nEmb = video_text_tracks(P.emb, EMB_MAX);
     memset(embKind, 0, sizeof embKind);
+    memset(embSdh, 0, sizeof embSdh);
     P.mkvTracksOk = 0;
     if (P.nEmb || video_live())
       P.embKnown = 1;
@@ -3215,6 +3162,24 @@ static void audio_id(int key, char *out, size_t cap) {
   else
     snprintf(out, cap, "%d", key);
 }
+static int audio_commentary(const char *name) {
+  return strcasestr(name, "commentary") != NULL || !strcasecmp(name, "director");
+}
+static TrackOrder audio_order_key(const AudioTracks *a, int i, const char *const want[], int nw) {
+  const MkvAudio *f = a->nFile ? &a->file[i] : NULL;
+  const VidTrack *v = !f ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
+  const char *lang = f && *f->lang ? f->lang : v ? v->lang : "";
+  const char *name = f && *f->name ? f->name : v ? v->name : "";
+  int codec = sound_codec(f ? f->codec : v->codec);
+  int immersive = (v && (v->atmos || sound_immersive(v->immersive) == SOUND_IMMERSIVE_ATMOS)) ||
+                  aud_atmos_named(name);
+  int atmos = immersive && (codec == SOUND_EAC3 ||
+                            (codec == SOUND_TRUEHD && sound_codec_passes(codec, best_audio_passthrough())));
+  int commentary = audio_commentary(name) || (v && audio_commentary(v->name));
+  int main = f ? audio_file_main(a, i) : aud_main_name(name);
+  return (TrackOrder){ .role = commentary ? 2 : !main, .language = audio_language_rank(lang, want, nw),
+                       .atmos = atmos };
+}
 static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char *detail, size_t detailCap) {
   const MkvAudio *file = a->nFile ? &a->file[i] : NULL;
   const VidTrack *v = !file ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
@@ -3230,12 +3195,22 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
     aud_format(file->codec, file->channels, fmt, sizeof fmt);
   else
     aud_label(v, fmt, sizeof fmt);
-  if (!*name || !strcasecmp(name, label) || (file && !strcasecmp(name, aud_codec_name(file->codec))))
-    snprintf(detail, detailCap, "%s", fmt);
-  else if (!*fmt || !strncasecmp(name, fmt, strlen(fmt)))
+  TrackOrder key = audio_order_key(a, i, NULL, 0);
+  FmtChip format;
+  fmtfacts_track(file ? file->codec : v->codec, file ? file->channels : v->channels, key.atmos ? 1 : -1, 0, &format);
+  const char *shown = format.text[0] ? format.text : fmt; /* "DD 5.1", never a raw codec id such as "ac3" */
+  if (key.role == 2 || key.atmos) {
+    int commentary = key.role == 2;
+    snprintf(detail, detailCap, "%s%s%s", commentary ? T("Commentary") : "", commentary && *shown ? " · " : "",
+             shown);
+  }
+  else if (!*name || !strcasecmp(name, label) || (file && !strcasecmp(name, aud_codec_name(file->codec))) ||
+           (*fmt && !strncasecmp(name, fmt, strlen(fmt))))
+    snprintf(detail, detailCap, "%s", shown); /* a name that only repeats the format */
+  else if (!*shown)
     snprintf(detail, detailCap, "%s", name);
   else
-    snprintf(detail, detailCap, "%s · %s", name, fmt);
+    snprintf(detail, detailCap, "%s · %s", name, shown);
   if (file && P.dts.conv == 2 && !P.dts.copyA && i == P.dts.convOrd) {
     size_t len = strlen(detail);
     snprintf(detail + len, detailCap - len, "%s%s", len ? " · " : "",
@@ -3924,6 +3899,104 @@ static void sk_tick(void) {
   if (!P.sk.sent && ((P.sk.quickAt && n >= P.sk.quickAt) || n >= P.sk.endAt))
     sk_finish();
 }
+typedef struct {
+  char url[440];
+  int kind;
+} SkipQuery;
+static int skip_queries(const char *type, const char *id, const char *vid, SkipQuery queries[3], int *isEp, int *se,
+                        int *en) {
+  char u[440];
+  int n = 0;
+  int ne = 0;
+  const char *c = vid;
+  while ((c = strchr(c, ':'))) {
+    ne++;
+    c++;
+  }
+  if (!strncmp(vid, "kitsu:", 6)) {
+    const char *a = vid + 6;
+    const char *b = strchr(a, ':');
+    *en = b ? atoi(b + 1) : 1;
+    char kid[32];
+    snprintf(kid, sizeof kid, "%.*s", b ? (int)(b - a) : (int)strlen(a), a);
+    if (atoi(kid) > 0) {
+      snprintf(u, sizeof u,
+               "https://kitsu.io/api/edge/anime/%d/mappings?filter%%5BexternalSite%%5D=myanimelist%%2Fanime",
+               atoi(kid));
+      queries[n].kind = SK_KITSU;
+    snprintf(queries[n++].url, sizeof queries[0].url, "%s", u);
+    }
+  }
+  const char *imdb = !strncmp(id, "tt", 2) ? id : !strncmp(vid, "tt", 2) ? vid : NULL;
+  if (imdb) {
+    char im[24];
+    int k = 2;
+    while (k < 22 && isdigit((unsigned char)imdb[k]))
+      k++;
+    snprintf(im, sizeof im, "%.*s", k, imdb);
+    *isEp = !strcmp(type, "series") && ne >= 2;
+    if (*isEp) {
+      const char *l = strrchr(vid, ':'), *pp = l - 1;
+      while (pp > vid && *pp != ':')
+        pp--;
+      *se = atoi(pp + 1);
+      *en = atoi(l + 1);
+    }
+    if (*isEp)
+      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s&season=%d&episode=%d", im, *se,
+               *en);
+    else
+      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s", im);
+    queries[n].kind = SK_TIDB;
+    snprintf(queries[n++].url, sizeof queries[0].url, "%s", u);
+    if (*isEp)
+      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&season=%d&episode=%d", im, *se, *en);
+    else
+      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&is_movie=true", im);
+    queries[n].kind = SK_IDB;
+    snprintf(queries[n++].url, sizeof queries[0].url, "%s", u);
+  }
+  return n;
+}
+
+static SkipQuery warmSkip[4];
+static int warmSkipEp;
+static void on_warm_skip(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  int i = (int)(uintptr_t)ud;
+  if (st != 200 || !body)
+    return;
+  cJSON *j = net_json(body);
+  const cJSON *err = cJSON_GetObjectItemCaseSensitive(j, "error");
+  int real = cJSON_IsObject(j) && !err &&
+             (cJSON_GetObjectItemCaseSensitive(j, "imdb_id") || cJSON_GetObjectItemCaseSensitive(j, "tmdb_id") ||
+              cJSON_GetObjectItemCaseSensitive(j, "found") || (warmSkip[i].kind == SK_KITSU && js_arr(j, "data")));
+  if (real)
+    sk_keep(warmSkip[i].url, (const char *)body);
+  if (real && warmSkip[i].kind == SK_KITSU) {
+    const cJSON *m = cJSON_GetArrayItem(js_arr(j, "data"), 0);
+    const char *mal = js_str(js_obj(m, "attributes"), "externalId", "");
+    if (*mal && strspn(mal, "0123456789") == strlen(mal) && strlen(mal) < 24) {
+      snprintf(warmSkip[3].url, sizeof warmSkip[3].url,
+               "https://api.aniskip.com/v2/skip-times/%s/%d?types=op&types=ed&types=recap&types=mixed-op&types=mixed-ed&episodeLength=0",
+               mal, warmSkipEp);
+      warmSkip[3].kind = SK_ANI;
+      if (!sk_cached(warmSkip[3].url))
+        prefetch_get(warmSkip[3].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)3);
+    }
+  }
+  net_json_free(j);
+}
+void player_warm_skips(const char *type, const char *id, const char *vid) {
+  if (getenv("SB_PLAY_SKIPS"))
+    return;
+  int episode = 0, season = 0;
+  warmSkipEp = 0;
+  int n = skip_queries(type, id, vid, warmSkip, &episode, &season, &warmSkipEp);
+  for (int i = 0; i < n; i++)
+    if (!sk_cached(warmSkip[i].url))
+      prefetch_get(warmSkip[i].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)i);
+}
 static void load_skips(void) {
   if (P.isTrailer || P.skipsAsked || !P.id[0])
     return;
@@ -3956,54 +4029,10 @@ static void load_skips(void) {
     P.sk.pending++;
     player_chapters_hook(P.url, P.isP2p);
   }
-  char u[440];
-  const char *vid = P.vid;
-  int ne = 0;
-  const char *c = vid;
-  while ((c = strchr(c, ':'))) {
-    ne++;
-    c++;
-  }
-  if (!strncmp(vid, "kitsu:", 6)) {
-    const char *a = vid + 6;
-    const char *b = strchr(a, ':');
-    P.sk.en = b ? atoi(b + 1) : 1;
-    char kid[32];
-    snprintf(kid, sizeof kid, "%.*s", b ? (int)(b - a) : (int)strlen(a), a);
-    if (atoi(kid) > 0) {
-      snprintf(u, sizeof u,
-               "https://kitsu.io/api/edge/anime/%d/mappings?filter%%5BexternalSite%%5D=myanimelist%%2Fanime",
-               atoi(kid));
-      sk_job(u, SK_KITSU);
-    }
-  }
-  const char *imdb = !strncmp(P.id, "tt", 2) ? P.id : !strncmp(vid, "tt", 2) ? vid : NULL;
-  if (imdb) {
-    char im[24];
-    int k = 2;
-    while (k < 22 && isdigit((unsigned char)imdb[k]))
-      k++;
-    snprintf(im, sizeof im, "%.*s", k, imdb);
-    P.sk.isEp = !strcmp(P.type, "series") && ne >= 2;
-    if (P.sk.isEp) {
-      const char *l = strrchr(vid, ':'), *pp = l - 1;
-      while (pp > vid && *pp != ':')
-        pp--;
-      P.sk.se = atoi(pp + 1);
-      P.sk.en = atoi(l + 1);
-    }
-    if (P.sk.isEp)
-      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s&season=%d&episode=%d", im, P.sk.se,
-               P.sk.en);
-    else
-      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s", im);
-    sk_job(u, SK_TIDB);
-    if (P.sk.isEp)
-      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&season=%d&episode=%d", im, P.sk.se, P.sk.en);
-    else
-      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&is_movie=true", im);
-    sk_job(u, SK_IDB);
-  }
+  SkipQuery queries[3];
+  int n = skip_queries(P.type, P.id, P.vid, queries, &P.sk.isEp, &P.sk.se, &P.sk.en);
+  for (int i = 0; i < n; i++)
+    sk_job(queries[i].url, queries[i].kind);
   if (P.sk.tok)
     sk_done();
 }
@@ -4119,6 +4148,8 @@ static void build_btns(void) {
     B("aud", "p_aud", T("Audio"), 0);
   const char *am = !strcmp(P.aspect, "fill") ? "Fill the screen" : !strcmp(P.aspect, "zoom") ? "Zoom" : "Original";
   B("asp", "p_asp", T(am), 0);
+  if (!P.isTrailer)
+    B("health", "info", T("Playback diagnostics"), 0);
 #undef B
   P.nbtn = i;
   if (P.bIdx >= i)
@@ -5283,19 +5314,31 @@ static void tray_data(void) {
         } /* the file's head is still being read */ else if (!P.nEmb) {
           x = col_add(c1, 0);
           snprintf(x->lb, 200, "%s", T("None in this file"));
-        } else
+        } else {
+          TrackOrder keys[EMB_MAX];
+          int order[EMB_MAX];
+          const char *wanted = want_sub();
           for (int i = 0; i < P.nEmb; i++) {
+            const char *name = lang_name(P.emb[i].lang);
+            keys[i] = (TrackOrder){ .language = lang_match(P.emb[i].lang, wanted),
+                                   .label = *name ? name : P.emb[i].lang };
+          }
+          track_order(keys, order, P.nEmb);
+          for (int j = 0; j < P.nEmb; j++) {
+            int i = order[j];
             char k[16];
             snprintf(k, sizeof k, "emb:%d", P.emb[i].idx);
             if (!sub_lang_shown(P.emb[i].lang) && strcmp(P.curSub, k))
               continue; /* (Subtitles shown: the one on stays) */
             x = col_add(c1, 4);
-            emb_label(i, x->lb, 200);
+            emb_language(i, x->lb, sizeof x->lb);
+            subtitle_flags(x->sub, sizeof x->sub, emb_flags(i));
             x->i = P.emb[i].idx;
             x->on = !strcmp(P.curSub, k);
             x->spin = x->on && SL.wait;
             snprintf(x->u, 1024, "%s", k);
           }
+        }
         if (P.nEmb && c1->n == 1) { /* only Off: the file's tracks are all in other languages */
           x = col_add(c1, 0);
           snprintf(x->lb, 200, "%s", T("None in your languages"));
@@ -5315,6 +5358,7 @@ static void tray_data(void) {
           snprintf(x->lb, 200, "%s %d", T(P.ext[i].name), P.ext[i].n); /* the page's two spaces show as one */
         else
           snprintf(x->lb, 200, "%s", T(P.ext[i].name));
+        subtitle_flags(x->sub, sizeof x->sub, track_subtitle_flags(P.ext[i].rel) | track_subtitle_flags(P.ext[i].label));
         x->on = i == onExt;
         x->spin = x->on && SL.wait;
         x->ls = 1;
@@ -5427,12 +5471,13 @@ static void tray_data(void) {
           continue;
         x = col_add(c2, 4);
         if (e->label[0])
-          snprintf(x->lb, 200, "%s", e->label);
+          snprintf(x->lb, 200, "%s · %s", T(e->name), e->label);
         else if (e->n > 1)
           snprintf(x->lb, 200, "%s %d", T(e->name), e->n);
         else
           snprintf(x->lb, 200, "%s", T(e->name));
         snprintf(x->sub, 120, "%s", P.browseProvider ? T(e->name) : e->addon);
+        subtitle_flags(x->sub, sizeof x->sub, track_subtitle_flags(e->label) | track_subtitle_flags(e->rel));
         x->on = i == onAdx;
         x->spin = x->on && SL.wait;
         x->ls = 2;
@@ -5516,9 +5561,16 @@ static void tray_data(void) {
     AudioTracks a;
     audio_read(&a);
     int n = a.nFile ? a.nFile : a.nNative, sel = audio_selected_id(&a);
+    TrackOrder keys[AUDIO_MAX];
+    int order[AUDIO_MAX];
+    const char *want[4];
+    int nw = want_order(want);
+    for (int i = 0; i < n; i++)
+      keys[i] = audio_order_key(&a, i, want, nw);
+    track_order(keys, order, n);
     for (int i = 0; i < n; i++) {
       TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
-      x->i = audio_row(&a, i, x->lb, sizeof x->lb, x->sub, sizeof x->sub);
+      x->i = audio_row(&a, order[i], x->lb, sizeof x->lb, x->sub, sizeof x->sub);
       x->on = x->i == sel;
     }
     if (!n) {
@@ -6168,6 +6220,8 @@ static void act(const char *id) {
     next_auto();
   else if (!strcmp(id, "cc"))
     cc_toggle();
+  else if (!strcmp(id, "health"))
+    P.healthStats = !P.healthStats;
   else
     open_tray(!strcmp(id, "eps") ? 1 : !strcmp(id, "src") ? 2 : !strcmp(id, "aud") ? 3 : 4);
   arm_hide();
@@ -6175,6 +6229,10 @@ static void act(const char *id) {
 static void back(void) {
   if (P.closing)
     return;
+  if (P.healthStats) {
+    P.healthStats = 0;
+    return;
+  }
   if (P.locked) {
     ph_chip_show();
     return;
@@ -6918,6 +6976,10 @@ static void roll_draw(float cx, float y, float lh, uint32_t col) {
       text_draw(a, mx, y - dy * (1 - t), 25, 600, col_alpha(col, t), 0, 0, ALIGN_CENTER);
   }
 }
+int player_health_stats(void) {
+  return P.open && !P.closing && P.healthStats;
+}
+
 static void draw_osd(void);
 static void draw_tray(void);
 static float tdp(void);
@@ -7727,32 +7789,56 @@ static void chips_in(void) {
     P.chip[i].xAt = 0;
   }
 }
+static void health_update(void) {
+  if (now_() < P.healthAt)
+    return;
+  P.healthAt = now_() + 0.5;
+  const char *picture = T("Picture mode unknown"), *audio = T("Atmos not confirmed"), *range = "";
+  char hdr[32];
+  if (video_hdr(hdr, sizeof hdr) && *hdr && strcasecmp(hdr, "unknown")) {
+    int dv = strcasestr(hdr, "dolby") != NULL || !strcasecmp(hdr, "DV");
+    picture = T(dv ? "Dolby Vision active" : "Dolby Vision inactive");
+    range = dv ? "Dolby Vision" : !strcasecmp(hdr, "none") ? "" : hdr;
+  }
+#if SB_WEBOS
+  VidDolbyReport v;
+  video_dolby_report(&v);
+  int declared = v.hasResult && !strcmp(v.declared, "ATMOS");
+  SoundImmersive reported = sound_immersive(v.audioImmersive);
+  if (reported == SOUND_IMMERSIVE_ATMOS)
+    audio = T("TV reports Atmos");
+  else if (declared)
+    audio = v.result == 0 ? T("Atmos declared") : T("Atmos declaration attempted");
+  else if (reported == SOUND_IMMERSIVE_NONE)
+    audio = T("TV reports no Atmos");
+  else if (v.hasResult && !strcmp(v.declared, "none"))
+    audio = T("Atmos not declared");
+#endif
+  snprintf(P.health, sizeof P.health, "%s · %s", picture, audio);
+  VidTrack track = audio_playing_report();
+  FmtChip format;
+  fmtfacts_track(track.codec, track.channels, -1, 0, &format);
+  const char *codec = format.state == FMT_EXACT ? format.text : "";
+  char words[sizeof P.healthFormat];
+  snprintf(words, sizeof words, "%.27s%s%.60s", range, *range && *codec ? " · " : "", codec);
+  if (strcmp(words, P.healthFormat)) {
+    snprintf(P.healthFormat, sizeof P.healthFormat, "%s", words);
+    P.infoKey[0] = 0;
+  }
+}
 static void info_update(void) {
   if (P.isTrailer) {
     P.nchip = 0;
     return;
   }
-  char key[256];
-  snprintf(key, sizeof key, "%s|%d|%d%s|%s|%s|%d", P.res ? P.res : "", P.curAud, P.pick.list, P.pick.addon, P.curSub,
-           P.sizeTxt, P.nEmb);
+  health_update();
+  char key[sizeof P.infoKey];
+  snprintf(key, sizeof key, "%.12s|%d|%d%.63s|%.1099s|%.48s|%d", P.res ? P.res : "", P.curAud, P.pick.list,
+           P.pick.addon, P.curSub, P.sizeTxt, P.nEmb);
   if (!strcmp(key, P.infoKey))
     return;
   int first = !P.infoKey[0];
   snprintf(P.infoKey, sizeof P.infoKey, "%s", key);
-  char hdr[32], au[48];
-  hdr_of(P.sname, hdr, sizeof hdr);
-  audio_of(P.sname, au, sizeof au);
-  char codec[48];
-  snprintf(codec, sizeof codec, "%s", au);
-  char *sp = strrchr(codec, ' '), chs[8] = "";
-  if (sp && sp[1] >= '0' && sp[1] <= '9' && sp[2] == '.') {
-    snprintf(chs, sizeof chs, "%s", sp + 1);
-    *sp = 0;
-  }
-  char fmt[96];
-  snprintf(fmt, sizeof fmt, "%s%s%s%s", !strncmp(hdr, "DV", 2) ? "Dolby Vision" : hdr,
-           !strncmp(hdr, "DV", 2) ? hdr + 2 : "", hdr[0] && codec[0] ? " · " : "",
-           codec); /* the page's "  ·  " collapses to one space each side */
   char aud[96] = "";
   {
     AudioTracks tracks;
@@ -7769,10 +7855,6 @@ static void info_update(void) {
           snprintf(aud, sizeof aud, "%s", *ln ? ln : tracks.native[i].name);
         }
     }
-  }
-  if (chs[0]) {
-    size_t l = strlen(aud);
-    snprintf(aud + l, sizeof aud - l, "%s%s", l ? " " : "", chs);
   }
   char sub[140] = "";
   if (!strncmp(P.curSub, "emb:", 4)) {
@@ -7805,8 +7887,8 @@ static void info_update(void) {
     nw[n].bold = 1;
     nw[n++].sep = 0;
   }
-  if (fmt[0]) {
-    nw[n].t = fmt;
+  if (P.healthFormat[0]) {
+    nw[n].t = P.healthFormat;
     nw[n].icon = NULL;
     nw[n].bold = 0;
     nw[n++].sep = 0;
@@ -9312,6 +9394,14 @@ static void draw_osd(void) {
       txt_sh(s, W - 64 - fsR, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT,
              128);
     } /* a quiet line just under the clock's glass, in line with the time */
+    if (P.live && !P.isTrailer && !P.healthStats && !nerds_on()) {
+      static TMemo healthWidth;
+      float width = fminf(700, tm_width(&healthWidth, P.health, 22, 600, 0) + 38);
+      float x = W - 64 - fsR - width, y = 166;
+      lglass_shell(x, y, width, 42, 21, RGBA(10, 12, 22, 150), 1);
+      text_draw(P.health, x + 19, y + (42 - text_line_height(22)) / 2, 22, 600, WHITE_A(230), 0,
+                width - 38, ALIGN_LEFT);
+    }
     gfx_offset_pop();
     gfx_opacity_pop();
   }
@@ -9791,8 +9881,9 @@ static float item_w(TItem *it, int ak) {
     return 400;
   float tw = text_width(it->lb, 27, 700, 0),
         sw = it->sub[0] ? text_width(it->sub, 23, 600, 0) : 0; /* (a chip's two lines: the wider one) */
+  /* the chip drawing gives text x + 20 + tick to x + w - 26 - 4 (less value and swatch): match it, plus 8 of air */
   float w = 20 + (it->tool ? 0 : 36) + (tw > sw ? tw : sw) + (it->vl[0] ? 16 + text_width(it->vl, 22, 700, 0) : 0) +
-            (it->sw ? 14 + 22 : 0) + 28;
+            (it->sw ? 14 + 22 : 0) + 26 + 4 + 8;
   (void)ak;
   return it->ww = w < 240 ? 240 : w;
 }

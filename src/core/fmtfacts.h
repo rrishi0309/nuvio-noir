@@ -14,10 +14,13 @@ typedef struct {
   unsigned pass; /* best_audio_passthrough(), or sound_path_caps() */
   int dtsMode, dtsUnavailable; /* DTS override and whether the device has ruled out native DTS */
   int nativeDvMkv; /* best_native_dv_mkv(), when the firmware release is known */
+  int keepDv7, forceDvRestream, noConverter; /* Dolby Vision route and converter availability */
   int (*learned)(const char *what); /* best_learned() or supplied answers, -1 unknown */
   double durMin, mbps; /* 0 means unknown */
+  const char *title; /* optional title to trim from the release label */
   const char *audioLang; /* best_set_langs()'s audio setting, defaults to English */
   FmtRoute route;
+  int noAtmos; /* the selected sound path cannot be expected to carry Atmos */
   int immersive; /* set by fmtfacts_set_playback(), -1 unknown */
   const char *playedRange, *convertedAudio;
   int observed; /* set by fmtfacts_set_playback() */
@@ -26,12 +29,21 @@ typedef struct {
   FmtChip res, range, audio, video; /* video is for codec warnings and Info, empty when unlabelled */
   char size[24], bitrate[24], service[24], release[256], addon[96], why[128];
   int out, needsDownload, instant;
+  int dvHere, atmosHere;
 } FmtFacts;
 
 /* Keep the observations with the stream/selected track. Reset with AUTO, -1, NULL, NULL.
    range is the TV's HDR name, audio the converter output (e.g. "AC3 5.1"); strings live through fmtfacts(). */
 void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio);
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out);
+void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap);
+const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
+                           int preferDvAtmos);
+
+#ifndef SB_BEST_PURE
+FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang);
+void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const BestLangs *langs, char *out, size_t cap);
+#endif
 
 /* The player's strip and Info sheet (SPEC 5.5): what the TV reported and what the app decided, the stream's label only
    as unknown. The route, the TV's immersive flag and range and the converter's output come from

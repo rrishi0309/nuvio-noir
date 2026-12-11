@@ -265,6 +265,7 @@ static void full_progress_snapshot(void) {
 
   req = count;
   nv_sync_library(NULL, NULL);
+  assert(nv_sync_status().busy);
   assert(strstr(requests[req].url, "sync_pull_library"));
   reply(req++, 200, "[]");
   assert(strstr(requests[req].url, "sync_pull_watch_progress") && strstr(requests[req].body, "\"p_limit\":200}"));
@@ -276,6 +277,8 @@ static void full_progress_snapshot(void) {
   assert(strstr(requests[req].url, "sync_pull_watched_items"));
   reply(req++, 503, "[]"); /* stop the fixture after proving the bounded follow-up read */
   assert(req == count);
+  NvSyncStatus sync = nv_sync_status();
+  assert(!sync.busy && !sync.last && sync.error == NV_SYNC_ERROR_READ);
   free(rows);
   nv_logout();
 }
