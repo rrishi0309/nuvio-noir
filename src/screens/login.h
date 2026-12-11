@@ -14,6 +14,7 @@ void login_backdrop_draw(void); /* the sign-in's whole background (its picture, 
                                    signing in through the loading and the guide */
 void login_glow_bake(void); /* (in the tick) the glows, small, for the glass over them */
 GLuint login_glow_tex(void); /* that picture (upside down, as targets are), 0 none */
+void login_retry_profiles(void);
 void login_profile_go(int index); /* a Nuvio profile chosen: its addons and library come down behind the loading line */
 void login_back_to_form(void); /* Back from the profiles right after signing in: signed out again */
 #endif

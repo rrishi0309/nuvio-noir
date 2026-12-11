@@ -4,6 +4,7 @@
 #include "core/nuvio.h"
 #include "screens/board.h"
 #include "screens/player.h"
+#include "screens/profiles.h"
 #include "platform/plat.h"
 #include "ui/img.h"
 #include <SDL2/SDL.h>
@@ -92,8 +93,10 @@ void sync_tick(void) {
       board_invalidate_all();
       toast(T("Your Nuvio session ended. Sign in again"), 4000, NULL);
       if (acct_restore_kept()) {
-        app_go(SCR_HOME, NULL, 1);
-        sync_after_switch();
+        if (!profiles_gate_start()) {
+          app_go(SCR_HOME, NULL, 1);
+          sync_after_switch();
+        }
       } else
         app_go(SCR_LOGIN, NULL, 1);
     }
@@ -115,6 +118,8 @@ void sync_tick(void) {
   }
   if (resumed) {
     resumed = 0;
+    if (acct_is_nuvio() && nv_profile_can_open(nv_profile_current()))
+      nv_pull_profiles(NULL, NULL);
     if (sb_signed_in())
       sb_sync_soon(1);
   } /* back from another app, or relaunched */

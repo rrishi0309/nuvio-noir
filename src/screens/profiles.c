@@ -1,11 +1,11 @@
-/* "Who's watching?" (see profiles.h). At launch it sits over a Home already built for the last profile, so choosing
-   that one again costs one press and nothing else; another profile comes back from this device's kept copy. */
+/* "Who's watching?" (see profiles.h). The Nuvio chooser gates Home until the selected profile is authorized. */
 #include "core/form.h"
 #include "core/touch.h"
 #include <SDL2/SDL.h>
 #include "screens/profiles.h"
 #include "screens/login.h"
 #include "screens/board.h"
+#include "screens/player.h"
 #include "core/app.h"
 #include "core/keys.h"
 #include "core/hit.h"
@@ -56,6 +56,8 @@ static void close_now(void) {
     app_overlay = NULL;
 }
 static void leave_for(int index) {
+  if (!prof_local() && !nv_profile_can_open(index))
+    return;
   int mode = P.mode;
   close_now();
   if (mode == PF_SIGNIN) {
@@ -231,6 +233,17 @@ static int current_locked(void) {
       return p.pin;
   return !prof_local() && prof_current() > 0;
 }
+static int locks_need_retry(void) {
+  return !prof_local() && !nv_profiles_loading() && !nv_profile_locks_fresh();
+}
+static void retry_locks(int i, int b) {
+  (void)i;
+  (void)b;
+  if (P.mode == PF_SIGNIN)
+    login_retry_profiles();
+  else
+    nv_pull_profiles(NULL, NULL);
+}
 static int key(int k) {
   if (!P.open || (P.mode == PF_START && !app_splash_done))
     return 1;
@@ -292,12 +305,16 @@ static int key(int k) {
     return 1;
   }
   int n = tile_count();
+  if (locks_need_retry() && (k == K_UP || (k == K_OK && !n))) {
+    retry_locks(0, 0);
+    return 1;
+  }
   if (k == K_LEFT && P.idx > 0)
     P.idx--;
   else if (k == K_RIGHT && P.idx < n - 1)
     P.idx++;
-  else if (k == K_OK)
-    choose(P.idx);
+  else if (k == K_OK && n)
+    choose(P.idx < n ? P.idx : 0);
   else if (k == K_BACK) {
     if (P.mode == PF_SIGNIN) {
       close_now();
@@ -492,6 +509,18 @@ static void draw(void) {
         hit_add(x, y, KW, KH, h_foc, h_act, i, 0);
     }
   }
+  if (P.open && !P.pinMode && !P.addMode && !prof_local()) {
+    int ph = form_touch();
+    float y = SB_H - (ph ? 54 : 88);
+    if (nv_profiles_loading())
+      text_draw(T("Checking profile locks…"), SB_W / 2, y, ph ? 16 : 26, 600, WHITE_A(190), 0,
+                SB_W - 32, ALIGN_CENTER);
+    else if (locks_need_retry()) {
+      text_draw(T("Couldn’t check profile locks. Press Up to retry or select a profile to enter its PIN."),
+                SB_W / 2, y, ph ? 14 : 24, 600, WHITE_A(255), 0, SB_W - 32, ALIGN_CENTER);
+      hit_act(16, y - 8, SB_W - 32, ph ? 40 : 56, retry_locks, 0, 0);
+    }
+  }
   gfx_opacity_pop();
 }
 /* a keyboard types the new profile's name (Backspace comes as "\b") */
@@ -525,8 +554,19 @@ static void text_in(const char *u) {
   P.err[0] = 0;
 }
 static Screen overlay = { NULL, NULL, key, tick, draw, NULL, NULL, text_in };
+int profiles_gate_start(void) {
+  if (prof_local() || !nv_signed_in() || !nv_profile_current() || nv_profile_can_open(nv_profile_current()))
+    return 0;
+  if (SCR != SCR_LOGIN || !P.open) {
+    if (player_open())
+      player_close();
+    app_splash_done = 1;
+    app_go(SCR_LOGIN, "gate", 1);
+  }
+  return 1;
+}
 void profiles_at_start(void) {
-  if (!sb_signed_in())
+  if (!sb_signed_in() || !prof_local())
     return;
   if ((prof_count() > 1 && strcmp(store_get("askProfile", "true"), "false")) || current_locked())
     profiles_open(PF_START);
@@ -558,7 +598,7 @@ void profiles_open(int mode) {
 /* ---- the profile panel's way in (screens/profpanel.c) ---- */
 void profiles_switch(int i) {
   NvProfile p;
-  if (prof_get(i, &p))
+  if (prof_get(i, &p) && !p.pin)
     leave_for(p.index);
 }
 void profiles_open_pin(int i, void (*back)(void)) {

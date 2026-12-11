@@ -27,6 +27,9 @@ void nv_login_email(const char *email, const char *password, NvDoneCb cb, void *
 /* profiles: index is Nuvio's profile_index (1 = the primary). cb may be NULL */
 void nv_pull_profiles(NvDoneCb cb, void *ud);
 int nv_profile_count(void);
+int nv_profiles_loading(void);
+int nv_profile_locks_fresh(void);
+int nv_profile_can_open(int index); /* fresh unlocked decision or a PIN proved in this session */
 /* avatar: the picture's address (the profile's own, or one of Nuvio's catalogue by its id), "" when it has none or the
    catalogue has not come yet: the colour and initial then */
 typedef struct {

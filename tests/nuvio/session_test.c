@@ -104,32 +104,53 @@ static void profile_locks(void) {
   store_set("nvRefresh", "tv-refresh");
   store_set("nvExp", "4102444800");
   store_set("nvOwner", "test");
+  store_set("nvProfile", "1");
+  /* The preceding run saw an unlocked profile 1 and a locked profile 2. */
+  assert(store_set_node("nvProfiles", cJSON_Parse("[{\"i\":1,\"name\":\"Viewer\",\"pin\":false,\"pinVerified\":true},"
+                                                   "{\"i\":2,\"name\":\"Locked\",\"pin\":true,\"pinVerified\":true}]")));
+  assert(!nv_profile_can_open(1) && !nv_profile_can_open(2));
+
   int ok = -1;
   unsigned req = count;
   nv_pull_profiles(NULL, NULL);
   nv_pull_profiles(done, &ok);
-  assert(count == req + 1);
-  reply(req, 200, rows);
-  assert(nv_profile_count() == 0 && ok == -1);
-  reply(req + 1, 403, "[]");
-  assert(nv_profile_count() == 0 && ok == 0);
+  assert(count == req + 2 && strstr(requests[req].url, "sync_pull_profile_locks"));
+  reply(req + 1, 200, rows);
+  assert(nv_profiles_loading() && ok == -1 && !nv_profile_can_open(1));
+  reply(req, 200, "[{\"profile_index\":1,\"pin_enabled\":true},{\"profile_index\":2,\"pin_enabled\":true}]");
+  assert(ok == 1 && nv_profile_locks_fresh() && !nv_profile_can_open(1));
+  assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetArrayItem(store_node("nvProfiles"), 0), "pin")));
 
   req = count;
   nv_pull_profiles(done, &ok);
-  reply(req, 200, rows);
-  reply(req + 1, 200, locks);
+  reply(req, 200, locks);
+  assert(!nv_profile_can_open(1)); /* only the complete pair authorizes entry */
+  reply(req + 1, 200, rows);
+  assert(ok == 1 && nv_profile_can_open(1) && !nv_profile_can_open(2));
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req, 200, "[{\"profile_index\":1,\"pin_enabled\":true}]");
+  assert(nv_profiles_loading() && !nv_profile_can_open(nv_profile_current())); /* re-gate before the roster */
+  reply(req + 1, 200, rows);
+  assert(ok == 1 && !nv_profile_can_open(nv_profile_current()));
+
+  req = count;
+  nv_pull_profiles(done, &ok);
+  reply(req + 1, 200, "[{\"profile_index\":1,\"name\":\"Renamed\"}]");
+  reply(req, 403, "[]");
   NvProfile p;
-  assert(ok == 1 && nv_profile_count() == 2);
-  assert(nv_profile_get(0, &p) && !p.pin);
-  assert(nv_profile_get(1, &p) && p.pin);
-
-  req = count;
-  nv_pull_profiles(done, &ok);
-  reply(req, 200, "[{\"profile_index\":1,\"name\":\"Renamed\"}]");
-  reply(req + 1, 200, "[{\"profile_index\":2,\"pin_enabled\":null}]");
+  assert(ok == 0 && !nv_profiles_loading() && !nv_profile_locks_fresh());
   assert(nv_profile_count() == 2);
   assert(nv_profile_get(0, &p) && !strcmp(p.name, "Viewer") && p.pin);
-  assert(nv_profile_get(1, &p) && p.pin);
+  assert(nv_profile_get(1, &p) && p.pin); /* the formerly unlocked profile cannot get in either */
+  assert(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetArrayItem(store_node("nvProfiles"), 0), "pin")));
+  nv_profile_select(2);
+  assert(nv_profile_current() == 1);
+  req = count;
+  nv_profile_verify_pin(1, "1234", done, &ok);
+  reply(req, 200, "true");
+  assert(ok == 1 && nv_profile_can_open(1) && !nv_profile_can_open(2));
   nv_logout();
 }
 

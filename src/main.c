@@ -1027,24 +1027,25 @@ int main(int argc, char **argv) {
       }
     }
   } /* development: tests/nuvio */
-  if (sb_signed_in() || getenv("SB_SKIP_LOGIN")) {
+  if (!profiles_gate_start()) {
+    if (sb_signed_in() || getenv("SB_SKIP_LOGIN")) {
 #if SB_PRECISE_POINTER_NAV
-    app_splash_done = 1;
+      app_splash_done = 1;
 #endif
-    app_go(SCR_HOME, NULL, 1);
+      app_go(SCR_HOME, NULL, 1);
 #if !SB_PRECISE_POINTER_NAV
-    splash_start(1, 0);
+      splash_start(1, 0);
 #endif
-  } /* SB_SKIP_LOGIN: the default rows without an account (development) */
-  else {
-    app_splash_done = 1;
-    app_go(SCR_LOGIN, NULL, 1);
+    } else {
+      app_splash_done = 1;
+      app_go(SCR_LOGIN, NULL, 1);
+    }
   }
   tvprobe_start(win);
 #if SB_WEBOS || SB_PREVIEW
   diag_restore();
 #endif
-  profiles_at_start(); /* a Nuvio account: "Who's watching?", with Home built behind it for the last profile */
+  profiles_at_start();
   boot_mark("page");
 
   const char *shot = getenv("SB_SHOT");
@@ -1064,6 +1065,8 @@ int main(int argc, char **argv) {
   int resizeAfterSwap = 0;
 #endif
   while (!app_quitting()) {
+    if (!app_away() && SCR != SCR_LOGIN)
+      profiles_gate_start();
     SDL_Event e;
 #if SB_MAC_MENU
     for (int pm; (pm = plat_menu_poll());) {
@@ -1452,6 +1455,8 @@ int main(int argc, char **argv) {
     Uint32 tEv = SDL_GetTicks() - tEv0;
     Uint32 tP0 = SDL_GetTicks();
     net_pump();
+    if (SCR != SCR_LOGIN)
+      profiles_gate_start();
     Uint32 tNet = SDL_GetTicks() - tP0;
     store_pump();
     p2p_pump();
