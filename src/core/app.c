@@ -4,6 +4,7 @@
 #include "core/best.h"
 #include "core/keys.h"
 #include "core/store.h"
+#include "core/playpolicy.h"
 #include "core/i18n.h"
 #include "ui/shared.h"
 #include "ui/orbs.h"
@@ -62,6 +63,10 @@ int (*app_resume_hook)(const Item *it);
 void (*app_card_menu_hook)(const Item *it);
 void (*app_play_hook)(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
 void app_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart) {
+  if (!sb_playback_allows(s)) {
+    toast(T("P2P playback is disabled in Debrid only mode"), 2500, NULL);
+    return;
+  }
   if (!s->url[0]) {
     app_open_external(s->ext, s->name);
     return;
@@ -80,17 +85,30 @@ void app_play_auto(const Stream *s, const char *type, const char *id, const char
   app_play_auto_pick = 0;
 }
 static char fromStartOnce[160];
+int app_take_play_from_start(const char *id, const char *vid) {
+  char key[sizeof fromStartOnce];
+  snprintf(key, sizeof key, "%s|%s", id, vid);
+  if (strcmp(fromStartOnce, key))
+    return 0;
+  fromStartOnce[0] = 0;
+  return 1;
+}
 /* "Watch from the beginning": the next play of this title/episode ignores the saved position */
 void app_play_from_start(const Item *it) {
   CwInfo ci;
   const char *vid = it->videoId[0] ? it->videoId : (lib_cw_info(it, &ci) ? ci.vid : it->id);
   snprintf(fromStartOnce, sizeof fromStartOnce, "%s|%s", it->id, vid);
   Stream st;
-  if (sb_resume_stream(it->id, vid, &st)) {
+  ResumeStream saved = sb_resume_lookup(it->id, vid, &st);
+  if (saved == RESUME_PLAYABLE) {
     app_play_auto(&st, it->type, it->id, vid, 1);
     return;
   }
-  if (it->ep) {
+  if (saved == RESUME_P2P_BLOCKED && best_on() && strcmp(it->type, "tv")) {
+    player_choose_best(it->type, it->id, vid);
+    return;
+  }
+  if (it->ep && !form_touch()) {
     extern void detail_open_streams(const char *vid);
     detail_open_streams(vid);
     return;
@@ -98,9 +116,8 @@ void app_play_from_start(const Item *it) {
   DetailParams p;
   memset(&p, 0, sizeof p);
   p.it = *it;
-  if (strcmp(vid, it->id))
-    snprintf(p.it.videoId, sizeof p.it.videoId, "%s", vid);
-  p.openStreams = 1;
+  snprintf(p.it.videoId, sizeof p.it.videoId, "%s", vid);
+  p.openStreams = p.reopenStreams = 1;
   app_go(SCR_DETAIL, &p, 0);
 }
 static Scr backStack[8];
@@ -1737,6 +1754,10 @@ void app_back(void) {
 void app_open_external(const char *url, const char *name) {
   if (!url || !*url)
     return;
+  if (!sb_playback_allows_url(url)) {
+    toast(T("P2P playback is disabled in Debrid only mode"), 2500, NULL);
+    return;
+  }
   if (!strncmp(url, "stremio:///detail/", 18)) {
     char t[300];
     snprintf(t, sizeof t, "%s", url + 18);
@@ -1776,9 +1797,15 @@ void app_open_external(const char *url, const char *name) {
 }
 void app_open_item(const Item *it) {
   if (it->cw && !it->up) {
+    const char *vid = it->videoId[0] ? it->videoId : it->id;
     Stream st;
-    if (sb_resume_stream(it->id, it->videoId, &st)) {
-      app_play_auto(&st, it->type, it->id, it->videoId, 0);
+    ResumeStream saved = sb_resume_lookup(it->id, vid, &st);
+    if (saved == RESUME_PLAYABLE) {
+      app_play_auto(&st, it->type, it->id, vid, 0);
+      return;
+    }
+    if (saved == RESUME_P2P_BLOCKED && best_on() && strcmp(it->type, "tv")) {
+      player_choose_best(it->type, it->id, vid);
       return;
     }
   }
