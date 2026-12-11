@@ -525,7 +525,7 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
 }
 static const sbd_api *D;
 static int dTried;
-static int dts_load(void) { /* the converter library, beside the app */
+static int dts_load_locked(void) { /* the converter library, beside the app */
   if (D)
     return 1;
   if (dTried)
@@ -548,9 +548,14 @@ static int dts_load(void) { /* the converter library, beside the app */
   fprintf(stderr, "[dts] converter %s\n", D->version());
   return 1;
 }
+static int dts_load(void) {
+  static pthread_mutex_t libMu = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&libMu);
+  int ok = dts_load_locked();
+  pthread_mutex_unlock(&libMu);
+  return ok;
+}
 int hls_conv_available(void) {
-  if (D)
-    return 1;
   char *base = SDL_GetBasePath(), p[1200];
   snprintf(p, sizeof p, "%slibsbdts" SB_DL_SUFFIX, base ? base : "");
   SDL_free(base);
@@ -577,19 +582,47 @@ static int rss_mb(void) {
   return (int)(b * (sysconf(_SC_PAGESIZE) / 1024) / 1024);
 #endif
 }
+enum {
+  AUDIO_CACHE = 16,
+  AUDIO_FRAG_MAX = 2 << 20
+}; /* (16: segments are 2 s, and a player may fetch audio well behind the picture; a 768 kb/s track keeps about 3 MB) */
+typedef struct {
+  size_t n, cap;
+  unsigned char *b;
+} AudioFrag;
 typedef struct Conv {
-  unsigned id;
-  int ord, flags, state, refs, running, continuous;
+  unsigned id, seek;
+  int ord, flags, state, refs, running, runningFd, copyFailed, playlist, requests, continuous;
+  int audioSeg[AUDIO_CACHE]; /* cached segment + 1, under mu */
   volatile int stop, dead;
   char err[160];
   Reader rd;
   SbdSrc *src;
   sbd_info info;
   pthread_mutex_t runMu;
-  double t0;
+  pthread_cond_t runChanged;
+  double t0, paceLen, paceWall, paceRead;
+  int paceN;
+  AudioFrag audio[AUDIO_CACHE];
 } Conv;
 static Conv *conv;
 static unsigned convN; /* the current one, under mu */
+int hls_conv_lesson_ready(void) {
+  pthread_mutex_lock(&mu);
+  int ready =
+      conv && ((conv->playlist && !conv->requests) ||
+               (conv->paceN >= 2 && conv->paceWall < conv->paceLen * 0.8 && conv->paceRead < conv->paceWall * 0.6));
+  pthread_mutex_unlock(&mu);
+  return ready;
+}
+int hls_conv_pack_failure(char *why, size_t cap) {
+  pthread_mutex_lock(&mu);
+  int failed = conv && conv->copyFailed;
+  if (failed)
+    snprintf(why, cap, "%s", conv->err);
+  pthread_mutex_unlock(&mu);
+  return failed;
+}
 static void
 conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu);
@@ -597,6 +630,8 @@ conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the open
   pthread_mutex_unlock(&mu);
   if (!last)
     return;
+  for (int i = 0; i < AUDIO_CACHE; i++)
+    free(c->audio[i].b);
   if (c->src)
     D->close(c->src);
   net_range_free(c->rd.net);
@@ -607,6 +642,7 @@ conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the open
   pthread_mutex_destroy(&c->runMu);
   pthread_mutex_destroy(&c->rd.lk);
   pthread_cond_destroy(&c->rd.cv);
+  pthread_cond_destroy(&c->runChanged);
   free(c);
 }
 static void conv_ref_cb(void *c) {
@@ -728,7 +764,9 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   c->ord = audioOrd;
   c->continuous = (flags & HC_CONTINUOUS) != 0;
   c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) |
-             (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0);
+             (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0) | (flags & HC_FMP4 ? SBD_FMP4 : 0) |
+             (flags & HC_DVH1 ? SBD_DVH1 : 0) | (flags & HC_MUXED ? SBD_MUXED : 0) |
+             (flags & HC_SUPPLEMENTAL ? SBD_SUPPLEMENTAL : 0);
   c->refs = 2;
   c->t0 = mono_s();
   pthread_mutex_init(&c->runMu, NULL);
@@ -738,6 +776,7 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   c->rd.pfRef = conv_ref_cb;
   c->rd.pfUnref = conv_unref_cb;
   c->rd.pfUd = c;
+  pthread_cond_init(&c->runChanged, NULL);
   if (!start()) {
     c->state = -1;
     snprintf(c->err, sizeof c->err, "no local server");
@@ -765,7 +804,7 @@ int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *
   int st = c ? c->state : -1;
   if (c && st > 0) {
     if (c->info.indexed && !c->continuous)
-      snprintf(url, cap, "http://127.0.0.1:%d/h/%u/index.m3u8", port, c->id);
+      snprintf(url, cap, "http://127.0.0.1:%d/h/%u/%s.m3u8", port, c->id, c->flags & SBD_FMP4 ? "master" : "index");
     else
       snprintf(url, cap, "http://127.0.0.1:%d/h/%u/all.ts", port, c->id);
     if (info) {
@@ -776,6 +815,8 @@ int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *
       info->outCh = c->info.outCh;
       info->dvIn = c->info.dvIn;
       info->dvOut = c->info.dvOut;
+      info->joc = c->info.joc;
+      snprintf(info->acodec, sizeof info->acodec, "%s", c->info.acodec);
       snprintf(info->vcodec, sizeof info->vcodec, "%s", c->info.vcodec);
       snprintf(info->path, sizeof info->path, "%s", c->info.path);
     }
@@ -792,6 +833,7 @@ void hls_conv_stop(void) {
   if (c) {
     c->dead = 1;
     c->stop = 1;
+    pthread_cond_broadcast(&c->runChanged);
   }
   pthread_mutex_unlock(&mu);
   if (c) {
@@ -874,25 +916,103 @@ static int fd_write(void *ud, const unsigned char *p, int n) { /* one HTTP chunk
   free(b);
   return ok ? n : -1;
 }
+static int discard_fragment(void *ud, const unsigned char *p, int n) {
+  (void)ud;
+  (void)p;
+  return n;
+}
+static int cache_audio(void *ud, const unsigned char *p, int n) {
+  AudioFrag *a = ud;
+  if (a->n > AUDIO_FRAG_MAX)
+    return n;
+  size_t need = a->n + n;
+  if (need > a->cap && need <= AUDIO_FRAG_MAX) {
+    size_t cap = a->cap ? a->cap * 2 : 32768;
+    if (cap < need)
+      cap = need;
+    if (cap > AUDIO_FRAG_MAX)
+      cap = AUDIO_FRAG_MAX;
+    unsigned char *b = realloc(a->b, cap);
+    if (b) {
+      a->b = b;
+      a->cap = cap;
+    }
+  }
+  if (need > a->cap) {
+    a->n = AUDIO_FRAG_MAX + 1;
+    return n;
+  }
+  memcpy(a->b + a->n, p, (size_t)n);
+  a->n = need;
+  return n;
+}
+static int conv_reply(int fd, int head, const char *type, const void *b, size_t n) {
+  char h[200];
+  int k = snprintf(h, sizeof h,
+                   "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", type, n);
+  return send_all(fd, h, (size_t)k) && (head || send_all(fd, b, n));
+}
+static const char hls_type[] = "application/vnd.apple.mpegurl";
+static const char not_found[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+static void conv_playlist(Conv *c, int fd, int head, const char *pl, size_t n) {
+  if (conv_reply(fd, head, hls_type, pl, n) && !head) {
+    pthread_mutex_lock(&mu);
+    c->playlist = 1;
+    pthread_mutex_unlock(&mu);
+  }
+}
 static void conv_serve(int fd, unsigned id, const char *path, int head) {
   Conv *c = conv_get(id);
   int seg = -1;
   double from = 0;
   const char *nm = strchr(path + 3, '/');
   if (!c || c->state <= 0 || !nm) {
-    const char *b = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    send_all(fd, b, strlen(b));
+    send_all(fd, not_found, sizeof not_found - 1);
     if (c)
       conv_unref(c);
     return;
   }
   nm++;
-  if (!strncmp(nm, "index.m3u8", 10)) { /* the keyframe index as a VOD playlist */
+  int mp4 = !!(c->flags & SBD_FMP4), split = mp4 && !(c->flags & SBD_MUXED);
+  if (mp4 && !strcmp(nm, "master.m3u8")) {
+    char pl[640], rendition[192] = "", supplemental[64] = "";
+    if (split)
+      snprintf(
+          rendition, sizeof rendition,
+          "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Audio\",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE=\"%s\",CHANNELS=\"%d%s\",URI=\"audio.m3u8\"\n",
+          c->info.language, c->info.joc ? c->info.joc : c->info.outCh, c->info.joc ? "/JOC" : "");
+    if (c->info.supplementalCodec[0])
+      snprintf(supplemental, sizeof supplemental, ",SUPPLEMENTAL-CODECS=\"%s\"", c->info.supplementalCodec);
+    int n = snprintf(
+        pl, sizeof pl,
+        "#EXTM3U\n#EXT-X-VERSION:7\n%s"
+        "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,FRAME-RATE=%.3f,VIDEO-RANGE=%s,CODECS=\"%s,%s\"%s%s\nindex.m3u8\n",
+        rendition, c->info.bandwidth, (int)(c->info.bandwidth / 1.5), c->info.width, c->info.height, c->info.fps,
+        c->info.videoRange, c->info.videoCodec, c->info.audioCodec, supplemental, split ? ",AUDIO=\"audio\"" : "");
+    conv_playlist(c, fd, head, pl, (size_t)n);
+    conv_unref(c);
+    return;
+  }
+  int track = !strcmp(nm, "video-init.mp4") ? 1 : !strcmp(nm, "audio-init.mp4") ? 2 : !strcmp(nm, "init.mp4") ? 0 : -1;
+  if (mp4 && (track == 0 || (split && track > 0))) {
+    size_t n;
+    const unsigned char *b = D->init(c->src, track, &n);
+    conv_reply(fd, head, track == 2 ? "audio/mp4" : "video/mp4", b, n);
+    conv_unref(c);
+    return;
+  }
+  int audio = split && !strcmp(nm, "audio.m3u8");
+  if ((!strcmp(nm, "index.m3u8") || audio) && c->info.indexed &&
+      !c->continuous) { /* the keyframe index as a VOD playlist */
     int n = c->info.nseg;
-    size_t cap = 256 + (size_t)n * 40;
+    size_t cap = 256 + (size_t)n * 40, k = 0;
     char *pl = malloc(cap);
-    size_t k = 0;
     double mx = 1;
+    if (!pl) {
+      send_all(fd, not_found, sizeof not_found - 1);
+      conv_unref(c);
+      return;
+    }
     for (int i = 0; i < n; i++) {
       double d = D->seg_dur(c->src, i);
       if (d > mx)
@@ -900,83 +1020,143 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     }
     k += snprintf(
         pl + k, cap - k,
-        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n",
-        (int)ceil(mx));
-    for (int i = 0; i < n && k < cap; i++)
-      k += snprintf(pl + k, cap - k, "#EXTINF:%.3f,\n%d.ts\n", D->seg_dur(c->src, i), i);
-    if (k < cap)
-      k += snprintf(pl + k, cap - k, "#EXT-X-ENDLIST\n");
-    char h[200];
-    int hl = snprintf(
-        h, sizeof h,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-        k);
-    send_all(fd, h, (size_t)hl);
-    if (!head)
-      send_all(fd, pl, k);
+        "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n",
+        mp4 ? 7 : 3, (int)ceil(mx));
+    if (mp4)
+      k += snprintf(pl + k, cap - k, "#EXT-X-MAP:URI=\"%s\"\n",
+                    audio   ? "audio-init.mp4"
+                    : split ? "video-init.mp4"
+                            : "init.mp4");
+    for (int i = 0; i < n; i++)
+      k += snprintf(pl + k, cap - k, "#EXTINF:%.3f,\n%s%d.%s\n", D->seg_dur(c->src, i), audio ? "a" : "", i,
+                    mp4 ? "m4s" : "ts");
+    k += snprintf(pl + k, cap - k, "#EXT-X-ENDLIST\n");
+    conv_playlist(c, fd, head, pl, k);
     free(pl);
     conv_unref(c);
     return;
   }
-  if (sscanf(nm, "%d.ts", &seg) != 1) {
-    seg = -1;
+  audio = split && *nm == 'a';
+  if (audio)
+    nm++;
+  char *ext;
+  long num = strtol(nm, &ext, 10);
+  if (!mp4 && (!strcmp(nm, "all.ts") || !strncmp(nm, "all.ts?", 7))) {
     const char *t = strstr(nm, "t=");
     from = t ? atof(t + 2) : 0;
-    if (strncmp(nm, "all.ts", 6)) {
-      conv_unref(c);
-      return;
-    }
-  }
-  if (seg >= c->info.nseg || (seg >= 0 && !c->info.indexed)) {
-    const char *b = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    send_all(fd, b, strlen(b));
+  } else if (*nm < '0' || *nm > '9' || strcmp(ext, mp4 ? ".m4s" : ".ts") || num < 0 || num >= c->info.nseg ||
+             !c->info.indexed) {
+    send_all(fd, not_found, sizeof not_found - 1);
     conv_unref(c);
     return;
-  }
-  /* the length is not known before the segment is made: sent in chunks, the last one saying it is complete */
-  const char *h =
-      "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+  } else
+    seg = (int)num;
+  /* The muxer writes chunks. The last chunk marks a complete segment. */
+  char h[160];
+  snprintf(
+      h, sizeof h,
+      "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+      mp4 ? audio ? "audio/mp4" : "video/mp4" : "video/mp2t");
   if (head) {
     send_all(fd, h, strlen(h));
     conv_unref(c);
     return;
   }
-  /* the segment after the one being made waits for it (players fetch the next one ahead) and then continues it; any
-     other stops the run in progress (a seek, or the same segment asked again) */
   /* (the head goes out at once: a player opening the next segment while still reading this one waits for it, and this
      one's run would wait for that player) */
+  pthread_mutex_lock(&mu);
+  c->requests++;
+  pthread_mutex_unlock(&mu);
   if (!send_all(fd, h, strlen(h))) {
     conv_unref(c);
     return;
   }
+  int slot = mp4 ? seg % AUDIO_CACHE : 0;
   pthread_mutex_lock(&mu);
-  int follows = seg >= 0 && c->running >= 0 && seg == c->running + 1;
-  if (!follows)
+  if (!mp4 && !(seg >= 0 && c->running >= 0 && seg == c->running + 1))
     c->stop = 1;
+  /* Keep nearby prefetches and cached audio from cutting a run short. A seek also drops the requests already waiting.
+   */
+  if (mp4 && c->running >= 0 && abs(seg - c->running) > 1 && !(audio && c->audioSeg[slot] == seg + 1) && !c->stop) {
+    c->stop = 1;
+    c->seek++;
+    shutdown(c->runningFd, SHUT_WR);
+    pthread_cond_broadcast(&c->runChanged);
+  }
+  unsigned seek = c->seek;
+  if (audio && c->audioSeg[slot] != seg + 1 && (c->running != seg || c->stop)) {
+    /* If audio comes first, let the matching video request make both fragments. */
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec++;
+    while (!c->dead && seek == c->seek && c->audioSeg[slot] != seg + 1 && (c->running != seg || c->stop))
+      if (pthread_cond_timedwait(&c->runChanged, &mu, &until))
+        break;
+  }
   pthread_mutex_unlock(&mu);
   pthread_mutex_lock(&c->runMu);
-  pthread_mutex_lock(&mu); /* (with hls_conv_stop's: a stop after this is seen by the run, one before it ends here) */
-  int ended = c->dead;
-  c->stop = ended;
-  if (!ended)
-    c->running = seg;
-  pthread_mutex_unlock(&mu);
-  if (ended) { /* the conversion was stopped (the film went back to the original stream): no run */
+  pthread_mutex_lock(&mu);
+  if (c->dead || seek != c->seek) {
+    pthread_mutex_unlock(&mu);
     pthread_mutex_unlock(&c->runMu);
     conv_unref(c);
     return;
   }
+  AudioFrag *cache = &c->audio[slot];
+  if (audio && c->audioSeg[slot] == seg + 1) {
+    pthread_mutex_unlock(&mu);
+    if (chunk_out(fd, cache->b, (int)cache->n))
+      send_all(fd, "0\r\n\r\n", 5);
+    pthread_mutex_unlock(&c->runMu);
+    conv_unref(c);
+    return;
+  }
+  c->stop = 0;
+  c->running = seg;
+  c->runningFd = fd;
+  if (split && !audio) {
+    c->audioSeg[slot] = 0;
+    pthread_cond_broadcast(&c->runChanged);
+  }
+  pthread_mutex_unlock(&mu);
   {
     sbd_stats st;
     char err[160] = "";
     c->rd.stop = &c->stop;
-    Wr w = { fd, c->info.dvIn == 8 && c->info.dvOut == 8, { 0 }, 0 }; /* (profile 8 in and out: sent as HDR10) */
-    int r = D->run(c->src, seg, from, fd_write, &w, &c->stop, &st, err, sizeof err);
-    if (r == 0) {
-      chunk_out(fd, w.carry, w.cl);
-      send_all(fd, "0\r\n\r\n", 5);
-    } /* (a run cut short ends without it: the player sees it incomplete) */
+    Wr w = { .fd = fd, .strip = !mp4 && c->info.dvIn == 8 && c->info.dvOut == 8 };
+    int r;
+    if (!split)
+      r = D->run(c->src, seg, from, fd_write, &w, &c->stop, &st, err, sizeof err);
+    else if (audio)
+      r = D->split(c->src, seg, discard_fragment, NULL, fd_write, &w, &c->stop, &st, err, sizeof err);
+    else {
+      /* Most players ask for video first. Keep its small audio fragment for the companion request. */
+      cache->n = 0;
+      r = D->split(c->src, seg, fd_write, &w, cache_audio, cache, &c->stop, &st, err, sizeof err);
+      if (!r && cache->n && cache->n <= AUDIO_FRAG_MAX) {
+        pthread_mutex_lock(&mu);
+        c->audioSeg[slot] = seg + 1;
+        pthread_mutex_unlock(&mu);
+      }
+    }
+    if (r == 0 && chunk_out(fd, w.carry, w.cl))
+      send_all(fd, "0\r\n\r\n", 5); /* (a run cut short ends without it: the player sees it incomplete) */
     c->rd.stop = &c->dead;
+    if (r == -1 && (c->flags & SBD_COPYAUDIO) && !c->stop &&
+        err[0]) { /* a mux or input error ended the copy before the segment was complete */
+      pthread_mutex_lock(&mu);
+      c->copyFailed = 1;
+      snprintf(c->err, sizeof c->err, "%s", err);
+      pthread_mutex_unlock(&mu);
+    }
+    if (seg >= 0 && r == 0 && !audio) {
+      pthread_mutex_lock(&mu);
+      c->paceN++;
+      c->paceLen += D->seg_dur(c->src, seg);
+      c->paceWall += st.wall;
+      c->paceRead += st.readWait;
+      pthread_mutex_unlock(&mu);
+    } /* (the pace: was the converter ahead of real time, and what held it) */
     if (seg < 0)
       fprintf(stderr, "[dts] stream from %.0f s: %s, %.1f MB, cpu %.1f s over %.0f s\n", from,
               r == 0    ? "to the end"
@@ -999,6 +1179,8 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
   }
   pthread_mutex_lock(&mu);
   c->running = -100;
+  if (mp4)
+    pthread_cond_broadcast(&c->runChanged);
   pthread_mutex_unlock(&mu);
   pthread_mutex_unlock(&c->runMu);
   conv_unref(c);

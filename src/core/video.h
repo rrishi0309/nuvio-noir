@@ -52,6 +52,7 @@ int video_audio_current(void);
 void video_select_audio(int idx);
 #if SB_WEBOS
 void video_audio_atmos_hint(int idx, int joc); /* declaration for the current session, separate from the TV's report */
+int video_audio_report(VidTrack *out); /* the playing track from the TV's audioInfo event */
 #endif
 int video_text_tracks(VidTrack *out, int max); /* subtitle tracks inside the file (the platform renders them) */
 void video_select_text(int idx); /* -1 = off */

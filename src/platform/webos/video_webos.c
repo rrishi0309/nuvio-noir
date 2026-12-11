@@ -22,6 +22,7 @@
    - the TV's screen saver does not count the GL-composed video as video: its request is answered
      "no" while a film plays. */
 #include "core/video.h"
+#include "cJSON.h"
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
@@ -98,6 +99,8 @@ static struct {
   int ntxt;
   int curAud, curTxt;
   int atmosHint, audioChanged;
+  int hasAudioReport;
+  VidTrack audioReport;
   int bindWanted, died;
   int muteGate, muteOk, silentInFlight, silentFailed, muteTries;
   Uint32 silentSince;
@@ -345,6 +348,8 @@ static void crop_refused(unsigned sess) {
 static int audio_immersive_locked(void) {
   if (S.atmosHint && S.atmosHint == S.curAud + 1)
     return 1;
+  if (S.hasAudioReport && S.audioReport.idx == S.curAud && S.audioReport.immersive[0])
+    return S.audioReport.atmos;
   for (int i = 0; i < S.naud; i++)
     if (S.aud[i].idx == S.curAud)
       return S.aud[i].atmos;
@@ -676,6 +681,25 @@ static void parse_tracks(const char *p) {
   }
   fprintf(stderr, "[video] tracks: audio %d, subtitles %d\n", S.naud, S.ntxt);
 }
+static void parse_audio_info(const char *payload) {
+  cJSON *j = cJSON_Parse(payload);
+  const cJSON *a = cJSON_GetObjectItemCaseSensitive(j, "audioInfo");
+  if (cJSON_IsObject(a)) {
+    int wasAtmos = audio_immersive_locked();
+    const cJSON *idx = cJSON_GetObjectItemCaseSensitive(a, "track");
+    const cJSON *channels = cJSON_GetObjectItemCaseSensitive(a, "channels");
+    const char *codec = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "codec"));
+    const char *immersive = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "immersive"));
+    S.audioReport = (VidTrack){ .idx = cJSON_IsNumber(idx) && idx->valueint >= 0 ? idx->valueint : S.curAud,
+                                .channels = cJSON_IsNumber(channels) ? channels->valueint : 0 };
+    snprintf(S.audioReport.codec, sizeof S.audioReport.codec, "%s", codec ? codec : "");
+    snprintf(S.audioReport.immersive, sizeof S.audioReport.immersive, "%s", immersive ? immersive : "");
+    S.audioReport.atmos = !strcasecmp(S.audioReport.immersive, "ATMOS");
+    S.hasAudioReport = 1;
+    S.audioChanged |= wasAtmos != audio_immersive_locked();
+  }
+  cJSON_Delete(j);
+}
 static double posAt; /* (s, SDL clock) when S.pos was last set; under mu */
 /* the position stands still from a seek or a buffering start until the picture runs again: the TV's own time has moved
    on since (reported twice, differently), with nothing pending and no buffering; under mu */
@@ -711,6 +735,8 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   }
   if (strstr(p, "sourceInfo"))
     parse_tracks(p);
+  if (strstr(p, "\"audioInfo\""))
+    parse_audio_info(p);
   if (strstr(p, "videoInfo")) {
     double v;
     if ((v = num_of(p, "\"width\":")) > 0)
@@ -1202,10 +1228,14 @@ static void start_load(int requireMute) {
     snprintf(startOpt, sizeof startOpt, "\"transmission\":{\"playTime\":{\"start\":%ld}},", (long)(loadStart * 1000));
     fprintf(stderr, "[video] load asks to start at %.0f s\n", loadStart);
   }
+  const char *transport = "";
+  if (!strncmp(url, "http://127.0.0.1:", 17) && strstr(url, "/h/") &&
+      (strstr(url, "/master.m3u8") || (!acb && strstr(url, "/index.m3u8"))))
+    transport = "\"mediaTransportType\":\"HLS\",";
   int n = snprintf(
       payload, sizeof payload,
-      "{\"payload\":{\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\",\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"%s\",\"type\":\"media\"}",
-      startOpt, SB_APP_ID, win, url);
+      "{\"payload\":{%s\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\",\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"%s\",\"type\":\"media\"}",
+      transport, startOpt, SB_APP_ID, win, url);
   if (n >= (int)sizeof payload) {
     pthread_mutex_lock(&mu);
     S.st = VID_ERROR;
@@ -1499,8 +1529,22 @@ int video_audio_tracks(VidTrack *out, int max) {
   pthread_mutex_lock(&mu);
   int n = S.naud < max ? S.naud : max;
   memcpy(out, S.aud, n * sizeof *out);
+  if (S.hasAudioReport && S.audioReport.immersive[0])
+    for (int i = 0; i < n; i++)
+      if (out[i].idx == S.audioReport.idx) {
+        out[i].atmos = S.audioReport.atmos;
+        snprintf(out[i].immersive, sizeof out[i].immersive, "%s", S.audioReport.immersive);
+        break;
+      }
   pthread_mutex_unlock(&mu);
   return n;
+}
+int video_audio_report(VidTrack *out) {
+  pthread_mutex_lock(&mu);
+  int has = S.hasAudioReport;
+  *out = S.audioReport;
+  pthread_mutex_unlock(&mu);
+  return has;
 }
 int video_audio_current(void) {
   pthread_mutex_lock(&mu);

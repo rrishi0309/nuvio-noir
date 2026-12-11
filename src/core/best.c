@@ -186,6 +186,11 @@ void best_hdr_of(const char *label, char *out, size_t cap) {
                                                 : "";
   snprintf(out, cap, "%s%s%s", dv ? "DV" : "", dv && *h ? " · " : "", h);
 }
+int best_native_dv_mkv(const char *device) {
+  const char *p = device ? strstr(device, "webOS ") : NULL;
+  int major, minor = 0;
+  return p && sscanf(p + 6, "%d.%d", &major, &minor) >= 1 && (major > 10 || (major == 10 && minor >= 3));
+}
 /* "dts", the web's " ?-?", then what must follow (and a word end after it when asked) */
 static int dts_then(const char *s, const char *tail, int end) {
   size_t n = strlen(tail);
@@ -2087,7 +2092,8 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
     if (dtsCfg >= 0)
       cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
     /* what playback taught stays */
-    static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls" };
+    static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk",     "dv81Hls",      "dv5Hls",      "dv81Fmp4",
+                                        "dv5Fmp4",    "dv81Fmp4Atmos", "dv5Fmp4Atmos", "dv81TsAtmos", "dv5TsAtmos" };
     for (size_t i = 0; i < sizeof KEEP / sizeof KEEP[0]; i++) {
       int v = best_learned(KEEP[i]); /* (an expired "no" is dropped) */
       if (v >= 0)

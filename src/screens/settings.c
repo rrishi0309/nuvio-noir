@@ -278,6 +278,16 @@ static const Opt DTSM[] = {
 static const Opt SOUNDM[] = {
   { "auto", "Auto" }, { "speakers", "TV speakers or LG FlexConnect" }, { "receiver", "eARC receiver" }
 };
+static const Opt DVATMOS[] = { { "auto", "Ask once" },
+                               { "atmos", "Prefer Atmos" },
+                               { "vision", "Prefer Dolby Vision" } };
+static const Opt DVROUTES[] = { { "auto", "Auto" },
+                                { "direct", "Direct file" },
+                                { "ts", "Re-stream (TS)" },
+                                { "fmp4", "Re-stream (fMP4)" },
+                                { "dvh1", "Re-stream (fMP4, dvh1)" },
+                                { "muxed", "Re-stream (fMP4, muxed audio)" },
+                                { "supplemental", "Re-stream (fMP4, 8.1 signalling)" } };
 #endif
 static const Opt DVPM[] = {
   { "auto", "Auto" }, { "hdr10", "Prefer HDR10" }
@@ -370,13 +380,13 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
    different category do not conflict here */
 static Setting playBase[13], playS[13];
 static Setting subsS[15];
-static Setting audS[4];
+static Setting audS[5];
 static Setting lookS[7];
 static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[8];
+static Setting supS[9];
 static Setting profS[16];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -795,6 +805,10 @@ static int about_opts(void) {
             "A coffee keeps it going. A star helps others find it"); /* its codes in view (sized as if last) */
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
         "false"); /* under it: the list scrolls to it */
+#if SB_WEBOS
+  set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Compare playback routes for Dolby Vision profiles 7 and 5",
+        DVROUTES, sizeof DVROUTES / sizeof *DVROUTES, "auto");
+#endif
   {
     Setting *s = &supS[n++];
     char u[300]; /* on: the address to open, right in the description (the row is rebuilt when it changes) */
@@ -1325,11 +1339,13 @@ static void build(void) {
 #if SB_WEBOS
   set_s(&audS[naud++], "soundSystem", "Sound system", "Use the TV’s sound settings or choose how it sends audio",
         SOUNDM, sizeof SOUNDM / sizeof *SOUNDM, "auto");
+  set_s(&audS[naud++], "dvAtmosPreference", "When Dolby Vision and Atmos can’t both play",
+        "For sources with an HDR10 picture and a DD+ Atmos track", DVATMOS, sizeof DVATMOS / sizeof *DVATMOS, "auto");
 #endif
   if (SB_HAS_DTS)
     set_s(&audS[naud++], "dtsMode", "DTS sound",
           "Auto converts DTS when this TV can’t play it. Convert always tries, and plays the original sound if that "
-          "fails. Off leaves DTS to the TV (TrueHD is still converted)",
+          "fails. Off leaves DTS to the TV",
           DTSM, 3, "auto");
   set_s(&audS[naud++], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "false");
   set_s(&audS[naud++], "uiSoundVol", "Interface sound level",

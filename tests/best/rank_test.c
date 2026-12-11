@@ -89,6 +89,10 @@ static void order(const char *list, const char *exp) {
     printf("ok   parse \"%s\"\n", list ? list : "(null)");
 }
 int main(void) {
+  want("webOS 10.2 keeps the older MKV Dolby Vision policy", best_native_dv_mkv("LG webOS 10.2"), 0);
+  want("webOS 10.3 has native MKV Dolby Vision", best_native_dv_mkv("LG webOS 10.3"), 1);
+  want("webOS 11 has native MKV Dolby Vision", best_native_dv_mkv("LG webOS 11.0"), 1);
+  want("an unknown firmware keeps the older policy", best_native_dv_mkv("LG webOS"), 0);
   /* the language against the picture: a 2160p stream with no language named, a 1080p one in Portuguese */
   Stream lg[2] = { mk("A", "Movie 2160p WEB-DL HDR10 English", 20, 0),
                    mk("B", "Movie 1080p WEB-DL Dublado Portuguese", 8, 0) };

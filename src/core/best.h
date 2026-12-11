@@ -35,6 +35,7 @@ void best_set_dv_prefer(int on); /* (the pure test build: what best_dv_prefer sa
 int best_dts_mode(void); /* Settings > Audio > DTS sound: 0 auto, 1 convert, 2 off (the TV plays it) */
 unsigned best_audio_passthrough(void); /* SOUND_PASS_* from the live sound route on webOS */
 int best_tv_decodes_audio(void);
+int best_native_dv_mkv(const char *device); /* webOS 10.3+ reads Dolby Vision configuration from MKV */
 /* asks once (two luna calls on a worker, then kept); cb on the main thread, at once when already known */
 void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud);
 
