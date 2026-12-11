@@ -1015,10 +1015,25 @@ static void auto_audio(void) {
    played from a local HLS stream through the same pipeline, from the same moment; the subtitles still read the file.
    Not for a stream that isn't a plain http file, nor HEVC where this TV showed it can't play it from HLS. tvIdx: the
    track in the TV's list (the same order as the file's), -1 the first DTS / TrueHD one. 1 started */
-enum { DV_AUTO, DV_DIRECT, DV_TS, DV_FMP4 };
+enum { DV_AUTO, DV_DIRECT, DV_TS, DV_FMP4, DV_DVH1, DV_MUXED, DV_SUPPLEMENTAL };
 static int dv_route(void) {
   const char *v = store_get("dvRoute", "auto");
-  return !strcmp(v, "direct") ? DV_DIRECT : !strcmp(v, "ts") ? DV_TS : !strcmp(v, "fmp4") ? DV_FMP4 : DV_AUTO;
+  if (!strcmp(v, "direct")) return DV_DIRECT;
+  if (!strcmp(v, "ts")) return DV_TS;
+  if (!strcmp(v, "fmp4")) return DV_FMP4;
+  if (!strcmp(v, "dvh1")) return DV_DVH1;
+  if (!strcmp(v, "muxed")) return DV_MUXED;
+  if (!strcmp(v, "supplemental")) return DV_SUPPLEMENTAL;
+  return DV_AUTO;
+}
+static const char *dv_route_label(int fmp4) {
+  switch (fmp4) {
+    case DV_DVH1: return "fMP4 (dvh1)";
+    case DV_MUXED: return "fMP4 (muxed audio)";
+    case DV_SUPPLEMENTAL: return "fMP4 (8.1 signalling)";
+    case DV_FMP4: return "fMP4 (dvhe)";
+    default: return "TS";
+  }
 }
 static int dv7_wanted(void);
 static void auto_sub(void);
@@ -1107,7 +1122,9 @@ static int dv_ts_allowed(int profile) {
 static int dv_fmp4_allowed(void) { return !dv_auto() || best_learned("dvFmp4") != 0; }
 static int conv_flags(int ord) { /* another audio track while converting */
   MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16), copy = ord >= 0 && ord < m && mkv_aud_action(&ma[ord]) == SOUND_COPY;
-  return (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0) | (copy && P.dts.fmp4 ? HC_FMP4 : 0);
+  int flags = (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0) | (copy ? HC_COPYAUDIO : 0);
+  if (!copy || !P.dts.fmp4) return flags;
+  return flags | HC_FMP4 | (P.dts.fmp4 == DV_DVH1 ? HC_DVH1 : P.dts.fmp4 == DV_MUXED ? HC_MUXED : P.dts.fmp4 == DV_SUPPLEMENTAL ? HC_SUPPLEMENTAL : 0);
 }
 static int dv7_convert(const char *why) {
   int prof = P.dts.conv || P.dts.dvTried ? 0 : dv7_wanted(); if (!prof) return 0;
@@ -1119,7 +1136,7 @@ static int dv7_convert(const char *why) {
     return 0;
   }
   int route = P.dts.dvOverride ? P.dts.dvOverride : dv_route();
-  P.dts.fmp4 = copy && route != DV_TS && dv_fmp4_allowed();
+  P.dts.fmp4 = copy && route != DV_TS && dv_fmp4_allowed() ? (route == DV_AUTO ? DV_FMP4 : route) : 0;
   if (!P.dts.fmp4 && !dv_ts_allowed(prof)) return 0;
   P.dts.conv = 1; P.dts.convOrd = ord; P.dts.dv = prof; P.dts.copyA = copy; P.dts.hevc = 1; P.dts.convT0 = now_(); P.dts.convAt = P.live ? video_time() : P.startAt;
   if (sub_pictures() && pics_ours_n(atoi(P.curSub + 4))) set_emb_sub(atoi(P.curSub + 4)); /* (pictures: drawn here from the file from now on) */
@@ -1127,7 +1144,7 @@ static int dv7_convert(const char *why) {
   else if (sub_pictures()) { P.txtAgain = 0; toast(T("Couldn\xe2\x80\x99t load these subtitles"), 3000, NULL); subs_off(); P.autoSubDone = 0; auto_sub(); } /* (a picture track on: the converted stream carries none; the usual choice instead (a text track, an addon\x27s), never a ticked row that shows nothing) */
   hls_conv_start(P.url, ord, conv_flags(ord));
   P.dts.dvLine[0] = 0; P.dts.dvNotice = 0;
-  fprintf(stderr, "[dv] trying %s for profile %d\n", P.dts.fmp4 ? "fMP4" : "TS", prof);
+  fprintf(stderr, "[dv] trying %s for profile %d\n", dv_route_label(P.dts.fmp4), prof);
   fprintf(stderr, "[dv] profile %d (%s): the picture %s, audio track %d %s, from %.0f s\n", prof, why, prof == 7 ? "as 8.1" : "as it is, its Dolby Vision kept", ord, copy ? "copied" : "as Dolby Digital", P.dts.convAt);
   return 1;
 }
@@ -1156,8 +1173,8 @@ static void audio_back_to_file(void) {
 }
 static int dv_retry_ts(const char *why) {
   if (!P.dts.fmp4) return 0;
-  if (!dv_ts_allowed(P.dts.dv)) { fprintf(stderr, "[dv] fMP4 failed (%s), and MPEG-TS already failed on this TV\n", why); return 0; } /* (the caller goes on to the file) */
-  fprintf(stderr, "[dv] fMP4 failed (%s), trying MPEG-TS\n", why);
+  if (!dv_ts_allowed(P.dts.dv)) { fprintf(stderr, "[dv] %s failed (%s), and MPEG-TS already failed on this TV\n", dv_route_label(P.dts.fmp4), why); return 0; } /* (the caller goes on to the file) */
+  fprintf(stderr, "[dv] %s failed (%s), trying MPEG-TS\n", dv_route_label(P.dts.fmp4), why);
   double at = video_live() ? video_time() : P.dts.convAt;
   if (P.prompt.k == PR_DV_ATMOS) dismiss_prompt();
   video_unload(); P.dts.fmp4 = 0; P.dts.conv = 1; P.dts.convT0 = now_(); P.dts.convAt = at;
@@ -1180,7 +1197,7 @@ static void conv_select_audio(int ord) {
   P.dts.dvLine[0] = P.infoKey[0] = 0;
   int action = mkv_aud_action(&ma[ord]);
   if (action == SOUND_DIRECT || (action == SOUND_COPY && !P.dts.dv)) { audio_back_to_file(); return; }
-  P.dts.conv = 1; P.dts.convT0 = now_(); int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO); P.dts.fmp4 = !!(fl & HC_FMP4);
+  P.dts.conv = 1; P.dts.convT0 = now_(); int fl = conv_flags(ord); P.dts.copyA = !!(fl & HC_COPYAUDIO); if (!(fl & HC_FMP4)) P.dts.fmp4 = 0;
   video_unload(); P.live = 0; P.liveT0 = 0; hls_conv_start(P.url, ord, fl);
   fprintf(stderr, "[dts] audio track %d instead (%s)\n", ord, P.dts.copyA ? "copied" : "converted");
 }
@@ -2780,7 +2797,7 @@ static void dv_report_tick(void) {
   if (p <= 0) { char hdr[32]; if (!video_hdr(hdr, sizeof hdr) || (!strcasestr(hdr, "dolby") && strncasecmp(hdr, "DV", 2))) return; }
   int sel = video_audio_current(); VidTrack ts[16], t = {0}; int n = aud_list(ts, 16), have = 0;
   for (int i = 0; i < n; i++) if (ts[i].idx == sel) { t = ts[i]; have = 1; break; }
-  const char *route = P.dts.conv == 2 ? (P.dts.fmp4 ? "fMP4" : "TS") : "Direct";
+  const char *route = P.dts.conv == 2 ? dv_route_label(P.dts.fmp4) : "Direct";
   char profile[24], line[100];
   if (p == 7 && P.dts.dv == 7) snprintf(profile, sizeof profile, "7 → 8.1");
   else if (p == 8 && mkv_dovi_compat(mkv) == 1) snprintf(profile, sizeof profile, "8.1");

@@ -6,11 +6,14 @@
 #ifndef SB_DTS_H
 #define SB_DTS_H
 #include <stddef.h>
-#define SBD_API_VERSION 3
+#define SBD_API_VERSION 4
 #define SBD_NOINDEX 1
 #define SBD_DV81 2       /* a Dolby Vision profile 7 picture goes out as profile 8.1: its enhancement layer dropped, each RPU rewritten */
 #define SBD_FMP4 8       /* indexed HEVC and copied audio as fragmented MP4 */
 #define SBD_COPYAUDIO 4  /* the chosen audio track goes out as it is (not decoded) */
+#define SBD_DVH1 16     /* fMP4 with dvh1 in place of dvhe */
+#define SBD_MUXED 32    /* fMP4 with both tracks in the same fragments */
+#define SBD_SUPPLEMENTAL 64 /* DV 8.1 as hvc1 with supplemental Dolby Vision signalling */
 typedef struct SbdSrc SbdSrc;
 typedef int (*sbd_read)(void *ud, long long pos, unsigned char *buf, int len);   /* bytes read, 0 at the end, < 0 failed */
 typedef int (*sbd_write)(void *ud, const unsigned char *p, int n);                /* n, or < 0 to stop the run */
@@ -23,6 +26,7 @@ typedef struct {
   int joc, bandwidth;            /* JOC complexity index (0 when absent), estimated variant bits/s */
   char videoCodec[64], audioCodec[16], videoRange[4], language[16];
   double fps; /* HLS CODECS values for fMP4 */
+  char supplementalCodec[32];
 } sbd_info;
 typedef struct { long long bytes; long vpkts, apkts; double first, last, cpu, wall, readWait; int fresh; size_t peakQueue; long rpuOk, rpuBad, elDropped; } sbd_stats;
 typedef struct {

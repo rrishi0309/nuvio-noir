@@ -4,6 +4,8 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urljoin
 from urllib.request import urlopen
 
@@ -18,9 +20,9 @@ def fetch(url):
 
 
 @contextlib.contextmanager
-def proxy(root, source, convert):
-    args = [root / "cmaf_proxy", source] + (["dv81"] if convert else [])
-    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def proxy(root, source, convert=False, variant=None, log=None):
+    args = [root / "cmaf_proxy", source] + (["dv81"] if convert else []) + ([variant] if variant else [])
+    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
     try:
         url = p.stdout.readline().strip()
         assert url, "proxy did not open the fixture"
@@ -96,23 +98,25 @@ def add_joc(data, complexity):
     return frames
 
 
-def init_check(data, profile, complexity):
+def init_check(data, profile, complexity, video_tag):
     assert [tag for tag, _, _ in boxes(data)] == [b"ftyp", b"moov"]
     tracks = {tag: (path[-1], end) for tag, path, end in samples(data)}
-    assert set(tracks) == {b"ec-3", b"dvhe" if profile else b"hev1"}, tracks
+    assert set(tracks) == {b"ec-3", video_tag}, tracks
     a, end = tracks[b"ec-3"]
     a, end = child(data, b"dec3", a + 36, end)
     dec3 = data[a + 8:end]
     assert len(dec3) == (7 if complexity else 5), dec3.hex()
     if complexity:
         assert dec3[-2:] == bytes([1, complexity]), dec3.hex()
+    v, end = tracks[video_tag]
+    hvc, hvc_end = child(data, b"hvcC", v + 86, end)
     if profile:
-        a, end = tracks[b"dvhe"]
-        a, _ = child(data, b"dvvC" if profile >= 8 else b"dvcC", a + 86, end)
+        a, _ = child(data, b"dvvC" if profile >= 8 else b"dvcC", v + 86, end)
         flags = int.from_bytes(data[a + 10:a + 12], "big")
         assert flags >> 9 == profile and flags & 7 == 5 and (flags >> 3) & 63 == 6
         if profile == 8:
             assert data[a + 12] >> 4 == 1
+    return data[hvc + 8:hvc_end]
 
 
 def packet_hashes(path):
@@ -123,7 +127,8 @@ def packet_hashes(path):
     return [p["data_hash"] for p in json.loads(result)["packets"]]
 
 
-def fragment_info(fragment):
+def fragment_info(fragment, count=1):
+    assert [tag for tag, _, _ in boxes(fragment)] == [b"moof", b"mdat"]
     moof, end = child(fragment, b"moof")
     child(fragment, b"mdat")
     mfhd, _ = child(fragment, b"mfhd", moof + 8, end)
@@ -136,29 +141,92 @@ def fragment_info(fragment):
         track = struct.unpack_from(">I", fragment, tfhd + 12)[0]
         tfdt, _ = child(fragment, b"tfdt", trak + 8, limit)
         times[track] = struct.unpack_from(">Q" if fragment[tfdt + 8] else ">I", fragment, tfdt + 12)[0]
-    assert len(times) == 1
+    assert len(times) == count
     return sequence, times
 
 
-def check(root, source, profile, complexity, seek=False, convert=False):
-    with proxy(root, source, convert) as url:
+def base_codec(hvcc):
+    profile = hvcc[1] & 31
+    space = ('', 'A', 'B', 'C')[hvcc[1] >> 6]
+    compatibility = int(f'{int.from_bytes(hvcc[2:6], "big"):032b}'[::-1], 2)
+    tier = 'H' if hvcc[1] & 32 else 'L'
+    constraints = ''.join(f'.{n:02X}' for n in hvcc[6:12].rstrip(b'\0'))
+    return f'hvc1.{space}{profile}.{compatibility:X}.{tier}{hvcc[12]}{constraints}'
+
+
+def segment_names(playlist, init_name):
+    assert f'#EXT-X-MAP:URI="{init_name}"' in playlist and playlist.endswith("#EXT-X-ENDLIST\n")
+    names = [line for line in playlist.splitlines() if line.endswith(".m4s")]
+    assert len(names) == 3, playlist
+    return names
+
+
+def check_audio_first(root, source):
+    with tempfile.TemporaryFile(mode='w+') as log:
+        with proxy(root, source, log=log) as url:
+            with urlopen(urljoin(url, 'a0.m4s'), timeout=10) as early_audio:
+                assert fetch(urljoin(url, '0.m4s'))
+                assert early_audio.read()
+            assert fetch(urljoin(url, '1.m4s'))
+        log.seek(0)
+        trace = log.read()
+        assert trace.count('[dts] segment 0 ') == 1, trace
+
+
+def check_muxed(root, url, init, source, master):
+    assert '#EXT-X-MEDIA:' not in master and 'AUDIO=' not in master and 'CHANNELS=' not in master and 'audio.m3u8' not in master, master
+    assert [line for line in master.splitlines() if line and not line.startswith('#')] == ['index.m3u8'], master
+    for name in ('audio.m3u8', 'audio-init.mp4', 'a0.m4s'):
+        try:
+            fetch(urljoin(url, name))
+        except HTTPError as error:
+            assert error.code == 404
+        else:
+            raise AssertionError(f'muxed route served {name}')
+    names = segment_names(fetch(urljoin(url, "index.m3u8")).decode(), "init.mp4")
+    frags = [fetch(urljoin(url, name)) for name in names]
+    times = []
+    for seq, fragment in enumerate(frags, 1):
+        number, timestamps = fragment_info(fragment, 2)
+        assert number == seq and timestamps.keys() == {1, 2}, (number, seq, timestamps)
+        times.append(timestamps)
+    assert all(times[0][track] < times[1][track] < times[2][track] for track in (1, 2)), times
+    fetch(urljoin(url, names[0]))
+    number, timestamps = fragment_info(fetch(urljoin(url, names[2])), 2)
+    assert number == 3 and all(abs(timestamps[track] - times[2][track]) <= 90 for track in (1, 2))
+    output = root / 'muxed.mp4'
+    output.write_bytes(init + b''.join(frags))
+    assert packet_hashes(source) == packet_hashes(output)
+    ffmpeg('-i', url, '-f', 'null', '-')
+
+
+def check(root, source, profile, complexity, seek=False, convert=False, variant=None):
+    with proxy(root, source, convert, variant) as url:
         master = fetch(url).decode()
         assert "#EXT-X-STREAM-INF:" in master and ',ec-3"' in master and (not profile or "VIDEO-RANGE=PQ" in master), master
+        tag = b"hev1" if not profile else b"dvh1" if variant == "dvh1" else b"hvc1" if variant == "supplemental" else b"dvhe"
+        init = fetch(urljoin(url, "init.mp4"))
+        hvcc = init_check(init, profile, complexity, tag)
+        if variant == "supplemental":
+            assert f'CODECS="{base_codec(hvcc)},ec-3"' in master, master
+            assert 'SUPPLEMENTAL-CODECS="dvh1.08.06/db1p"' in master, master
+        else:
+            assert 'SUPPLEMENTAL-CODECS' not in master, master
+            if profile:
+                assert f'CODECS="{tag.decode()}.{profile:02}.06,ec-3"' in master, master
+        if variant == "muxed":
+            check_muxed(root, url, init, source, master)
+            return
         assert f'CHANNELS="{str(complexity) + "/JOC" if complexity else "6"}"' in master, master
-        if profile:
-            assert f'CODECS="dvhe.{profile:02}.06,ec-3"' in master, master
         assert 'URI="audio.m3u8"' in master
-        init_check(fetch(urljoin(url, "init.mp4")), profile, complexity)
         results = {}
         for kind, media, track in [("video", "index.m3u8", 1), ("audio", "audio.m3u8", 2)]:
             playlist = fetch(urljoin(url, media)).decode()
-            assert f'#EXT-X-MAP:URI="{kind}-init.mp4"' in playlist and playlist.endswith("#EXT-X-ENDLIST\n")
             init = fetch(urljoin(url, f"{kind}-init.mp4"))
             assert [tag for tag, _, _ in boxes(init)] == [b"ftyp", b"moov"]
             sample = list(samples(init))
-            assert len(sample) == 1 and sample[0][0] == (b"ec-3" if track == 2 else b"dvhe" if profile else b"hev1")
-            names = [line for line in playlist.splitlines() if line.endswith(".m4s")]
-            assert len(names) == 3, playlist
+            assert len(sample) == 1 and sample[0][0] == (b"ec-3" if track == 2 else tag)
+            names = segment_names(playlist, f"{kind}-init.mp4")
             results[track] = (init, names)
         assert fetch(urljoin(url, results[2][1][1]))  # a cache miss with audio requested first
         vinit, video = results[1]
@@ -192,6 +260,7 @@ def check(root, source, profile, complexity, seek=False, convert=False):
 
 
 root = Path(sys.argv[1])
+check_audio_first(root, root / "input.mkv")
 check(root, root / "input.mkv", 0, 0, seek=True)
 ffmpeg("-i", root / "input.mkv", "-map", "0:v", "-c", "copy", root / "video.mp4")
 ffmpeg("-i", root / "input.mkv", "-map", "0:a", "-c", "copy", "-f", "eac3", root / "audio.eac3")
@@ -203,4 +272,9 @@ for profile, complexity in [(5, 16), (8, 12), (7, 16)]:
     ffmpeg("-i", root / "dovi.mp4", "-i", root / "joc.eac3", "-map", "0:v", "-map", "1:a",
            "-c", "copy", "-strict", "unofficial", "-y", root / "dovi.mkv")
     check(root, root / "dovi.mkv", 8 if profile == 7 else profile, complexity, convert=profile == 7)
-print("fMP4 playlists, Dolby configuration, JOC complexity, seek timing and copied audio passed")
+    if profile == 8:
+        for variant in ("dvh1", "muxed", "supplemental"):
+            check(root, root / "dovi.mkv", 8, complexity, seek=True, variant=variant)
+    if profile == 7:
+        check(root, root / "dovi.mkv", 8, complexity, convert=True, variant="supplemental")
+print("fMP4 playlists and init segments passed for all variants, with JOC, seek timing and copied audio")

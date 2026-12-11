@@ -64,7 +64,7 @@ struct SbdSrc {
   int vEof, aEof, needKey; double keyAt;
   int64_t grid; int gridOn; double audioFrom;
   size_t peak; sbd_stats *st;
-  int mp4, prime, wroteV, wroteA;
+  int mp4, muxed, prime, wroteV, wroteA; const char *mp4Tag;
   unsigned char *init[3]; size_t initLen[3];
   sbd_write audioWrite; void *audioUd; int fragmentTrack, fragmentTracks;
   int copyA, dv81; uint8_t desc[16]; int descLen; /* desc: the video's PMT descriptors (Dolby Vision), descLen 0 none */
@@ -326,8 +326,8 @@ static int mux_open(SbdSrc *s, char *err, int errn) {
   if (s->mp4) {
     s->oc->pb->write_data_type = mp4_write;
     s->oc->strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL; /* MOV writes the Dolby configuration box at this level. */
-    /* In-band parameter sets are kept, including a keyframe's PPS when it differs from the header. */
-    v->codecpar->codec_tag = s->info.dvOut ? MKTAG('d','v','h','e') : MKTAG('h','e','v','1');
+    /* Keep the keyframe's parameter sets even in the tag trials: its PPS can differ from the header. */
+    v->codecpar->codec_tag = AV_RL32(s->mp4Tag);
     if (s->dv81) {
       AVPacketSideData *sd = (AVPacketSideData *)av_packet_side_data_get(v->codecpar->coded_side_data, v->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
       AVDOVIDecoderConfigurationRecord *dv = sd ? (void *)sd->data : NULL;
@@ -341,9 +341,9 @@ static int mux_open(SbdSrc *s, char *err, int errn) {
       }
     }
     s->oc->output_ts_offset = av_rescale_q(LOOK * s->fd, s->vtb, AV_TIME_BASE_Q);
-    av_dict_set(&o, "movflags", "+cmaf+delay_moov+frag_custom+frag_discont+skip_sidx+separate_moof", 0);
+    av_dict_set(&o, "movflags", s->muxed ? "+cmaf+delay_moov+frag_custom+frag_discont+skip_sidx" : "+cmaf+delay_moov+frag_custom+frag_discont+skip_sidx+separate_moof", 0);
     av_dict_set(&o, "use_editlist", "0", 0);
-    av_dict_set_int(&o, "fragment_index", (int64_t)s->runSeg * 2 + 1, 0);
+    av_dict_set_int(&o, "fragment_index", (int64_t)s->runSeg * (s->muxed ? 1 : 2) + 1, 0);
   } else {
     /* Keep the same offset even when the TS muxer opens again after a seek. */
     s->oc->output_ts_offset = 10 * AV_TIME_BASE;
@@ -379,13 +379,13 @@ static void src_free(SbdSrc *s) {
 }
 static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
 static int sbd_run(SbdSrc *, int, double, sbd_write, void *, volatile int *, sbd_stats *, char *, int);
-/* RFC 6381 HEVC string for the base layer when there is no Dolby configuration. */
-static int hevc_codec(const AVCodecParameters *v, char *out, size_t cap) {
-  const uint8_t *h = v->extradata; if (v->extradata_size < 23 || h[0] != 1) return 0;
+/* RFC 6381 HEVC string from a configuration record. */
+static int hevc_codec(const uint8_t *h, size_t size, const char *tag, char *out, size_t cap) {
+  if (size < 23 || h[0] != 1) return 0;
   uint32_t compatibility = 0;
   for (int i = 0; i < 32; i++) compatibility |= (uint32_t)((h[2 + i / 8] >> (7 - i % 8)) & 1) << i;
   char space[2] = { "\0ABC"[h[1] >> 6], 0 };
-  size_t n = (size_t)snprintf(out, cap, "hev1.%s%d.%X.%c%d", space, h[1] & 31, compatibility, h[1] & 32 ? 'H' : 'L', h[12]);
+  size_t n = (size_t)snprintf(out, cap, "%s.%s%d.%X.%c%d", tag, space, h[1] & 31, compatibility, h[1] & 32 ? 'H' : 'L', h[12]);
   int last = 11; while (last >= 6 && !h[last]) last--;
   for (int i = 6; i <= last && n < cap; i++) n += (size_t)snprintf(out + n, cap - n, ".%02X", h[i]);
   return n < cap;
@@ -433,8 +433,8 @@ static int mp4_prepare(SbdSrc *s, volatile int *stop, char *err, int errn) {
   mux_close(s); s->next = -1; s->prime = 0;
   if (r < 0) return -1;
   if (!s->wroteV || !s->wroteA) { snprintf(err, errn, "MP4 needs video and audio packets"); return -1; }
-  size_t n, decLen = 0; const unsigned char *dec3 = init_box(s, "dec3", &decLen);
-  if (!init_box(s, "moov", &n) || !init_box(s, "hvcC", &n) || n < 23 || !init_box(s, s->info.dvOut ? "dvhe" : "hev1", &n) ||
+  size_t n, hvcLen = 0, decLen = 0; const unsigned char *dec3 = init_box(s, "dec3", &decLen), *hvcc = init_box(s, "hvcC", &hvcLen);
+  if (!init_box(s, "moov", &n) || !hvcc || hvcLen < 23 || !init_box(s, s->mp4Tag, &n) ||
       (s->info.dvOut && !init_box(s, s->info.dvOut > 7 ? "dvvC" : "dvcC", &n)) ||
       (!strcmp(s->info.audioCodec, "ec-3") && (!init_box(s, "ec-3", &n) || decLen < 5))) {
     snprintf(err, errn, "incomplete MP4 initialization"); return -1;
@@ -445,7 +445,10 @@ static int mp4_prepare(SbdSrc *s, volatile int *stop, char *err, int errn) {
     for (int i = 0; i < sub && off + 3 <= decLen; i++) off += (dec3[off + 2] & 0x1e) ? 4 : 3;
     if (off + 2 <= decLen && (dec3[off] & 1)) s->info.joc = dec3[off + 1];
   }
-  if (mp4_init_track(s, 1) < 0 || mp4_init_track(s, 2) < 0) {
+  if (s->info.supplementalCodec[0] && !hevc_codec(hvcc, hvcLen, s->mp4Tag, s->info.videoCodec, sizeof s->info.videoCodec)) {
+    snprintf(err, errn, "unsupported MP4 base-layer configuration"); return -1;
+  }
+  if (!s->muxed && (mp4_init_track(s, 1) < 0 || mp4_init_track(s, 2) < 0)) {
     snprintf(err, errn, "MP4 track initialization"); return -1;
   }
   return 0;
@@ -474,7 +477,7 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
   if (!bf || av_bsf_alloc(bf, &s->bsf) < 0) { snprintf(err, errn, "no bitstream filter"); goto fail; }
   avcodec_parameters_copy(s->bsf->par_in, V->codecpar); s->bsf->time_base_in = s->vtb;
   if ((r = av_bsf_init(s->bsf)) < 0) { say(err, errn, "bitstream filter", r); goto fail; }
-  s->mp4 = !!(flags & SBD_FMP4);
+  s->mp4 = !!(flags & SBD_FMP4); s->muxed = s->mp4 && (flags & SBD_MUXED);
   if (s->mp4 && (!(flags & SBD_COPYAUDIO) || V->codecpar->codec_id != AV_CODEC_ID_HEVC || (flags & SBD_NOINDEX))) {
     snprintf(err, errn, "fMP4 needs indexed HEVC with copied audio"); goto fail;
   }
@@ -486,11 +489,17 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
       if (dv->dv_profile == 7 && (flags & SBD_DV81)) { s->dv81 = 1; s->info.dvOut = 8; dv_desc(s, 8, dv->dv_level, 1); }   /* 8.1: an HDR10 base */
       else if ((dv->dv_profile == 8 || dv->dv_profile == 5) && !dv->el_present_flag) { s->info.dvOut = dv->dv_profile; dv_desc(s, dv->dv_profile, dv->dv_level, dv->dv_bl_signal_compatibility_id); } } }
   if (s->mp4) {
-    if (s->info.dvOut) snprintf(s->info.videoCodec, sizeof s->info.videoCodec, "dvhe.%02d.%02d", s->info.dvOut, (s->desc[11] >> 3) | ((s->desc[10] & 1) << 5));
-    else if (s->info.dvIn || !hevc_codec(V->codecpar, s->info.videoCodec, sizeof s->info.videoCodec)) {
+    int compat = s->desc[12] >> 4, level = (s->desc[11] >> 3) | ((s->desc[10] & 1) << 5);
+    if (flags & SBD_SUPPLEMENTAL) {
+      if (s->info.dvOut != 8 || compat != 1) { snprintf(err, errn, "supplemental signalling needs a Dolby Vision 8.1 picture"); goto fail; }
+      s->mp4Tag = "hvc1";
+      snprintf(s->info.supplementalCodec, sizeof s->info.supplementalCodec, "dvh1.08.%02d/db1p", level);
+    } else if (s->info.dvOut) {
+      s->mp4Tag = flags & SBD_DVH1 ? "dvh1" : "dvhe";
+      snprintf(s->info.videoCodec, sizeof s->info.videoCodec, "%s.%02d.%02d", s->mp4Tag, s->info.dvOut, level);
+    } else if ((flags & SBD_DVH1) || s->info.dvIn || !hevc_codec(V->codecpar->extradata, V->codecpar->extradata_size, "hev1", s->info.videoCodec, sizeof s->info.videoCodec)) {
       snprintf(err, errn, "unsupported fMP4 video configuration"); goto fail;
-    }
-    int compat = s->desc[12] >> 4;
+    } else s->mp4Tag = "hev1";
     const char *range = s->info.dvOut ? compat == 4 ? "HLG" : compat == 2 ? "SDR" : "PQ" :
       V->codecpar->color_trc == AVCOL_TRC_SMPTE2084 ? "PQ" : V->codecpar->color_trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG" : "SDR";
     snprintf(s->info.videoRange, sizeof s->info.videoRange, "%s", range);

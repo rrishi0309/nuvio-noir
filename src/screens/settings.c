@@ -78,7 +78,8 @@ static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "
 static const Opt DTSM[] = { { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" } }; /* DTS sound: found out by playing, always converted, or left to the TV */
 static const Opt SNDM[] = { { "auto", "Auto" }, { "speakers", "TV speakers or LG wireless speakers (FlexConnect)" }, { "receiver", "Receiver or soundbar over eARC (TrueHD + Atmos passthrough)" } };
 static const Opt DVAM[] = { { "auto", "Auto" }, { "atmos", "Prefer Atmos" }, { "vision", "Prefer Dolby Vision" } };
-static const Opt DVA_ROUTE[] = { { "auto", "Auto" }, { "direct", "Direct file" }, { "ts", "Re-stream (TS)" }, { "fmp4", "Re-stream (fMP4)" } };
+static const Opt DVA_ROUTE[] = { { "auto", "Auto" }, { "direct", "Direct file" }, { "ts", "Re-stream (TS)" }, { "fmp4", "Re-stream (fMP4)" },
+  { "dvh1", "Re-stream (fMP4, dvh1)" }, { "muxed", "Re-stream (fMP4, muxed audio)" }, { "supplemental", "Re-stream (fMP4, 8.1 signalling)" } };
 static const Opt ASPECT[] = { { "fit", "Original" }, { "fill", "Fill the screen" }, { "zoom", "Zoom" } };
 static const Opt SIZES[] = { { "0", "72%" }, { "1", "80%" }, { "2", "100%" }, { "3", "120%" }, { "4", "140%" }, { "5", "160%" }, { "6", "180%" }, { "7", "200%" }, { "8", "225%" }, { "9", "250%" }, { "10", "300%" } };
 static const Opt COLORS[] = { { "#ffffff", "White" }, { "#ffe600", "Yellow" }, { "#00e5ff", "Cyan" } };
@@ -237,7 +238,7 @@ static int about_opts(void) {
   { extern int crashrep_available(void); if (crashrep_available()) { extern int crashrep_summaries_built(void); int sm = crashrep_summaries_built(); set_s(&supS[n++], "crashReports", sm ? "Send crash and device reports" : "Send crash reports", "", OO, 2, sm ? "true" : "false"); } /* (one switch for both: the owner, 2026-12-01) */ } /* (only a crash: sealed, kept 30 days; core/crashrep.c. Help improve playback: a short summary after a film, no title or address: crashrep_film_end. Both on by default, the owner 2026-12-01) */
   /* (no Discord row: that community is Stremio Origin's, not this fork's) */
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "", OO, 2, "false"); /* under it: the list scrolls to it */
-  set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Applies when you reopen a Dolby Vision MKV.", DVA_ROUTE, 4, "auto"); supS[n - 1].sub = 1;
+  set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Applies when you reopen a Dolby Vision MKV.", DVA_ROUTE, sizeof DVA_ROUTE / sizeof *DVA_ROUTE, "auto"); supS[n - 1].sub = 1;
   return n;
 }
 /* Cache torrents on USB: a switch for the drive there (kept per drive), greyed with "No drive" when there is none */
