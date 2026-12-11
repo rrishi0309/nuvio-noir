@@ -740,17 +740,21 @@ static const float mV[][2] = { { 0, .26f }, { .10f, 0 }, { .32f, 0 }, { .46f, .1
 static const float mH[][2] = { { 0, .84f }, { .32f, .5f }, { .62f, .12f }, { 1, 0 } };
 static const float dV[][2] = { { 0, .18f }, { .12f, 0 }, { .5f, 0 }, { .7f, .32f }, { .86f, .7f }, { 1, .92f } };
 static const float dH[][2] = { { 0, .78f }, { .34f, .42f }, { .6f, .06f }, { 1, 0 } };
-/* the hero box (Nuvio's stops, docs/design/SPEC.md 3.1): a left feather over the box's first 45% at 1 / .86 / .56 / .16 / 0
-   for 0 / 22 / 46 / 76 / 100%, a bottom feather over its last 18% at 0 / .25 / .67 / 1 for 0 / 45 / 78 / 100%; outside it the
-   page itself */
-static const float hbL[][2] = { { 0, 1 }, { .22f, .86f }, { .46f, .56f }, { .76f, .16f }, { 1, 0 } };
+/* the hero box (docs/design/SPEC.md 3.1, Nuvio's feathers): a left feather over the box's first 45% at 1 / .94 / .78 / .36 / 0
+   for 0 / 22 / 46 / 76 / 100%, a bottom feather from y 400 to 560 at 0 / .25 / .67 / 1 for 0 / 45 / 78 / 100%, black below it;
+   outside it the page itself. (Nuvio's own stops, 1 / .86 / .56 / .16 / 0 and the last 18% of the box, left the hero's
+   description at 2:1 on a bright picture and the focused row's cards, from y 564, on the picture: Gemini's review, M3.
+   Now the description's end, x 910, keeps 4:1 on white art and the row stands on black, as the spec's drawing shows) */
+static const float hbL[][2] = { { 0, 1 }, { .22f, .94f }, { .46f, .78f }, { .76f, .36f }, { 1, 0 } };
 static const float hbB[][2] = { { 0, 0 }, { .45f, .25f }, { .78f, .67f }, { 1, 1 } };
-#define HB_FL 0.45f /* the left feather's share of the box's width */
-#define HB_FB 0.18f /* the bottom feather's share of its height */
+#define HB_FL 0.45f    /* the left feather's share of the box's width */
+#define HB_FB0 400.0f  /* the bottom feather's top */
+#define HB_FB1 560.0f  /* ... and its foot: black from here to the box's (the focused row's cards, lifted, start at 555) */
+#define HB_EDGE 32.0f  /* the grain fades out this far from the box's black edges: #000 beside #000, never a lit seam (M2) */
 static float hb_x(void) { return app_rtl() ? SB_W - NX_HERO_X - NX_HERO_W : NX_HERO_X; } /* the box's left, mirrored */
 static float vig_at(int detail, int rtl, float u, float v) {
   if (detail == BG_HERO) { float x = (rtl ? 1 - u : u) * SB_W, y = v * SB_H; if (x < NX_HERO_X || y > NX_HERO_H) return 1;
-    float a1 = lin_at(hbL, 5, (x - NX_HERO_X) / (NX_HERO_W * HB_FL)), a2 = lin_at(hbB, 4, (y - NX_HERO_H * (1 - HB_FB)) / (NX_HERO_H * HB_FB));
+    float a1 = lin_at(hbL, 5, (x - NX_HERO_X) / (NX_HERO_W * HB_FL)), a2 = lin_at(hbB, 4, (y - HB_FB0) / (HB_FB1 - HB_FB0));
     return 1 - (1 - a1) * (1 - a2); }
   float hx = rtl ? 1 - u : u, a1, a2, a3 = 0;
   if (detail) { a1 = lin_at(dV, 6, v); a2 = lin_at(dH, 4, hx); }
@@ -787,11 +791,12 @@ static void bg_picture(const BgLayer *l, float alpha) {
 }
 /* the hero box's feathers: each stop to the next one two-stop gradient (made once per picture, in its bake) */
 static void hb_shading(float alpha) {
-  int rtl = app_rtl(); float bx = hb_x(), fw = NX_HERO_W * HB_FL, fy = NX_HERO_H * (1 - HB_FB), fh = NX_HERO_H * HB_FB;
+  int rtl = app_rtl(); float bx = hb_x(), fw = NX_HERO_W * HB_FL, fy = HB_FB0, fh = HB_FB1 - HB_FB0;
   for (int i = 0; i + 1 < 5; i++) { float x0 = fw * hbL[i][0], x1 = fw * hbL[i + 1][0]; uint32_t a = PAGE_A((int)(255 * alpha * hbL[i][1] + .5f)), b = PAGE_A((int)(255 * alpha * hbL[i + 1][1] + .5f));
     if (!rtl) gfx_rrect_h(bx + x0, 0, x1 - x0, NX_HERO_H, 0, a, b); else gfx_rrect_h(bx + NX_HERO_W - x1, 0, x1 - x0, NX_HERO_H, 0, b, a); }
   for (int i = 0; i + 1 < 4; i++) { float y0 = fy + fh * hbB[i][0], y1 = fy + fh * hbB[i + 1][0];
     gfx_rrect_v(bx, y0, NX_HERO_W, y1 - y0, 0, PAGE_A((int)(255 * alpha * hbB[i][1] + .5f)), PAGE_A((int)(255 * alpha * hbB[i + 1][1] + .5f))); }
+  gfx_rect(bx, HB_FB1, NX_HERO_W, NX_HERO_H - HB_FB1, PAGE_A((int)(255 * alpha + .5f)));
 }
 static void bg_shading(int mode, float alpha) { if (mode == BG_HERO) { hb_shading(alpha); return; } vig_draw(mode, PAGE_A((int)(255 * alpha + .5f)), SB_H); } /* (in the page's own colour: it melts into it) */
 /* a still backdrop as the pages draw theirs (a picture of a page: the guide's): the page's colour, the picture at its
@@ -811,8 +816,12 @@ static int bg_bake(BgLayer *l) {
   bg_picture(l, 1); bg_shading(l->mode, 1);
   if (l->mode == BG_HERO) { /* the grain (as the glass has), baked in: the feathers' dark steps never band on the panel */
     GLuint nt = glass_grain_tex(); float ts = 128.0f * SB_W / BGW, bx = hb_x(); /* (one texel of noise per texel of the bake) */
-    for (float ty = 0; ty < NX_HERO_H; ty += ts) for (float tx = bx; tx < bx + NX_HERO_W; tx += ts) { float w = fminf(ts, bx + NX_HERO_W - tx), h = fminf(ts, NX_HERO_H - ty);
-      gfx_alpha_tex_uv(nt, tx, ty, w, h, WHITE_A(5), 0, 0, w / ts, h / ts); gfx_alpha_tex_uv(nt, tx, ty, w, h, BLACK_A(6), 1, 1, 1 - w / ts, 1 - h / ts); } }
+    for (float ty = 0; ty < HB_FB1; ty += ts) for (float tx = bx; tx < bx + NX_HERO_W; tx += ts) { float w = fminf(ts, bx + NX_HERO_W - tx), h = fminf(ts, HB_FB1 - ty);
+      gfx_alpha_tex_uv(nt, tx, ty, w, h, WHITE_A(5), 0, 0, w / ts, h / ts); gfx_alpha_tex_uv(nt, tx, ty, w, h, BLACK_A(6), 1, 1, 1 - w / ts, 1 - h / ts); }
+    /* the edges that are black (the feather's start, the black foot): the grain eased back to #000 over HB_EDGE, so the box
+       never shows as a faintly lit rectangle beside the page's black (the picture there is 97% dark already) */
+    if (!app_rtl()) gfx_rrect_h(bx, 0, HB_EDGE, HB_FB1, 0, PAGE, PAGE_A(0)); else gfx_rrect_h(bx + NX_HERO_W - HB_EDGE, 0, HB_EDGE, HB_FB1, 0, PAGE_A(0), PAGE);
+    gfx_rrect_v(bx, HB_FB1 - HB_EDGE, NX_HERO_W, HB_EDGE, 0, PAGE_A(0), PAGE); }
   gfx_target_end();
   snprintf(l->bakedUrl, sizeof l->bakedUrl, "%s", l->url); l->bakedMode = l->mode; l->bakedRtl = app_rtl(); l->bakedOk = 1;
   return 1;
