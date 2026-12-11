@@ -14,13 +14,26 @@ Default picture and sound preference: **Dolby Vision + Dolby Atmos**.
 
 ## M1: Atmos and Dolby Vision first
 
-Done in code and tests (Mac + webOS builds, ranking/sound-path/conversion tests); not yet verified on the C6.
+The primary setup is **LG Sound Suite M5 speakers over Dolby Atmos FlexConnect**: the TV
+decodes the sound, so Atmos means **DD+ Atmos (E-AC-3 JOC)**. TrueHD can't play on this
+path at all; it only matters with an eARC receiver.
 
-Root cause (from Origin's source): `src/core/best.c` sets `c.truehd = 0` on every LG set,
-and `aud_bad()` in `src/screens/player.c` treats TrueHD as unplayable. So the player either
-switches to a lossy companion track or converts TrueHD to Dolby Digital 5.1
-(`dts_convert` → `hls_conv_start`), and Atmos is lost either way. Legacy just hands
-TrueHD to the TV, which passes it to an eARC receiver.
+### Where Atmos gets lost
+
+Two places in Origin's code:
+
+1. **TrueHD** (`src/core/best.c` `c.truehd = 0`, `aud_bad()` in `src/screens/player.c`):
+   it's converted to Dolby Digital 5.1 or swapped for a lossy companion track. This only
+   costs Atmos with an eARC receiver. (Fixed in v1 below.)
+2. **Dolby Vision in MKV** (the main one for FlexConnect): `dv7_wanted()` in
+   `src/screens/player.c` sends profile 7, and profile 8/5 without EL, through the local
+   re-streamer (`src/core/hproxy.c`), because the TV showed DV-in-MKV as HDR10. The
+   re-stream is MPEG-TS HLS with no `CODECS` or `CHANNELS="16/JOC"` signalling, and on
+   2025+ sets the stream is named HLS (`hls_address()` in `video_webos.c`). An E-AC-3 JOC
+   track copied into that is likely to play as plain 5.1. To be confirmed on the C6 (the
+   player reports the TV's `immersive` flag per track).
+
+### v1: done in code and tests, not yet verified on the C6
 
 - [x] Detect the sound path: `com.webos.settingsservice` `soundOutput` /
       `digitalSoundOutput` (plus the eARC setting). With ARC/eARC + passthrough, TrueHD is
@@ -31,6 +44,17 @@ TrueHD to the TV, which passes it to an eARC receiver.
       SDR; TrueHD Atmos when eARC passthrough is on, otherwise DD+ Atmos), always within
       measured bandwidth
 - [x] Player info shows what actually goes out: DV profile, audio codec, Atmos, passthrough
+- [x] Within the chosen language, the DD+ Atmos track is picked over a plain one
+
+### v2: Dolby Vision and Atmos together (next)
+
+- [ ] Re-stream DV as fMP4/CMAF HLS with `dvh1`/`dvvC` and `ec-3`/`dec3` boxes and a
+      master playlist that declares `CODECS` and `CHANNELS="16/JOC"` (FFmpeg's mp4 muxer)
+- [ ] Runtime check: after load, read the TV's `immersive` flag for the playing track; if
+      Atmos was expected and the TV reports none, say so and offer the other choice
+- [ ] Setting **When Dolby Vision and Atmos can't both play**: prefer Atmos (play the MKV
+      directly as HDR10) / prefer Dolby Vision (re-stream). Default: ask once, then remember
+- [ ] Confirm on the C6: DV 8.1 MKV, DV 7 MKV, DV 5 MKV/MP4, each with a DD+ Atmos track
 
 ### Every format, handled
 
@@ -85,18 +109,15 @@ Use the C6's full potential instead of upstream's webOS 3 baseline (ARMv7 cortex
 blur baked once). Research and an on-TV capability report come first
 (`docs/C6-CAPABILITIES.md`, Settings › This TV); the tuning follows what the report shows.
 
-- C6-tuned build: newer CPU target within the TV's ABI (or aarch64 if the userspace is 64-bit)
-- GLES3 path where available: live blur, richer motion, bigger texture budget, sharper artwork
-- 4K and/or 120 Hz UI if the graphics plane offers it
+- C6-tuned build: newer CPU target within the TV's ABI (aarch64 or GLES3 only if the
+  This TV report shows the userspace and driver support them)
 - Media: every Dolby Vision profile the C6 decodes, AV1, and Atmos/TrueHD/DTS as the
   receiver's EDID allows
 - Magic Remote: pointer, scroll wheel, OK-on-hover, gestures
 - Colour buttons and number keys as shortcuts; Back and Home behaving like LG's own apps
-- Voice: the remote's mic for search
 - Picture: let the TV's pipeline do frame-rate matching and Dolby Vision mode switching;
   never fight the TV's own picture modes
 - eARC / HDMI-CEC awareness for the receiver
-- Investigate a 4K UI plane and 120 Hz menus on the C6
 
 ## M4: Nuvio account and everything debrid
 
@@ -105,7 +126,25 @@ blur baked once). Research and an on-TV capability report come first
 - Debrid: Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link through addons, plus
   each service's own cloud library
 - Trakt, Simkl, MDBList
-- Stretch: Nuvio plugins (JavaScript scrapers) through an embedded JS engine
+
+## Not planned
+
+Trimmed after review, because they cost a lot for little on this TV:
+
+- 4K or 120 Hz UI: webOS gives apps a 1080p graphics plane; video is 4K underneath anyway
+- Voice search through the remote's mic
+- Nuvio plugins (JavaScript scrapers): addons cover the same ground
+- Converting DTS to E-AC-3 instead of AC-3: with the TV decoding, there's no audible gain
+
+## How the work is split
+
+- The engine follows upstream Stremio Origin: its fixes are merged, not rewritten. The
+  interface is a hard fork.
+- Hot files (`src/screens/player.c`, `board.c`, `settings.c`) have one owner at a time;
+  parallel branches don't edit them together.
+- New features go in new modules with thin hooks into existing files.
+- Every branch is rebased on `main` before it's merged and must build for Mac and webOS
+  and pass the tests.
 
 ## Rules
 
