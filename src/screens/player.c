@@ -2512,20 +2512,40 @@ static int want_order(const char *out[4]) {
   }
   return n;
 }
+static int audio_file_main(const AudioTracks *a, int i) {
+  int j = a->map[i];
+  return aud_main_name(a->file[i].name) && (j < 0 || aud_main_name(a->native[j].name));
+}
+static int audio_file_quality(const AudioTracks *a, int i, unsigned pass) {
+  const MkvAudio *track = &a->file[i];
+  int j = a->map[i], codec = sound_codec(track->codec);
+  int nativeAtmos = j >= 0 && a->native[j].atmos;
+  int atmos = nativeAtmos || aud_atmos_named(track->name) ||
+              (codec == SOUND_TRUEHD && track->channels >= 8 && sound_codec_passes(codec, pass));
+#if SB_WEBOS
+  if (codec == SOUND_EAC3)
+    atmos = nativeAtmos || audio_file_atmos(a->file, a->nFile, i) != VID_ATMOS_UNPROVEN;
+#endif
+  return track->channels >= 6 ? sound_atmos_priority(codec, atmos, pass, 0) : 0;
+}
+static int audio_language_rank(const char *lang, const char *const want[], int n) {
+  for (int i = 0; i < n; i++)
+    if (lang_match(lang, want[i]))
+      return 4 - i;
+  return 0;
+}
 static int audio_file_default(const AudioTracks *a) {
   if (!a->nFile)
     return 0;
   const char *want[4];
   int nw = want_order(want);
-  int pick = 0, score = -1;
+  int haveMain = 0, pick = 0, score = -1;
+  for (int i = 0; i < a->nFile; i++)
+    haveMain |= audio_file_main(a, i);
   for (int i = 0; i < a->nFile; i++) {
-    const char *lang = a->file[i].lang;
-    int rank = a->file[i].def;
-    for (int k = 0; k < nw; k++)
-      if (lang_match(lang, want[k])) {
-        rank += 2 * (4 - k); /* (a language always above the file's own default flag) */
-        break;
-      }
+    if (haveMain && !audio_file_main(a, i))
+      continue;
+    int rank = 2 * audio_language_rank(a->file[i].lang, want, nw) + a->file[i].def;
     if (rank > score) {
       score = rank;
       pick = i;
@@ -2539,18 +2559,12 @@ static int audio_file_default(const AudioTracks *a) {
   int minChannels = a->file[pick].channels < 6 ? a->file[pick].channels : 6;
   for (int i = 0; i < a->nFile; i++) {
     const MkvAudio *track = &a->file[i];
-    if (aud_convert_needed(track->codec) ||
-        (i != pick && (!lang_match(track->lang, lang) || !aud_main_name(track->name) ||
+    if (aud_convert_needed(track->codec) || (haveMain && !audio_file_main(a, i)) ||
+        (i != pick && (!lang_match(track->lang, lang) ||
                        track->channels < (preferCompanion ? minChannels : 6))))
       continue;
-    int j = a->map[i], codec = sound_codec(track->codec);
-    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(track->name) ||
-                (codec == SOUND_TRUEHD && track->channels >= 8 && sound_codec_passes(codec, pass));
-#if SB_WEBOS
-    if (codec == SOUND_EAC3)
-      atmos = (j >= 0 && a->native[j].atmos) || audio_file_atmos(a->file, a->nFile, i) != VID_ATMOS_UNPROVEN;
-#endif
-    int quality = track->channels >= 6 ? sound_atmos_priority(codec, atmos, pass, 0) : 0;
+    int codec = sound_codec(track->codec);
+    int quality = audio_file_quality(a, i, pass);
     int channels = preferCompanion ? track->channels : 0;
     int codecRank = preferCompanion ? (codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3) : 0;
     if (quality > bestQuality ||
@@ -3084,7 +3098,7 @@ static void dts_fallback_native(int reload, double at, const char *why) {
   P.dts.pickAlt = 1;
   P.dts.pickAltAt = now_();
   P.dts.warned = 1; /* this toast says it: not the TV's refusal on top */
-  fprintf(stderr, "[dts] the original stream, the TV's own way (%s)%s\n", why, reload ? "" : ", as it plays");
+  fprintf(stderr, "[dts] falling back to native audio%s\n", reload ? "" : ", in the current session");
   toast(T("Playing the sound as it is: it may be silent on this TV"), 6000, NULL);
   if (reload) {
     P.autoAudDone = 0;
@@ -3097,45 +3111,42 @@ static void dts_fallback_native(int reload, double at, const char *why) {
   P.dts.prevPick = 0;
   refresh_tray(3);
 }
-/* after a fallback, when the file's tracks aren't read: the TV's own track that isn't DTS or TrueHD, in the wanted
-   language first; its idx, or -1 */
+/* Only native tracks and supported passthrough formats are candidates after a converter failure. */
+static int audio_fallback_codec(const char *codec, unsigned pass) {
+  return codec[0] && (!aud_kind(codec) || sound_codec_passes(sound_codec(codec), pass));
+}
 static int audio_native_playable(const AudioTracks *a) {
   const char *want[4];
-  int nw = want_order(want), pick = -1, score = -1;
+  unsigned pass = best_audio_passthrough();
+  int nw = want_order(want), pick = -1, score = -1, haveMain = 0;
+  for (int i = 0; i < a->nNative; i++)
+    haveMain |= audio_fallback_codec(a->native[i].codec, pass) && aud_main_name(a->native[i].name);
   for (int i = 0; i < a->nNative; i++) {
-    if (!a->native[i].codec[0] || aud_kind(a->native[i].codec))
-      continue; /* (a track without its codec named may be the DTS one) */
-    int rank = 0;
-    for (int k = 0; k < nw; k++)
-      if (lang_match(a->native[i].lang, want[k])) {
-        rank = 4 - k;
-        break;
-      }
-    rank = rank * 4 + sound_atmos_priority(sound_codec(a->native[i].codec), a->native[i].atmos, 0, 0);
+    const VidTrack *track = &a->native[i];
+    if (!audio_fallback_codec(track->codec, pass) || (haveMain && !aud_main_name(track->name)))
+      continue;
+    int kind = sound_codec(track->codec);
+    int atmos = track->atmos || aud_atmos_named(track->name) ||
+                (kind == SOUND_TRUEHD && track->channels >= 8 && sound_codec_passes(kind, pass));
+    int rank = 4 * audio_language_rank(track->lang, want, nw) + sound_atmos_priority(kind, atmos, pass, 0);
     if (rank > score) {
       score = rank;
-      pick = a->native[i].idx;
+      pick = track->idx;
     }
   }
   return pick;
 }
-/* after a fallback: the file's track the TV plays (not DTS or TrueHD) in the wanted language first; -1 if none */
 static int audio_file_playable(const AudioTracks *a) {
   const char *want[4];
-  int nw = want_order(want), pick = -1, score = -1;
+  unsigned pass = best_audio_passthrough();
+  int nw = want_order(want), pick = -1, score = -1, haveMain = 0;
+  for (int i = 0; i < a->nFile; i++)
+    haveMain |= a->map[i] >= 0 && audio_fallback_codec(a->file[i].codec, pass) && audio_file_main(a, i);
   for (int i = 0; i < a->nFile; i++) {
-    if (aud_kind(a->file[i].codec) || a->map[i] < 0)
+    const MkvAudio *track = &a->file[i];
+    if (a->map[i] < 0 || !audio_fallback_codec(track->codec, pass) || (haveMain && !audio_file_main(a, i)))
       continue;
-    int rank = a->file[i].def;
-    for (int k = 0; k < nw; k++)
-      if (lang_match(a->file[i].lang, want[k])) {
-        rank += 2 * (4 - k);
-        break;
-      }
-    int j = a->map[i];
-    int atmos = a->native[j].atmos || aud_atmos_named(a->file[i].name);
-    rank = (rank - a->file[i].def) * 4 + 2 * sound_atmos_priority(sound_codec(a->file[i].codec), atmos, 0, 0) +
-           a->file[i].def;
+    int rank = 8 * audio_language_rank(track->lang, want, nw) + 2 * audio_file_quality(a, i, pass) + track->def;
     if (rank > score) {
       score = rank;
       pick = i;
@@ -3553,7 +3564,7 @@ static void dts_tick(void) {
     P.dts.pickAlt = 0;
     /* the sound that couldn't be converted, or a track the TV doesn't list: one it plays (a late list always: webOS
        may report a hidden track as its first, so the one shown as current proves nothing) */
-    if (kind || j < 0 || late) {
+    if ((kind && !pass) || j < 0 || late) {
       int alt = a.nFile ? audio_file_playable(&a) : -1, idx = alt >= 0 ? a.native[a.map[alt]].idx : -1;
       if (alt < 0) /* (none of the file's matched surely: the TV's own list, by its codecs) */
         idx = audio_native_playable(&a);

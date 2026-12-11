@@ -16,6 +16,7 @@ void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   strcpy(pri, "eng");
   fb[0] = 0;
 }
+int video_audio_current(void) { return -1; }
 int video_audio_unsupported(void) {
   return 0;
 }
@@ -68,6 +69,38 @@ static void dolby_tv_readings(void) {
   assert(hls_video_refused("unsupported video codec", 1));
 }
 
+static void fallback_tracks(void) {
+  AudioTracks a = { .nFile = 2, .nNative = 2, .map = { 0, 1 },
+                    .file = { { .codec = "A_AC3", .lang = "eng", .channels = 6, .def = 1 },
+                              { .codec = "A_EAC3", .lang = "eng", .channels = 6 } } };
+  passthrough = 0;
+  strcpy(P.st.filename, "Release.DD+ Atmos.mkv");
+  assert(audio_file_default(&a) == 1 && audio_file_playable(&a) == 1);
+  strcpy(a.file[1].lang, "spa");
+  assert(audio_file_default(&a) == 0 && audio_file_playable(&a) == 0);
+
+  strcpy(a.file[0].codec, "A_EAC3");
+  strcpy(a.file[0].name, "Commentary Atmos");
+  strcpy(a.file[1].lang, "eng");
+  strcpy(a.file[1].name, "Atmos");
+  assert(audio_file_default(&a) == 1 && audio_file_playable(&a) == 1);
+  P.audioFilePick = 1;
+  assert(audio_file_current(&a) == 0); /* an explicit commentary selection is retained */
+  P.audioFilePick = 0;
+
+  strcpy(a.file[0].codec, "A_TRUEHD");
+  strcpy(a.file[0].name, "Atmos");
+  a.file[0].channels = 8;
+  assert(audio_file_default(&a) == 1 && audio_file_playable(&a) == 1);
+  passthrough = SOUND_PASS_TRUEHD;
+  assert(audio_file_default(&a) == 0 && audio_file_playable(&a) == 0);
+  strcpy(a.file[0].name, "Commentary Atmos");
+  assert(audio_file_default(&a) == 1 && audio_file_playable(&a) == 1);
+  a.native[0] = (VidTrack){ .codec = "TRUEHD", .lang = "eng", .name = "Commentary Atmos", .idx = 5, .channels = 8 };
+  a.native[1] = (VidTrack){ .codec = "EAC3", .lang = "eng", .name = "Atmos", .idx = 6, .channels = 6 };
+  assert(audio_native_playable(&a) == 6);
+}
+
 int main(void) {
   atmos_source_evidence();
   dolby_tv_readings();
@@ -115,6 +148,7 @@ int main(void) {
   assert(audio_file_default(&labeled) == 1);
   passthrough = SOUND_PASS_TRUEHD;
   assert(audio_file_default(&a) == 0);
+  fallback_tracks();
   puts("player audio selection passed");
   return 0;
 }
