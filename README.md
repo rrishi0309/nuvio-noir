@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo-pill.png" width="160" alt="Nuvio Noir icon"></p>
+
 # Nuvio Noir
 
 **Built by Rishi Ramesh.**
