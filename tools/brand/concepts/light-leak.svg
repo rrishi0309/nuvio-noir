@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 160 160">
+  <title>Light leak</title>
+  <defs>
+    <radialGradient id="tile" cx=".34" cy=".27" r=".72">
+      <stop stop-color="#25252d"/>
+      <stop offset="1" stop-color="#121214"/>
+    </radialGradient>
+    <linearGradient id="leak" x1="88" y1="96" x2="50" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset=".04" stop-color="#f8f7f2"/>
+      <stop offset=".48" stop-color="#aab8ef"/>
+      <stop offset="1" stop-color="#3d4767"/>
+    </linearGradient>
+  </defs>
+  <rect width="160" height="160" fill="url(#tile)"/>
+  <path fill="url(#leak)" d="M33 112C21 84 27 57 52 41C77 25 112 28 131 52Q137 59 130 64L50 124Q41 131 33 112Z"/>
+</svg>

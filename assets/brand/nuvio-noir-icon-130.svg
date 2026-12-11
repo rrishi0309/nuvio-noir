@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="130" height="130" viewBox="0 0 130 130">
+  <title>Nuvio Noir · Aperture · 130 px</title>
+  <defs>
+    <radialGradient id="tile" cx=".34" cy=".27" r=".72">
+      <stop stop-color="#25252d"/>
+      <stop offset="1" stop-color="#121214"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="44" y1="20" x2="89" y2="109" gradientUnits="userSpaceOnUse">
+      <stop offset=".39" stop-color="#f8f7f2"/>
+      <stop offset="1" stop-color="#afbcf0"/>
+    </linearGradient>
+  </defs>
+  <rect width="130" height="130" fill="url(#tile)"/>
+  <!-- The larger icon keeps the wider cutout and snaps its extremities to the 130 px grid. -->
+  <path fill="url(#ink)" fill-rule="evenodd"
+    d="M68 21C92 21 109 37 109 60C109 86 88 109 62 109C38 109 21 93 21 70C21 44 42 21 68 21Z
+       M38 58L79 39Q83 37 85 41L94 65Q96 69 92 72L51 91Q47 93 45 89L36 65Q34 61 38 58Z"/>
+</svg>
