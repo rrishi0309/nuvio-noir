@@ -721,9 +721,9 @@ static void boot_mark(const char *what) {
 static void diagnostics_tick(void) {
   static Uint32 last;
   Uint32 now = SDL_GetTicks();
-  if (last && now - last < 500)
+  if (now - last < 500)
     return;
-  last = now | 1;
+  last = now;
   diag_maintain();
   if (!diag_left())
     return;

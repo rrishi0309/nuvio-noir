@@ -351,6 +351,7 @@ static struct {
 #if SB_WEBOS || SB_PREVIEW
   const char *diagFallback;
   char diagError[300], diagVideoCodec[32];
+  int diagHeaderProxy;
 #endif
   double lastPos;
   int isTrailer, isHls;
@@ -818,6 +819,15 @@ static void xline_draw(XLine *x, const char *t, float tx, float y, int px, uint3
 static void set_status(const char *t) {
   snprintf(status, sizeof status, "%s", t ? t : "");
 }
+#if SB_WEBOS || SB_PREVIEW
+static void diag_video_error(char *out, int cap) {
+#if SB_WEBOS
+  video_error_copy(out, cap);
+#else
+  snprintf(out, (size_t)cap, "%s", video_error());
+#endif
+}
+#endif
 /* a stream the app chose (the best one, the next episode's, Resume's remembered one) rather than one picked from a
    list: when it fails before its picture ever ran, the next best is tried by itself, a few times at most */
 #define AUTO_TRIES 5
@@ -3182,13 +3192,17 @@ static void dts_conv_tick(void) {
     /* the whole opening, a Dolby Vision retry included (convT0 is set once for it); P2P: the file's parts come slower
      */
     if (now_() - P.dts.convT0 > (P.isP2p ? 60 : 30) / (P.dts.forced ? 2 : 1)) {
-      if (dv_retry_ts("the converter took too long to open the file"))
+      const char *whyTimeout = "the converter took too long to open the file";
+#if SB_WEBOS || SB_PREVIEW
+      snprintf(P.diagError, sizeof P.diagError, "%s", whyTimeout);
+#endif
+      if (dv_retry_ts(whyTimeout))
         return;
       if (P.dts.copyA && P.dts.dv) {
         audio_restore_native(P.dts.convOrd, P.dts.convAt);
         return;
       }
-      dts_fallback_native(1, P.dts.convAt, "the converter took too long to open the file");
+      dts_fallback_native(1, P.dts.convAt, whyTimeout);
       return;
     }
     int st = hls_conv_poll(url, sizeof url, why, sizeof why, &ci);
@@ -7011,7 +7025,12 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   snprintf(P.alt, sizeof P.alt, "%s", nextAlt);
   nextAlt[0] = 0;
   if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) {
-    hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url);
+    int proxied = hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url);
+#if SB_WEBOS || SB_PREVIEW
+    P.diagHeaderProxy = proxied;
+#else
+    (void)proxied;
+#endif
     fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url);
   } /* every request for it carries them */
   char info[700];
@@ -8132,7 +8151,7 @@ void player_tick(float dt) {
     P.p2pRetried = 1;
 #if SB_WEBOS || SB_PREVIEW
     P.diagFallback = "Retry after P2P storage moved";
-    snprintf(P.diagError, sizeof P.diagError, "%s", video_error());
+    diag_video_error(P.diagError, sizeof P.diagError);
 #endif
     P.startAt = P.loadAt > 0 ? P.loadAt : P.lastPos > 0 ? P.lastPos : 0;
     P.didResume = 0;
@@ -8147,7 +8166,7 @@ void player_tick(float dt) {
       P.altTried = 1;
 #if SB_WEBOS || SB_PREVIEW
       P.diagFallback = "Alternative source";
-      snprintf(P.diagError, sizeof P.diagError, "%s", video_error());
+      diag_video_error(P.diagError, sizeof P.diagError);
 #endif
       P.r81.release = 0;
       fprintf(stderr, "[player] error, the fallback URL\n");
@@ -11952,10 +11971,21 @@ void player_diag(cJSON *status) {
   const char *audio = converted ? (P.dts.copyA ? P.dts.copiedCodec : "AC3") : a.codec;
   int channels = converted && P.dts.outCh > 0 ? P.dts.outCh : a.channels;
   HlsConvStats proxy = dv_proxy_stats();
+  const char *route = "Direct";
+  if (converted)
+    route = P.dts.indexed ? dv_route_label(P.dts.fmp4) : "Continuous proxy";
+  else if (P.isP2p)
+    route = "P2P";
+  else if (P.diagHeaderProxy && !P.altTried)
+    route = "Direct through header proxy";
+  else if (P.isHls)
+    route = "Direct HLS";
+  char error[sizeof P.diagError] = "";
+  if (state == VID_ERROR)
+    diag_video_error(error, sizeof error);
 
   diag_string(p, "playbackState", st);
-  diag_string(p, "route", converted ? (P.dts.indexed ? dv_route_label(P.dts.fmp4) : "Continuous proxy")
-                                    : "Direct");
+  diag_string(p, "route", route);
   diag_string(p, "dolbyVisionProfile", profile);
   diag_string(p, "videoCodec", codec);
   diag_string(p, "hdrType", hdr);
@@ -11974,7 +12004,7 @@ void player_diag(cJSON *status) {
   cJSON_AddNumberToObject(p, "proxyRequests", (double)proxy.playlists + proxy.inits + proxy.video + proxy.audio);
   cJSON_AddNumberToObject(p, "proxyCuts", proxy.cuts);
   diag_string(p, "fallback", P.r81.on ? "Continuous proxy for resume" : P.diagFallback);
-  diag_string(p, "lastError", *P.diagError ? P.diagError : state == VID_ERROR ? video_error() : proxy.packError);
+  diag_string(p, "lastError", *error ? error : *P.diagError ? P.diagError : proxy.packError);
 }
 #endif
 

@@ -780,7 +780,7 @@ int httpd_diag_start(void) {
 }
 #endif
 /* the first IPv4 address that is up and not the loopback (nor a self-assigned 169.254 one) */
-static int lan_ip(char *out, size_t cap) {
+static int lan_ip(char *out, size_t cap, int diagnostics) {
 #if SB_PREVIEW
   struct in_addr a = { .s_addr = htonl(INADDR_LOOPBACK) };
   return inet_ntop(AF_INET, &a, out, (socklen_t)cap) != NULL;
@@ -789,23 +789,36 @@ static int lan_ip(char *out, size_t cap) {
   out[0] = 0;
   if (getifaddrs(&ifs))
     return 0;
+  char linkLocal[INET_ADDRSTRLEN] = "";
   for (i = ifs; i && !out[0]; i = i->ifa_next) {
     if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK) || !(i->ifa_flags & IFF_UP))
       continue;
     struct in_addr a = ((struct sockaddr_in *)i->ifa_addr)->sin_addr;
     unsigned h = ntohl(a.s_addr);
-    if ((h >> 16) == 0xa9fe || h == 0)
+#if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
+    if (diagnostics && !diag_lan_peer(h))
+      continue;
+#else
+    (void)diagnostics;
+#endif
+    if ((h >> 16) == 0xa9fe) {
+      inet_ntop(AF_INET, &a, linkLocal, sizeof linkLocal);
+      continue;
+    }
+    if (h == 0)
       continue;
     inet_ntop(AF_INET, &a, out, (socklen_t)cap);
   }
   freeifaddrs(ifs);
+  if (diagnostics && !out[0])
+    snprintf(out, cap, "%s", linkLocal);
   return out[0] != 0;
 #endif
 }
 int httpd_url(const char *suffix, char *out, size_t cap) {
   char ip[64];
   out[0] = 0;
-  if (!lan_ip(ip, sizeof ip) || !httpd_start())
+  if (!lan_ip(ip, sizeof ip, 0) || !httpd_start())
     return 0;
   if (suffix) {
     pthread_mutex_lock(&mu);
@@ -822,7 +835,7 @@ int httpd_url(const char *suffix, char *out, size_t cap) {
 int httpd_diag_url(char *out, size_t cap) {
   char ip[64], key[DIAG_TOKEN_LEN + 1];
   out[0] = 0;
-  if (!diag_token(key) || !lan_ip(ip, sizeof ip))
+  if (!diag_token(key) || !lan_ip(ip, sizeof ip, 1))
     return 0;
   return snprintf(out, cap, "http://%s:%d/d/%s/", ip, HTTPD_PORT, key) < (int)cap;
 }

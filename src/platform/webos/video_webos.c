@@ -24,7 +24,7 @@
 #include "core/video.h"
 #include "core/soundpath.h"
 #include "core/store.h"
-#include "cJSON.h"
+#include "core/json.h"
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
@@ -813,7 +813,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   if (strstr(p, "videoInfo")) {
     cJSON *j = cJSON_Parse(p);
     const cJSON *info = cJSON_GetObjectItemCaseSensitive(j, "videoInfo");
-    const char *codec = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(info, "codec"));
+    const char *codec = js_str(info, "codec", js_str(info, "codecName", js_str(info, "videoCodec", "")));
     if (codec && *codec)
       snprintf(S.codec, sizeof S.codec, "%s", codec);
     cJSON_Delete(j);
@@ -1584,6 +1584,11 @@ VidState video_state(void) {
 }
 const char *video_error(void) {
   return S.err;
+}
+void video_error_copy(char *out, int cap) {
+  pthread_mutex_lock(&mu);
+  snprintf(out, (size_t)cap, "%s", S.err);
+  pthread_mutex_unlock(&mu);
 }
 int video_live(void) {
   pthread_mutex_lock(&mu);

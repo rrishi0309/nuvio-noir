@@ -454,10 +454,11 @@ char *logscrub_share(const char *text) {
 
 static size_t diag_private_field(const char *s) {
   static const char *const keys[] = {
-    "account", "accountName", "account_name", "user", "username", "displayName", "profileName", "email",
-    "authorization", "cookie", "auth", "authKey", "auth_key", "apikey", "api_key", "token", "access_token",
-    "refresh_token", "debridToken", "debrid_token", "rd_token", "password", "passwd", "secret", "bearer",
-    "serial", "serialNumber", "mac", "macAddress", "device_name", "hardware_id", "mediaId", "sessionId"
+    "account", "accountName", "account_name", "account name", "user", "username", "userId", "displayName",
+    "profileName", "email", "authorization", "cookie", "auth", "authKey", "auth_key", "apikey", "api_key",
+    "token", "access_token", "accessToken", "refresh_token", "refreshToken", "debridToken", "debrid_token",
+    "rd_token", "password", "passwd", "secret", "bearer", "serial", "serialNumber", "mac", "macAddress",
+    "device_name", "hardware_id", "mediaId", "sessionId"
   };
   for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
     size_t n = strlen(keys[i]);
@@ -501,6 +502,15 @@ static size_t diag_colon_address(const char *s) {
   }
   return (size_t)(p - s);
 }
+static size_t diag_dash_mac(const char *s) {
+  const char *p = s;
+  for (int i = 0; i < 6; i++) {
+    if (!is_hex((unsigned char)p[0]) || !is_hex((unsigned char)p[1]) || (i < 5 && p[2] != '-'))
+      return 0;
+    p += i < 5 ? 3 : 2;
+  }
+  return !is_hex((unsigned char)*p) ? (size_t)(p - s) : 0;
+}
 char *logscrub_diag(const char *text) {
   Buf b = { 0 };
   const char *p = text;
@@ -511,9 +521,11 @@ char *logscrub_diag(const char *text) {
       tag++;
     /* Some producers log a truncated addon address without its scheme, or an arbitrary service payload. */
     if (tag && (!end || tag < end) &&
-        (!strncmp(tag, "[nuvio] addon waiting for its manifest:", 39) ||
-         !strncmp(tag, "[nuvio] manifest failed ", 24) || !strncmp(tag, "[video] ev {", 12) ||
-         !strncmp(tag, "[video] reply {", 15) || !strncmp(tag, "[video] load {", 14))) {
+        (!strncmp(tag, "[nuvio] addon waiting for its manifest:", sizeof "[nuvio] addon waiting for its manifest:" - 1) ||
+         !strncmp(tag, "[nuvio] manifest failed ", sizeof "[nuvio] manifest failed " - 1) ||
+         !strncmp(tag, "[video] ev {", sizeof "[video] ev {" - 1) ||
+         !strncmp(tag, "[video] reply {", sizeof "[video] reply {" - 1) ||
+         !strncmp(tag, "[video] load {", sizeof "[video] load {" - 1))) {
       if (tag > p)
         b_put(&b, p, (size_t)(tag - p));
       b_str(&b, "[private service data]");
@@ -523,6 +535,8 @@ char *logscrub_diag(const char *text) {
       int n;
       size_t key = p == text || !is_word((unsigned char)p[-1]) ? diag_private_field(p) : 0;
       size_t addr = p == text || !is_hex((unsigned char)p[-1]) ? diag_colon_address(p) : 0;
+      if (!addr && (p == text || !is_hex((unsigned char)p[-1])))
+        addr = diag_dash_mac(p);
       if (key) {
         /* A labeled value can contain spaces. Drop it and the rest of that line. */
         b_put(&b, p, key);
@@ -539,7 +553,9 @@ char *logscrub_diag(const char *text) {
         uint32_t cp;
         n = u8((const unsigned char *)p, &cp);
         static const uint32_t min[] = { 0, 0, 0x80, 0x800, 0x10000 };
-        if ((n == 1 && cp >= 0x80) || cp < min[n] || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+        if ((cp < 0x20 && cp != '\t') || cp == 0x7f)
+          b_str(&b, " ");
+        else if ((n == 1 && cp >= 0x80) || cp < min[n] || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
           b_str(&b, "\xef\xbf\xbd");
         else
           b_put(&b, p, (size_t)n);

@@ -14,6 +14,7 @@ int diag_token(char out[DIAG_TOKEN_LEN + 1]);
 const char *diag_build_commit(void);
 void diag_string(cJSON *obj, const char *key, const char *value);
 void diag_publish(const cJSON *status);
+int diag_lan_peer(uint32_t peer);
 
 /* peer is an IPv4 address in host byte order. Caller frees the response body. */
 int diag_route(uint32_t peer, const char *method, const char *path, const char *query,

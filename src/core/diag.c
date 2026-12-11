@@ -8,6 +8,7 @@
 #ifndef SB_DIAG_TEST
 #include "diagbuild.h"
 #endif
+#include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -102,7 +103,7 @@ int diag_set(int hours) {
     return 0;
   if (!hours) {
     session("", 0);
-    if (!unlink(path) || access(path, F_OK) != 0)
+    if (!unlink(path) || errno == ENOENT)
       return 1;
     /* A private tombstone also prevents a relaunch from restoring a session. */
     return save("", 0);
@@ -123,12 +124,15 @@ int diag_set(int hours) {
   return 0;
 }
 void diag_maintain(void) {
+  static time_t retryAt;
   pthread_mutex_lock(&mu);
   int armed = token[0] != 0, left = left_locked();
   pthread_mutex_unlock(&mu);
-  if (left)
+  time_t now = mono();
+  if (left && now >= retryAt) {
     httpd_diag_start();
-  else if (armed)
+    retryAt = now + 5;
+  } else if (!left && armed)
     diag_set(0);
 }
 
@@ -162,16 +166,19 @@ void diag_publish(const cJSON *status) {
   free(json);
 }
 
-static int lan_peer(uint32_t ip) {
+int diag_lan_peer(uint32_t ip) {
   return ip >> 24 == 127 || ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 || ip >> 16 == 0xa9fe;
+}
+static int token_matches(const char *key) { /* mu held */
+  volatile unsigned diff = 0;
+  for (int i = 0; i < DIAG_TOKEN_LEN; i++)
+    diff |= (unsigned char)key[i] ^ (unsigned char)token[i];
+  return diff == 0 && left_locked();
 }
 static int authorize(const char *key) {
   pthread_mutex_lock(&mu);
-  unsigned diff = 0;
-  for (int i = 0; i < DIAG_TOKEN_LEN; i++)
-    diff |= (unsigned char)key[i] ^ (unsigned char)token[i];
   int code = 404;
-  if (diff == 0 && left_locked()) {
+  if (token_matches(key)) {
     time_t now = mono();
     if (now != rateSecond) {
       rateSecond = now;
@@ -214,7 +221,7 @@ int diag_route(uint32_t peer, const char *method, const char *target, const char
                const char **type, char **body) {
   *type = "Content-Type: text/plain; charset=utf-8\r\n";
   *body = NULL;
-  if (!lan_peer(peer) || strcmp(method, "GET") || strncmp(target, "/d/", 3) ||
+  if (!diag_lan_peer(peer) || strcmp(method, "GET") || strncmp(target, "/d/", 3) ||
       strlen(target) < 4 + DIAG_TOKEN_LEN || target[3 + DIAG_TOKEN_LEN] != '/')
     return 404;
   int code = authorize(target + 3);
@@ -231,7 +238,10 @@ int diag_route(uint32_t peer, const char *method, const char *target, const char
     if (query && *query) {
       if (strncmp(query, "since=", 6) || !query[6] || strspn(query + 6, "0123456789") != strlen(query + 6))
         return 400;
+      errno = 0;
       since = strtoull(query + 6, NULL, 10);
+      if (errno == ERANGE)
+        return 400;
     }
     *type = "Content-Type: application/json; charset=utf-8\r\n";
     *body = log_page(since);
@@ -245,6 +255,14 @@ int diag_route(uint32_t peer, const char *method, const char *target, const char
     *body = strdup("Nuvio Noir remote diagnostics\n\nstatus.json\nlog?since=0\ntvreport.txt\nsummary\n");
   else
     return 404;
+  pthread_mutex_lock(&mu);
+  int stillAllowed = token_matches(target + 3);
+  pthread_mutex_unlock(&mu);
+  if (!stillAllowed) {
+    free(*body);
+    *body = NULL;
+    return 404;
+  }
   return *body ? 200 : 503;
 }
 #endif

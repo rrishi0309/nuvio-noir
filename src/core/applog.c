@@ -77,9 +77,13 @@ static void iso_now(char out[32]) {
   gettimeofday(&tv, NULL);
   time_t t = tv.tv_sec;
   struct tm tm;
-  gmtime_r(&t, &tm);
-  snprintf(out, 32, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
-           tm.tm_min, tm.tm_sec, (int)(tv.tv_usec / 1000));
+  size_t n = gmtime_r(&t, &tm) ? strftime(out, 25, "%Y-%m-%dT%H:%M:%S", &tm) : 0;
+  if (!n) {
+    snprintf(out, 32, "%s", "unknown-time");
+    return;
+  }
+  unsigned ms = (unsigned)(tv.tv_usec / 1000) % 1000;
+  snprintf(out + n, 32 - n, ".%03uZ", ms);
 }
 /* The first line's sequence travels with the file when its old half is dropped. Older files start at 1. */
 static uint64_t log_header(char *line) {
@@ -169,9 +173,10 @@ static void take_line(const char *line) {
       fileSize += (long)n;
       if (fileSize > APPLOG_MAX)
         rotate();
-    } else {
+    } else if (ftruncate(fileFd, fileSize)) {
       /* Keep a failed write from becoming a phantom sequence on the next launch. */
-      (void)ftruncate(fileFd, fileSize);
+      close(fileFd);
+      fileFd = -1;
     }
   }
   logSeq++;

@@ -1,0 +1,193 @@
+#include "core/applog.h"
+#include "core/diag.h"
+#include "core/httpd.h"
+#include "core/tvprobe.h"
+#include "core/update.h"
+#include "platform/plat.h"
+#include <assert.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char *dataDir;
+static time_t jump;
+static unsigned randomCalls;
+
+const char *plat_data_dir(void) { return dataDir; }
+const char *plat_device_name(void) { return "test"; }
+const char *update_current(void) { return "test"; }
+Uint32 SDL_GetTicks(void) { return 0; }
+int httpd_diag_start(void) { return 1; }
+int plat_random(void *out, int n) {
+  memset(out, (int)++randomCalls, (size_t)n);
+  return 1;
+}
+char *tvprobe_read(unsigned *rev, int *busy) {
+  (void)rev;
+  (void)busy;
+  return strdup("This TV\ndevice_name = \"Example custom label\"\n");
+}
+time_t diag_test_time(time_t *out) {
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  time_t now = ts.tv_sec + jump;
+  if (out)
+    *out = now;
+  return now;
+}
+
+#define LOOPBACK UINT32_C(0x7f000001)
+static char *request(uint32_t peer, const char *method, const char *key, const char *route,
+                     const char *query, int want) {
+  char target[100], *body;
+  const char *type;
+  snprintf(target, sizeof target, "/d/%s/%s", key, route);
+  int code = diag_route(peer, method, target, query, &type, &body);
+  assert(code == want);
+  assert((code == 200) == (body != NULL));
+  if (body && (!strcmp(route, "log") || !strcmp(route, "status.json")))
+    assert(strstr(type, "application/json"));
+  return body;
+}
+static cJSON *json_body(char *body) {
+  cJSON *json = cJSON_ParseWithOpts(body, NULL, 1);
+  free(body);
+  assert(cJSON_IsObject(json));
+  return json;
+}
+static uint64_t log_ready(uint64_t target) {
+  uint64_t next = 0;
+  for (int i = 0; i < 200; i++) {
+    AppLogLine one;
+    if (applog_page(target - 1, &one, 1, &next))
+      free(one.text);
+    if (next == target)
+      return next;
+    usleep(10000);
+  }
+  assert(!"log reader did not catch up");
+  return 0;
+}
+static void assert_scrubbed(const char *s, const char *ip) {
+  assert(s && !strstr(s, "example.invalid") && !strstr(s, "dummy-path") && !strstr(s, "fixture-key"));
+  assert(!strstr(s, ip) && !strstr(s, "example.test") && !strstr(s, "Example Person"));
+  assert(!strstr(s, "db8::1") && !strstr(s, "a1:b2:c3:d4:e5:f6"));
+}
+static void routes(void) {
+  char key[DIAG_TOKEN_LEN + 1] = { 0 }, wrong[DIAG_TOKEN_LEN + 1];
+  memset(wrong, 'a', DIAG_TOKEN_LEN);
+  wrong[DIAG_TOKEN_LEN] = 0;
+  diag_restore();
+  assert(!diag_left());
+  request(LOOPBACK, "GET", wrong, "status.json", NULL, 404);
+  assert(diag_set(2) && diag_token(key) && diag_left() <= 2 * 3600);
+  assert(strlen(key) == DIAG_TOKEN_LEN);
+  char file[1200];
+  snprintf(file, sizeof file, "%s/remote-diagnostics", dataDir);
+  struct stat st;
+  assert(stat(file, &st) == 0 && (st.st_mode & 0777) == 0600);
+  request(LOOPBACK, "GET", wrong, "status.json", NULL, 404);
+  request(LOOPBACK, "HEAD", key, "status.json", NULL, 404);
+  request(LOOPBACK, "POST", key, "log", NULL, 404);
+  request(LOOPBACK, "GET", key, "bogus", NULL, 404);
+  request(UINT32_C(0x08080808), "GET", key, "status.json", NULL, 404);
+  request(UINT32_C(0xac200002), "GET", key, "status.json", NULL, 404);
+
+  char ip[16], unsafe[350];
+  snprintf(ip, sizeof ip, "%u.%u.%u.%u", 203u, 0u, 113u, 17u);
+  snprintf(unsafe, sizeof unsafe,
+           "HTTPS://example.invalid/dummy-path email fixture@example.test at %s and %s / %s\n"
+           "debridToken=fixture-key\naccount=\"Example Person\"",
+           ip, "2001" ":db8::1", "a1:b2:c3:d4:e5:f6");
+  cJSON *status = cJSON_CreateObject();
+  diag_string(status, "lastError", unsafe);
+  diag_publish(status);
+  cJSON_Delete(status);
+  const uint32_t allowed[] = { LOOPBACK, 0x0a000002, 0xac1f0002, 0xc0a80002, 0xa9fe0002 };
+  for (size_t i = 0; i < sizeof allowed / sizeof *allowed; i++) {
+    cJSON *s = json_body(request(allowed[i], "GET", key, "status.json", NULL, 200));
+    const char *v = js_str(s, "lastError", "");
+    assert_scrubbed(v, ip);
+    assert(strstr(v, "[link]") && strstr(v, "[ip]") && strstr(v, "[redacted]"));
+    cJSON_Delete(s);
+  }
+  char *report = request(LOOPBACK, "GET", key, "tvreport.txt", NULL, 200);
+  assert(strstr(report, "This TV") && !strstr(report, "Example custom label"));
+  free(report);
+
+  applog_start(dataDir);
+  fprintf(stderr, "%s\n", unsafe);
+  for (int i = 0; i < 610; i++)
+    fprintf(stderr, "[fixture] message %d\n", i);
+  fprintf(stderr, "[dv] summary route=Direct\n");
+  enum { LAST = 614 };
+  log_ready(LAST);
+  cJSON *first = json_body(request(LOOPBACK, "GET", key, "log", "since=0", 200));
+  const cJSON *lines = js_arr(first, "lines");
+  assert(cJSON_GetArraySize(lines) == 500 && js_num(first, "next", -1) == 500);
+  for (int i = 0; i < 500; i++) {
+    cJSON *line = cJSON_GetArrayItem(lines, i);
+    assert(js_num(line, "seq", -1) == i + 1);
+    if (i < 3)
+      assert_scrubbed(js_str(line, "text", NULL), ip);
+  }
+  cJSON_Delete(first);
+  cJSON *second = json_body(request(LOOPBACK, "GET", key, "log", "since=500", 200));
+  lines = js_arr(second, "lines");
+  assert(cJSON_GetArraySize(lines) == LAST - 500 && js_num(second, "next", -1) == LAST);
+  assert(js_num(cJSON_GetArrayItem(lines, 0), "seq", -1) == 501);
+  cJSON_Delete(second);
+  char *summary = request(LOOPBACK, "GET", key, "summary", NULL, 200);
+  assert(strstr(summary, "[dv] summary route=Direct"));
+  free(summary);
+
+  int throttled = 0;
+  for (int i = 0; i < 24; i++) {
+    const char *type;
+    char *body;
+    char target[64];
+    snprintf(target, sizeof target, "/d/%s/", key);
+    throttled += diag_route(LOOPBACK, "GET", target, NULL, &type, &body) == 429;
+    free(body);
+  }
+  assert(throttled);
+  jump = 2 * 3600 + 5;
+  assert(!diag_left());
+  request(LOOPBACK, "GET", key, "status.json", NULL, 404);
+  diag_maintain();
+  assert(access(file, F_OK) != 0);
+  jump = 0;
+  assert(diag_set(8) && diag_token(wrong) && strcmp(key, wrong));
+  assert(diag_set(0) && !diag_token(wrong));
+  request(LOOPBACK, "GET", key, "status.json", NULL, 404);
+  assert(diag_set(2));
+  /* Exercise the rotation header, leaving a still-enabled session for the next process. */
+  for (int i = 0; i < 800; i++)
+    fprintf(stderr, "[fixture] rotation %d %0600d\n", i, i);
+  log_ready(LAST + 800);
+}
+static void restored(void) {
+  diag_restore();
+  char key[DIAG_TOKEN_LEN + 1];
+  assert(diag_token(key));
+  for (size_t i = 0; i < DIAG_TOKEN_LEN; i++)
+    assert(key[i] == (i % 2 == 0 ? '0' : '3'));
+  applog_start(dataDir);
+  cJSON *page = json_body(request(LOOPBACK, "GET", key, "log", "since=1413", 200));
+  assert(js_num(page, "next", -1) >= 1414);
+  assert(js_num(cJSON_GetArrayItem(js_arr(page, "lines"), 0), "seq", -1) == 1414);
+  cJSON_Delete(page);
+  assert(diag_set(0));
+}
+int main(int argc, char **argv) {
+  assert(argc == 3);
+  dataDir = argv[1];
+  if (!strcmp(argv[2], "first"))
+    routes();
+  else
+    restored();
+  return 0;
+}
