@@ -75,10 +75,10 @@ int main(void) {
   a = mk("Movie 2024 1080p WEB-DL EAC3", 0);
   check("no size named: its need is a guess from the resolution", &a, 1, &hd, 200, &none, 0);
   a = mk("Movie 2024 2160p WEB-DL DV EAC3 18 GB", 0);
-  check("Dolby Vision with no HDR fallback on a TV without it", &a, 1, &(TvCaps){ 2160, 1, 0, 1, 0, 0, 0, 0 }, 200,
+  check("Dolby Vision with no HDR fallback on a TV without it", &a, 1, &(TvCaps){ .maxRes = 2160, .hdr = 1, .av1 = 1 }, 200,
         &none, 0);
   a = mk("Movie 2024 2160p WEB-DL DV HDR EAC3 18 GB", 0);
-  check("Dolby Vision with an HDR fallback", &a, 1, &(TvCaps){ 2160, 1, 0, 1, 0, 0, 0, 0 }, 200, &none, 1);
+  check("Dolby Vision with an HDR fallback", &a, 1, &(TvCaps){ .maxRes = 2160, .hdr = 1, .av1 = 1 }, 200, &none, 1);
   a = mk("Movie 2024 1080p WEB-DL EAC3", 0);
   a.size = 6e9;
   check("size only in Stream.size", &a, 1, &hd, 200, &none, 1);

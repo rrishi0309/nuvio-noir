@@ -509,7 +509,7 @@ int sb_disc_defs(CatalogDef *out, int max, const char *type, int own) {
     if (type ? !strcmp(type, defs[i][1]) : i < 3)
       def_set(&out[n++], defs[i][0], defs[i][1], defs[i][2], NULL, 1, defs[i][3]);
   for (int i = 0; i < 5 && n < max; i++) {
-    char ex[64] = "", key[16];
+    char ex[64] = "", key[24];
     addon_extra_add(ex, sizeof ex, "genre", ser ? sgenres[i] : genres[i]);
     snprintf(key, sizeof key, ser ? "d_sg_%d" : "d_g_%d", i);
     def_set(&out[n++], ser ? sgenres[i] : genres[i], ser ? "series" : "movie",
@@ -1351,7 +1351,7 @@ void sb_fmt_runtime(int mn, char *out, size_t cap) {
     out[0] = 0;
     return;
   }
-  char h[8], m[8];
+  char h[16], m[8];
   snprintf(h, sizeof h, "%d", mn / 60);
   snprintf(m, sizeof m, "%d", mn % 60);
   if (mn / 60)

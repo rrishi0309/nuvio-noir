@@ -119,7 +119,7 @@ static void meta_parse(const char *ml, const char *genres, const char *name, Met
   if (rt)
     sb_fmt_runtime(rt, p->rt, sizeof p->rt);
   if (!p->imdb[0] && !p->year[0] && !p->rt[0] && *ml)
-    snprintf(p->rest, sizeof p->rest, "%s", ml);
+    snprintf(p->rest, sizeof p->rest, "%.*s", (int)sizeof p->rest - 1, ml);
   if (genres && *genres)
     snprintf(p->genres, sizeof p->genres, "%s", genres);
 }

@@ -320,7 +320,7 @@ static void rel_date(const cJSON *v, char *out, size_t cap) {
   if (sscanf(r, "%d-%d-%d", &y, &m, &d) != 3 || m < 1 || m > 12)
     return;
   static const char *M[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-  char ds[8], ys[8];
+  char ds[16], ys[16];
   snprintf(ds, sizeof ds, "%d", d);
   snprintf(ys, sizeof ys, "%d", y);
   char mon[32];
@@ -332,7 +332,9 @@ static void rel_date(const cJSON *v, char *out, size_t cap) {
   char *yp = strstr(tmp, "{y}");
   if (yp) {
     *yp = 0;
-    snprintf(out, cap, "%s%s%s", tmp, ys, yp + 3);
+    char expanded[sizeof tmp + sizeof ys];
+    snprintf(expanded, sizeof expanded, "%s%s%s", tmp, ys, yp + 3);
+    snprintf(out, cap, "%.*s", (int)cap - 1, expanded);
   } else
     snprintf(out, cap, "%s", tmp);
 }
@@ -546,7 +548,7 @@ static const char *imdb_of(char *buf, size_t cap) {
   const char *x = js_str(D.meta, "imdb_id", NULL);
   if (!x || !*x)
     x = ID();
-  snprintf(buf, cap, "%s", x);
+  snprintf(buf, cap, "%.*s", (int)cap - 1, x);
   char *c = strchr(buf, ':');
   if (c)
     *c = 0;

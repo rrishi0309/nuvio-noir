@@ -36,7 +36,6 @@
 #define RAIL_Y 212.0f
 #define PILL_H 60.0f /* as the top bar's */
 static const char *F_LB[NF] = { "All", "Movies", "Shows", "In progress", "Watched", "Not watched" };
-static const char *F_IC[NF] = { "lib_all", "lib_movie", "lib_series", "lib_prog", "lib_seen", "lib_new" };
 static const char *S_KEY[4] = { "added", "watched", "az", "year" };
 static const char *S_LB[4] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest" };
 
@@ -632,33 +631,6 @@ static void draw_card(const LibIt *o, float x, float y, int load) {
       gfx_rrect(app_rtl() ? x + LW - 12 - pw : x + 12, y + LH - 12 - 5, pw, 5, 2.5f, WHITE_A(255));
   }
 }
-static void facts_draw(Facts *F, float hx, float y, int al, int rtl) {
-  float mw;
-  if (!F->measured || ((F->meta[0] || F->gen[0]) && meta_stale(&F->mp))) {
-    F->measured = 1; /* on the first frame they show */
-    if (F->meta[0] || F->gen[0])
-      meta_prep(&F->mp, F->meta, F->gen, NULL, 25);
-    F->lftW = F->lft[0] ? text_width(F->lft, 25, 600, 0) : 0;
-  }
-  if (F->meta[0] || F->gen[0])
-    mw = meta_draw_p(&F->mp, hx, y, WHITE_A(255), al);
-  else
-    mw = text_draw(F->bits, hx, y, 25, 600, WHITE_A(255), 0, 0, al);
-  if (F->lft[0]) {
-    float lx = mw > 0 ? 22 : 0, tw = F->lftW;
-    text_draw(F->lft, rtl ? hx - mw - lx : hx + mw + lx, y, 25, 600, WHITE_A(255), 0, 0, al);
-    if (F->left) {
-      float bx = rtl ? hx - mw - lx - tw - 18 - 200 : hx + mw + lx + tw + 18, by = y + text_line_height(25) / 2 - 3;
-      gfx_rrect(bx, by, 200, 6, 3, WHITE_A(64));
-      float pw = 200 * clampf(F->pct, 0, 1);
-      gfx_rrect(rtl ? bx + 200 - pw : bx, by, pw, 6, 3, WHITE_A(255));
-    }
-  }
-  y += text_line_height(25) + 12;
-  if (F->desc[0])
-    text_draw_wrapped(F->desc, hx, y, 1150, 2, 27, 400, WHITE_A(209), 0, al, 40);
-}
-/* one title in the head at alpha a; old = the facts it had a moment ago, still fading out under the new ones (fk) */
 static void draw(void) {
   int rtl = app_rtl();
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;

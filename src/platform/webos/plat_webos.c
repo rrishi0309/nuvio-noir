@@ -217,7 +217,7 @@ void plat_window_size(int *w, int *h, Uint32 *flags) {
   } /* SB_WIN=3840x2160:2 to try other surface requests */
 }
 int plat_map_key(const SDL_KeyboardEvent *e) {
-  switch (e->keysym.scancode) {
+  switch ((int)e->keysym.scancode) {
   case SDL_WEBOS_SCANCODE_BACK:
     return K_BACK;
   case SDL_WEBOS_SCANCODE_RED:

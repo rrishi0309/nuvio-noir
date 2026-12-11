@@ -26,7 +26,7 @@ static Step st[MAXSTEP];
 static int nst, cur, on, started, phOn;
 static double readyAt, base, holdRel;
 static int sub; /* progress inside the step */
-static int startRow, startCol, phRow, phCol, holdDown;
+static int startRow, startCol, holdDown;
 static char profName[32];
 static int N = 8, M = 10, nPh = 8; /* (nPh: the taps the next phase makes, for its expected end) */
 static double lastTap;

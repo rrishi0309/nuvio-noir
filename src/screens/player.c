@@ -288,7 +288,7 @@ typedef struct {
 static struct {
   int open, closing, live, failed, started;
   double openedAt;
-  char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], sname[600], saddon[96], url[SB_URL_MAX],
+  char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], sname[700], saddon[96], url[SB_URL_MAX],
       alt[SB_URL_MAX];
   int altTried, p2pRetried;
 #if SB_WEBOS || SB_PREVIEW
@@ -472,7 +472,7 @@ static struct {
   /* subs */ SubEntry *ext;
   int next_;
   int nExt, extLoading;
-  char curSub[1100];
+  char curSub[1540];
   struct {
     int list;
     char addon[64], lang[24];
@@ -509,7 +509,7 @@ static struct {
     int dv, copyA, dvTried, dvSeen; /* dv: the Dolby Vision profile sent through the local stream (7 or 5), else 0 */
     int dvOut; /* the profile the local stream signals (0 none) */
     int fmp4, fmp4Refused, joc, jocComplexity, jocNamed;
-    char copiedCodec[16], dvInfo[104];
+    char copiedCodec[16], dvInfo[160];
     double dvAt;
     double immersiveAt;
     unsigned immersiveGen;
@@ -589,7 +589,7 @@ static struct {
   int pinch, pinchDone; /* two fingers down; the step made, nothing more until they lift */
   float pinchSpan0;
   int rpSide; /* the double-tap ripple: -1 left, 1 right */
-  char rpTot[32], rpTime[16], toL1[32], toL2[64];
+  char rpTot[48], rpTime[16], toL1[32], toL2[64];
   double rpUntil, toUntil;
   Mo rpA, rpG, hudA, chipA, toA;
 } GS;
@@ -1688,7 +1688,7 @@ static void cc_toggle(void) {
         pick = i;
   if (pick < 0)
     pick = 0;
-  snprintf(P.curSub, sizeof P.curSub, "ext:%s", trSubs[pick].url);
+  snprintf(P.curSub, sizeof P.curSub, "ext:%.*s", (int)sizeof trSubs[pick].url - 1, trSubs[pick].url);
   P.pick.list = 0;
   subs_free(P.cues, P.ncues);
   P.cues = NULL;
@@ -1859,7 +1859,7 @@ static void load_emb_tracks(void) {
       VidTrack *v = &P.emb[k++];
       memset(v, 0, sizeof *v);
       snprintf(v->lang, sizeof v->lang, "%s", t[i].lang);
-      snprintf(v->name, sizeof v->name, "%s", t[i].name);
+      snprintf(v->name, sizeof v->name, "%.*s", (int)sizeof v->name - 1, t[i].name);
       v->idx = t[i].n;
       v->forced = t[i].forced;
     }
@@ -3919,7 +3919,10 @@ static void sk_job(const char *url, int kind) {
     i++;
   if (i >= 3)
     return;
-  snprintf(P.sk.job[i].url, sizeof P.sk.job[i].url, "%s", url);
+  size_t len = strlen(url);
+  if (len >= sizeof P.sk.job[i].url)
+    return;
+  memcpy(P.sk.job[i].url, url, len + 1);
   P.sk.job[i].kind = kind;
   P.sk.pending++;
   sk_ask(i);
@@ -5449,13 +5452,13 @@ static void tray_data(void) {
           if (pb > pa || (pb == pa && strcasecmp(names[b - 1], names[b]) > 0)) {
             char t1[24], t2[64];
             int tc = cnt[b];
-            snprintf(t1, 24, "%s", keys[b]);
-            snprintf(t2, 64, "%s", names[b]);
-            snprintf(keys[b], 24, "%s", keys[b - 1]);
-            snprintf(names[b], 64, "%s", names[b - 1]);
+            memcpy(t1, keys[b], sizeof t1);
+            memcpy(t2, names[b], sizeof t2);
+            memcpy(keys[b], keys[b - 1], sizeof t1);
+            memcpy(names[b], names[b - 1], sizeof t2);
             cnt[b] = cnt[b - 1];
-            snprintf(keys[b - 1], 24, "%s", t1);
-            snprintf(names[b - 1], 64, "%s", t2);
+            memcpy(keys[b - 1], t1, sizeof t1);
+            memcpy(names[b - 1], t2, sizeof t2);
             cnt[b - 1] = tc;
           } else
             break;
@@ -5473,18 +5476,18 @@ static void tray_data(void) {
         if (pick < 0 && nk)
           pick = 0;
         if (pick >= 0)
-          snprintf(P.subLang, sizeof P.subLang, "%s", keys[pick]);
+          memcpy(P.subLang, keys[pick], sizeof P.subLang);
       }
       snprintf(c1->title, 64, "%s", T("Language"));
       c2->title[0] = 0;
       for (int q = 0; q < nk; q++) {
         x = col_add(c1, 4);
-        snprintf(x->lb, 200, "%s", names[q]);
+        snprintf(x->lb, sizeof x->lb, "%.63s", names[q]);
         snprintf(x->vl, 48, "%d", cnt[q]);
-        snprintf(x->u, 1024, "lang:%s", keys[q]);
+        snprintf(x->u, sizeof x->u, "lang:%.23s", keys[q]);
         x->on = !P.browseProvider && !strcmp(keys[q], P.subLang);
         if (x->on)
-          snprintf(c2->title, 64, "%s", names[q]);
+          memcpy(c2->title, names[q], sizeof names[q]);
         if (onKey[0] && !strcmp(onKey, keys[q]))
           x->d = 1;
       } /* d: the tick (a subtitle of this language is on); on: the language shown beside */
@@ -5566,7 +5569,7 @@ static void tray_data(void) {
       x = col_add(c4, 4);
       x->tool = 1;
       snprintf(x->lb, 200, "%s", T("Auto-sync"));
-      snprintf(x->sub, 120, "%s", SY.st);
+      snprintf(x->sub, sizeof x->sub, "%.*s", (int)sizeof x->sub - 1, SY.st);
       snprintf(x->u, 1024, "sync");
       x = col_add(c4, 4);
       x->tool = 1;
@@ -5968,7 +5971,7 @@ static void choose(TItem *it) {
     else if (it->tool) {
       if (strcmp(it->u, "sync")) {
         TM.vkC = P.tray.c;
-        snprintf(TM.vkU, sizeof TM.vkU, "%s", it->u);
+        snprintf(TM.vkU, sizeof TM.vkU, "%.*s", (int)sizeof TM.vkU - 1, it->u);
         mo_set(&TM.vkA, 0);
         mo_to(&TM.vkA, 1, .2f, C_OUT, 0);
       }
@@ -7598,7 +7601,7 @@ char *player_cast_tracks(void) {
   }
   char cur[48] = "off";
   if (!strncmp(P.curSub, "emb:", 4))
-    snprintf(cur, sizeof cur, "%s", P.curSub);
+    snprintf(cur, sizeof cur, "%.*s", (int)sizeof cur - 1, P.curSub);
   for (int li = 1; li <= 2; li++) {
     const SubEntry *l = li == 1 ? P.ext : P.adx;
     int n = li == 1 ? P.nExt : P.nAdx;
@@ -9300,7 +9303,7 @@ static void cc_icon(float x, float y, float sz, uint32_t col, uint32_t gap) {
    stream's facts (resolution, HDR, audio) in one line */
 static void mac_title(float a) {
   const float x = 48, y0 = 44;
-  char line2[240] = "", line3[240] = "";
+  char line2[288] = "", line3[240] = "";
   if (P.isTrailer)
     snprintf(line2, sizeof line2, "%s", trailer_name());
   else if (P.episode > 0) {
@@ -9544,7 +9547,7 @@ static void draw_osd(void) {
         const char *tg = um_upper(&tgU, trailer_name());
         text_draw(tg, bx, seTop + (36 - text_line_height(22)) / 2, 22, 700, ACC2, 6, 0, ALIGN_LEFT);
       } else {
-        char se[16];
+        char se[26];
         if (P.season >= 0)
           snprintf(se, sizeof se, "S%d:E%d", P.season, P.episode);
         else
@@ -9842,7 +9845,7 @@ static void draw_osd(void) {
         int left = (int)(10 - (now_() - pr->t0) + 0.999);
         if (left < 0)
           left = 0;
-        char n[8];
+        char n[16];
         snprintf(n, sizeof n, "%d", left);
         char s[64];
         snprintf(s, sizeof s, " · %s", T1("Starts in {n} s", "n", n));
@@ -10778,10 +10781,12 @@ static void ptr_tray(float x, float y, int down) {
     }
 }
 /* a desktop: the wheel over the film is its volume (5 a notch, kept for the next film); a pill says how loud */
+#if SB_WINDOWED
 static int vol_pct(void) {
   int v = atoi(store_get("playerVol", "100"));
   return v < 0 ? 0 : v > 100 ? 100 : v;
 }
+#endif
 void player_wheel(float dy) {
 #if SB_WINDOWED
   if (!P.open || P.closing)
@@ -11349,11 +11354,11 @@ static void ph_osd_draw(void) {
       gfx_opacity_push(s);
       icon_draw("ph_back", PHG.back.x + 12 * d, PHG.back.y + 12 * d, 24 * d, WHITE_A(255));
       icon_draw("ph_more", PHG.more.x + 13 * d, PHG.more.y + 13 * d, 22 * d, WHITE_A(255));
-      char l2[160] = "";
+      char l2[288] = "";
       if (P.isTrailer)
         l2[0] = 0;
       else if (P.episode > 0) {
-        char se[16];
+        char se[26];
         if (P.season >= 0)
           snprintf(se, sizeof se, "S%d:E%d", P.season, P.episode);
         else
@@ -11383,7 +11388,7 @@ static void ph_osd_draw(void) {
       int step = atoi(store_get("seekStep", "10"));
       if (step <= 0)
         step = 10;
-      char sn[8];
+      char sn[16];
       snprintf(sn, sizeof sn, "%d", step);
       float isz = 50 * d * PHG.k, cx = PHG.rw.x + PHG.rw.w / 2, cy = PHG.cy;
       icon_draw("p_ring10", cx - isz / 2, cy - isz / 2, isz, WHITE_A(255));
@@ -12342,14 +12347,14 @@ int player_nerd_lines(char (*out)[120], int max) {
   }
   if (n < max) {
     VidTrack a = audio_playing_report();
-    char ch[16] = "";
+    char ch[24] = "";
     if (a.channels > 0)
       snprintf(ch, sizeof ch, " · %d ch", a.channels);
     snprintf(out[n++], 120, "audio  %s%s%s", a.codec[0] ? a.codec : "not reported yet", ch,
              P.dts.conv == 2 && !P.dts.copyA ? " · converted to AC3 here" : "");
   }
   if (n < max && P.dts.dvInfo[0])
-    snprintf(out[n++], 120, "dolby  %s", P.dts.dvInfo);
+    snprintf(out[n++], 120, "dolby  %.112s", P.dts.dvInfo);
 #if SB_WEBOS
   if (P.started && !P.isTrailer) {
     VidDolbyReport v;

@@ -425,7 +425,7 @@ static void tint_settle(TintJob *j) {
     cJSON_DeleteItemFromArray(m, 0); /* oldest out */
   store_set_node("tintMem2", cJSON_Duplicate(m, 1));
   char id[64];
-  snprintf(id, sizeof id, "%s", j->id);
+  memcpy(id, j->id, sizeof id);
   j->id[0] = 0;
   if (scopeId[0] && !strcmp(scopeId, id))
     accent_scope(scopeId, scopePoster, scopeLogo); /* the page waiting for it */
@@ -1769,7 +1769,7 @@ void app_open_external(const char *url, const char *name) {
         *vid++ = 0;
       DetailParams p;
       memset(&p, 0, sizeof p);
-      snprintf(p.it.type, sizeof p.it.type, "%s", ty);
+      snprintf(p.it.type, sizeof p.it.type, "%.*s", (int)sizeof p.it.type - 1, ty);
       snprintf(p.it.id, sizeof p.it.id, "%s", id);
       if (vid && *vid) {
         snprintf(p.it.videoId, sizeof p.it.videoId, "%s", vid);

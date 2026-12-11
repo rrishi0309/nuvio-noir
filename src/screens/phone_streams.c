@@ -475,7 +475,7 @@ static void tick(float dt) {
 
 /* the extra pills a row shows: HDR first (lit), then the sound, the source, the codec */
 typedef struct {
-  char t[24];
+  char t[32];
   int hot;
 } RowPill;
 static int pills_of(const StreamTags *g, RowPill *p, int max) {

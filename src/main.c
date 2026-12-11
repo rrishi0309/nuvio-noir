@@ -379,12 +379,11 @@ static int script_key(const char *name) {
   return 0;
 }
 __attribute__((noinline)) static void crash_deep(int n) {
-  volatile int *z = (volatile int *)(uintptr_t)0x8;
   if (n > 0) {
     crash_deep(n - 1);
     __asm__ volatile("");
   } else
-    *z = 1;
+    raise(SIGSEGV);
 } /* development: a crash a few calls deep (SB_CRASH_AT) */
 static void run_script(const char *script, int frame) {
   if (!script)

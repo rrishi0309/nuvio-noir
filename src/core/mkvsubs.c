@@ -560,8 +560,11 @@ static int each_tracks(void *c_, unsigned id, long d, long long sz, long at) {
   Ctx k = *c;
   k.t = t;
   each(c->b, c->n, d, d + (long)sz, each_track, &k);
-  if (t->bcp[0])
-    snprintf(t->lang, sizeof t->lang, "%.*s", (int)sizeof t->lang - 1, t->bcp);
+  if (t->bcp[0]) {
+    size_t n = strnlen(t->bcp, sizeof t->lang - 1);
+    memcpy(t->lang, t->bcp, n);
+    t->lang[n] = 0;
+  }
   if (!strcmp(t->lang, "und"))
     t->lang[0] = 0;
   c->info->ntr++;
@@ -1055,7 +1058,7 @@ static void parse_ass_header(AssHdr *h, const char *priv) {
     while (tl && isspace((unsigned char)t[tl - 1]))
       t[--tl] = 0;
     if (t[0] == '[' && tl && t[tl - 1] == ']') {
-      snprintf(sec, sizeof sec, "%s", t);
+      snprintf(sec, sizeof sec, "%.*s", (int)sizeof sec - 1, t);
       for (char *q = sec; *q; q++)
         *q = (char)tolower((unsigned char)*q);
       continue;

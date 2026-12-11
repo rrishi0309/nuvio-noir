@@ -589,12 +589,6 @@ static void tick(float dt) {
     }
   }
 }
-/* the glow: two big soft discs wandering slowly (as rings of falling alpha: no radial shader needed) */
-static void blob(float cx, float cy, uint32_t c, float peak) {
-  float R = 550;
-  gfx_alpha_tex(gfx_radial_tex(), cx - R, cy - R, 2 * R, 2 * R,
-                col_alpha(c, peak * 0.55f)); /* a soft disc from a small texture: one cheap quad */
-}
 static void sw_act(int v, int b) {
   (void)b;
   set_service(v);
@@ -612,7 +606,6 @@ static void zone_focus(int z, int b) {
     L.zone = z;
   }
 }
-static double glowT0 = -1; /* the glows' own clock: kept past signing in, the start screen carries them on */
 void login_glows_draw(void) {
 } /* 3.0.0: the first screens sit on Home's flat page colour, no glows (kept: the guide calls it) */
 /* the glows, small, for the glass over them (made in the tick each frame: they move; never while drawing, no target is

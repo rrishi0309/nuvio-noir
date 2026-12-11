@@ -594,7 +594,7 @@ static void col_search(Board *b) {
   int n = sb_search_defs(colFolder->title, x, 8);
   for (int i = 0; i < n; i++) {
     char ti[96];
-    snprintf(ti, sizeof ti, "%s Â· %s", colFolder->title,
+    snprintf(ti, sizeof ti, "%.68s · %.23s", colFolder->title,
              !strcmp(x[i].type, "movie")    ? T("Movies")
              : !strcmp(x[i].type, "series") ? T("Series")
                                             : x[i].title);
@@ -632,13 +632,13 @@ static void col_rows(Board *b, const ColFolder *f) {
     if (lb[0] >= 'a' && lb[0] <= 'z')
       lb[0] = (char)(lb[0] - 32);
     int same = 1;
-    snprintf(ti, sizeof ti, "%s · %s", f->title, lb);
+    snprintf(ti, sizeof ti, "%.68s · %s", f->title, lb);
     for (int k = 0; k < nx; k++)
       if (!strncmp(x[k].title, ti, strlen(ti)))
         same++;
     if (same > 1) {
       char t2[96];
-      snprintf(t2, sizeof t2, "%.86s %d", ti, same);
+      snprintf(t2, sizeof t2, "%.84s %d", ti, same);
       snprintf(ti, sizeof ti, "%s", t2);
     }
     if (sb_source_def(c->addonId, c->base, ty, c->catalog, c->genre, ti, &x[nx]))

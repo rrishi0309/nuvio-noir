@@ -168,7 +168,7 @@ typedef struct {
 static struct {
   int open, closing, checked, tour, n, cur, step, from, fromStep, dir, pageSw, fromSignIn;
   Page p[MAXP];
-  char ver[32], short_ver[16];
+  char ver[32], short_ver[32];
   News news[MAXN];
   int nnews;
   double pageAt, stepAt, fromAt;
@@ -218,13 +218,6 @@ static float rnd(int i) {
 }
 static void glow(float cx, float cy, float w, float h, uint32_t c, float a) {
   (void)cx, (void)cy, (void)w, (void)h, (void)c, (void)a; /* flat look: no halos */
-}
-/* the picture's clock passed `when` this frame (on a loop of `len` seconds): the glows are pushed then */
-static int ev(float when, float len) {
-  float a = fmodf(evPrev[evSlot], len), b = fmodf(evNow[evSlot], len);
-  if (evNow[evSlot] <= evPrev[evSlot])
-    return 0;
-  return b >= a ? when > a && when <= b : when > a || when <= b;
 }
 static void push(float when, float len, int kind, float s) {
   (void)when, (void)len, (void)kind, (void)s; /* orbs are gone: nothing to feed */
@@ -2537,9 +2530,9 @@ static int guide_titles(Item *out, int max) {
     Item *it = &out[k];
     sb_fill_item(it, m, "movie");
     const char *d = plat_asset_dir();
-    snprintf(it->poster, sizeof it->poster, "file://%s/guide/%s.poster.webp", d, it->id);
-    snprintf(it->background, sizeof it->background, "file://%s/guide/%s.bg.webp", d, it->id);
-    snprintf(it->logo, sizeof it->logo, "file://%s/guide/%s.logo.webp", d, it->id);
+    snprintf(it->poster, sizeof it->poster, "file://%s/guide/%.63s.poster.webp", d, it->id);
+    snprintf(it->background, sizeof it->background, "file://%s/guide/%.63s.bg.webp", d, it->id);
+    snprintf(it->logo, sizeof it->logo, "file://%s/guide/%.63s.logo.webp", d, it->id);
     k++;
   }
   cJSON_Delete(j);
@@ -2696,7 +2689,7 @@ static void open_guide(int tour) {
         } else if (!tm) {
           pg->nb = 1;
           ykOff = 1;
-          snprintf(pg->b[0], sizeof pg->b[0], "%s", pg->b[1]);
+          memcpy(pg->b[0], pg->b[1], sizeof pg->b[0]);
           pg->ic[0] = pg->ic[1];
           snprintf(
               pg->lead, sizeof pg->lead, "%s",

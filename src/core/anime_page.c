@@ -107,7 +107,7 @@ int anime_page_plan(AnimeRow *o, int max, int *modeOut) {
   if (nb > (low ? 3 : 5))
     nb = low ? 3 : 5;
   int bi = 0, gi = 0;
-  char t[160], a[56];
+  char a[56];
   time_t now = time(NULL);
   struct tm *tm = localtime(&now);
   char sn[32];

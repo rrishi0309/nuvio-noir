@@ -695,33 +695,33 @@ static const struct {
   const char *code, *w[9], *flag, *flag2;
   int indian; /* the India flag names Hindi only when no other Indian language is named */
 } LANG[] = {
-  { "eng", { "english", "eng", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xa7", "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8" },
+  { "eng", { "english", "eng", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xa7", "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8", 0 },
   { "fre",
     { "french", "fre", "fra", "vf", "vff", "vfq", "vfi", "truefrench", "francais" },
     "\xf0\x9f\x87\xab\xf0\x9f\x87\xb7",
-    NULL },
+    NULL, 0 },
   { "spa",
     { "spanish", "spa", "esp", "castellano", "latino", "espanol", NULL },
     "\xf0\x9f\x87\xaa\xf0\x9f\x87\xb8",
-    "\xf0\x9f\x87\xb2\xf0\x9f\x87\xbd" },
-  { "ger", { "german", "ger", "deu", "deutsch", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xaa", NULL },
-  { "ita", { "italian", "ita", "italiano", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb9", NULL },
+    "\xf0\x9f\x87\xb2\xf0\x9f\x87\xbd", 0 },
+  { "ger", { "german", "ger", "deu", "deutsch", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xaa", NULL, 0 },
+  { "ita", { "italian", "ita", "italiano", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb9", NULL, 0 },
   { "por",
     { "portuguese", "por", "dublado", "portugues", NULL },
     "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9",
-    "\xf0\x9f\x87\xa7\xf0\x9f\x87\xb7" },
-  { "rus", { "russian", "rus", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xba", NULL },
-  { "ukr", { "ukrainian", "ukr", NULL }, "\xf0\x9f\x87\xba\xf0\x9f\x87\xa6", NULL },
-  { "pol", { "polish", "pol", "lektor", NULL }, "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb1", NULL },
-  { "tur", { "turkish", "tur", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xb7", NULL },
-  { "ara", { "arabic", "ara", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xa6", NULL },
-  { "dut", { "dutch", "nld", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb1", NULL },
+    "\xf0\x9f\x87\xa7\xf0\x9f\x87\xb7", 0 },
+  { "rus", { "russian", "rus", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xba", NULL, 0 },
+  { "ukr", { "ukrainian", "ukr", NULL }, "\xf0\x9f\x87\xba\xf0\x9f\x87\xa6", NULL, 0 },
+  { "pol", { "polish", "pol", "lektor", NULL }, "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb1", NULL, 0 },
+  { "tur", { "turkish", "tur", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xb7", NULL, 0 },
+  { "ara", { "arabic", "ara", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xa6", NULL, 0 },
+  { "dut", { "dutch", "nld", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb1", NULL, 0 },
   { "hin", { "hindi", "hin", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb3", NULL, 1 },
-  { "jpn", { "japanese", "jpn", NULL }, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5", NULL },
-  { "kor", { "korean", "kor", NULL }, "\xf0\x9f\x87\xb0\xf0\x9f\x87\xb7", NULL },
-  { "chi", { "chinese", "chi", "mandarin", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3", NULL },
-  { "swe", { "swedish", "swe", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xaa", NULL },
-  { "heb", { "hebrew", "heb", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb1", NULL },
+  { "jpn", { "japanese", "jpn", NULL }, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5", NULL, 0 },
+  { "kor", { "korean", "kor", NULL }, "\xf0\x9f\x87\xb0\xf0\x9f\x87\xb7", NULL, 0 },
+  { "chi", { "chinese", "chi", "mandarin", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3", NULL, 0 },
+  { "swe", { "swedish", "swe", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xaa", NULL, 0 },
+  { "heb", { "hebrew", "heb", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb1", NULL, 0 },
   /* the rest by their full names only: their short tags (tam, tel, mal, kan...) are ordinary words and names */
   { "tam", { "tamil", NULL }, NULL, NULL, 1 },
   { "tel", { "telugu", NULL }, NULL, NULL, 1 },
@@ -730,16 +730,16 @@ static const struct {
   { "ben", { "bengali", "bangla", NULL }, NULL, NULL, 1 },
   { "mar", { "marathi", NULL }, NULL, NULL, 1 },
   { "pan", { "punjabi", NULL }, NULL, NULL, 1 },
-  { "tha", { "thai", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xad", NULL },
-  { "ind", { "indonesian", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xa9", NULL },
-  { "vie", { "vietnamese", NULL }, "\xf0\x9f\x87\xbb\xf0\x9f\x87\xb3", NULL },
-  { "dan", { "danish", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xb0", NULL },
-  { "nor", { "norwegian", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb4", NULL },
-  { "fin", { "finnish", NULL }, "\xf0\x9f\x87\xab\xf0\x9f\x87\xae", NULL },
-  { "gre", { "greek", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xb7", NULL },
-  { "cze", { "czech", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xbf", NULL },
-  { "hun", { "hungarian", NULL }, "\xf0\x9f\x87\xad\xf0\x9f\x87\xba", NULL },
-  { "rum", { "romanian", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xb4", NULL }
+  { "tha", { "thai", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xad", NULL, 0 },
+  { "ind", { "indonesian", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xa9", NULL, 0 },
+  { "vie", { "vietnamese", NULL }, "\xf0\x9f\x87\xbb\xf0\x9f\x87\xb3", NULL, 0 },
+  { "dan", { "danish", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xb0", NULL, 0 },
+  { "nor", { "norwegian", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb4", NULL, 0 },
+  { "fin", { "finnish", NULL }, "\xf0\x9f\x87\xab\xf0\x9f\x87\xae", NULL, 0 },
+  { "gre", { "greek", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xb7", NULL, 0 },
+  { "cze", { "czech", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xbf", NULL, 0 },
+  { "hun", { "hungarian", NULL }, "\xf0\x9f\x87\xad\xf0\x9f\x87\xba", NULL, 0 },
+  { "rum", { "romanian", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xb4", NULL, 0 }
 };
 #define NLANG (int)(sizeof LANG / sizeof LANG[0])
 #define NLANG_WEB 18 /* the web app's own languages: the old pair reads only these, as it does */
@@ -1167,7 +1167,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     k += snprintf(o->sum + k, k < sizeof o->sum ? sizeof o->sum - k : 0, "%s%s", i ? "  \xc2\xb7  " : "", parts[i]);
   return 1;
 }
-static const TvCaps FALLBACK = { 1080, 0, 0, 0, 0, 0 };
+static const TvCaps FALLBACK = { .maxRes = 1080 };
 /* c NULL: the kept caps, else a 1080p panel (a caller asking only for the summary line); mbps < 0: the measured speed
  */
 int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out) {
@@ -1293,7 +1293,7 @@ void best_order_for(const char *rank, const char *list, BestOrder *o) {
   }
 }
 #ifdef SB_BEST_PURE
-static BestOrder testOrder = { 1, 0, { 0 } };
+static BestOrder testOrder = { .picture = 1 };
 void best_set_order(const BestOrder *o) {
   if (o)
     testOrder = *o;
