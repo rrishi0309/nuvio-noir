@@ -36,7 +36,7 @@ enum { IT_FACE, IT_SEARCH, IT_HOME, IT_DISC, IT_LIB, IT_SET, IT_N };
 static const char *const itIcon[IT_N] = { NULL, "nav_search", "nx_home", "nx_disc", "nx_lib", "nav_set" };
 static const int itNav[IT_N] = { -1, NAV_SEARCH, NAV_HOME, NAV_DISC, NAV_LIB, NAV_SET };
 
-static struct { Tween pill, dk, hy; int open, sel, fromRow, baking; Nudge pn, dn; SGlass g; } N;
+static struct { Tween pill, dk, hy, fk; int open, sel, fromRow, baking; Nudge pn, dn; SGlass g; } N; /* (fk: the pill's white fill, focused) */
 
 int navpill_on(void) { return SCR == SCR_HOME && board_noir() && !homeedit_on(); }
 static int has_face(void) { return profiles_on(); }
@@ -47,7 +47,7 @@ static const char *it_label(int i) { return i == IT_SEARCH ? T("Search") : i == 
 static float drawer_x(void) { return rtl() ? SB_W - PX - DW : PX; }
 static float item_y(int i) { float y = PY + ITOP; if (has_face()) { if (i == IT_FACE) return y; y += IH + ITOP; } return y + (i - IT_SEARCH) * (IH + IGAP); }
 /* the pill: the face, the page's name, a chevron; as wide as its words */
-static float pill_w(void) { return 8 + PFACE + 16 + text_width(T("Home"), T_META.px, 600, 0) + 12 + 24 + 22; }
+static float pill_w(void) { static float w; static unsigned lg; if (!w || lg != i18n_gen()) { lg = i18n_gen(); w = 8 + PFACE + 16 + text_width(T("Home"), T_META.px, 600, 0) + 12 + 24 + 22; } return w; } /* (measured once a language) */
 static float pill_x(void) { return rtl() ? SB_W - PX - pill_w() : PX; }
 void navpill_face_slot(float *cx, float *cy, float *d) { *d = PFACE; *cy = PY + PH / 2; *cx = rtl() ? pill_x() + pill_w() - 8 - PFACE / 2 : pill_x() + 8 + PFACE / 2; }
 static void face_at(float cx, float cy, float d) {
@@ -100,21 +100,22 @@ static void item_act(int i, int b) { (void)b; if (N.open) { N.sel = i; activate(
 static void out_act(int a, int b) { (void)a; (void)b; drawer_close(0); }
 
 void navpill_tick(float dt) {
-  if (!navpill_on()) { if (N.open) drawer_close(1); tween_set(&N.pill, 0); return; }
+  if (!navpill_on()) { if (N.open) drawer_close(1); tween_set(&N.pill, 0); tween_set(&N.fk, 0); return; } /* (back on Home later: the pill at rest, never a white frame) */
   { static int made; if (!made && board_home_ready() && app_idle() > 1.0f) made = sglass_prepare(&N.g, DW, DH); } /* Home under Noir, up and resting: the drawer's targets made, one a frame (its first opening makes none) */
   int show = N.open || topNav.active || (board_noir_top() && app_idle() < IDLE_PILL); /* row 1, and a key in the last 8 s (the OLED) */
   if (show != (N.pill.to > 0.5f)) tween_to(&N.pill, show, dur(show ? M_SHEET_IN : M_SHEET_OUT), EASE_STD);
-  tween_tick(&N.pill, dt); tween_tick(&N.dk, dt); tween_tick(&N.hy, dt); nudge_tick(&N.pn, dt); nudge_tick(&N.dn, dt); sglass_tick(&N.g, dt);
+  tween_to(&N.fk, topNav.active && !N.open, dur(M_FOCUS), EASE_SNAP); /* (ticked here, once a frame: the drawer's glass draws the pill again) */
+  tween_tick(&N.pill, dt); tween_tick(&N.dk, dt); tween_tick(&N.hy, dt); tween_tick(&N.fk, dt); nudge_tick(&N.pn, dt); nudge_tick(&N.dn, dt); sglass_tick(&N.g, dt);
 }
 
 /* ---- drawing ---- */
 static void pill_draw(float a) {
-  float w = pill_w(), x = pill_x(), y = PY; int f = topNav.active && !N.open; static Tween fk; tween_to(&fk, f, dur(M_FOCUS), EASE_SNAP); tween_tick(&fk, app_dt());
+  float w = pill_w(), x = pill_x(), y = PY; int f = topNav.active && !N.open; float fk = N.fk.v;
   if (f) gfx_offset_push(nudge_x(&N.pn), nudge_y(&N.pn));
   gfx_opacity_push(a);
   gfx_rrect(x, y, w, PH, PH / 2, RGBA(22, 22, 26, 214)); gfx_ring(x, y, w, PH, PH / 2, 1, C_LINE); /* at rest: a dark pill, a hairline */
-  if (fk.v > 0.004f) gfx_rrect(x, y, w, PH, PH / 2, col_alpha(C_FOCUS, fk.v)); /* focused: the white fill */
-  uint32_t ink = col_mix(C_TEXT1, C_ON_FOCUS, fk.v); float cx, cy, d; navpill_face_slot(&cx, &cy, &d); face_at(cx, cy, d);
+  if (fk > 0.004f) gfx_rrect(x, y, w, PH, PH / 2, col_alpha(C_FOCUS, fk)); /* focused: the white fill */
+  uint32_t ink = col_mix(C_TEXT1, C_ON_FOCUS, fk); float cx, cy, d; navpill_face_slot(&cx, &cy, &d); face_at(cx, cy, d);
   float ty = y + PH / 2 - text_line_height(T_META.px) / 2.0f, tx = rtl() ? x + w - 8 - PFACE - 16 : x + 8 + PFACE + 16;
   float tw = text_draw(T("Home"), tx, ty, T_META.px, 600, ink, 0, 0, rtl() ? ALIGN_RIGHT : ALIGN_LEFT);
   float chx = rtl() ? tx - tw - 12 - 24 : tx + tw + 12; icon_draw_rot("nx_chev", chx, y + PH / 2 - 12, 24, col_alpha(ink, 0.8f), rtl() ? 180 : 0);
@@ -123,19 +124,22 @@ static void pill_draw(float a) {
   if (a > 0.5f && !N.open) hit_add_nav(x, y, w, PH, pill_focus, pill_act, 0, 0);
 }
 static void items_draw(float dx, float a) {
-  float ix = dx + IIN, iw = DW - 2 * IIN, hy = N.hy.v + nudge_y(&N.dn), hx = nudge_x(&N.dn);
+  float ix = dx + IIN, iw = DW - 2 * IIN, hy = N.hy.v, ny = nudge_y(&N.dn), hx = nudge_x(&N.dn);
   gfx_opacity_push(a);
-  gfx_rrect(ix + hx, hy, iw, IH, IH / 2, C_FOCUS); /* the focus: a white fill gliding between them */
-  for (int i = first_item(); i < IT_N; i++) { float y = item_y(i), on = fmaxf(0, 1 - fabsf(hy - y) / (IH + IGAP)); uint32_t ink = col_mix(C_TEXT1, C_ON_FOCUS, on), sub = col_mix(C_TEXT2, RGB(70, 70, 76), on);
+  gfx_rrect(ix + hx, hy + ny, iw, IH, IH / 2, C_FOCUS); /* the focus: a white fill gliding between them */
+  for (int i = first_item(); i < IT_N; i++) { float y = item_y(i), span = has_face() && (i == IT_FACE || (i == IT_SEARCH && hy < y)) ? IH + ITOP : IH + IGAP, on = fmaxf(0, 1 - fabsf(hy - y) / span); /* (the face to Search: the wider step) */
+    uint32_t ink = col_mix(C_TEXT1, C_ON_FOCUS, on), sub = col_mix(C_TEXT2, RGB(70, 70, 76), on);
     if (i == IT_HOME && on < 0.999f) gfx_ring(ix, y, iw, IH, IH / 2, 1, col_alpha(C_LINE, 1 - on)); /* the page shown: a hairline */
+    int nd = on > 0.004f && (hx != 0 || ny != 0); if (nd) gfx_offset_push(hx * on, ny * on); /* (a nudge at the end: the words go with the white under them) */
     float lx = rtl() ? ix + iw - 26 - ICON - 20 : ix + 26 + ICON + 20; int al = rtl() ? ALIGN_RIGHT : ALIGN_LEFT;
     if (i == IT_FACE) { const Profile *p = profiles_get(profiles_active()); float fx = rtl() ? ix + iw - 20 - 24 : ix + 20 + 24, ty = y + (IH - T_META.lh - T_CAPTION.lh) / 2;
-      whos_bar_face(fx, y + IH / 2, PFACE, 0); lx = rtl() ? ix + iw - 20 - PFACE - 16 : ix + 20 + PFACE + 16;
+      whos_bar_face(fx, y + IH / 2, PFACE, 0); lx = rtl() ? ix + iw - 20 - PFACE - 14 : ix + 20 + PFACE + 14; /* (the name on the places' axis, ix + 82) */
       if (!p || !p->name[0]) text_draw(T("Profiles"), lx, y + IH / 2 - text_line_height(T_META.px) / 2.0f, T_META.px, 600, ink, 0, iw - 100, al);
       else { text_draw(p->name, lx, ty + (T_META.lh - text_line_height(T_META.px)) / 2, T_META.px, 600, ink, 0, iw - 100, al); /* the one watching, and what it is for (words already in every language) */
         text_draw(T("Profiles"), lx, ty + T_META.lh + (T_CAPTION.lh - text_line_height(T_CAPTION.px)) / 2, T_CAPTION.px, T_CAPTION.weight, sub, 0, iw - 100, al); } }
     else { float icx = rtl() ? ix + iw - 26 - ICON : ix + 26; icon_draw(itIcon[i], icx, y + (IH - ICON) / 2, ICON, ink);
       text_draw(it_label(i), lx, y + IH / 2 - text_line_height(T_META.px) / 2.0f, T_META.px, 600, ink, 0, iw - 100, al); }
+    if (nd) gfx_offset_pop();
     if (a > 0.5f && N.open) hit_add_nav(ix, y, iw, IH, item_focus, item_act, i, 0); }
   gfx_opacity_pop();
 }
@@ -148,8 +152,8 @@ void navpill_draw(void) {
   float x = px + (dx - px) * k, w = pw + (DW - pw) * k, h = PH + (DH - PH) * k, r = PH / 2 + (RAD_SHEET - PH / 2) * k;
   if (N.open) { hit_add_nav(0, 0, SB_W, SB_H, NULL, out_act, 0, 0); hit_add_nav(x, PY, w, h, NULL, NULL, 0, 0); } /* a click beside it closes it; on it, nothing */
   gfx_opacity_push(fminf(1, k * 2.5f));
-  gfx_shadow(x, PY + 16, w, h, RAD_SHEET, 60, BLACK_A((int)(150 * k)));
-  sglass_draw_in(&N.g, dx, PY, DW, DH, x, PY, w, h, r);
+  gfx_shadow_under(x, PY + 16, w, h, RAD_SHEET, 60, BLACK_A((int)(150 * k)), x, PY, w, h, r); /* (the glass is opaque: none drawn under it) */
+  sglass_draw_in(&N.g, dx, PY, DW, DH, x, PY, w, h, r); gfx_ring(x, PY, w, h, r, 1, C_LINE); /* (a hairline all round, as the pill has) */
   gfx_opacity_pop();
   float ia = k < 0.4f ? 0 : (k - 0.4f) / 0.6f; /* its places come in once it has mostly opened */
   if (ia > 0.004f) { gfx_clip_push(x, PY, w, h); items_draw(dx, ia * ia * (3 - 2 * ia)); gfx_clip_pop(); }

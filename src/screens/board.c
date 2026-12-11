@@ -1183,7 +1183,7 @@ static void hero_draw(Board *b) {
   a *= hs_k(); /* (the layout changing: the hero dips out and comes back in its new face) */
   if (a <= 0.001f) return;
   if (st == LY_CINEMA) { gfx_offset_push(0, ry); ci_info(b, a * ra, ta, ma); gfx_offset_pop(); return; }
-  if (st == LY_NOIR) { nr_hero_draw(b, a * ra * (1 - 0.5f * navpill_dim()), ry); return; } /* (board_noir.inc; the drawer open: dimmed with the rows) */
+  if (st == LY_NOIR) { nr_hero_draw(b, a * ra * (1 - navpill_dim()), ry); return; } /* (board_noir.inc; the drawer open: its words out, never half-words beside it; its picture stays, the rows at half) */
   gfx_opacity_push(a * ra); gfx_offset_push(0, ry);
   int rtl = app_rtl(); float x = rtl ? SB_W - HERO_X : HERO_X, y = HERO_Y + 14; /* (Home's Classic hero: a little further from the top bar's pills, its three lines still fit above the rows) */ int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   /* Classic: from under the top bar's pills down */
