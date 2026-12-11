@@ -168,7 +168,7 @@ static void dolby_word(const char *audio, char *out, size_t cap, int dd) {
   } else
     snprintf(out, cap, "%s", audio);
 }
-static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const char *label, int convert,
+static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const char *companion, int convert,
                  FmtRoute route) {
   int codec = sound_codec(audio), atmos = strstr(audio, "Atmos") != NULL, immersive = in->observed ? in->immersive : -1;
   if (in->noAtmos)
@@ -189,8 +189,8 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
     return 0;
   }
   if (convert) {
-    char companion[32], plays[32];
-    int other = best_dolby_companion(label, companion, sizeof companion);
+    char plays[32];
+    int other = companion[0] != 0;
     if (!other && in->noConverter) {
       chip(c, FMT_UNKNOWN, name, NULL);
       return 0;
@@ -265,20 +265,17 @@ void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, con
 }
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   *out = (FmtFacts){ .observed = in->observed };
-  char label[2048], hdr[32], audio[32];
+  char label[2048];
   best_stream_info(s, label, sizeof label);
-  best_hdr_of(label, hdr, sizeof hdr);
+  StreamFormat fmt;
+  best_stream_format(s, &fmt);
+  const char *hdr = fmt.hdr, *audio = fmt.audio;
   BestLangs langs = { 0 };
   if (in->audioLang)
     snprintf(langs.pri, sizeof langs.pri, "%s", in->audioLang);
   StreamTags tags;
   best_stream_tags(s, &langs, in->title, &tags);
-  const char *prof = dv_profile_name(best_dv_profile(label));
-  best_audio_of(label, audio, sizeof audio);
-  if (!audio[0] && word_at(label, "LPCM"))
-    snprintf(audio, sizeof audio, "LPCM");
-  if (!audio[0] && word_at(label, "Vorbis"))
-    snprintf(audio, sizeof audio, "Vorbis");
+  const char *prof = dv_profile_name(fmt.dvProfile);
   if (*prof && !strncmp(hdr, "DV", 2))
     snprintf(out->labelRange, sizeof out->labelRange, "DV %s%.16s", prof, hdr + 2);
   else
@@ -290,36 +287,33 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   int convert = (codec == SOUND_TRUEHD && !(in->pass & SOUND_PASS_TRUEHD) && !(in->caps && in->caps->truehd)) ||
                 (dts && sound_codec_bad(codec, in->pass, in->dtsMode,
                                         !nativeDts && (receiver || in->dtsUnavailable || dl == 0), 0));
-  char companion[32];
-  int namedCompanion = convert && best_dolby_companion(label, companion, sizeof companion);
+  int namedCompanion = convert && fmt.companion[0];
   FmtRoute route = in->route == FMT_ROUTE_AUTO
                        ? route_of(s, in, label, !strncmp(hdr, "DV", 2), prof,
                                   convert && !namedCompanion && !in->noConverter)
                        : in->route;
   if (!in->observed && !strcmp(prof, "7") && codec == SOUND_TRUEHD && receiver)
     route = FMT_ROUTE_DIRECT;
-  const char *res = best_res_of(label);
+  const char *res = fmt.res;
   chip(&out->res, *res ? FMT_EXACT : FMT_UNKNOWN, res, NULL);
   if (*res && in->caps && in->caps->maxRes) {
     int pixels = !strcmp(res, "4K") ? 2160 : !strcmp(res, "SD") ? 480 : atoi(res);
     if (pixels > in->caps->maxRes)
       out->out = 1;
   }
-  int dvHere = picture(&out->range, in, !*hdr && word_at(label, "SDR") ? "SDR" : hdr, prof, route);
+  int dvHere = picture(&out->range, in, hdr, prof, route);
   FmtFactsInput prediction = *in;
   if (!prediction.observed && route == FMT_ROUTE_LOCAL) {
     prediction.immersive = atmos_lesson(in, prof);
     prediction.observed = prediction.immersive >= 0;
   }
-  int atmosHere = sound(&out->audio, &prediction, audio, label, convert, route);
+  int atmosHere = sound(&out->audio, &prediction, audio, fmt.companion, convert, route);
   out->dvHere = dvHere || (out->range.state == FMT_FALLBACK && !strcmp(out->range.text, "DV 7 > 8.1"));
   out->atmosHere = atmosHere;
   if (dts && !convert && !nativeDts && !sound_codec_passes(codec, in->pass) && !in->convertedAudio)
     chip(&out->audio, FMT_UNKNOWN, audio, NULL);
   int av1 = !strcmp(tags.codec, "AV1");
-  int hi10 =
-      word_at(label, "hi10p") ||
-      (!strcmp(tags.codec, "AVC") && (word_at(label, "10bit") || word_at(label, "10-bit") || word_at(label, "10 bit")));
+  int hi10 = fmt.hi10;
   if (av1 || hi10)
     chip(&out->video, av1 && in->caps && in->caps->av1 ? FMT_EXACT : FMT_UNKNOWN, hi10 ? "H.264 10-bit" : "AV1", NULL);
   StreamCache cache = best_stream_cache(s, out->service, sizeof out->service);
@@ -513,10 +507,9 @@ static void profile_word(int p, char *out, size_t cap) {
 }
 void fmtfacts_now(const Stream *s, const FmtFactsInput *in, const FmtNow *now, FmtNowFacts *out) {
   memset(out, 0, sizeof *out);
-  char label[2048], hdr[32], audio[32];
-  best_stream_info(s, label, sizeof label);
-  best_hdr_of(label, hdr, sizeof hdr);
-  best_audio_of(label, audio, sizeof audio);
+  StreamFormat fmt;
+  best_stream_format(s, &fmt);
+  const char *hdr = fmt.hdr, *audio = fmt.audio;
   /* picture: "Dolby Vision" only when the TV says it; a DV file it shows otherwise is a fallback; the label alone a "?"
    */
   const char *r = in->observed ? in->playedRange : NULL;

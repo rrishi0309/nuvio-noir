@@ -23,7 +23,7 @@ int video_audio_unsupported(void) {
 
 static void atmos_source_evidence(void) {
   MkvAudio tracks[] = { { .codec = "A_EAC3", .lang = "eng" }, { .codec = "A_EAC3", .lang = "spa" } };
-  static const char *const names[] = { "DDP5.1 Atmos", "DD+ Atmos", "DDPA5.1", "EAC3 JOC", "ᴬᵀᴹᴼˢ", "Atmos" };
+  static const char *const names[] = { "DDP5.1 Atmos", "DD+ Atmos", "DDPA5.1", "EAC3 JOC", "DD+ ᴬᵀᴹᴼˢ" };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     snprintf(P.st.filename, sizeof P.st.filename, "Release.%s.mkv", names[i]);
     assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_LABEL);

@@ -3,15 +3,88 @@
 #include "core/json.h"
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
+/* Structured media evidence is optional. Accept a named track or a bounded
+   track list. A default/selected track takes priority over array order. */
+static int track_preference(const cJSON *track) {
+  return js_bool(track, "selected", 0) ? 2 : js_bool(track, "default", 0);
+}
+static const cJSON *media_track(const cJSON *direct, const cJSON *tracks) {
+  if (cJSON_IsObject(direct) && js_str(direct, "codec", "")[0])
+    return direct;
+  const cJSON *track, *best = NULL;
+  int n = 0;
+  cJSON_ArrayForEach(track, tracks) {
+    if (++n > 16)
+      break;
+    if (cJSON_IsObject(track) && js_str(track, "codec", "")[0] &&
+        (!best || track_preference(track) > track_preference(best)))
+      best = track;
+  }
+  return best ? best : direct;
+}
+static void audio_track(const cJSON *track, char *out, size_t cap) {
+  const char *codec = js_str(track, "codec", "");
+  if (!*codec)
+    return;
+  const char *profile = js_str(track, "profile", "");
+  const cJSON *atmos = cJSON_GetObjectItemCaseSensitive(track, "atmos");
+  const char *immersive = cJSON_IsBool(atmos) ? (cJSON_IsTrue(atmos) ? "Atmos" : "") : profile;
+  double count = js_num(track, "channels", 0);
+  const char *channels = count == 8 ? "7.1" : count == 6 ? "5.1" : count == 2 ? "2.0" :
+                         js_str(track, "channels", "");
+  snprintf(out, cap, "%.24s %.16s %.8s", codec, immersive, channels);
+}
+static void media_fields(const cJSON *e, const cJSON *hints, Stream *out) {
+  const cJSON *data = js_obj(e, "streamData");
+  const cJSON *media = js_obj(hints, "mediaInfo");
+  if (!media && (js_obj(hints, "audio") || js_arr(hints, "audioTracks") || js_obj(hints, "video") ||
+                 js_arr(hints, "videoTracks")))
+    media = hints;
+  if (!media)
+    media = js_obj(data, "mediaInfo");
+  if (!media)
+    media = data;
+  const cJSON *video = media_track(js_obj(media, "video"), js_arr(media, "videoTracks"));
+  const cJSON *audio = media_track(js_obj(media, "audio"), js_arr(media, "audioTracks"));
+  const char *range = js_str(video, "dynamicRange", js_str(video, "hdr", ""));
+  double profile = js_num(video, "dvProfile", 0);
+  const char *dv = profile == 5 ? "DV 5" : profile == 7 ? "DV 7" : profile == 8 ? "DV 8" :
+                   profile == 8.1 ? "DV 8.1" : profile == 8.4 ? "DV 8.4" : "";
+  double height = js_num(video, "height", 0);
+  const char *res = height >= 2000 && height <= 4320 ? "2160p" : height >= 1400 && height < 2000 ? "1440p" :
+                    height >= 1000 && height < 1400 ? "1080p" : height >= 700 && height < 1000 ? "720p" :
+                    js_str(video, "resolution", "");
+  if (video)
+    snprintf(out->videoTrack, sizeof out->videoTrack, "%.24s %.24s %s %.12s",
+             js_str(video, "codec", ""), range, dv, res);
+  audio_track(audio, out->audioTrack, sizeof out->audioTrack);
+  const cJSON *track;
+  int n = 0;
+  cJSON_ArrayForEach(track, js_arr(media, "audioTracks")) {
+    if (++n > 16)
+      break;
+    if (track == audio)
+      continue;
+    const char *codec = js_str(track, "codec", "");
+    if (!strcasecmp(codec, "EAC3") || !strcasecmp(codec, "E-AC-3") || !strcasecmp(codec, "A_EAC3") ||
+        !strcasecmp(codec, "DD+") || !strcasecmp(codec, "AC3") || !strcasecmp(codec, "A_AC3")) {
+      audio_track(track, out->companionTrack, sizeof out->companionTrack);
+      break;
+    }
+  }
+}
 void addon_stream_labels(const cJSON *entry, Stream *out) {
   const cJSON *hints = js_obj(entry, "behaviorHints");
   const char *title = js_str(entry, "title", ""), *description = js_str(entry, "description", "");
-  const char *file = js_str(hints, "filename", "");
+  const cJSON *parsed = js_obj(js_obj(entry, "streamData"), "parsedFile");
+  const char *file = js_str(hints, "filename", js_str(parsed, "filename", ""));
   snprintf(out->name, sizeof out->name, "%s", js_str(entry, "name", ""));
   snprintf(out->title, sizeof out->title, "%s", *description ? description : title);
   snprintf(out->labelTitle, sizeof out->labelTitle, "%s", *description && strcmp(description, title) ? title : "");
   snprintf(out->filename, sizeof out->filename, "%s", *file ? file : js_str(entry, "filename", ""));
+  media_fields(entry, hints, out);
 }
 
 /* as encodeURIComponent: what the addon SDK's router decodes */

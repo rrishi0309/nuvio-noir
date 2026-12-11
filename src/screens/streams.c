@@ -69,7 +69,7 @@ static struct {
   SGlass glass;
   Group groups[MAXG];
   int ng, per, extra; /* streams kept per addon, plus one for the first extra addons */
-  unsigned tok, resumeVer; /* resumeVer: sb_resume_version() when the Resume row was read */
+  unsigned tok, request, scope, resumeVer; /* resumeVer: sb_resume_version() when the Resume row was read */
   int loading;
   double t;
   char key[160];
@@ -173,9 +173,9 @@ static int was_seen(const Stream *s) {
   return 0;
 }
 static int source_quality(const Stream *s) {
-  char label[2048];
-  best_stream_info(s, label, sizeof label);
-  const char *res = best_res_of(label);
+  StreamFormat fmt;
+  best_stream_format(s, &fmt);
+  const char *res = fmt.res;
   return !strcmp(res, "4K") ? 0 : !strcmp(res, "1080p") ? 1 : !strcmp(res, "720p") ? 2 : *res ? 3 : 4;
 }
 static void group_quality(int n, double *arrived) {
@@ -584,6 +584,7 @@ static void on_done(int total, void *ud) {
   (void)total;
   if ((unsigned)(uintptr_t)ud != S.tok)
     return;
+  S.request = 0;
   S.loading = 0;
   if (S.open)
     rebuild();
@@ -641,7 +642,8 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   snprintf(S.title, sizeof S.title, "%s", title ? title : "");
   snprintf(S.ep, sizeof S.ep, "%s", epLabel ? epLabel : "");
   /* minimised and reopened: keep the results (and the focus) instead of asking every addon again */
-  if (!strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
+  unsigned scope = store_stream_scope();
+  if (S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
     for (int g = 0; g < S.ng; g++)
       S.groups[g].bestOk = 0; /* (what the TV plays or the settings may have changed since: scored again) */
     if (langs_refresh())
@@ -650,6 +652,8 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
     rebuild();
     return;
   }
+  sb_streams_cancel(S.request);
+  S.scope = scope;
   snprintf(S.key, sizeof S.key, "%s", k);
   S.t = app_now();
   S.n = 0;
@@ -685,7 +689,7 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
     add(&r, 1, 0, T("Last used"), 1);
   } else
     rebuild();
-  sb_streams(type, vid, on_part, on_done, (void *)(uintptr_t)S.tok);
+  S.request = sb_streams(type, vid, on_part, on_done, (void *)(uintptr_t)S.tok);
 }
 void streams_close(int instant) {
   if (!S.open && !instant)
@@ -697,6 +701,12 @@ void streams_close(int instant) {
   S.holding = 0;
   tween_set(&S.infoK, 0);
   if (instant) {
+    if (S.request) {
+      sb_streams_cancel(S.request);
+      S.request = 0;
+      S.loading = 0;
+      S.key[0] = 0;
+    }
     S.closing = 0;
     tween_set(&S.op, 0);
     return;

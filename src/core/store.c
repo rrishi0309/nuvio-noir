@@ -198,8 +198,18 @@ static unsigned serial = 1, scopeSerial = 1;
 unsigned store_scope_serial(void) {
   return scopeSerial;
 }
+static unsigned streamScope = 1;
 unsigned store_serial(void) {
   return serial;
+}
+unsigned store_stream_scope(void) {
+  return streamScope;
+}
+static void touch_stream_scope(const char *k) {
+  if (!strcmp(k, "addons") || !strncmp(k, "adOn_", 5) || !strcmp(k, "user") || !strcmp(k, "acctKind") ||
+      !strcmp(k, "authKey") ||
+      !strcmp(k, "spProfile") || !strcmp(k, "nvProfile") || !strcmp(k, "animeTab"))
+    streamScope++;
 }
 static void touch(void) {
   dirty = 1;
@@ -218,6 +228,7 @@ void store_set(const char *k, const char *val) {
   cJSON_DeleteItemFromObjectCaseSensitive(root, k);
   if (val)
     cJSON_AddStringToObject(root, k, val);
+  touch_stream_scope(k);
   touch();
 }
 cJSON *store_node(const char *k) {
@@ -225,11 +236,13 @@ cJSON *store_node(const char *k) {
 }
 int store_set_node(const char *k, cJSON *n) {
   if (n && find(k) == n) {
+    touch_stream_scope(k);
     touch();
     return 1;
   } /* the store's own node, changed in place */
   if (!n) {
     cJSON_DeleteItemFromObjectCaseSensitive(root, k);
+    touch_stream_scope(k);
     touch();
     return 1;
   }
@@ -238,6 +251,7 @@ int store_set_node(const char *k, cJSON *n) {
     cJSON_Delete(n);
     return 0;
   } /* (what was kept stays when there is no memory for the new one) */
+  touch_stream_scope(k);
   touch();
   return 1;
 }
@@ -251,6 +265,7 @@ cJSON *store_branch(const char *k, int array) {
 void store_remove(const char *k) {
   if (find(k)) {
     cJSON_DeleteItemFromObjectCaseSensitive(root, k);
+    touch_stream_scope(k);
     touch();
   }
 }
@@ -610,6 +625,7 @@ static void scope_wait(void) {
 } /* (A, B and straight back to A: A's file is complete before it is read) */
 void store_scope_swap(const char *from, const char *to, const char *const *keys, int n) {
   scopeSerial++;
+  streamScope++;
   char d[1100];
   snprintf(d, sizeof d, "%s/acct", dir);
   mkdir(d, 0755);

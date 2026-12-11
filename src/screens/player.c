@@ -812,8 +812,10 @@ static void fail(const char *t) {
   video_unload();
   P.live = 0;
   P.canNext = P.st.url[0] && strcmp(P.type, "other") && !P.isTrailer;
-  if (P.canNext && sb_playback_allows(&P.st))
+  if (P.canNext && sb_playback_allows(&P.st)) {
+    sb_streams_warm_clear();
     best_skip(P.st.url); /* OK picks the best of the others */
+  }
   int autoGo = P.canNext && autoPick && !P.pictured && autoTries < AUTO_TRIES;
   P.autoNextAt = autoGo ? now_() + 1.5 : 0;
   if (autoGo)
@@ -879,27 +881,22 @@ static const char *fail_reason(void) {
     return T("Not enough peers yet");
   if (strstr(tv, "Network") || tv_code(tv, 300, 399))
     return T("The connection to the stream dropped");
-  int hevc = has_word(lab, "x265") || has_word(lab, "h265") || strstr(lab, "h.265") || strstr(lab, "h 265") ||
-             has_word(lab, "hevc"),
-      ten = strstr(lab, "10bit") || strstr(lab, "10 bit") || strstr(lab, "10-bit") || has_word(lab, "hdr") ||
-            has_word(lab, "hdr10");
-  char hdr[64];
-  best_hdr_of(P.sname, hdr, sizeof hdr);
-  const char *res = best_res_of(P.sname);
-  if (c && has_word(lab, "av1") && !c->av1)
+  StreamFormat fmt;
+  best_stream_format(&P.st, &fmt);
+  int hevc = !strcmp(fmt.codec, "HEVC");
+  int ten = strstr(lab, "10bit") || strstr(lab, "10 bit") || strstr(lab, "10-bit") || fmt.hdrBase;
+  if (c && !strcmp(fmt.codec, "AV1") && !c->av1)
     return T(form_touch() ? "This device can’t play AV1 video" : "This TV can’t play AV1 video");
   if (c && hevc && ten && !c->hdr)
     return T(form_touch() ? "This device can’t play HEVC 10-bit video" : "This TV can’t play HEVC 10-bit video");
-  if (c && strstr(hdr, "DV") && !strstr(hdr, "HDR") && !c->dv)
+  if (c && !strncmp(fmt.hdr, "DV", 2) && !fmt.hdrBase && !c->dv)
     return T(form_touch() ? "This device can’t play Dolby Vision video" : "This TV can’t play Dolby Vision video");
-  if (c && res && !strcmp(res, "4K") && c->maxRes && c->maxRes < 2160)
+  if (c && !strcmp(fmt.res, "4K") && c->maxRes && c->maxRes < 2160)
     return T(form_touch() ? "This device can’t play 4K video" : "This TV can’t play 4K video");
-  int hdrS = has_word(lab, "hdr") || has_word(lab, "hdr10") || strstr(lab, "hdr10+") || has_word(lab, "hlg");
-  if (c && hdrS && !c->hdr)
+  if (c && (fmt.hdrBase || !strcmp(fmt.hdr, "HLG")) && !c->hdr)
     return T(form_touch() ? "This device can’t show HDR video" : "This TV can’t show HDR video");
-  if (video_audio_unsupported() ||
-      (c && ((strstr(lab, "truehd") && !c->truehd) ||
-             ((has_word(lab, "dts") || strstr(lab, "dts-hd") || strstr(lab, "dts-x")) && !c->dts))))
+  if (video_audio_unsupported() || (c && ((!strncmp(fmt.audio, "TrueHD", 6) && !c->truehd) ||
+                                         (!strncmp(fmt.audio, "DTS", 3) && !c->dts))))
     if (tv_code(tv, 200, 200) || tv_code(tv, 203, 203) || video_audio_unsupported())
       return T(form_touch() ? "This device can’t play this video’s sound (DTS or TrueHD)"
                             : "This TV can’t play this video’s sound (DTS or TrueHD)");
@@ -2324,12 +2321,10 @@ static int audio_file_atmos(const MkvAudio *tracks, int n, int ord) {
   for (int i = 0; i < n; i++)
     if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 && aud_main_name(tracks[i].name))
       return audio_label_language(tracks, n, ord) ? VID_ATMOS_LABEL : VID_ATMOS_UNPROVEN;
-  char label[1200], fmt[48];
-  snprintf(label, sizeof label, "%s %s %s %s", P.st.name, P.st.addon, P.st.title, P.st.filename);
-  best_audio_of(label, fmt, sizeof fmt);
-  if (strstr(fmt, "Atmos") && (!strcmp(fmt, "Atmos") || !strncmp(fmt, "Atmos ", 6) || sound_codec(fmt) == SOUND_EAC3))
-    return VID_ATMOS_LABEL;
-  if (best_dolby_companion(label, fmt, sizeof fmt) && sound_codec(fmt) == SOUND_EAC3 && strstr(fmt, "Atmos"))
+  StreamFormat fmt;
+  best_stream_format(&P.st, &fmt);
+  if ((sound_codec(fmt.audio) == SOUND_EAC3 && strstr(fmt.audio, "Atmos")) ||
+      (sound_codec(fmt.companion) == SOUND_EAC3 && strstr(fmt.companion, "Atmos")))
     return VID_ATMOS_LABEL;
   return VID_ATMOS_UNPROVEN;
 }
@@ -2991,19 +2986,9 @@ static int dv7_defer_wanted(void) {
   const TvCaps *c = best_caps();
   if (!c || !c->dv)
     return 0;
-  char l[1100];
-  snprintf(l, sizeof l, "%s %s", P.sname, P.st.filename);
-  for (char *q = l; *q; q++)
-    *q = (char)tolower((unsigned char)*q);
-  if (!p7 && (has_word(l, "p7") || has_word(l, "dvp7")))
-    return 0;
-  int dv = has_word(l, "dv") || has_word(l, "dovi") || strstr(l, "dolby vision") || has_word(l, "dolbyvision");
-  int profile7 = has_word(l, "p7") || has_word(l, "dvp7") ||
-                 (dv && (has_word(l, "fel") || has_word(l, "mel") || strstr(l, "remux") || strstr(l, "bluray") ||
-                         strstr(l, "blu-ray") || has_word(l, "bdmv")));
-  if (route == DV_AUTO && modern)
-    return p7 && profile7;
-  return (p7 && profile7) || (p5 && (has_word(l, "p5") || has_word(l, "dvp5")));
+  StreamFormat fmt;
+  best_stream_format(&P.st, &fmt);
+  return (p7 && fmt.dv7Hint) || (p5 && fmt.dvProfile == 5);
 }
 static void audio_restore_native(int ord, double at) {
   if (P.r81.on) {
@@ -6753,10 +6738,9 @@ static void status_wait(void) {
 static int dts_defer_wanted(void) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
-  char label[1100], codec[48];
-  snprintf(label, sizeof label, "%s %s", P.sname, P.st.filename);
-  best_audio_of(label, codec, sizeof codec);
-  return aud_convert_needed(codec);
+  StreamFormat fmt;
+  best_stream_format(&P.st, &fmt);
+  return aud_convert_needed(fmt.audio);
 }
 static void dts_defer_tick(void) {
   int listed = mkv_listed(mkv);

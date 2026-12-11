@@ -29,6 +29,7 @@ unsigned net_get_hdr(const char *url, const char *extraHeader, NetCb cb, void *u
 /* Idempotent addon reads. One fresh HTTP/1.1 retry on a transient transfer failure, within the original timeout
    (0 selects 20 seconds). bg selects the previews' lane; maxBody 0 leaves the answer size unrestricted. */
 unsigned net_addon_get(const char *url, int timeoutMs, int bg, size_t maxBody, NetCb cb, void *ud);
+int net_addon_timed_out(void); /* only during a net callback, excludes HTTP errors and cancellation */
 /* Share complete 200 JSON answers and in-flight reads. cacheKey identifies the API, credential version and full
    query without including credentials. The blocking form is for worker threads and returns an owned JSON tree. */
 unsigned net_get_cached_json(const char *url, const char *hdr, const char *cacheKey, int timeoutMs, NetCb cb, void *ud);
@@ -43,6 +44,7 @@ unsigned net_account(const char *url, const char *headers, const char *json, int
 /* a GET allowed to take longer (or shorter) than the usual 20 s, e.g. stream addons that resolve debrid links */
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud);
 void net_cancel(unsigned id);
+void net_promote_queued(unsigned id); /* take a queued background listing into the foreground lane */
 void net_cancel_queued(unsigned id); /* only if it has not started: a running one finishes (its connection stays) */
 void net_pump(void); /* delivers finished requests; call once per frame */
 /* inside a callback: the JSON body, already parsed on the network worker (else parsed now); the caller owns the tree */
