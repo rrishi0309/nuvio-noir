@@ -72,13 +72,15 @@ typedef void (*BodyCb)(int st, const unsigned char *b, size_t n,
 typedef struct NvReq {
   char path[400];
   char *body;
-  int bear, retried, fb, get, writeGen;
+  int bear, retried, fb, get, writeGen, refresh;
+  unsigned authGen;
   RawCb cb;
   BodyCb bcb;
   void *ud;
 } NvReq;
 static char qrBearer[2048];
 static int lost;
+static unsigned authGen = 1;
 static int syncGen = 1; /* moves with the profile */
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
@@ -92,6 +94,12 @@ static void finish(NvReq *r, int st, const cJSON *j) {
 }
 static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   NvReq *r = ud;
+  if (r->authGen && r->authGen != authGen) {
+    if (r->refresh)
+      r->cb = NULL;
+    finish(r, -1, NULL);
+    return;
+  }
   if (!r->writeGen && (st == 0 || st == 408 || st >= 500) && !r->fb && nvFallback[0]) {
     r->fb = 1;
     send_req(r);
@@ -115,8 +123,8 @@ static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON_Delete(j);
 }
 static void send_req(NvReq *r) {
-  if (r->writeGen && r->writeGen != syncGen) {
-    finish(r, 0, NULL);
+  if ((r->authGen && r->authGen != authGen) || (r->writeGen && r->writeGen != syncGen)) {
+    finish(r, -1, NULL);
     return;
   }
   char url[700], hdr[3000];
@@ -134,6 +142,8 @@ static void post_str(const char *path, char *bodyOwned, int bear, RawCb cb, Body
   snprintf(r->path, sizeof r->path, "%s", path);
   r->body = bodyOwned;
   r->bear = bear;
+  if (bear == BEAR_USER)
+    r->authGen = authGen;
   r->cb = cb;
   r->bcb = bcb;
   r->ud = ud;
@@ -165,6 +175,7 @@ static void table_get(const char *table, const char *query, RawCb cb,
   r->body = strdup("");
   r->get = 1;
   r->bear = BEAR_USER;
+  r->authGen = authGen;
   r->cb = cb;
   r->ud = ud;
   if (!nv_configured() || !store_get("nvRefresh", NULL) || lost) {
@@ -191,6 +202,16 @@ static void rpc_body(const char *fn, char *body, BodyCb cb, void *ud, int writeG
 /* the session: kept fresh with the refresh token; requests that arrive meanwhile wait for it */
 static NvReq *waiting[64];
 static int nWaiting, refreshing;
+static void invalidate_auth(void) {
+  authGen++;
+  refreshing = 0;
+  NvReq *cancelled[64];
+  int n = nWaiting;
+  memcpy(cancelled, waiting, sizeof(NvReq *) * n);
+  nWaiting = 0;
+  for (int i = 0; i < n; i++)
+    finish(cancelled[i], -1, NULL);
+}
 static void keep_tokens(const cJSON *j) {
   const cJSON *s = js_obj(j, "session");
   const cJSON *src = js_str(j, "access_token", NULL) ? j : s;
@@ -254,6 +275,8 @@ static void refresh_then(NvReq *r) {
   q->body = cJSON_PrintUnformatted(b);
   cJSON_Delete(b);
   q->bear = BEAR_KEY;
+  q->authGen = authGen;
+  q->refresh = 1;
   q->cb = on_refresh;
   send_req(q);
 }
@@ -303,6 +326,7 @@ void nv_logout(void) {
   store_flush();
   store_forget_copies(); /* (the old copies of state.json keep the session) */
   lost = 0;
+  invalidate_auth();
   lib_invalidate();
   recs_account_changed();
 }
@@ -330,6 +354,7 @@ int acct_other_kept(void) {
 }
 static void acct_moved(void) {
   syncGen++;
+  invalidate_auth();
   sb_account_moved();
   store_flush();
   lib_invalidate();
@@ -460,15 +485,20 @@ void nv_qr_start(NvDoneCb cb, void *ud) {
   cJSON_AddStringToObject(d, "tv_client", "webos");
   post("/auth/v1/signup", b, BEAR_KEY, on_anon, x);
 }
+static void replace_session(const cJSON *j) {
+  lost = 0;
+  syncGen++;
+  keep_tokens(j);
+  store_set("acctKind", "nuvio");
+  store_flush();
+  invalidate_auth();
+}
 static void on_exchange(int st, const cJSON *j, void *ud) {
   Box *x = ud;
   const cJSON *s = js_obj(j, "session");
   const cJSON *src = js_str(j, "access_token", NULL) ? j : s;
   if (st == 200 && js_str(src, "access_token", NULL) && js_str(src, "refresh_token", NULL)) {
-    lost = 0;
-    keep_tokens(j);
-    store_set("acctKind", "nuvio");
-    store_flush();
+    replace_session(j);
     x->cb(1, NULL, x->ud);
   } else
     x->cb(0, "Sign-in failed", x->ud);
@@ -511,10 +541,7 @@ void nv_qr_poll(NvDoneCb cb, void *ud) {
 static void on_password(int st, const cJSON *j, void *ud) {
   Box *x = ud;
   if (st == 200 && js_str(j, "access_token", NULL) && js_str(j, "refresh_token", NULL)) {
-    lost = 0;
-    keep_tokens(j);
-    store_set("acctKind", "nuvio");
-    store_flush();
+    replace_session(j);
     x->cb(1, NULL, x->ud);
   } else {
     const char *m = js_str(j, "error_description", js_str(j, "msg", NULL));
@@ -542,6 +569,10 @@ static unsigned hex_color(const char *h) {
 }
 static void on_locks(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (st == -1) {
+    free(x);
+    return;
+  }
   cJSON *ps = store_node("nvProfiles");
   if (st == 200 && cJSON_IsArray(j) && cJSON_IsArray(ps)) {
     const cJSON *row;
@@ -603,6 +634,10 @@ static void avatars_pull(void) {
 }
 static void on_profiles(int st, const cJSON *j, void *ud) {
   Box *x = ud;
+  if (st == -1) {
+    free(x);
+    return;
+  }
   if (st != 200 || !cJSON_IsArray(j)) {
     if (x->cb)
       x->cb(store_node("nvProfiles") != NULL, st == 401 ? "signed out" : "Couldn\xe2\x80\x99t load your profiles",
@@ -650,6 +685,10 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
 static void on_owner(int st, const cJSON *j,
                      void *ud) { /* whose rows these are: the account the profile data belongs to */
   Box *x = ud;
+  if (st == -1) {
+    free(x);
+    return;
+  }
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
   const char *id = cJSON_IsString(row) ? row->valuestring : js_str(row, "get_sync_owner", NULL);
   if (st == 200 && id && *id) {
@@ -1088,6 +1127,10 @@ static void on_addons_rpc(int st, const cJSON *j, void *ud) {
 }
 static void on_addons_tv(int st, const cJSON *j, void *ud) {
   AddReq *r = ud;
+  if (r->gen != syncGen) {
+    add_end(r, 0);
+    return;
+  }
   if (st == 200 && cJSON_IsArray(j) && cJSON_GetArraySize(j)) {
     addons_from_rows(r, j);
     return;
@@ -1098,6 +1141,10 @@ static void on_addons_tv(int st, const cJSON *j, void *ud) {
 }
 static void on_addons(int st, const cJSON *j, void *ud) {
   AddReq *r = ud;
+  if (r->gen != syncGen) {
+    add_end(r, 0);
+    return;
+  }
   if (st == 200 && cJSON_IsArray(j) && cJSON_GetArraySize(j)) {
     addons_from_rows(r, j);
     return;

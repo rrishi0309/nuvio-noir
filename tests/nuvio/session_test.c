@@ -57,6 +57,44 @@ static void logout(int chosen, const char *expires) {
   assert(!strcmp(requests[req].body, "{}"));
 }
 
+static void reply(unsigned req, int status, const char *json) {
+  assert(req < count && requests[req].cb);
+  NetCb cb = requests[req].cb;
+  requests[req].cb = NULL;
+  cb(status, (const unsigned char *)json, strlen(json), requests[req].ud);
+}
+
+static void done(int ok, const char *error, void *ud) {
+  (void)error;
+  *(int *)ud = ok;
+}
+
+static void late_refresh(int replace) {
+  store_set("nvAccess", "old-session");
+  store_set("nvRefresh", "old-refresh");
+  store_set("nvExp", "0");
+  unsigned refresh = count;
+  int pin = -1;
+  nv_profile_verify_pin(2, "1234", done, &pin);
+  assert(count == refresh + 1 && strstr(requests[refresh].url, "grant_type=refresh_token"));
+  assert(pin == -1);
+  if (replace) {
+    int login = -1;
+    unsigned password = count;
+    nv_login_email("viewer@example.invalid", "fixture", done, &login);
+    reply(password, 200, "{\"access_token\":\"new-session\",\"refresh_token\":\"new-refresh\"}");
+    assert(login == 1);
+  } else
+    nv_logout();
+  unsigned after = count;
+  reply(refresh, 200, "{\"access_token\":\"stale-session\",\"refresh_token\":\"stale-refresh\"}");
+  assert(nv_signed_in() == replace);
+  assert(!strcmp(store_get("nvAccess", ""), replace ? "new-session" : ""));
+  assert(count == after && pin == 0);
+  if (replace)
+    nv_logout();
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
@@ -64,5 +102,7 @@ int main(int argc, char **argv) {
   store_init(argv[1]);
   logout(1, "4102444800"); /* Settings sign-out with a selected profile */
   logout(0, "0"); /* Back from the sign-in profile chooser, even when the token needs renewal */
-  puts("account logout requests passed");
+  late_refresh(0);
+  late_refresh(1);
+  puts("account logout and refresh tests passed");
 }
