@@ -244,7 +244,7 @@ And one `[dv] summary` line when the player closes, holding all of the above.
 
 ## Confidence
 
-Unchanged from my review of the earlier version on `main`: about 40% that the C6 shows Dolby Vision and Atmos
+Unchanged from my review of the earlier, Origin-based version (tag `v0.1.0`): about 40% that the C6 shows Dolby Vision and Atmos
 together on the fMP4 route as built, lower if the TV fetches audio ahead of video (must-fix 1). For the
 common case, a profile 5 or 8 WEB-DL played directly, the picture side is likely (it rests on the firmware
 reads, unverified); the Atmos side is exactly as likely as on the base unless the track is named, which is
