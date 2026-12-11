@@ -2473,28 +2473,34 @@ static int audio_file_default(const AudioTracks *a) {
     }
   }
   /* The original selection decides the language. Prefer playable Atmos within that language. */
-  int hi = -2, selected = pick;
+  int bestQuality = -1, bestChannels = 0, bestCodec = 0, selected = pick;
   int preferCompanion = aud_convert_needed(a->file[pick].codec);
   unsigned pass = best_audio_passthrough();
   const char *lang = a->file[pick].lang;
   int minChannels = a->file[pick].channels < 6 ? a->file[pick].channels : 6;
-  if (preferCompanion)
-    for (int i = 0; i < a->nFile; i++)
-      if (a->file[i].channels > minChannels && lang_match(a->file[i].lang, lang) &&
-          aud_main_name(a->file[i].name) && !aud_convert_needed(a->file[i].codec))
-        minChannels = a->file[i].channels;
   for (int i = 0; i < a->nFile; i++) {
-    if (i != pick && (!lang_match(a->file[i].lang, lang) || !aud_main_name(a->file[i].name) ||
-                      (preferCompanion && a->file[i].channels < minChannels)))
+    const MkvAudio *track = &a->file[i];
+    if (aud_convert_needed(track->codec) ||
+        (i != pick && (!lang_match(track->lang, lang) || !aud_main_name(track->name) ||
+                       track->channels < (preferCompanion ? minChannels : 6))))
       continue;
-    int j = a->map[i], codec = sound_codec(a->file[i].codec);
-    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name) ||
-                (codec == SOUND_TRUEHD && a->file[i].channels >= 8 && sound_codec_passes(codec, pass));
-    int quality = aud_convert_needed(a->file[i].codec) ? -1 : 4 * sound_atmos_priority(codec, atmos, pass, 0);
-    if (quality >= 0 && preferCompanion)
-      quality += codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3;
-    if (quality > hi || (quality == hi && i == pick)) {
-      hi = quality;
+    int j = a->map[i], codec = sound_codec(track->codec);
+    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(track->name) ||
+                (codec == SOUND_TRUEHD && track->channels >= 8 && sound_codec_passes(codec, pass));
+#if SB_WEBOS
+    if (codec == SOUND_EAC3)
+      atmos = (j >= 0 && a->native[j].atmos) || audio_file_atmos(a->file, a->nFile, i) != VID_ATMOS_UNPROVEN;
+#endif
+    int quality = track->channels >= 6 ? sound_atmos_priority(codec, atmos, pass, 0) : 0;
+    int channels = preferCompanion ? track->channels : 0;
+    int codecRank = preferCompanion ? (codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3) : 0;
+    if (quality > bestQuality ||
+        (quality == bestQuality && (channels > bestChannels ||
+                                    (channels == bestChannels && (codecRank > bestCodec ||
+                                                                 (codecRank == bestCodec && i == pick)))))) {
+      bestQuality = quality;
+      bestChannels = channels;
+      bestCodec = codecRank;
       selected = i;
     }
   }
