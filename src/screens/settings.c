@@ -284,6 +284,10 @@ static const Opt DVROUTES[] = { { "auto", "Auto" },
                                 { "dvh1", "Re-stream (fMP4, dvh1)" },
                                 { "muxed", "Re-stream (fMP4, muxed audio)" },
                                 { "supplemental", "Re-stream (fMP4, 8.1 signalling)" } };
+static const Opt ATMOS_DECLARATIONS[] = { { "auto", "Auto" },
+                                         { "always", "Always for DD+" },
+                                         { "none", "None" },
+                                         { "omit", "Don’t send the audio object" } };
 #endif
 static const Opt DVPM[] = {
   { "auto", "Auto" }, { "hdr10", "Prefer HDR10" }
@@ -382,7 +386,7 @@ static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[9];
+static Setting supS[10];
 static Setting profS[16];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -803,6 +807,8 @@ static int about_opts(void) {
 #if SB_WEBOS
   set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Compare playback routes for Dolby Vision profiles 7 and 5",
         DVROUTES, sizeof DVROUTES / sizeof *DVROUTES, "auto");
+  set_s(&supS[n++], "atmosDeclaration", "Atmos declaration", "Compare what the app tells the TV about DD+ Atmos",
+        ATMOS_DECLARATIONS, sizeof ATMOS_DECLARATIONS / sizeof *ATMOS_DECLARATIONS, "auto");
 #endif
   return n;
 }

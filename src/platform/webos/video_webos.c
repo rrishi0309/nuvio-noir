@@ -22,6 +22,8 @@
    - the TV's screen saver does not count the GL-composed video as video: its request is answered
      "no" while a film plays. */
 #include "core/video.h"
+#include "core/soundpath.h"
+#include "core/store.h"
 #include "cJSON.h"
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
@@ -81,6 +83,11 @@ static char expWin[64];
 static int ready;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic unsigned session; /* (read without the lock by the main thread and the callbacks) */
+enum { DECL_AUTO, DECL_ALWAYS, DECL_NONE, DECL_OMIT };
+enum { ATMOS_TV = VID_ATMOS_PACKET + 1, ATMOS_FORCED, ATMOS_DISABLED, ATMOS_OMITTED };
+typedef struct {
+  int idx, eac3, evidence;
+} AudioHint;
 /* shared with the glib thread (under mu) */
 static struct {
   char mediaId[64];
@@ -98,7 +105,11 @@ static struct {
   VidTrack txt[24];
   int ntxt;
   int curAud, curTxt;
-  int atmosHint, audioChanged;
+  AudioHint atmosHint;
+  uint64_t tvAtmos;
+  int declarationMode, audioChanged, audioSelected;
+  Uint32 loadedAt;
+  VidDolbyReport dolby;
   int hasAudioReport;
   VidTrack audioReport;
   int bindWanted, died;
@@ -129,7 +140,9 @@ static Uint32 seekRetryAt;
 static struct {
   int on;
   double at;
-  int aud, txt;
+  int aud, txt, audioSelected;
+  AudioHint atmosHint;
+  uint64_t tvAtmos;
 } resume;
 static double loadStart; /* video_load_at: where the next load is asked to begin */
 
@@ -345,30 +358,66 @@ static void crop_refused(unsigned sess) {
     noCrop = 1;
   pthread_mutex_unlock(&mu);
 }
-static int audio_immersive_locked(void) {
-  if (S.atmosHint && S.atmosHint == S.curAud + 1)
-    return 1;
-  if (S.hasAudioReport && S.audioReport.idx == S.curAud && S.audioReport.immersive[0])
-    return S.audioReport.atmos;
+static const VidTrack *audio_source_track_locked(int idx) {
+  if (!idx && S.naud == 1)
+    return &S.aud[0]; /* the pipeline's only audio track is also its default */
   for (int i = 0; i < S.naud; i++)
-    if (S.aud[i].idx == S.curAud)
-      return S.aud[i].atmos;
-  return 0;
+    if (S.aud[i].idx == idx)
+      return &S.aud[i];
+  return NULL;
+}
+static uint64_t audio_track_bit(int idx) {
+  /* 0 also represents the pipeline's default track, before a native index is known. */
+  return idx >= 0 && idx < 64 ? UINT64_C(1) << idx : 0;
+}
+static int audio_evidence_locked(void) {
+  if (S.declarationMode == DECL_OMIT)
+    return ATMOS_OMITTED;
+  if (S.declarationMode == DECL_NONE)
+    return ATMOS_DISABLED;
+  int haveHint = S.atmosHint.idx == S.curAud;
+  int haveReport = S.hasAudioReport && ((!S.audioSelected && !haveHint) || S.audioReport.idx == S.curAud);
+  int idx = haveReport ? S.audioReport.idx : S.curAud;
+  const VidTrack *track = haveReport || S.audioSelected || S.naud == 1 ? audio_source_track_locked(idx) : NULL;
+  const char *codec = haveReport && S.audioReport.codec[0] ? S.audioReport.codec : track ? track->codec : "";
+  if (!(haveHint ? S.atmosHint.eac3 : sound_codec(codec) == SOUND_EAC3))
+    return VID_ATMOS_UNPROVEN;
+  if (S.declarationMode == DECL_ALWAYS)
+    return ATMOS_FORCED;
+  if (haveHint && S.atmosHint.evidence)
+    return S.atmosHint.evidence;
+  return S.tvAtmos & audio_track_bit(idx) ? ATMOS_TV : VID_ATMOS_UNPROVEN;
 }
 static void acb_tell_audio(unsigned sess) {
-  if (!acb || !acbAudioData)
-    return;
+  static const char *const reasons[] = { "no DD+ Atmos evidence", "track name", "source label", "JOC packet",
+                                         "TV audioInfo", "Always for DD+", "None setting", "Don't send setting" };
   char mid[64];
   pthread_mutex_lock(&mu);
   snprintf(mid, sizeof mid, "%s", S.mediaId);
-  int atmos = audio_immersive_locked();
+  int evidence = audio_evidence_locked();
   pthread_mutex_unlock(&mu);
   if (session != sess || !mid[0])
     return;
-  char ad[160];
-  long task = 0;
-  snprintf(ad, sizeof ad, "{\"context\":\"%s\",\"audio\":{\"immersive\":\"%s\"}}", mid, atmos ? "ATMOS" : "none");
-  fprintf(stderr, "[video] bind audioData (%s)=%d\n", atmos ? "ATMOS" : "none", acbAudioData(acb, ad, &task));
+  int available = acb && acbAudioData;
+  int sent = available && evidence != ATMOS_OMITTED, result = 0;
+  const char *value = evidence != VID_ATMOS_UNPROVEN && evidence < ATMOS_DISABLED ? "ATMOS" : "none";
+  const char *declared = sent ? value : evidence == ATMOS_OMITTED ? "omitted" : "unavailable";
+  if (sent) {
+    char ad[160];
+    long task = 0;
+    snprintf(ad, sizeof ad, "{\"context\":\"%s\",\"audio\":{\"immersive\":\"%s\"}}", mid, value);
+    result = acbAudioData(acb, ad, &task);
+    fprintf(stderr, "[video] setMediaAudioData %s (%s) rc=%d\n", declared, reasons[evidence], result);
+  } else
+    fprintf(stderr, "[video] setMediaAudioData %s (%s)\n", declared, reasons[evidence]);
+  pthread_mutex_lock(&mu);
+  if (session == sess) {
+    S.dolby.declared = declared;
+    S.dolby.evidence = reasons[evidence];
+    S.dolby.hasResult = sent;
+    S.dolby.result = result;
+  }
+  pthread_mutex_unlock(&mu);
 }
 static void bind_plane(unsigned mine, const PlaneRect *p) {
   char mid[64];
@@ -616,10 +665,23 @@ static void apply_plane(void) { /* the window or the crop, now (after the bind, 
 }
 
 /* ---- the pipeline's events ---- */
+static double since_load_locked(void) {
+  return (SDL_GetTicks() - S.loadedAt) / 1000.0;
+}
+static void source_immersive_locked(void) {
+  int idx = S.curAud ? S.curAud : S.hasAudioReport ? S.audioReport.idx : 0;
+  const VidTrack *t = audio_source_track_locked(idx);
+  const char *raw = t ? t->immersive : "";
+  if (strcmp(S.dolby.sourceImmersive, raw)) {
+    snprintf(S.dolby.sourceImmersive, sizeof S.dolby.sourceImmersive, "%s", raw);
+    S.dolby.sourceAt = since_load_locked();
+    fprintf(stderr, "[video] sourceInfo immersive=\"%s\" at %.1f s\n", raw, S.dolby.sourceAt);
+  }
+}
 static void parse_tracks(const char *p) {
   const char *a = strstr(p, "\"audioTrackInfo\"");
   if (a) {
-    int wasAtmos = audio_immersive_locked();
+    int wasAtmos = audio_evidence_locked();
     S.naud = 0;
     const char *o = strchr(a, '[');
     while (o && *o && S.naud < (int)(sizeof S.aud / sizeof S.aud[0])) {
@@ -639,7 +701,7 @@ static void parse_tracks(const char *p) {
       char codec[16];
       str_in(o, e, "\"codec\":\"", codec, sizeof codec);
       str_in(o, e, "\"immersive\":\"", t->immersive, sizeof t->immersive);
-      t->atmos = !strcasecmp(t->immersive, "ATMOS");
+      t->atmos = strcasestr(t->immersive, "atmos") != NULL;
       double ch = num_in(o, e, "\"channels\":");
       snprintf(t->name, sizeof t->name, "%s%s%s", codec,
                ch == 6   ? " 5.1"
@@ -653,7 +715,8 @@ static void parse_tracks(const char *p) {
       S.naud++;
       o = e;
     }
-    S.audioChanged |= wasAtmos != audio_immersive_locked();
+    source_immersive_locked();
+    S.audioChanged |= wasAtmos != audio_evidence_locked();
   }
   const char *s = strstr(p, "\"subtitleTrackInfo\"");
   if (s) {
@@ -685,7 +748,7 @@ static void parse_audio_info(const char *payload) {
   cJSON *j = cJSON_Parse(payload);
   const cJSON *a = cJSON_GetObjectItemCaseSensitive(j, "audioInfo");
   if (cJSON_IsObject(a)) {
-    int wasAtmos = audio_immersive_locked();
+    int wasAtmos = audio_evidence_locked();
     const cJSON *idx = cJSON_GetObjectItemCaseSensitive(a, "track");
     const cJSON *channels = cJSON_GetObjectItemCaseSensitive(a, "channels");
     const char *codec = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "codec"));
@@ -694,9 +757,19 @@ static void parse_audio_info(const char *payload) {
                                 .channels = cJSON_IsNumber(channels) ? channels->valueint : 0 };
     snprintf(S.audioReport.codec, sizeof S.audioReport.codec, "%s", codec ? codec : "");
     snprintf(S.audioReport.immersive, sizeof S.audioReport.immersive, "%s", immersive ? immersive : "");
-    S.audioReport.atmos = !strcasecmp(S.audioReport.immersive, "ATMOS");
+    S.audioReport.atmos = strcasestr(S.audioReport.immersive, "atmos") != NULL;
     S.hasAudioReport = 1;
-    S.audioChanged |= wasAtmos != audio_immersive_locked();
+    if (S.declarationMode == DECL_AUTO && S.audioReport.atmos &&
+        (!codec || !*codec || sound_codec(codec) == SOUND_EAC3)) {
+      S.tvAtmos |= audio_track_bit(S.audioReport.idx);
+    }
+    if (strcmp(S.dolby.audioImmersive, S.audioReport.immersive)) {
+      snprintf(S.dolby.audioImmersive, sizeof S.dolby.audioImmersive, "%s", S.audioReport.immersive);
+      S.dolby.audioAt = since_load_locked();
+      fprintf(stderr, "[video] audioInfo immersive=\"%s\" at %.1f s\n", S.dolby.audioImmersive, S.dolby.audioAt);
+    }
+    source_immersive_locked();
+    S.audioChanged |= wasAtmos != audio_evidence_locked();
   }
   cJSON_Delete(j);
 }
@@ -750,6 +823,8 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     if ((v = num_of(p, "\"bitRate\":")) > 0)
       S.bits = (long)v;
     str_in(p, NULL, "\"hdrType\":\"", S.hdr, sizeof S.hdr);
+    if (S.dolby.firstDolbyAt < 0 && strcasestr(S.hdr, "dolby"))
+      S.dolby.firstDolbyAt = since_load_locked();
     str_in(p, NULL, "\"scanType\":\"", S.scan, sizeof S.scan);
   }
   if (strstr(p, "loadCompleted")) {
@@ -1173,6 +1248,8 @@ static void stop_session(void) {
   memset(&S, 0, sizeof S);
   S.st = VID_IDLE;
   S.curTxt = -1;
+  S.atmosHint.idx = -1;
+  S.dolby.sourceAt = S.dolby.audioAt = S.dolby.firstDolbyAt = -1;
   lastCT = -1;
   pthread_mutex_unlock(&mu);
   seekTarget = -1;
@@ -1208,7 +1285,17 @@ static void start_load(int requireMute) {
   }
   stop_session();
   txtPending = -2;
+  const char *declaration = store_get("atmosDeclaration", "auto");
   pthread_mutex_lock(&mu);
+  S.loadedAt = SDL_GetTicks();
+  S.declarationMode = !strcmp(declaration, "omit")      ? DECL_OMIT
+                      : !strcmp(declaration, "none")   ? DECL_NONE
+                      : !strcmp(declaration, "always") ? DECL_ALWAYS
+                                                       : DECL_AUTO;
+  if (resume.on) {
+    S.atmosHint = resume.atmosHint;
+    S.tvAtmos = resume.tvAtmos;
+  }
   S.muteGate = requireMute;
   S.pausedByUs = pauseWanted;
   S.st = pauseWanted ? VID_PAUSED : VID_LOADING;
@@ -1415,6 +1502,9 @@ static void seek_now(double sec) {
   if (timed.on) { /* the stream starts again from there, with the tracks it had */
     pthread_mutex_lock(&mu);
     int aud = S.curAud, txt = S.curTxt, requireMute = S.muteGate;
+    resume.audioSelected = S.audioSelected;
+    resume.atmosHint = S.atmosHint;
+    resume.tvAtmos = S.tvAtmos;
     pthread_mutex_unlock(&mu);
     timed.off = sec;
     snprintf(url, sizeof url, "%s?t=%.3f", timed.base, sec);
@@ -1552,12 +1642,22 @@ int video_audio_current(void) {
   pthread_mutex_unlock(&mu);
   return idx;
 }
-void video_audio_atmos_hint(int idx, int joc) {
-  int hint = joc && idx >= 0 ? idx + 1 : 0;
+void video_audio_atmos_hint(int idx, int eac3, int evidence) {
   pthread_mutex_lock(&mu);
-  if (S.atmosHint != hint) {
-    S.atmosHint = hint;
-    S.audioChanged = 1;
+  int wasAtmos = audio_evidence_locked();
+  S.atmosHint = (AudioHint){ idx, eac3, evidence };
+  if (idx >= 0 && idx == S.curAud)
+    source_immersive_locked();
+  S.audioChanged |= wasAtmos != audio_evidence_locked();
+  pthread_mutex_unlock(&mu);
+}
+void video_dolby_report(VidDolbyReport *out) {
+  pthread_mutex_lock(&mu);
+  *out = S.dolby;
+  snprintf(out->hdr, sizeof out->hdr, "%s", S.hdr);
+  if (!out->declared) {
+    out->declared = !acb || !acbAudioData ? "unavailable" : "pending";
+    out->evidence = !acb || !acbAudioData ? "ACB unavailable" : "waiting for bind";
   }
   pthread_mutex_unlock(&mu);
 }
@@ -1566,9 +1666,11 @@ void video_select_audio(int idx) {
   pthread_mutex_lock(&mu);
   snprintf(mid, sizeof mid, "%s", S.mediaId);
   S.audioUnsup = 0;
+  S.audioSelected = 1;
   S.audioChanged |= S.curAud != idx;
   S.curAud = idx; /* a pick clears the refusal, even of the same index: the TV reports a track it hides (TrueHD) as the
                      first listed one */
+  source_immersive_locked();
   pthread_mutex_unlock(&mu);
   if (!mid[0])
     return;
@@ -1721,8 +1823,11 @@ void video_pump(void) {
     S.died = 0;
     died = 1;
     pos = S.pos;
-    aud = S.curAud;
+    aud = !S.audioSelected && S.atmosHint.idx < 0 && S.hasAudioReport ? S.audioReport.idx : S.curAud;
     txt = S.curTxt;
+    resume.audioSelected = S.audioSelected || aud > 0;
+    resume.atmosHint = S.atmosHint;
+    resume.tvAtmos = S.tvAtmos;
     requireMute = S.muteGate;
   }
   loaded = S.loaded;
@@ -1748,7 +1853,7 @@ void video_pump(void) {
     video_select_text(txtPending);
   if (resume.on && loaded) { /* tracks first, then the position: a track change restarts the decode */
     resume.on = 0;
-    if (resume.aud > 0)
+    if (resume.audioSelected)
       video_select_audio(resume.aud);
     if (resume.txt >= 0)
       video_select_text(resume.txt);

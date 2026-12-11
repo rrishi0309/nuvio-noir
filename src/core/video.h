@@ -5,7 +5,7 @@
 #define SB_VIDEO_H
 typedef enum { VID_IDLE = 0, VID_LOADING, VID_PLAYING, VID_PAUSED, VID_BUFFERING, VID_ENDED, VID_ERROR } VidState;
 typedef struct {
-  char lang[16], name[64], codec[16], immersive[16]; /* immersive: what the TV reported, empty when omitted */
+  char lang[16], name[64], codec[16], immersive[48]; /* immersive: what the TV reported, empty when omitted */
   int idx, forced, channels, atmos;
 } VidTrack; /* codec: as the platform names it ("dts", "ac3", "eac3"...), "" unknown */
 int video_init(const char *appId);
@@ -51,8 +51,16 @@ int video_audio_tracks(VidTrack *out, int max);
 int video_audio_current(void);
 void video_select_audio(int idx);
 #if SB_WEBOS
-void video_audio_atmos_hint(int idx, int joc); /* declaration for the current session, separate from the TV's report */
+enum { VID_ATMOS_UNPROVEN, VID_ATMOS_NAME, VID_ATMOS_LABEL, VID_ATMOS_PACKET };
+void video_audio_atmos_hint(int idx, int eac3, int evidence); /* idx -1 uses the TV's own codec report */
 int video_audio_report(VidTrack *out); /* the playing track from the TV's audioInfo event */
+typedef struct {
+  const char *declared, *evidence;
+  int hasResult, result;
+  char sourceImmersive[48], audioImmersive[48], hdr[24];
+  double sourceAt, audioAt, firstDolbyAt; /* seconds since the load, -1 until seen */
+} VidDolbyReport;
+void video_dolby_report(VidDolbyReport *out);
 #endif
 int video_text_tracks(VidTrack *out, int max); /* subtitle tracks inside the file (the platform renders them) */
 void video_select_text(int idx); /* -1 = off */

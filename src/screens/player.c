@@ -2242,8 +2242,32 @@ static int aud_main_name(const char *name) {
          !has_word(s, "director") && !has_word(s, "ad") && !has_word(s, "visually impaired");
 }
 #if SB_WEBOS
-static void audio_hint_file(int idx, const MkvAudio *track) {
-  video_audio_atmos_hint(idx, track && sound_codec(track->codec) == SOUND_EAC3 && aud_atmos_named(track->name));
+static int audio_file_atmos(const MkvAudio *tracks, int n, int ord) {
+  if (ord < 0 || ord >= n || sound_codec(tracks[ord].codec) != SOUND_EAC3)
+    return VID_ATMOS_UNPROVEN;
+  if (aud_atmos_named(tracks[ord].name))
+    return VID_ATMOS_NAME;
+  const char *lang = tracks[ord].lang;
+  for (int i = 0; i < n; i++) {
+    const char *other = tracks[i].lang;
+    if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 &&
+        (!*lang || !*other || !strcasecmp(lang, "und") || !strcasecmp(other, "und") || lang_match(lang, other)))
+      return VID_ATMOS_UNPROVEN;
+  }
+  char label[1200], fmt[48];
+  snprintf(label, sizeof label, "%s %s %s %s", P.st.name, P.st.addon, P.st.title, P.st.filename);
+  best_audio_of(label, fmt, sizeof fmt);
+  if (strstr(fmt, "Atmos") && (!strcmp(fmt, "Atmos") || !strncmp(fmt, "Atmos ", 6) || sound_codec(fmt) == SOUND_EAC3))
+    return VID_ATMOS_LABEL;
+  if (best_dolby_companion(label, fmt, sizeof fmt) && sound_codec(fmt) == SOUND_EAC3 && strstr(fmt, "Atmos"))
+    return VID_ATMOS_LABEL;
+  return VID_ATMOS_UNPROVEN;
+}
+static void audio_hint_file(int idx, const MkvAudio *tracks, int n, int ord) {
+  if (ord < 0 || ord >= n)
+    video_audio_atmos_hint(-1, 0, VID_ATMOS_UNPROVEN);
+  else
+    video_audio_atmos_hint(idx, sound_codec(tracks[ord].codec) == SOUND_EAC3, audio_file_atmos(tracks, n, ord));
 }
 #endif
 static void set_audio(int i, int fileOrd) {
@@ -2255,7 +2279,7 @@ static void set_audio(int i, int fileOrd) {
 #if SB_WEBOS
   MkvAudio tracks[AUDIO_MAX];
   int n = fileOrd >= 0 ? mkv_audio_tracks(mkv, tracks, AUDIO_MAX) : 0;
-  audio_hint_file(i, fileOrd >= 0 && fileOrd < n ? &tracks[fileOrd] : NULL);
+  audio_hint_file(i, tracks, n, fileOrd);
 #endif
   video_select_audio(i);
   if (P.dts.nativeOrd) {
@@ -3125,8 +3149,8 @@ static void dts_conv_tick(void) {
     else
       pl_load_timed(url, ci.dur);
 #if SB_WEBOS
-    if (P.dts.joc)
-      video_audio_atmos_hint(0, 1);
+    video_audio_atmos_hint(0, P.dts.copyA && sound_codec(ci.acodec) == SOUND_EAC3,
+                           ci.joc ? VID_ATMOS_PACKET : P.dts.joc ? VID_ATMOS_NAME : VID_ATMOS_UNPROVEN);
 #endif
     return;
   }
@@ -3342,7 +3366,7 @@ static void dts_tick(void) {
       return;
     }
 #if SB_WEBOS
-    audio_hint_file(a.native[j].idx, &a.file[ord]);
+    audio_hint_file(a.native[j].idx, a.file, a.nFile, ord);
 #endif
     P.autoAudDone = 1;
     P.audioFilePick = ord + 1;

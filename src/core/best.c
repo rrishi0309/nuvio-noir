@@ -363,7 +363,8 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "FLAC";
   else if (has_word(s, "mp3"))
     au = "MP3";
-  int atmos = has_word(s, "atmos") || (!strcmp(au, "EAC3") && has_word(s, "joc"));
+  int atmos = has_word(s, "atmos") ||
+              (!strcmp(au, "EAC3") && (has_word(s, "joc") || has_word(s, "ddpa") || codec_ch(s, "ddpa", 1)));
   char a[24];
   snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
   /* channels: the first "5 1" not glued to another number */
