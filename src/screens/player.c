@@ -59,6 +59,8 @@
 #include "ui/noirkit.h"
 #include "ui/signalhud.h"
 #include "ui/nerds.h"
+#include "screens/pausescr.h"
+#include "screens/saver.h"
 
 /* ---- the stream's text, read for the info chips: resolution, HDR, audio ---- */
 static void lower(const char *s, char *out, size_t cap) { size_t i = 0; for (; s[i] && i + 1 < cap; i++) out[i] = (char)tolower((unsigned char)s[i]); out[i] = 0; }
@@ -2260,11 +2262,25 @@ static void back(void) {
   close_player(0, 0);
 }
 static void ss_exit(void) { P.ssOn = 0; P.lastAct = now_(); }
+/* the pause screen (screens/pausescr.c, Noir): paused IDLE_PAUSE without a key or the pointer, in place of the
+   controls; Origin's screensaver comes over it at its own delay. A key (or the pointer) brings the controls back and
+   does nothing else, Play still plays */
+static GLuint logo_fit(float mw, float mh, float *w, float *h); static const char *noir_line(void); static const char *ends_line(void); static const char *story_line(void);
+static int pz_wake(void) { if (!pausescr_on()) return 0; pausescr_set(0, now_()); P.lastAct = now_(); show_osd(1); return 1; }
+static void pz_tick(void) {
+  int idle = noir_ui() && P.live && P.started && !P.closing && !P.failed && !P.pw.on && paused() && P.pausedShown && (P.mode <= 1 || (P.mode == 3 && P.prompt.k != PR_DV_ATMOS)) && P.seekT < 0 && !saver_on()
+    && now_() - fmax(P.lastAct, P.pzSince) >= IDLE_PAUSE;
+  if (idle && !pausescr_on()) { pausescr_set(1, now_()); hide_osd(); fprintf(stderr, "[player] the pause screen (paused %.0f s, no key)\n", now_() - P.pzSince); }
+  else if (!idle && pausescr_on() && (!paused() || P.closing || P.mode > 1 || saver_on() || !noir_ui())) pausescr_set(0, now_()); }
+static void pz_draw(void) {
+  double tn = now_(); if (pausescr_alpha(tn) <= 0.001f) return;
+  float lw = 0, lh = 0; GLuint t = logo_fit(560, 170, &lw, &lh);
+  PauseCard c = { t, lw, lh, P.name, noir_line(), story_line(), ends_line() }; pausescr_draw(&c, tn); }
 /* the remote's Info key in the player under Noir: the Info sheet opens or closes (app.c asks first; 0: Stats for nerds
    as anywhere else). Over a card, a prompt or the studio it does nothing */
 int player_info_key(int press) {
   if (!P.open || P.closing || !noir_ui() || P.isTrailer) return 0; if (!press) return 1;
-  P.lastAct = now_(); if (P.ssOn) { ss_exit(); return 1; }
+  P.lastAct = now_(); if (P.ssOn) { ss_exit(); return 1; } if (pz_wake()) return 1;
   if (!P.started || !P.live || P.failed || P.mode > 2 || P.prompt.k == PR_DV_ATMOS) return 1;
   if (P.mode == 2 && P.tray.kind == 7) { close_tray(); return 1; }
   if (P.mode == 2) close_tray(); show_osd(1); open_tray(7); return 1; }
@@ -2274,6 +2290,7 @@ void player_key(int k, int down) {
   if (!P.open) return; if (shrinkAt > 0) return; /* (going back into its box) */ app_touch();
   if (P.pw.on && k != K_BACK) { if (k == K_OK) pw_end("Play now"); return; } /* (waiting for the previews: OK plays at once, Back closes, nothing else) */
   P.lastAct = now_(); if (P.ssOn) { ss_exit(); return; } /* the key that wakes the screensaver does nothing else */
+  if (pz_wake() && k != K_PLAY && k != K_PLAYPAUSE) return; /* (the pause screen: the controls again, and only that) */
   if (P.failed && P.canNext && k == K_OK) { try_next(); return; }
   if (!P.started || !P.live || P.failed) { if (k == K_BACK || k == K_EXIT) close_player(0, 0); return; } /* the art is up (resolving): only Back does anything */
   P.hvOn = 0;
@@ -2981,7 +2998,7 @@ static void css(void) {
   mo_to(&P.skA, P.skOn ? 1 : 0, stripQuick ? .12f : seekK.v > 0.02f ? .45f : .16f, C_EASE, 0); mo_to(&P.skS, P.skOn ? 1 : 0, .2f, C_SEEK, 0);
   mo_to(&P.knA, (P.mode == 1 && P.row == 1) || P.skOn ? 1 : 0, .15f, C_EASE, 0);
 
-  mo_to(&P.prA, P.prompt.k && !(P.mode == 2 && noir_ui()) ? 1 : 0, .3f, C_EASE, 0); /* (Noir: a tray open, the prompt waits; nothing shows through its plate) */ mo_to(&P.prY, P.prompt.k ? 0 : 20, .3f, C_OUT, 0); mo_to(&P.prB, P.osd ? 440 : 104, .3f, C_EASE, 0);
+  mo_to(&P.prA, P.prompt.k && !(P.mode == 2 && noir_ui()) && !pausescr_on() ? 1 : 0, .3f, C_EASE, 0); /* (Noir: a tray open or the pause screen, the prompt waits; nothing shows through) */ mo_to(&P.prY, P.prompt.k ? 0 : 20, .3f, C_OUT, 0); mo_to(&P.prB, P.osd ? 440 : 104, .3f, C_EASE, 0);
   { float rest = SB_H * pos_pct() / 100.0f; mo_to(&P.subB, tr ? SB_H * 0.62f : P.osd ? fmaxf(420, rest) : P.skm ? fmaxf(200, rest) : rest, P.mode == 5 || P.mode == 7 ? .16f : .3f, C_EASE, 0); } /* (the chosen height, never under the controls) */
   mo_to(&P.hvA, P.hvOn ? 1 : 0, .15f, C_EASE, 0); mo_to(&P.ccS, strcmp(P.curSub, "off") ? 0 : 1, .26f, C_OUT, 0);
   mo_to(&P.p2pA, P.isP2p && P.p2pLine[0] && osd ? 1 : 0, .3f, C_EASE, 0); mo_to(&P.srcA, !P.isP2p && P.src[0] && osd ? 1 : 0, .3f, C_EASE, 0); /* (a link or the phone: said in the same place) */
@@ -3164,7 +3181,7 @@ void player_tick(float dt) {
     else if (P.prompt.autoN && P.prompt.k == 3 && now_() - P.prompt.t0 >= 10) { P.prompt.autoN = 0; next_auto(); }
     if (!P.live) return; /* a new episode is being found */
     const char *r = res_of_video(video_width(), video_height()); if (*r && !P.isTrailer) P.res = r;
-    info_update(); if (board_noir()) strip_update();
+    info_update(); if (board_noir()) strip_update(); pz_tick();
   }
   foc_update();
 }
@@ -3532,17 +3549,34 @@ static void bar_draw(const BarV *b) {
    then the format strip; the foot keeps only the bar, the controls and the prompts. noirTop: under it, where the
    corner pills go (the last frame's) */
 static float noirTop = 52;
-static void noir_title(float x) {
-  gfx_opacity_push(P.ttlA.v); gfx_offset_push(P.ttlX.v, P.ttlY.v);
-  float y = 40, lw, lh; GLuint t = logo_fit(560, 170, &lw, &lh); int nm = name_shown(t);
-  if (t) { float k = fminf(320 / lw, 90 / lh); if (k > 1) k = 1; lw *= k; lh *= k; char sk[80]; snprintf(sk, sizeof sk, "logo:%s", P.id); sx_image(sk, t, x, y, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1); y += lh + 30; }
-  else if (nm) { static TMemo nW; int nl = tm_wrap(&nW, P.name, 900, 2, 36, 700, 0); text_draw_wrapped(P.name, x, y, 900, 2, 36, 700, col_alpha(C_TEXT1, kf(P.nameAt, .45f, C_LGIN, 0)), 0, ALIGN_LEFT, 44); y += nl * 44 + 20; }
-  /* "S2 E4 · <title>", a film's year and genre, or the trailer's name: made when its parts change */
+/* "S2 E4 · <title>", a film's year and genre, or the trailer's name: made when its parts change (the title block, the
+   pause screen) */
+static const char *noir_line(void) {
   static char line[400]; static unsigned sig; unsigned h = str_sig(str_sig(str_sig(str_sig((unsigned)(P.season * 1000 + P.episode + P.isTrailer * 7), P.epTitle), P.year), P.genre), P.isTrailer ? trailer_name() : "") + i18n_gen();
   if (h != sig) { sig = h; char se[24] = "";
     if (P.isTrailer) snprintf(line, sizeof line, "%s", trailer_name());
     else if (P.episode > 0) { if (P.season >= 0) snprintf(se, sizeof se, "S%d E%d", P.season, P.episode); else snprintf(se, sizeof se, "E%d", P.episode); snprintf(line, sizeof line, "%s%s%s", se, P.epTitle[0] ? " \xc2\xb7 " : "", P.epTitle); }
     else snprintf(line, sizeof line, "%s%s%s", P.year, P.year[0] && P.genre[0] ? " \xc2\xb7 " : "", P.genre[0] ? T(P.genre) : ""); }
+  return line; }
+/* "ENDS AT 10:42": made again when its minute or the language changes; "" live or with no length (the clock's line,
+   the pause screen's) */
+static const char *ends_line(void) {
+  double d = dur(); if (d <= 0 || live_bcast()) return ""; time_t t = time(NULL) + (time_t)(d - video_time());
+  static char s[64]; static long sMin = -1; static unsigned sLg;
+  if ((long)(t / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(t / 60); sLg = i18n_gen(); struct tm tm; localtime_r(&t, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
+  return s; }
+/* the story under the pause screen's line: the episode's, else the title's (made when what plays changes) */
+static const char *story_line(void) {
+  static char s[600]; static unsigned sig; unsigned h = str_sig(str_sig(1, P.id), P.vid) + (unsigned)(uintptr_t)P.meta; if (h == sig) return s; sig = h; s[0] = 0;
+  const cJSON *v; if (P.episode > 0 && P.videos) cJSON_ArrayForEach(v, P.videos) if (!strcmp(js_str(v, "id", ""), P.vid)) { snprintf(s, sizeof s, "%s", js_str(v, "overview", js_str(v, "description", ""))); break; }
+  if (!s[0] && P.meta && P.episode <= 0) snprintf(s, sizeof s, "%s", js_str(P.meta, "description", ""));
+  return s; }
+static void noir_title(float x) {
+  gfx_opacity_push(P.ttlA.v); gfx_offset_push(P.ttlX.v, P.ttlY.v);
+  float y = 40, lw, lh; GLuint t = logo_fit(560, 170, &lw, &lh); int nm = name_shown(t);
+  if (t) { float k = fminf(320 / lw, 90 / lh); if (k > 1) k = 1; lw *= k; lh *= k; char sk[80]; snprintf(sk, sizeof sk, "logo:%s", P.id); sx_image(sk, t, x, y, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1); y += lh + 30; }
+  else if (nm) { static TMemo nW; int nl = tm_wrap(&nW, P.name, 900, 2, 36, 700, 0); text_draw_wrapped(P.name, x, y, 900, 2, 36, 700, col_alpha(C_TEXT1, kf(P.nameAt, .45f, C_LGIN, 0)), 0, ALIGN_LEFT, 44); y += nl * 44 + 20; }
+  const char *line = noir_line();
   if (line[0]) { text_draw(line, x, y, T_META.px, T_META.weight, C_TEXT2, 0, 1100, ALIGN_LEFT); y += 40; }
   float sw = signalhud_draw(&hud, x, y, 1); if (sw > 0) y += HUD_H;
   noirTop = y + 18;
@@ -3599,10 +3633,7 @@ static void draw_osd(void) {
   /* top right: the clock, the pages' own (a new minute: only its changed digits crossfade), and when it ends */
   if (P.topR.v > 0.001f) { gfx_opacity_push(P.topR.v); gfx_offset_push(0, P.topY.v);
     app_clock_face_next(); app_clock_draw(W - 64, 46, 1); /* (with profiles: the face of the one watching in its pill, as on the pages) */
-    double d = dur(); if (d > 0 && !live_bcast()) { time_t t = time(NULL) + (time_t)(d - video_time()); /* (live: nothing ends) */
-      static char s[64]; static long sMin = -1; static unsigned sLg; /* made again when its minute or the language changes */
-      if ((long)(t / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(t / 60); sLg = i18n_gen(); struct tm tm; localtime_r(&t, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
-      txt_sh(s, W - 64, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT, 128); } /* a quiet line just under the clock's glass, in line with the time */
+    const char *s = ends_line(); if (*s) txt_sh(s, W - 64, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT, 128); /* a quiet line just under the clock's glass, in line with the time (live: nothing ends) */
     gfx_offset_pop(); gfx_opacity_pop(); }
   /* bottom left: the title's art, S:E and its name, the info chips, year · genre · via addon (laid out from the bar up);
      Noir: top left with the format strip (noir_title) */
@@ -4169,7 +4200,7 @@ void player_draw(void) {
     return; }
   zap_shade();
   if (P.live && P.artA.v < 0.999f && P.mode == 7) { draw_subs(); draw_tray(); pstudio_draw(); } /* the Player studio: the paused film and its own lines, the tray leaving, then the studio (no controls under it) */
-  else if (P.live && P.artA.v < 0.999f) { prev_shade(); draw_osd(); if (stripT >= 0 && seekK.v > 0.01f && !live_bcast()) prev_strip(stripT, stripFrom, 1); draw_tray(); if (pstudio_showing()) pstudio_draw(); } /* (the previews over the controls, under a tray) */ /* (the studio just closed: its rail and card leaving over the controls coming back) */
+  else if (P.live && P.artA.v < 0.999f) { prev_shade(); draw_osd(); pz_draw(); if (stripT >= 0 && seekK.v > 0.01f && !live_bcast()) prev_strip(stripT, stripFrom, 1); draw_tray(); if (pstudio_showing()) pstudio_draw(); } /* (the previews over the controls, under a tray) */ /* (the studio just closed: its rail and card leaving over the controls coming back) */
   else if (P.quiet && P.mode != 6) live_card_draw(); /* switching channels, nothing running yet: the corner pill alone */
   else if (P.artA.v < 0.999f) hand_draw();
   draw_art();
@@ -4213,6 +4244,7 @@ static void ptr_tray(float x, float y, int down) {
 }
 void player_ptr(int type, float x, float y) {
   if (!P.open || P.closing || !P.live) return; /* the art is up (resolving): nothing to point at */
+  if (pz_wake()) return; /* (the pause screen: the pointer brings the controls back) */
   float L25 = text_line_height(25), barTop = SB_H - 54 - 94 - 30 - L25; /* the bar's row, its times included (the track alone is a few pixels high) */
   int onBar = y >= barTop && y <= barTop + L25, onBtns = y >= SB_H - 54 - 94 && y <= SB_H - 54;
   if (type == 2) { if (P.barDown && onBar) { ptr_hv(1, x); double d = dur(); if (d > 0) { P.seekT = P.hvP * d; P.seekScrub = 1; commit_seek(); } } P.barDown = 0; return; } /* the bar seeks on release, where the pointer is then */
