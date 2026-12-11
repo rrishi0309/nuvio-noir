@@ -180,3 +180,63 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   if (!out->out && !out->needsDownload && s->url[0]) why_line(out->why, sizeof out->why, dvHere, atmosHere, route == FMT_ROUTE_DIRECT,
     out->instant, need > 0 && need * (s->p2p ? 1.6 : 1.15) <= cap, b.preferredAudio);
 }
+
+/* ---- the player (SPEC 5.5): the TV's reports first, then the app's decisions; the label alone is unknown ---- */
+static void track_words(const char *codec, int ch, char *out, size_t cap) {
+  const char *c = codec; if (!strncmp(c, "A_", 2)) c += 2;
+  int k = sound_codec(c);
+  const char *nm = k == SOUND_EAC3 ? "DD+" : k == SOUND_AC3 ? "DD" : k == SOUND_TRUEHD ? "TrueHD" : k == SOUND_DTSHD ? "DTS-HD" :
+    k == SOUND_DTS ? "DTS" : !strncasecmp(c, "aac", 3) || !strncasecmp(c, "mp4a", 4) ? "AAC" : !strncasecmp(c, "flac", 4) ? "FLAC" :
+    !strncasecmp(c, "opus", 4) ? "Opus" : !strncasecmp(c, "vorbis", 6) ? "Vorbis" : !strncasecmp(c, "pcm", 3) || !strncasecmp(c, "lpcm", 4) ? "LPCM" :
+    !strncasecmp(c, "mp3", 3) || !strncasecmp(c, "mpeg", 4) ? "MP3" : c;
+  char chs[12] = ""; if (k != SOUND_TRUEHD) { if (ch == 6 || ch == 8) snprintf(chs, sizeof chs, " %d.1", ch - 1); else if (ch == 1 || ch == 2) snprintf(chs, sizeof chs, " %d.0", ch); }
+  snprintf(out, cap, "%s%s", nm, chs);
+}
+FmtInk fmtfacts_track(const char *codec, int channels, int immersive, int atmosNamed, FmtChip *out) {
+  char w[32]; track_words(codec ? codec : "", channels, w, sizeof w); int k = sound_codec(codec ? codec : "");
+  if (!w[0]) { chip(out, FMT_UNKNOWN, "", NULL); out->text[0] = 0; return FMT_INK_AUDIO; }
+  if (k != SOUND_EAC3 && k != SOUND_TRUEHD) { chip(out, FMT_EXACT, w, NULL); return FMT_INK_AUDIO; }
+  char at[40]; const char *ch = k == SOUND_EAC3 ? strchr(w, ' ') : NULL; snprintf(at, sizeof at, "%s Atmos%s", k == SOUND_EAC3 ? "DD+" : "TrueHD", ch ? ch : "");
+  if (immersive == 1) { chip(out, FMT_EXACT, at, NULL); return FMT_INK_ATMOS; }
+  if (!atmosNamed) { chip(out, FMT_EXACT, w, NULL); return FMT_INK_AUDIO; }
+  if (immersive == 0) { chip(out, FMT_FALLBACK, k == SOUND_EAC3 ? "DD+ Atmos" : "TrueHD Atmos", w); return FMT_INK_ATMOS; } /* the TV said: not Atmos */
+  chip(out, FMT_UNKNOWN, k == SOUND_EAC3 ? "DD+ Atmos" : "TrueHD Atmos", NULL); return FMT_INK_ATMOS; /* named, not reported */
+}
+static FmtInk range_ink(const char *r) { return !strncmp(r, "DV", 2) || !strcmp(r, "Dolby Vision") ? FMT_INK_DV : !*r || !strcmp(r, "SDR") ? FMT_INK_PLAIN : FMT_INK_HDR; }
+static void profile_word(int p, char *out, size_t cap) { if (p == 81) snprintf(out, cap, "8.1"); else if (p == 84) snprintf(out, cap, "8.4"); else snprintf(out, cap, "%d", p); }
+void fmtfacts_now(const Stream *s, const FmtFactsInput *in, const FmtNow *now, FmtNowFacts *out) {
+  memset(out, 0, sizeof *out);
+  char label[2048], hdr[32], audio[32]; best_stream_info(s, label, sizeof label); best_hdr_of(label, hdr, sizeof hdr); best_audio_of(label, audio, sizeof audio);
+  /* picture: "Dolby Vision" only when the TV says it; a DV file it shows otherwise is a fallback; the label alone a "?" */
+  const char *r = in->observed ? in->playedRange : NULL; FmtNowChip *p = &out->picture;
+  if (r && *r) {
+    int tvDv = strcasestr(r, "dolby") || !strcasecmp(r, "DV");
+    const char *pl = !strcasecmp(r, "none") || !strcasecmp(r, "SDR") ? "SDR" : !strncasecmp(r, "HDR10", 5) && !strchr(r, '+') ? "HDR10" : r;
+    if (tvDv) chip(&p->chip, FMT_EXACT, "Dolby Vision", NULL), p->ink = FMT_INK_DV;
+    else if (!strncmp(hdr, "DV", 2)) chip(&p->chip, FMT_FALLBACK, "DV", pl), p->ink = FMT_INK_DV;
+    else if (strstr(hdr, "HDR10+") && !strcmp(pl, "HDR10")) chip(&p->chip, FMT_FALLBACK, "HDR10+", pl), p->ink = FMT_INK_HDR;
+    else chip(&p->chip, FMT_EXACT, pl, NULL), p->ink = range_ink(pl);
+  } else if (*hdr) { const char *w = !strncmp(hdr, "DV", 2) ? "DV" : hdr; chip(&p->chip, FMT_UNKNOWN, w, NULL); p->ink = range_ink(w); }
+  /* sound: the converter's output when it converts, else the playing track as the TV lists it, else the label's "?" */
+  FmtNowChip *a = &out->sound; int imm = in->observed ? in->immersive : -1;
+  if (in->observed && in->convertedAudio && *in->convertedAudio) {
+    char to[32], from[32]; dolby_word(in->convertedAudio, to, sizeof to, 1);
+    if (now->convertedFrom && *now->convertedFrom) snprintf(from, sizeof from, "%s", now->convertedFrom); else dolby_word(audio, from, sizeof from, 0);
+    chip(&a->chip, *from ? FMT_FALLBACK : FMT_EXACT, *from ? from : to, to); a->ink = FMT_INK_AUDIO;
+  } else if (now->codec && *now->codec) a->ink = fmtfacts_track(now->codec, now->channels, imm, now->atmosNamed, &a->chip);
+  else if (*audio) { char w[32]; dolby_word(audio, w, sizeof w, 0); chip(&a->chip, FMT_UNKNOWN, w, NULL); a->ink = strstr(w, "Atmos") ? FMT_INK_ATMOS : FMT_INK_AUDIO; }
+  /* the path: "Passthrough" only on the eARC route (sent untouched; what the receiver got is never known here) */
+  if (a->chip.text[0]) { const char *path = now->toReceiver == 0 ? "TV decodes" : now->toReceiver == 1 && (in->pass & SOUND_PASS_TRUEHD) ? "Passthrough" : NULL;
+    if (path) { size_t l = strlen(a->chip.text); snprintf(a->chip.text + l, sizeof a->chip.text - l, " · %s", path); } }
+  /* the frame: the TV's picture size and rate */
+  if (now->width > 0 && now->height > 0) {
+    int w = now->width, h = now->height; const char *res = w >= 3200 || h >= 1800 ? "4K" : w >= 2400 || h >= 1300 ? "1440p" : w >= 1700 || h >= 950 ? "1080p" : w >= 1150 || h >= 650 ? "720p" : "SD";
+    char fps[16] = ""; if (now->fps > 1) { snprintf(fps, sizeof fps, "%.3f", now->fps); char *e = fps + strlen(fps) - 1; while (e > fps && *e == '0') *e-- = 0; if (*e == '.') *e = 0; }
+    char t[40]; snprintf(t, sizeof t, "%s%s%s", res, *fps ? " · " : "", fps); chip(&out->frame.chip, FMT_EXACT, t, NULL); out->frame.ink = FMT_INK_PLAIN;
+  }
+  if (now->bytes > 0 && now->seconds > 60) { double mb = now->bytes * 8 / now->seconds / 1e6; snprintf(out->rate, sizeof out->rate, mb >= 10 ? "%.0f Mb/s" : "%.1f Mb/s", mb); }
+  /* the profile is the app's own reading and decision: the Info sheet's, never the strip's */
+  if (now->dvFile > 0) { char f[8], t[8]; profile_word(now->dvFile, f, sizeof f); profile_word(now->dvSent, t, sizeof t);
+    if (now->dvSent > 0 && now->dvSent != now->dvFile) snprintf(out->dvNote, sizeof out->dvNote, "Profile %s, converted from %s", t, f);
+    else snprintf(out->dvNote, sizeof out->dvNote, "Profile %s", f); }
+}

@@ -28,6 +28,64 @@ static void chip(FmtChip c, FmtChipState state, const char *word) {
   if (c.state != state || strcmp(c.text, word)) fprintf(stderr, "Expected %d [%s], got %d [%s]\n", state, word, c.state, c.text);
   assert(c.state == state && !strcmp(c.text, word));
 }
+static FmtNowFacts playing(const char *label, const FmtNow *now) {
+  Stream s = { .url = "https://example.com/stream", .addon = "Example" };
+  snprintf(s.name, sizeof s.name, "%s", label);
+  FmtNowFacts f; fmtfacts_now(&s, &in, now, &f); return f;
+}
+/* SPEC 5.5: the player's strip claims only what the TV reported or the app decided */
+static void strip_tests(void) {
+  FmtNow now = { .codec = "EAC3", .channels = 6, .atmosNamed = 1, .toReceiver = 0, .width = 3840, .height = 2160, .fps = 23.976,
+    .bytes = 18.4e9, .seconds = 6000 };
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, 1, "DolbyVision", NULL);
+  FmtNowFacts f = playing("DV 8.1 DDP5.1 Atmos", &now);
+  chip(f.picture.chip, FMT_EXACT, "Dolby Vision"); assert(f.picture.ink == FMT_INK_DV);
+  chip(f.sound.chip, FMT_EXACT, "DD+ Atmos 5.1 · TV decodes"); assert(f.sound.ink == FMT_INK_ATMOS);
+  chip(f.frame.chip, FMT_EXACT, "4K · 23.976"); assert(!strcmp(f.rate, "25 Mb/s") && !f.dvNote[0]);
+  /* a DV file the TV shows as HDR10; no Atmos flag from the TV */
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, -1, "HDR10", NULL);
+  f = playing("DV 8.1 DDP5.1 Atmos", &now);
+  chip(f.picture.chip, FMT_FALLBACK, "DV > HDR10"); chip(f.sound.chip, FMT_UNKNOWN, "DD+ Atmos ? · TV decodes");
+  fmtfacts_set_playback(&in, FMT_ROUTE_LOCAL, 0, "DolbyVision", NULL);
+  f = playing("DV DDP5.1 Atmos", &now); chip(f.sound.chip, FMT_FALLBACK, "DD+ Atmos > DD+ 5.1 · TV decodes");
+  /* the profile only as the app's decision, in the Info sheet */
+  now.dvFile = 7; now.dvSent = 81; f = playing("DV P7", &now); chip(f.picture.chip, FMT_EXACT, "Dolby Vision");
+  assert(!strcmp(f.dvNote, "Profile 8.1, converted from 7"));
+  now.dvFile = 81; now.dvSent = 0; f = playing("DV", &now); assert(!strcmp(f.dvNote, "Profile 8.1"));
+  now.dvFile = 0;
+  /* before the TV says: the label as unknown; HDR10+ named as what the C6 shows */
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, -1, NULL, NULL);
+  now.codec = ""; now.toReceiver = -1; now.width = 0;
+  f = playing("DV HDR10 TrueHD Atmos 7.1", &now);
+  chip(f.picture.chip, FMT_UNKNOWN, "DV ?"); chip(f.sound.chip, FMT_UNKNOWN, "TrueHD Atmos 7.1 ?"); assert(!f.frame.chip.text[0]);
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, -1, "HDR10", NULL);
+  chip(playing("HDR10+", &now).picture.chip, FMT_FALLBACK, "HDR10+ > HDR10");
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, -1, "none", NULL);
+  chip(playing("1080p", &now).picture.chip, FMT_EXACT, "SDR");
+  /* converted here: what the TV gets, from the converter, after the arrow */
+  fmtfacts_set_playback(&in, FMT_ROUTE_LOCAL, -1, "HDR10", "AC3 5.1");
+  now.convertedFrom = "TrueHD Atmos"; now.toReceiver = 0;
+  chip(playing("TrueHD Atmos 7.1", &now).sound.chip, FMT_FALLBACK, "TrueHD Atmos > DD 5.1 · TV decodes");
+  now.convertedFrom = NULL;
+  chip(playing("DTS-HD MA 7.1", &now).sound.chip, FMT_FALLBACK, "DTS-HD MA 7.1 > DD 5.1 · TV decodes");
+  /* "Passthrough" only on the eARC route */
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, 1, NULL, NULL);
+  now.codec = "A_TRUEHD"; now.channels = 8; now.toReceiver = 1;
+  unsigned pass = in.pass; in.pass = SOUND_PASS_TRUEHD;
+  chip(playing("TrueHD Atmos", &now).sound.chip, FMT_EXACT, "TrueHD Atmos · Passthrough");
+  in.pass = 0; now.codec = "ac3";
+  chip(playing("DD 5.1", &now).sound.chip, FMT_EXACT, "DD 7.1");
+  in.pass = pass;
+  /* the audio tray's words for each track */
+  FmtChip c;
+  assert(fmtfacts_track("EAC3", 6, 1, 0, &c) == FMT_INK_ATMOS); chip(c, FMT_EXACT, "DD+ Atmos 5.1");
+  assert(fmtfacts_track("EAC3", 6, -1, 0, &c) == FMT_INK_AUDIO); chip(c, FMT_EXACT, "DD+ 5.1");
+  fmtfacts_track("EAC3", 6, -1, 1, &c); chip(c, FMT_UNKNOWN, "DD+ Atmos ?");
+  fmtfacts_track("ec-3", 8, 0, 1, &c); chip(c, FMT_FALLBACK, "DD+ Atmos > DD+ 7.1");
+  fmtfacts_track("aac", 2, -1, 0, &c); chip(c, FMT_EXACT, "AAC 2.0");
+  fmtfacts_track("", 0, -1, 0, &c); assert(!c.text[0]);
+  fmtfacts_set_playback(&in, FMT_ROUTE_AUTO, -1, NULL, NULL);
+}
 
 int main(void) {
   SoundPath path = { .out = SOUND_OUT_EARC, .digital = SOUND_DIGITAL_PASS, .link = SOUND_LINK_EARC,
@@ -113,5 +171,6 @@ int main(void) {
   chip(facts("HDR10", "").range, FMT_UNKNOWN, "HDR10 ?");
   in.caps = NULL;
   chip(facts("AV1", "").video, FMT_UNKNOWN, "AV1 ?");
+  in.caps = &c6; strip_tests();
   puts("Format facts passed");
 }

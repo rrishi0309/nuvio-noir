@@ -56,6 +56,8 @@
 #include "ui/subfonts.h"
 #include "ui/asssubs.h"
 #include "screens/pstudio.h"
+#include "ui/noirkit.h"
+#include "ui/signalhud.h"
 
 /* ---- the stream's text, read for the info chips: resolution, HDR, audio ---- */
 static void lower(const char *s, char *out, size_t cap) { size_t i = 0; for (; s[i] && i + 1 < cap; i++) out[i] = (char)tolower((unsigned char)s[i]); out[i] = 0; }
@@ -2861,6 +2863,31 @@ static void info_update(void) {
   }
   P.nchip = n; if (first) chips_in();
 }
+/* Noir's format strip (ui/signalhud.c, SPEC 5.5): the TV's reports and the app's route, read twice a second as
+   info_update reads them; the words come from fmtfacts_now. The route line stays in Stats for nerds */
+static SignalHud hud; static FmtNowFacts hudF;
+static void strip_update(void) {
+  static double at; double tn = now_(); if (tn - at < 0.5 && tn >= at) return; at = tn;
+  if (P.isTrailer) { memset(&hud, 0, sizeof hud); return; }
+  char vh[32] = ""; video_hdr(vh, sizeof vh);
+  VidTrack ts[16], t; memset(&t, 0, sizeof t); int n = aud_list(ts, 16), sel = video_audio_current(), ord = -1, firstJoc = -1;
+  for (int i = 0; i < n; i++) { if (ts[i].idx == sel) { t = ts[i]; ord = i; } if (firstJoc < 0 && sound_codec(ts[i].codec) == SOUND_EAC3) firstJoc = i; }
+  int conv = P.dts.conv == 2, copied = conv && P.dts.copyA, ford = conv ? P.dts.convOrd : ord;
+  char outD[24], from[32] = ""; snprintf(outD, sizeof outD, "%s", P.dts.outDesc[0] ? P.dts.outDesc : "AC3");
+  MkvAudio ma[16]; int m = mkv_audio_tracks(mkv, ma, 16);
+  if (conv && !copied && ford >= 0 && ford < m) { int k = sound_codec(ma[ford].codec); snprintf(from, sizeof from, "%s%s", k == SOUND_TRUEHD ? "TrueHD" : k == SOUND_DTSHD ? "DTS-HD" : k == SOUND_DTS ? "DTS" : "", k == SOUND_TRUEHD && aud_atmos(ma[ford].name) ? " Atmos" : ""); }
+  char label[1400]; snprintf(label, sizeof label, "%s %s", P.sname, P.st.filename);
+  int named = ford >= 0 && ((P.dts.joc && P.dts.jocOrd == ford) || dv_named_joc(ford) || (!m && ord == firstJoc && aud_atmos(label)));
+  int kind = conv ? sound_codec(copied ? P.dts.copiedCodec : outD) : sound_codec(t.codec);
+  FmtFactsInput in = { .caps = best_caps(), .pass = best_audio_passthrough() };
+  fmtfacts_set_playback(&in, conv ? FMT_ROUTE_LOCAL : FMT_ROUTE_DIRECT, !t.immersive[0] ? -1 : !strcasecmp(t.immersive, "ATMOS"), vh[0] ? vh : NULL, conv && !copied ? outD : NULL);
+  int dv = mkv_dovi(mkv, NULL); if (dv == 8 && mkv_dovi_compat(mkv) == 1) dv = 81;
+  FmtNow now = { .codec = t.codec, .channels = t.channels, .atmosNamed = named, .convertedFrom = from,
+    .toReceiver = (t.codec[0] || conv) && !video_audio_unsupported() ? best_audio_output(kind) : -1,
+    .width = video_width(), .height = video_height(), .fps = video_fps(), .bytes = P.size, .seconds = dur(),
+    .dvFile = dv > 0 ? dv : 0, .dvSent = conv && P.dts.dv == 7 ? 81 : 0 };
+  fmtfacts_now(&P.st, &in, &now, &hudF); signalhud_set(&hud, &hudF);
+}
 /* names and stories of the episodes in the app's language (TMDB), once they are known */
 static void loc_apply(void) {
   if (P.locDone || P.isTrailer || strcmp(P.type, "series")) return;
@@ -3107,7 +3134,7 @@ void player_tick(float dt) {
     else if (P.prompt.autoN && P.prompt.k == 3 && now_() - P.prompt.t0 >= 10) { P.prompt.autoN = 0; next_auto(); }
     if (!P.live) return; /* a new episode is being found */
     const char *r = res_of_video(video_width(), video_height()); if (*r && !P.isTrailer) P.res = r;
-    info_update();
+    info_update(); if (board_noir()) strip_update();
   }
   foc_update();
 }
@@ -3471,13 +3498,36 @@ static void bar_draw(const BarV *b) {
       gfx_offset_pop(); gfx_scale_pop(); gfx_opacity_pop();
       } /* (with previews, the pictures in the middle take over: drawn after the controls) */
     gfx_offset_pop(); gfx_opacity_pop(); } }
+/* Noir (SPEC 3.8): top left, the title's art (fitted to 320x90; its name at 36/700 without one), the episode line,
+   then the format strip; the foot keeps only the bar, the controls and the prompts. noirTop: under it, where the
+   corner pills go (the last frame's) */
+static float noirTop = 52;
+static void noir_title(float x) {
+  gfx_opacity_push(P.ttlA.v); gfx_offset_push(P.ttlX.v, P.ttlY.v);
+  float y = 40, lw, lh; GLuint t = logo_fit(560, 170, &lw, &lh); int nm = name_shown(t);
+  if (t) { float k = fminf(320 / lw, 90 / lh); if (k > 1) k = 1; lw *= k; lh *= k; char sk[80]; snprintf(sk, sizeof sk, "logo:%s", P.id); sx_image(sk, t, x, y, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1); y += lh + 30; }
+  else if (nm) { static TMemo nW; int nl = tm_wrap(&nW, P.name, 900, 2, 36, 700, 0); text_draw_wrapped(P.name, x, y, 900, 2, 36, 700, col_alpha(C_TEXT1, kf(P.nameAt, .45f, C_LGIN, 0)), 0, ALIGN_LEFT, 44); y += nl * 44 + 20; }
+  /* "S2 E4 · <title>", a film's year and genre, or the trailer's name: made when its parts change */
+  static char line[400]; static unsigned sig; unsigned h = str_sig(str_sig(str_sig(str_sig((unsigned)(P.season * 1000 + P.episode + P.isTrailer * 7), P.epTitle), P.year), P.genre), P.isTrailer ? trailer_name() : "") + i18n_gen();
+  if (h != sig) { sig = h; char se[24] = "";
+    if (P.isTrailer) snprintf(line, sizeof line, "%s", trailer_name());
+    else if (P.episode > 0) { if (P.season >= 0) snprintf(se, sizeof se, "S%d E%d", P.season, P.episode); else snprintf(se, sizeof se, "E%d", P.episode); snprintf(line, sizeof line, "%s%s%s", se, P.epTitle[0] ? " \xc2\xb7 " : "", P.epTitle); }
+    else snprintf(line, sizeof line, "%s%s%s", P.year, P.year[0] && P.genre[0] ? " \xc2\xb7 " : "", P.genre[0] ? T(P.genre) : ""); }
+  if (line[0]) { text_draw(line, x, y, T_META.px, T_META.weight, C_TEXT2, 0, 1100, ALIGN_LEFT); y += 40; }
+  float sw = signalhud_draw(&hud, x, y, 1); if (sw > 0) y += HUD_H;
+  noirTop = y + 18;
+  gfx_offset_pop(); gfx_opacity_pop();
+}
 static void draw_osd(void) {
   { float t = (float)now_(); lglass_light(0.018f * sinf(t * 0.157f) + 0.012f * sinf(t * 0.263f + 1.3f) + 0.008f * sinf(t * 0.411f + 4.1f)); } /* the glass's light wandering, slowly and a little */
   float W = SB_W, H = SB_H, bx = 72, rowTop = H - 54 - 94, L25 = text_line_height(25), barTop = rowTop - 30 - L25, ttlBot = barTop - 32;
   bake();
   /* the shades: the bottom for the controls, the top for the clock, the vignette when paused */
   if (P.dim.v > 0.001f) { gfx_opacity_push(P.dim.v); gfx_rrect_v(0, H * 0.44f, W, H * 0.56f * 0.54f, 0, BLACK_A(0), BLACK_A(140)); gfx_rrect_v(0, H * 0.44f + H * 0.56f * 0.54f, W, H * 0.56f * 0.46f, 0, BLACK_A(140), BLACK_A(224)); gfx_opacity_pop(); }
-  if (P.dimT.v > 0.001f) { gfx_opacity_push(P.dimT.v); gfx_rrect_v(0, 0, W, 240, 0, BLACK_A(140), BLACK_A(0)); gfx_opacity_pop(); }
+  int noir = board_noir() && !live_title(); /* (a channel keeps Origin's look) */
+  if (P.dimT.v > 0.001f) { gfx_opacity_push(P.dimT.v); /* (Noir: deeper and longer, over the title and its strip) */
+    if (noir) { gfx_rrect_v(0, 0, W, 200, 0, BLACK_A(179), BLACK_A(140)); gfx_rrect_v(0, 200, W, 120, 0, BLACK_A(140), BLACK_A(0)); } else gfx_rrect_v(0, 0, W, 240, 0, BLACK_A(140), BLACK_A(0));
+    gfx_opacity_pop(); }
   if (P.vig.v > 0.001f) gfx_alpha_tex(vigTex, 0, 0, W, H, BLACK_A((int)(255 * P.vig.v)));
   draw_subs();
   /* buffering: a quarter of the ring turning */
@@ -3486,7 +3536,8 @@ static void draw_osd(void) {
     xline_draw(&stX[1], status, cx, cy + 40 + 22, 24, WHITE_A(204), 0, ALIGN_CENTER); gfx_opacity_pop(); }
   /* top left, as the film starts, for 6 s (under the peers chip while the controls show it): one glass pill like the peers chip, the age in a small
      accent badge, then what for, each with three small dots for how much; the reasons come in one after the other */
-  if (P.pgA.v > 0.001f) { float x = 72 + P.pgY.v, y = 52 + (46 + 14) * fmaxf(P.p2pA.v, P.srcA.v), h = 52, t = (float)(now_() - P.pg.at); char ag[40]; if (P.pg.age > 0) snprintf(ag, sizeof ag, "%d+", P.pg.age); else snprintf(ag, sizeof ag, "%s", T("All ages"));
+  float cTop = noir ? 52 + (noirTop - 52) * P.ttlA.v : 52; /* (Noir: the corner pills under the title while it shows) */
+  if (P.pgA.v > 0.001f) { float x = 72 + P.pgY.v, y = cTop + (46 + 14) * fmaxf(P.p2pA.v, P.srcA.v), h = 52, t = (float)(now_() - P.pg.at); char ag[40]; if (P.pg.age > 0) snprintf(ag, sizeof ag, "%d+", P.pg.age); else snprintf(ag, sizeof ag, "%s", T("All ages"));
     static float nw[PG_CATS]; static unsigned lg; if (lg != i18n_gen() || !nw[0]) { lg = i18n_gen(); for (int c = 0; c < PG_CATS; c++) nw[c] = text_width(parental_cat_name(c), 22, 600, 0); }
     float bw = text_width(ag, 25, 800, 0) + 22, /* (the age a step above the rest) */ w = 9 + bw + 16; for (int i = 0; i < P.pg.g.n; i++) w += nw[P.pg.g.cat[i]] + 9 + 2 * 10 + 7 + (i + 1 < P.pg.g.n ? 20 : 18); if (!P.pg.g.n) w = 9 + bw + 9; /* (the age alone) */
     gfx_opacity_push(P.pgA.v);
@@ -3507,14 +3558,14 @@ static void draw_osd(void) {
     gfx_opacity_pop(); } }
   /* top left, with the controls: a torrent's peers and speed */
   if (P.p2pA.v > 0.001f) { gfx_opacity_push(P.p2pA.v); static TMemo p2W; float tw = tm_width(&p2W, P.p2pLine, 24, 600, 0), w = 16 + 10 + 12 + tw + 20 + 4;
-    lglass_shell(72, 52, w, 46, 23, RGBA(10, 12, 22, 150), 1); gfx_circle(72 + 2 + 16 + 5, 52 + 23, 5, RGB(0x4a, 0xde, 0x80));
-    xline_draw(&stX[2], P.p2pLine, 72 + 2 + 16 + 10 + 12, 52 + (46 - text_line_height(24)) / 2, 24, WHITE_A(255), 0, ALIGN_LEFT); gfx_opacity_pop(); }
+    lglass_shell(72, cTop, w, 46, 23, RGBA(10, 12, 22, 150), 1); gfx_circle(72 + 2 + 16 + 5, cTop + 23, 5, RGB(0x4a, 0xde, 0x80));
+    xline_draw(&stX[2], P.p2pLine, 72 + 2 + 16 + 10 + 12, cTop + (46 - text_line_height(24)) / 2, 24, WHITE_A(255), 0, ALIGN_LEFT); gfx_opacity_pop(); }
   /* the same place, the same glass: where a stream that is not a torrent comes from (a link, the phone), its dot the accent */
   if (P.srcA.v > 0.001f) { gfx_opacity_push(P.srcA.v); static TMemo srW; float tw = tm_width(&srW, P.src, 24, 600, 0), w = 16 + 10 + 12 + tw + 20 + 4;
-    lglass_shell(72, 52, w + (P.srcDl ? 12 : 0), 46, 23, RGBA(10, 12, 22, 150), 1);
-    if (P.srcDl) { gfx_circle(72 + 2 + 16 + 9, 52 + 23, 13, ACC | 0xff000000u); icon_draw("check", 72 + 2 + 16 + 9 - 9, 52 + 23 - 9, 18, ACC_FG); } /* (downloaded: the phone's own done mark, a check on the accent) */
-    else gfx_circle(72 + 2 + 16 + 5, 52 + 23, 5, col_mix(ACC | 0xff000000u, 0xffffffffu, 0.35f));
-    text_draw(P.src, 72 + 2 + 16 + 10 + 12 + (P.srcDl ? 12 : 0), 52 + (46 - text_line_height(24)) / 2, 24, 600, WHITE_A(255), 0, 0, ALIGN_LEFT); gfx_opacity_pop(); }
+    lglass_shell(72, cTop, w + (P.srcDl ? 12 : 0), 46, 23, RGBA(10, 12, 22, 150), 1);
+    if (P.srcDl) { gfx_circle(72 + 2 + 16 + 9, cTop + 23, 13, ACC | 0xff000000u); icon_draw("check", 72 + 2 + 16 + 9 - 9, cTop + 23 - 9, 18, ACC_FG); } /* (downloaded: the phone's own done mark, a check on the accent) */
+    else gfx_circle(72 + 2 + 16 + 5, cTop + 23, 5, col_mix(ACC | 0xff000000u, 0xffffffffu, 0.35f));
+    text_draw(P.src, 72 + 2 + 16 + 10 + 12 + (P.srcDl ? 12 : 0), cTop + (46 - text_line_height(24)) / 2, 24, 600, WHITE_A(255), 0, 0, ALIGN_LEFT); gfx_opacity_pop(); }
   /* top right: the clock, the pages' own (a new minute: only its changed digits crossfade), and when it ends */
   if (P.topR.v > 0.001f) { gfx_opacity_push(P.topR.v); gfx_offset_push(0, P.topY.v);
     app_clock_face_next(); app_clock_draw(W - 64, 46, 1); /* (with profiles: the face of the one watching in its pill, as on the pages) */
@@ -3523,8 +3574,10 @@ static void draw_osd(void) {
       if ((long)(t / 60) != sMin || sLg != i18n_gen()) { sMin = (long)(t / 60); sLg = i18n_gen(); struct tm tm; localtime_r(&t, &tm); char e[16]; app_fmt_hm(tm.tm_hour, tm.tm_min, e, sizeof e); snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e)); text_upper(s, sizeof s); }
       txt_sh(s, W - 64, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT, 128); } /* a quiet line just under the clock's glass, in line with the time */
     gfx_offset_pop(); gfx_opacity_pop(); }
-  /* bottom left: the title's art, S:E and its name, the info chips, year · genre · via addon (laid out from the bar up) */
-  if (P.ttlA.v > 0.001f) { gfx_opacity_push(P.ttlA.v); gfx_offset_push(P.ttlX.v, P.ttlY.v);
+  /* bottom left: the title's art, S:E and its name, the info chips, year · genre · via addon (laid out from the bar up);
+     Noir: top left with the format strip (noir_title) */
+  if (P.ttlA.v > 0.001f && noir) noir_title(bx);
+  else if (P.ttlA.v > 0.001f) { gfx_opacity_push(P.ttlA.v); gfx_offset_push(P.ttlX.v, P.ttlY.v);
     static char viaSrc[96], mt2[96]; static unsigned viaLg; /* "via addon": made when the addon or the language changes */
     if (viaLg != i18n_gen() || strcmp(viaSrc, P.saddon)) { viaLg = i18n_gen(); snprintf(viaSrc, sizeof viaSrc, "%s", P.saddon); char via[120]; snprintf(via, sizeof via, "%s", P.saddon); char *v = via; while (*v && !isalnum((unsigned char)*v)) v++; snprintf(mt2, sizeof mt2, "%s", *v ? T1("via {a}", "a", v) : ""); }
     const char *mt[3] = { P.isTrailer ? "" : P.year, P.isTrailer || !P.genre[0] ? "" : T(P.genre), P.isTrailer || !mt2[0] ? "" : mt2 };
