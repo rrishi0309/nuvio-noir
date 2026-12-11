@@ -393,6 +393,33 @@ void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap) {
   }
 }
 
+const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
+                           int preferDvAtmos) {
+  if (n <= 0)
+    return NULL;
+  BestRate rate;
+  const Stream *best = best_pick_l(list, n, in->durMin, in->caps, in->mbps, &rate, langs);
+  if (!best || !preferDvAtmos)
+    return best;
+  const Stream **preferred = malloc((size_t)n * sizeof *preferred);
+  if (!preferred)
+    return best;
+  int count = 0, fits = best_rate_fits(&rate);
+  for (int i = 0; i < n; i++) {
+    const Stream *s = list[i];
+    if (!s || !s->url[0])
+      continue;
+    FmtFacts f;
+    fmtfacts(s, in, &f);
+    if (!f.out && !f.needsDownload && f.dvHere && f.atmosHere &&
+        (!fits || (best_rate(s, in->caps, in->mbps, in->durMin, &rate) && best_rate_fits(&rate))))
+      preferred[count++] = s;
+  }
+  const Stream *dolby = best_pick_l(preferred, count, in->durMin, in->caps, in->mbps, NULL, langs);
+  free(preferred);
+  return dolby ? dolby : best;
+}
+
 /* ---- the player (SPEC 5.5): the TV's reports first, then the app's decisions; the label alone is unknown ---- */
 static void track_words(const char *codec, int ch, char *out, size_t cap) {
   const char *c = codec;

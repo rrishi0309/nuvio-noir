@@ -271,6 +271,17 @@ int main(void) {
   f = facts("DV Opus", "example.mkv");
   fmtfacts_badges(&f, badges, sizeof badges);
   assert(!*badges);
+  Stream sharp = { .name = "2160p HDR10 AAC", .url = "http://fixture.invalid/4k" };
+  Stream dolby = { .name = "1080p DV 8.1 EAC3 JOC", .url = "http://fixture.invalid/dolby.mp4" };
+  Stream trhd = { .name = "1080p DV 8.1 TrueHD Atmos", .url = "http://fixture.invalid/truehd.mp4" };
+  const Stream *list[] = { &sharp, &dolby, &trhd };
+  assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &dolby);
+  assert(fmtfacts_pick(list, 3, &in, NULL, 0) == &sharp);
+  dolby.cache = STREAM_CACHE_PENDING;
+  assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &sharp);
+  in.pass = SOUND_PASS_TRUEHD;
+  assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &trhd);
+  in.pass = 0;
   strip_tests();
   puts("Format facts passed");
 }

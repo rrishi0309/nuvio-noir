@@ -35,6 +35,8 @@ typedef struct {
 void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio);
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out);
 void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap);
+const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
+                           int preferDvAtmos);
 
 #ifndef SB_BEST_PURE
 FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang);

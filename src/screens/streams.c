@@ -12,6 +12,8 @@
 #include "core/fmtfacts.h"
 #include "core/keys.h"
 #include "core/i18n.h"
+#include "core/soundpath.h"
+#include "core/store.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
 #include "ui/text.h"
@@ -30,8 +32,8 @@
 #define SW 960.0f /* the sheet */
 #define PADX 52.0f
 #define LW (SW - 2 * PADX) /* its content */
-#define CHIPS_Y 200.0f
-#define CLIP_Y 280.0f
+#define CHIPS_Y 240.0f
+#define CLIP_Y 316.0f
 #define LIST_PAD                                                                                                    \
   14.0f /* the list starts this far under its clip: a held row's line runs outside the row, and the first one's top \
            was cut */
@@ -47,6 +49,7 @@ typedef struct {
      changes), so the pick over every addon compares one stream per addon, not all of them, on each answer */
   const Stream *best;
   int bestOk, bestDur, bestCapsOn;
+  unsigned bestPass;
   double bestMbps;
   TvCaps bestCaps;
   /* what the addon sent (see derive()): its streams, their tiers and order of arrival; iord: each row's */
@@ -85,7 +88,7 @@ static struct {
   double enterAt; /* the rows rise in one after another from here (opening, a new filter) */
   const Stream *seen[MAXITEMS];
   int nseen;
-  char bestSum[192], resumeSum[192], bestBadge[192]; /* bestBadge: "Hindi · 1080p · Blu-ray · Debrid" */
+  char bestSum[192], resumeSum[192], setup[240];
   int bestShown;
   /* the tabs: the focus highlight and the current tab's underline glide from tab to tab (in the row's own x) */
   FPill chipPill;
@@ -236,13 +239,13 @@ static void rebuild(void) {
       n++;
     }
   } /* rows new to the list fade in (never pop) */
-  /* best stream on: the pick for this TV right after the resume row */
-  if (best_on() && S.filter < 0 && n) {
+  if (S.filter < 0 && n) {
     /* every stream that came, not only the rows shown: each addon's own best, then the best of those (the same
        pick: the overall best is also the best of its addon, and the order stays the addons' order) */
     const Stream *list[MAXG];
     int m = 0, dur = best_dur(sb_meta_cached(S.type, S.id), S.type);
     double mbps = best_net_mbps();
+    FmtFactsInput in = fmtfacts_setup(dur, S.langs.pri);
     const TvCaps *cp = best_caps();
     TvCaps caps;
     memset(&caps, 0, sizeof caps);
@@ -253,21 +256,23 @@ static void rebuild(void) {
       if (G->resume || !G->n)
         continue;
       if (!G->bestOk || G->bestDur != dur || G->bestMbps != mbps || G->bestCapsOn != (cp != NULL) ||
+          G->bestPass != in.pass ||
           memcmp(&G->bestCaps, &caps, sizeof caps)) {
         const Stream *one[40];
         int k = 0;
         for (int i = 0; i < G->n && k < 40; i++)
           one[k++] = &G->items[i];
-        G->best = best_pick_l(one, k, dur, NULL, mbps, NULL, &S.langs);
+        G->best = fmtfacts_pick(one, k, &in, &S.langs, !best_dv_prefer());
+        G->bestPass = in.pass;
         G->bestOk = 1, G->bestDur = dur, G->bestMbps = mbps, G->bestCapsOn = cp != NULL, G->bestCaps = caps;
       }
       if (G->best)
         list[m++] = G->best;
     }
     BestRate r;
-    const Stream *b = m ? best_pick_l(list, m, dur, NULL, mbps, &r, &S.langs) : NULL;
+    const Stream *b = fmtfacts_pick(list, m, &in, &S.langs, !best_dv_prefer());
     if (b) {
-      int at = S.kind[0] == R_RESUME ? 1 : 0;
+      int at = 0;
       memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items);
       memmove(S.itemGroup + at + 1, S.itemGroup + at, (n - at) * sizeof *S.itemGroup);
       memmove(S.kind + at + 1, S.kind + at, (n - at) * sizeof *S.kind);
@@ -278,8 +283,8 @@ static void rebuild(void) {
       nw[at] = S.bestShown || was_seen(b) ? 0 : now;
       S.bestShown = 1;
       n++;
-      snprintf(S.bestSum, sizeof S.bestSum, "%s", r.sum);
-      best_badge(&r, &S.langs, S.bestBadge, sizeof S.bestBadge);
+      if (best_rate(b, cp, mbps, dur, &r))
+        snprintf(S.bestSum, sizeof S.bestSum, "%s", r.sum);
     }
   }
   for (int i = 0; i < n; i++) {
@@ -368,14 +373,14 @@ static void derive(int gIdx) {
       last = g->sord[pick];
     }
   int k = m < lim ? m : lim;
-  if (k < m && best_on()) {
+  if (k && k < m) {
     const Stream *all[SRC_MAX];
     int na = 0;
     for (int i = 0; i < g->nsrc; i++)
       if (g->tier[i] != BEST_TIER_HIDDEN)
         all[na++] = &g->src[i];
-    const Stream *b =
-        best_pick_l(all, na, best_dur(sb_meta_cached(S.type, S.id), S.type), NULL, -1, NULL, &S.langs);
+    FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
+    const Stream *b = fmtfacts_pick(all, na, &in, &S.langs, !best_dv_prefer());
     int bi = b ? (int)(b - g->src) : -1, kept = 0;
     for (int i = 0; i < k; i++)
       if (ord[i] == bi)
@@ -882,7 +887,7 @@ static int key(int k) {
 static void row_name(int i, char *out, size_t cap) {
   const Stream *s = S.items[i];
   if (S.kind[i] == R_BEST) {
-    snprintf(out, cap, "%s", T("Best fit for this TV"));
+    snprintf(out, cap, "%s", T("Best for this TV"));
     return;
   }
   if (S.kind[i] == R_RESUME) {
@@ -914,13 +919,8 @@ static void row_name(int i, char *out, size_t cap) {
    else the summary as it was */
 static const char *row_desc(int i) {
   const Stream *s = S.items[i];
-  if (S.kind[i] == R_BEST) {
-    if (!S.bestSum[0])
-      return "";
-    if (best_on() && !best_first_on())
-      return T1("Picked: {what}", "what", S.bestBadge[0] ? S.bestBadge : S.bestSum);
-    return S.bestSum;
-  }
+  if (S.kind[i] == R_BEST)
+    return S.badges[i][0] ? "" : T("Top-ranked playable source");
   if (S.kind[i] == R_RESUME && S.resumeSum[0])
     return S.resumeSum;
   if (!s->url[0] && s->ext[0]) {
@@ -946,6 +946,19 @@ static void layout(void) {
   float y = 0;
   int lastG = -2;
   FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
+  const char *sound = T("Sound output unknown");
+#if SB_WEBOS
+  const SoundPath *path = best_sound_path();
+  if (path->out == SOUND_OUT_LOCAL)
+    sound = T("TV speakers or FlexConnect");
+  else if (path->out == SOUND_OUT_EARC)
+    sound = T("HDMI eARC");
+  else if (path->out == SOUND_OUT_ARC)
+    sound = T("HDMI ARC");
+#endif
+  const char *hdr = !in.caps ? T("HDR support unknown") : in.caps->dv && in.caps->hdr ? T("Dolby Vision / HDR10") :
+                    in.caps->dv ? T("Dolby Vision") : in.caps->hdr ? T("HDR10") : T("SDR");
+  snprintf(S.setup, sizeof S.setup, "%s · %s · %s", T("Your setup"), sound, hdr);
   for (int i = 0; i < S.n; i++) {
     int g = S.itemGroup[i];
     S.headY[i] = -1;
@@ -1289,6 +1302,8 @@ static void draw(void) {
   }
   if (S.nchips > 1)
     draw_chip_row(x0, CHIPS_Y, rtl);
+  text_draw(S.setup, lx, 184, 22, 500, WHITE_A(204), 0, LW, al);
+  text_draw(T("Change in Settings › Audio or Playback"), lx, 211, 20, 400, WHITE_A(167), 0, LW, al);
   /* the list */
   gfx_clip_push(x0 - 16, CLIP_Y, LW + 32, SB_H - CLIP_Y);
   gfx_offset_push(0, CLIP_Y + LIST_PAD + S.listY.v); /* (room at the sides for a held row's line too) */
