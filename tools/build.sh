@@ -142,7 +142,7 @@ done
 for f in "$ROOT"/src/core/*.c "$ROOT"/src/ui/*.c "$ROOT"/src/screens/*.c "$ROOT"/src/platform/$PLAT/*.c "$ROOT"/src/platform/$PLAT/*.m "$ROOT"/src/main.c; do   # (*.m: the Mac preview's Objective-C, none elsewhere)
   [ -f "$f" ] || continue
   o="$B/obj/$(echo "${f#$ROOT/src/}" | tr / _).o"
-  if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ -n "$(find "$ROOT/src" -name '*.h' -newer "$o" | head -1)" ] || [ "$B/sbkeys.h" -nt "$o" ] || [ "$B/sbxk.h" -nt "$o" ]; then
+  if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ -n "$(find "$ROOT/src" \( -name '*.h' -o -name '*.inc' \) -newer "$o" | head -1)" ] || [ "$B/sbkeys.h" -nt "$o" ] || [ "$B/sbxk.h" -nt "$o" ]; then
     case "$f" in *.m) $CC $CFLAGS -fobjc-arc -c "$f" -o "$o" ;;
       */core/sbx.c) $CC $CFLAGS -fstack-protector-strong -fvisibility=hidden -c "$f" -o "$o" ;;   # (the account codec: the compiler's hardening on its own file, the rest of the app as it was)
       *) $CC $CFLAGS -c "$f" -o "$o" ;; esac

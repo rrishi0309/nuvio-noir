@@ -32,6 +32,8 @@ jobs:
         run: tests/fmtfacts/run.sh
       - name: Warm sources
         run: tests/warm/run.sh
+      - name: Pill strip scrolling
+        run: tests/strip/run.sh
 
   webos:
     runs-on: ubuntu-latest
