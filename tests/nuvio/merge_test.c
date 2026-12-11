@@ -172,7 +172,7 @@ static void t_progress_down(void) {
   const cJSON *s = js_obj(cJSON_GetObjectItem(lib, "tt5"), "state");
   CHECK(s && !strcmp(js_str(s, "video_id", ""), "tt5:1:2"), "the newest row decides");
   CHECK(js_num(s, "timeOffset", 0) == 1000, "at its position");
-  CHECK(!o.pushProg, "nothing changed here: nothing sent");
+  CHECK(!o.writes, "nothing changed here: nothing sent");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
@@ -184,14 +184,16 @@ static void t_progress_up(void) {
      *e = J("[]"),
      *rp = J(
          "[{\"content_id\":\"tt7\",\"content_type\":\"movie\",\"video_id\":\"tt7\",\"position_ms\":9,\"duration_ms\":100000,\"last_watched\":1,\"progress_key\":\"tt7\"}]");
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(lib, "tt6"), NM_PROGRESS_EDIT, NOW);
   NmIn in = base(lib, e, rp, e);
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(o.pushProg && strstr(o.pushProg, "\"tt6\"") && strstr(o.pushProg, "\"tt7\""),
-        "the whole set goes back, ours included");
-  CHECK(o.pushProg && strstr(o.pushProg, "\"p_profile_id\":2") && strstr(o.pushProg, "\"p_origin_client_id\":\"c1\""),
-        "for this profile");
-  CHECK(o.pushProg && !strstr(o.pushProg, "position_ms"), "only Nuvio's fields");
+  NmWrite *w = o.writes;
+  CHECK(w && !strcmp(w->rpc, "sync_push_watch_progress") && !w->next, "one batch goes up");
+  CHECK(w && strstr(w->body, "\"tt6\"") && !strstr(w->body, "\"tt7\""), "only TV edits go up");
+  CHECK(w && strstr(w->body, "\"p_profile_id\":2") && strstr(w->body, "\"p_origin_client_id\":\"c1\""),
+        "for this profile and client");
+  CHECK(w && !strstr(w->body, "position_ms"), "only Nuvio's fields");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
@@ -203,15 +205,71 @@ static void t_progress_finished(void) {
      *e = J("[]"),
      *rp = J(
          "[{\"content_id\":\"tt6\",\"content_type\":\"movie\",\"video_id\":\"tt6\",\"position\":9,\"duration\":100000,\"last_watched\":1,\"progress_key\":\"tt6\"}]");
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(lib, "tt6"), NM_PROGRESS_EDIT, -NOW);
   NmIn in = base(lib, e, rp, e);
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(o.delProg && strstr(o.delProg, "tt6"), "a finished title's row is deleted");
-  CHECK(!o.pushProg, "and no empty list goes up");
+  CHECK(o.writes && !strcmp(o.writes->rpc, "sync_delete_watch_progress") && strstr(o.writes->body, "tt6"),
+        "a finished title's row is deleted");
+  CHECK(o.writes && !o.writes->next, "only the deletion goes up");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
   cJSON_Delete(rp);
+}
+static void t_progress_newer_phone(void) {
+  cJSON *lib = obj_with(item("tt6", "series", 0, NEW, "2027-01-01T00:00:00.100Z", 7000, 120000, "tt6:1:2")),
+        *e = J("[]"),
+        *rp = J("[{\"content_id\":\"tt6\",\"content_type\":\"series\",\"video_id\":\"tt6:1:2\","
+                "\"season\":1,\"episode\":2,\"position\":9000,\"duration\":120000,"
+                "\"last_watched\":\"2027-01-01T01:00:00.200+01:00\",\"progress_key\":\"server-key\"}]");
+  cJSON *l = cJSON_GetObjectItem(lib, "tt6");
+  double earlier = 1798761600100.0;
+  cJSON_AddNumberToObject(l, NM_PROGRESS_EDIT, earlier);
+  NmIn in = base(lib, e, rp, e);
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(!o.writes, "a newer phone position on an opaque key is protected, even in the same second");
+  CHECK(js_num(js_obj(l, "state"), "timeOffset", 0) == 9000, "newer phone position comes down");
+  nm_out_free(&o);
+  cJSON_AddNumberToObject(l, NM_PROGRESS_EDIT, earlier + 300);
+  nm_merge(&in, &o);
+  CHECK(o.writes && strstr(o.writes->body, "\"progress_key\":\"server-key\""), "TV reuses the server's opaque key");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+  cJSON_Delete(rp);
+}
+static void t_progress_batches(void) {
+  cJSON *lib = cJSON_CreateObject(), *e = J("[]");
+  for (int i = 0; i < 2 * NM_PROGRESS_WRITE_LIMIT + 1; i++) {
+    char id[24];
+    snprintf(id, sizeof id, "new%d", i);
+    cJSON *l = item(id, "movie", 0, NEW, NEW, 7000, 120000, id);
+    cJSON_AddNumberToObject(l, NM_PROGRESS_EDIT, NOW);
+    cJSON_AddItemToObject(lib, id, l);
+  }
+  NmIn in = base(lib, e, e, e);
+  NmOut o;
+  in.progCapped = 1;
+  nm_merge(&in, &o);
+  CHECK(!o.writes, "unknown rows beyond a capped progress pull are held");
+  nm_out_free(&o);
+  in.progSince = NOW - 1;
+  nm_merge(&in, &o);
+  int batches = 0, rows = 0;
+  for (NmWrite *w = o.writes; w; w = w->next) {
+    cJSON *body = J(w->body);
+    int count = cJSON_GetArraySize(js_arr(body, "p_entries"));
+    CHECK(count > 0 && count <= NM_PROGRESS_WRITE_LIMIT, "each progress batch obeys the limit");
+    rows += count;
+    batches++;
+    cJSON_Delete(body);
+  }
+  CHECK(batches == 3 && rows == 101, "all TV edits go up after a complete freshness pull");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
 }
 static void t_watched(void) {
   cJSON *
@@ -281,6 +339,8 @@ int main(void) {
   t_progress_down();
   t_progress_up();
   t_progress_finished();
+  t_progress_newer_phone();
+  t_progress_batches();
   t_watched();
   t_watched_up();
   t_big();

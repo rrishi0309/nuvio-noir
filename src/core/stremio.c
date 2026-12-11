@@ -2149,7 +2149,18 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
       }
   }
   char iso[40];
-  now_iso(iso, sizeof iso);
+  if (acct_is_nuvio()) {
+    double old = js_num(s, "timeOffset", 0);
+    int same = !strcmp(vid ? vid : "", js_str(s, "video_id", ""));
+    if (to > 0 && (!same || old != to || js_num(s, "duration", 0) != dur))
+      nv_stamp(l, NM_PROGRESS_EDIT, 1);
+    else if (to <= 0 && same && old > 0)
+      nv_stamp(l, NM_PROGRESS_EDIT, 0);
+    else if (!same)
+      cJSON_DeleteItemFromObjectCaseSensitive(l, NM_PROGRESS_EDIT);
+    nm_ms_iso(nm_now_ms(), iso, sizeof iso);
+  } else
+    now_iso(iso, sizeof iso);
   cJSON_DeleteItemFromObjectCaseSensitive(s, "timeOffset");
   cJSON_AddNumberToObject(s, "timeOffset", to);
   cJSON_DeleteItemFromObjectCaseSensitive(s, "duration");
@@ -2285,6 +2296,8 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
     const char *cur = js_str(s, "video_id", "");
     for (int i = 0; i < n; i++)
       if (!strcmp(epIds[i], cur)) {
+        if (acct_is_nuvio() && js_num(s, "timeOffset", 0) > 0)
+          nv_stamp(lit, NM_PROGRESS_EDIT, 0);
         cJSON_DeleteItemFromObjectCaseSensitive(s, "timeOffset");
         cJSON_AddNumberToObject(s, "timeOffset", 0);
       }
@@ -2304,6 +2317,8 @@ void lib_set_movie_watched(cJSON *lit, int on) {
     cJSON_AddNumberToObject(s, "timesWatched", tw);
     cJSON_DeleteItemFromObjectCaseSensitive(s, "lastWatched");
     cJSON_AddStringToObject(s, "lastWatched", iso);
+    if (acct_is_nuvio() && js_num(s, "timeOffset", 0) > 0)
+      nv_stamp(lit, NM_PROGRESS_EDIT, 0);
     cJSON_DeleteItemFromObjectCaseSensitive(s, "timeOffset");
     cJSON_AddNumberToObject(s, "timeOffset", 0);
   } else {

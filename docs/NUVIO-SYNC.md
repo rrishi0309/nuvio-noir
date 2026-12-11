@@ -10,3 +10,11 @@ The profile's saved library, playback progress, and watched marks sync in both d
 - Writes use `sync_push_library_items` and `sync_delete_library_items` in batches of at most 500. A deletion names the exact content ID and type and requires a corresponding TV removal. A newer phone re-addition seen on the pull wins.
 - The TV infers phone removals only from a complete pull. On a capped pull it holds additions whose keys were absent. A failed write leaves the edits pending for a fresh pull, and an acknowledged batch only clears the edits that it sent.
 - NuvioTV and NuvioMobile use the per-item RPCs. NuvioTVSmart still sends a full list through `sync_push_library`.
+
+## Watch progress
+
+- The TV records position changes from local playback and sends just those rows to `sync_push_watch_progress`. It uses the server's key when the pull supplied one for the same movie or episode. A position cleared on the TV can delete the matching, older server row through `sync_delete_watch_progress`. Both writes carry the profile and origin client ID.
+- A remote row at least as new as the TV edit wins. The TV compares timestamps with millisecond precision.
+- Each request writes at most 50 rows. Each snapshot requests up to 200 rows. If a snapshot hits the limit, a second bounded pull checks for positions newer than the pending TV edits before allowing an unseen key to be upserted. Deletes always require an observed key.
+- The official clients leave the progress snapshot and bulk write limits unspecified. Noir uses Android TV's 200-item recent-history size for the snapshot and the third-party client's 50-row write size.
+- The published RPC calls carry no conditional write parameter. A newer change visible on the pull is protected. An edit to the same key after that pull depends on the server's own conflict handling.

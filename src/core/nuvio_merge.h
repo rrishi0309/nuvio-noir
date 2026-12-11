@@ -6,6 +6,9 @@
 #include "cJSON.h"
 
 #define NM_LIBRARY_EDIT "nvLibraryEdit"
+#define NM_PROGRESS_EDIT "nvProgressEdit"
+#define NM_PROGRESS_PULL_LIMIT 200
+#define NM_PROGRESS_WRITE_LIMIT 50
 
 typedef struct NmEdit {
   struct NmEdit *next;
@@ -28,14 +31,16 @@ typedef struct {
   int profile; /* p_profile_id */
   const char *client; /* p_origin_client_id */
   int libCapped, watCapped; /* the list was longer than we fetch: nothing is pushed or inferred from it */
+  int progCapped;
+  double progSince; /* a complete second pull included rows changed since this time, even if the first was capped */
 } NmIn;
 
 typedef struct {
   cJSON **changed;
   int nChanged; /* items of in->lib that differ from what the device had */
   NmWrite *writes;
-  char *pushProg, *delProg, *pushW, *delW; /* JSON bodies ready to send, NULL when nothing to do */
-  int nProg, nW; /* the rows in those pushes (the log) */
+  char *pushW, *delW; /* JSON bodies ready to send, NULL when nothing to do */
+  int nW; /* the rows in that push (the log) */
   cJSON *libIds, *wKeys; /* to keep for next time (prevIds, prevW); owned here */
 } NmOut;
 

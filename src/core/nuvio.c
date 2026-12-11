@@ -1212,12 +1212,12 @@ enum { J_PULL, J_SNAP, J_MERGE, J_APPLY, J_PUSH };
 typedef struct Job {
   void (*cb)(int, void *);
   void *ud;
-  int phase, stage, off, page, gen, profile, libCapped, watCapped, changed, restarts, at, orphan;
+  int phase, stage, off, page, gen, profile, libCapped, progCapped, watCapped, changed, restarts, at, orphan;
   char *bodies[24];
   int kind[24], nb;
   cJSON *snap, *walk;
   unsigned libV;
-  double startMs, snapMs, last;
+  double startMs, snapMs, last, progSince;
   char scope[160], client[48];
   int done, invalid, writing;
   cJSON *rows[3], *prevIds, *prevW;
@@ -1308,6 +1308,24 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     }
     j->stage = 1;
   } else if (j->stage == 1) {
+    if (j->progSince) {
+      if (rows >= NM_PROGRESS_PULL_LIMIT)
+        j->progSince = 0; /* this response also hit the cap */
+    } else if (rows >= NM_PROGRESS_PULL_LIMIT) {
+      j->progCapped = 1;
+      const cJSON *it;
+      cJSON_ArrayForEach(it, lib_all()) {
+        double edit = js_num(it, NM_PROGRESS_EDIT, 0);
+        if (edit < 0)
+          edit = -edit;
+        if (edit > 1 && (!j->progSince || edit - 1 < j->progSince))
+          j->progSince = edit - 1;
+      }
+      if (j->progSince) {
+        job_step(j);
+        return;
+      }
+    }
     j->stage = 2;
     j->page = 1;
   } else {
@@ -1337,7 +1355,11 @@ static void job_step(Job *j) {
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":500,\"p_offset\":%d}", j->profile, j->off);
   } else if (j->stage == 1) {
     fn = "sync_pull_watch_progress";
-    snprintf(body, sizeof body, "{\"p_profile_id\":%d}", j->profile);
+    if (j->progSince)
+      snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d,\"p_since_last_watched\":%.0f}", j->profile,
+               NM_PROGRESS_PULL_LIMIT, j->progSince);
+    else
+      snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, NM_PROGRESS_PULL_LIMIT);
   } else {
     fn = "sync_pull_watched_items";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_page\":%d,\"p_page_size\":900}", j->profile, j->page);
@@ -1402,6 +1424,8 @@ static void *merge_thread(void *a) {
   in->profile = j->profile;
   in->client = j->client;
   in->libCapped = j->libCapped;
+  in->progCapped = j->progCapped;
+  in->progSince = j->progSince;
   in->watCapped = j->watCapped;
   nm_merge(in, &j->out);
   {
@@ -1648,8 +1672,6 @@ static void job_tick(Job *j) {
     store_set_node("lib", lib); /* (the store's serial moves: whoever walks the library starts its walk again) */
   if (j->at < o->nChanged)
     return;
-  send_body("sync_delete_watch_progress", &o->delProg, 0, "");
-  send_body("sync_push_watch_progress", &o->pushProg, o->nProg, "progress");
   send_body("sync_delete_watched_items", &o->delW, 0, "");
   send_body("sync_push_watched_items", &o->pushW, o->nW, "watched");
   char t[32];

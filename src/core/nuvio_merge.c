@@ -455,31 +455,94 @@ static void prog_key(const char *id, int isEp, int se, int ep, char *out, size_t
   else
     snprintf(out, cap, "%s", id);
 }
+static double prog_conflict_t(const cJSON *row) {
+  double watched = prog_t(row), updated = t_of(row, "updated_at");
+  return watched > updated ? watched : updated;
+}
+static void prog_identity(const cJSON *row, char *key, size_t cap) {
+  const cJSON *se = fld(row, "season"), *ep = fld(row, "episode");
+  int isEp = cJSON_IsNumber(se) && cJSON_IsNumber(ep);
+  prog_key(js_str(row, "content_id", ""), isEp, isEp ? se->valueint : 0, isEp ? ep->valueint : 0, key, cap);
+}
 static void merge_prog(Cx *c) {
   const NmIn *in = c->in;
-  NmOut *o = c->out;
+  Writes adds = { "sync_push_watch_progress", NM_PROGRESS_EDIT, "p_entries", NM_PROGRESS_WRITE_LIMIT, 0, NULL, NULL };
+  Writes deletes = { "sync_delete_watch_progress", NM_PROGRESS_EDIT, "p_keys", NM_PROGRESS_WRITE_LIMIT, 0, NULL, NULL };
   const cJSON *row;
-  cJSON *it;
-  double last = in->last;
-  Map newest;
-  map_init(&newest, in->rProg ? (unsigned)cJSON_GetArraySize(in->rProg) : 8);
+  cJSON *it, *keys = cJSON_CreateArray();
+  unsigned n = (unsigned)cJSON_GetArraySize(in->rProg);
+  Map newest, logical;
+  map_init(&newest, n);
+  map_init(&logical, n);
   cJSON_ArrayForEach(row, in->rProg) {
-    const char *id = js_str(row, "content_id", NULL);
-    if (!id || !*id)
+    const char *id = js_str(row, "content_id", "");
+    if (!*id)
       continue;
     const cJSON *b = map_get(&newest, id);
     if (!b || prog_t(row) > prog_t(b))
       map_put(&newest, id, (void *)row);
+    char key[260];
+    prog_identity(row, key, sizeof key);
+    b = map_get(&logical, key);
+    if (!b || prog_conflict_t(row) > prog_conflict_t(b)) {
+      cJSON *k = cJSON_CreateString(key);
+      cJSON_AddItemToArray(keys, k);
+      map_put(&logical, k->valuestring, (void *)row);
+    }
+  }
+  cJSON_ArrayForEach(it, in->lib) {
+    double stamp = js_num(it, NM_PROGRESS_EDIT, 0);
+    if (!stamp)
+      continue;
+    const cJSON *s = js_obj(it, "state");
+    const char *id = js_str(it, "_id", ""), *vid = js_str(s, "video_id", "");
+    int se = 0, ep = 0, isEp = strcmp(vid, id) && vid_se(vid, &se, &ep);
+    char key[260];
+    prog_key(id, isEp, se, ep, key, sizeof key);
+    const cJSON *remote = map_get(&logical, key);
+    double edit = stamp < 0 ? -stamp : stamp, dur = js_num(s, "duration", 0);
+    int absent = !remote && (!in->progCapped || (in->progSince > 0 && edit > in->progSince));
+    if (!*id || !*vid || (dur > 0 && dur < 60000) || (stamp < 0 && !remote && !in->progCapped) ||
+        (remote && prog_conflict_t(remote) >= edit)) {
+      cJSON_DeleteItemFromObjectCaseSensitive(it, NM_PROGRESS_EDIT);
+      mark(c, it);
+      continue;
+    }
+    if (!remote && (stamp < 0 || !absent))
+      continue; /* this key may have a newer row beyond the capped response */
+    const char *pk = js_str(remote, "progress_key", "");
+    if (!*pk)
+      pk = key;
+    if (stamp < 0) {
+      add_write(c, &deletes, cJSON_CreateString(pk), id, NULL, stamp);
+      continue;
+    }
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "content_id", id);
+    cJSON_AddStringToObject(r, "content_type", js_str(it, "type", "movie"));
+    cJSON_AddStringToObject(r, "video_id", vid);
+    if (isEp) {
+      cJSON_AddNumberToObject(r, "season", se);
+      cJSON_AddNumberToObject(r, "episode", ep);
+    } else {
+      cJSON_AddNullToObject(r, "season");
+      cJSON_AddNullToObject(r, "episode");
+    }
+    cJSON_AddNumberToObject(r, "position", (double)(long long)js_num(s, "timeOffset", 0));
+    cJSON_AddNumberToObject(r, "duration", (double)(long long)dur);
+    cJSON_AddNumberToObject(r, "last_watched", edit);
+    cJSON_AddStringToObject(r, "progress_key", pk);
+    add_write(c, &adds, r, id, NULL, stamp);
   }
   cJSON_ArrayForEach(row, in->rProg) {
-    const char *id = js_str(row, "content_id", NULL);
-    if (!id || !*id || map_get(&newest, id) != row)
+    const char *id = js_str(row, "content_id", "");
+    if (!*id || map_get(&newest, id) != row)
       continue;
     double t = prog_t(row);
     cJSON *l = ensure_item(c, id, js_str(row, "content_type", "movie"), NULL);
     cJSON *s = state_of(l);
-    if (t <= t_of(s, "lastWatched") + 1000)
-      continue; /* this device is as new or newer */
+    if (js_num(l, NM_PROGRESS_EDIT, 0) || t < t_of(s, "lastWatched") || t <= 0)
+      continue;
     const char *vid = js_str(row, "video_id", "");
     char v[200];
     if (!strncmp(vid, EP_PREFIX, strlen(EP_PREFIX)))
@@ -492,6 +555,9 @@ static void merge_prog(Cx *c) {
       snprintf(v, sizeof v, "%s", id);
     double pos = js_num(row, "position_ms", js_num(row, "position", 0)),
            dur = js_num(row, "duration_ms", js_num(row, "duration", 0));
+    if (t == t_of(s, "lastWatched") && !strcmp(v, js_str(s, "video_id", "")) &&
+        pos == js_num(s, "timeOffset", 0) && dur == js_num(s, "duration", 0))
+      continue;
     char iso[40];
     nm_ms_iso(t, iso, sizeof iso);
     set_s(s, "video_id", v);
@@ -502,113 +568,11 @@ static void merge_prog(Cx *c) {
       set_s(l, "_mtime", iso);
     mark(c, l);
   }
+  map_free(&logical);
   map_free(&newest);
-  /* what this device watched since: its row replaced (or a finished one deleted), the rest sent as they came */
-  cJSON *entries = cJSON_CreateArray(), *del = cJSON_CreateArray(), *grave = cJSON_CreateArray();
-  int diff = 0;
-  Map byKey;
-  map_init(&byKey, in->rProg ? (unsigned)cJSON_GetArraySize(in->rProg) + 16 : 16);
-  cJSON_ArrayForEach(row, in->rProg) {
-    cJSON *e = cJSON_Duplicate(row, 1);
-    cJSON_AddItemToArray(entries, e);
-    const char *pk = js_str(e, "progress_key", NULL);
-    if (!pk) {
-      char key[260];
-      const char *id = js_str(e, "content_id", "");
-      const cJSON *se = fld(e, "season"), *ep = fld(e, "episode");
-      prog_key(id, cJSON_IsNumber(se) && cJSON_IsNumber(ep), (int)js_num(e, "season", 0), (int)js_num(e, "episode", 0),
-               key, sizeof key);
-      cJSON_AddStringToObject(e, "progress_key", key);
-      pk = js_str(e, "progress_key", "");
-    }
-    map_put(&byKey, pk, e);
-  }
-  cJSON_ArrayForEach(it, in->lib) {
-    cJSON *s = cJSON_GetObjectItemCaseSensitive(it, "state");
-    if (!s)
-      continue;
-    const char *id = js_str(it, "_id", ""), *vid = js_str(s, "video_id", "");
-    double lt = t_of(s, "lastWatched");
-    if (lt <= last || !*vid)
-      continue;
-    int se = 0, ep = 0, isEp = strcmp(vid, id) && vid_se(vid, &se, &ep);
-    char key[260];
-    prog_key(id, isEp, se, ep, key, sizeof key);
-    double off = js_num(s, "timeOffset", 0), dur = js_num(s, "duration", 0);
-    cJSON *ex = map_get(&byKey, key);
-    if (ex) {
-      double et = t_of(ex, "last_watched"), eu = t_of(ex, "updated_at");
-      if ((et > eu ? et : eu) + 1000 >= lt)
-        continue;
-    } /* Nuvio has it as new already (either of its times) */
-    if (off <= 0) {
-      if (ex) {
-        map_put(&byKey, js_str(ex, "progress_key", ""), NULL);
-        cJSON_AddItemToArray(del, cJSON_CreateString(key));
-        cJSON_AddItemToArray(grave, cJSON_DetachItemViaPointer(entries, ex));
-      }
-      continue;
-    } /* (kept until the map goes: it holds the key's text) */
-    if (dur > 0 && dur < 60000)
-      continue; /* (clips and trailers stay here) */
-    cJSON *r = cJSON_CreateObject();
-    cJSON_AddStringToObject(r, "content_id", id);
-    cJSON_AddStringToObject(r, "content_type", js_str(it, "type", "movie"));
-    cJSON_AddStringToObject(r, "video_id", vid);
-    if (isEp) {
-      cJSON_AddNumberToObject(r, "season", se);
-      cJSON_AddNumberToObject(r, "episode", ep);
-    } else {
-      cJSON_AddNullToObject(r, "season");
-      cJSON_AddNullToObject(r, "episode");
-    }
-    cJSON_AddNumberToObject(r, "position", (double)(long long)off);
-    cJSON_AddNumberToObject(r, "duration", (double)(long long)dur);
-    cJSON_AddNumberToObject(r, "last_watched", lt);
-    cJSON_AddStringToObject(r, "progress_key", key);
-    if (ex) {
-      map_put(&byKey, js_str(r, "progress_key", ""), r);
-      cJSON_ReplaceItemViaPointer(entries, ex, r);
-    } else {
-      cJSON_AddItemToArray(entries, r);
-      map_put(&byKey, js_str(r, "progress_key", ""), r);
-    }
-    diff = 1;
-  }
-  map_free(&byKey);
-  cJSON_Delete(grave);
-  if (cJSON_GetArraySize(del)) {
-    cJSON *p = params(in);
-    cJSON_AddItemToObject(p, "p_keys", del);
-    cJSON_AddStringToObject(p, "p_origin_client_id", in->client ? in->client : "");
-    o->delProg = body_of(p);
-  } else
-    cJSON_Delete(del);
-  int n = cJSON_GetArraySize(entries);
-  if (diff && n) { /* the rows as Nuvio takes them: only its own fields */
-    static const char *const f[] = { "content_id", "content_type", "video_id",     "season",      "episode",
-                                     "position",   "duration",     "last_watched", "progress_key" };
-    cJSON *clean = cJSON_CreateArray();
-    cJSON *e;
-    cJSON_ArrayForEach(e, entries) {
-      cJSON *r = cJSON_CreateObject();
-      for (unsigned i = 0; i < sizeof f / sizeof *f; i++) {
-        const cJSON *v = fld(e, f[i]);
-        if (!v && !strcmp(f[i], "position"))
-          v = fld(e, "position_ms");
-        if (!v && !strcmp(f[i], "duration"))
-          v = fld(e, "duration_ms");
-        cJSON_AddItemToObject(r, f[i], v ? cJSON_Duplicate(v, 1) : cJSON_CreateNull());
-      }
-      cJSON_AddItemToArray(clean, r);
-    }
-    cJSON *p = params(in);
-    cJSON_AddItemToObject(p, "p_entries", clean);
-    cJSON_AddStringToObject(p, "p_origin_client_id", in->client ? in->client : "");
-    o->pushProg = body_of(p);
-    o->nProg = n;
-  }
-  cJSON_Delete(entries);
+  cJSON_Delete(keys);
+  flush_writes(c, &deletes);
+  flush_writes(c, &adds);
 }
 
 /* ---- watched: movies by timesWatched, episodes by state.nvEps ("S:E") ---------------------------- */
@@ -806,8 +770,6 @@ void nm_out_free(NmOut *o) {
     free_edits(w->edits);
     free(w);
   }
-  free(o->pushProg);
-  free(o->delProg);
   free(o->pushW);
   free(o->delW);
   cJSON_Delete(o->libIds);
