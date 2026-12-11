@@ -16,6 +16,7 @@ ZIG="${ZIG:-$ORIGIN_BUILD/zig-aarch64-macos-0.17.0/zig}"
 SDK="${SDK:-$ORIGIN_BUILD/sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot}"
 VERSION=7.1.1
 SHA256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+mkdir -p "$ORIGIN_BUILD/src"
 TARBALL="$ORIGIN_BUILD/src/ffmpeg-$VERSION.tar.xz"
 [ -f "$TARBALL" ] || curl -fsSL -o "$TARBALL" "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz"
 echo "$SHA256  $TARBALL" | shasum -a 256 -c - >/dev/null
@@ -61,7 +62,7 @@ PSUM="$(shasum "$ROOT/tools/dts/ffmpeg-hevc-ps-order.patch" | cut -c1-12)"   # (
 if [ ! -f "$P/lib/libavformat.a" ] || [ "$(cat "$B/.conf" 2>/dev/null)" != "$CONF $XC $PSUM" ]; then
   echo "== FFmpeg $VERSION ($TARGET)"
   (cd "$B" && "$SRC/configure" --prefix="$P" $CONF --extra-cflags="$XC" --extra-ldflags="$XL" >/dev/null \
-    && { [ "$TARGET" != webos ] || sed -i '' 's/#define HAVE_SYSCTL 1/#define HAVE_SYSCTL 0/' config.h; } \
+    && { [ "$TARGET" != webos ] || { sed -i.bak 's/#define HAVE_SYSCTL 1/#define HAVE_SYSCTL 0/' config.h && rm -f config.h.bak; }; } \
     && make -j"${FFMPEG_JOBS:-4}" >/dev/null && make install >/dev/null)   # (the compiler's newer libc headers make configure see a sysctl glibc 2.17 never had)
   echo "$CONF $XC $PSUM" > "$B/.conf"
 fi
@@ -79,7 +80,7 @@ cp "$SRC/COPYING.LGPLv2.1" "$L/ffmpeg-LGPL-2.1.txt"
 # symbols come from the TV's libgcc_s. Its source paths are rewritten (the build machine's folders never travel).
 case "$TARGET" in webos) RT=armv7-unknown-linux-gnueabi ;; mac) RT=$(rustc -vV | sed -n 's/^host: //p') ;; esac
 DV="$ORIGIN_BUILD/dovi"
-RUSTFLAGS="--remap-path-prefix=$HOME=/src --remap-path-prefix=$ROOT=/app" cargo build --manifest-path "$ROOT/tools/dovi/Cargo.toml" --locked --release --target "$RT" --target-dir "$DV/target" >/dev/null 2>&1 \
+RUSTFLAGS="--remap-path-prefix=$HOME=/src --remap-path-prefix=$ROOT=/app" cargo build --quiet --manifest-path "$ROOT/tools/dovi/Cargo.toml" --locked --release --target "$RT" --target-dir "$DV/target" \
   || { echo "the Dolby Vision library didn't build (rustup target add $RT)"; exit 1; }
 DOVI="$DV/target/$RT/release/libsbdovi.a"
 mkdir -p "$L/dovi"
