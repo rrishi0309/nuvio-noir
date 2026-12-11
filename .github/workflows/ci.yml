@@ -40,6 +40,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build patch xz-utils
+          rustup toolchain install 1.95.0 --profile minimal --target armv7-unknown-linux-gnueabi
+          echo 'RUSTUP_TOOLCHAIN=1.95.0' >> "$GITHUB_ENV"
 
       - name: Cache Zig and the webOS sysroot
         uses: actions/cache@v6
@@ -59,7 +61,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/webos/libsbdts.so
-          key: sbdts-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/dts/**') }}
+          key: sbdts-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/dts/**', 'tools/dovi/**') }}
 
       - name: Build the sound converter
         if: steps.sbdts.outputs.cache-hit != 'true'
