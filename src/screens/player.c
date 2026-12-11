@@ -2235,6 +2235,12 @@ static int aud_atmos_named(const char *name) {
   lower(name, label, sizeof label);
   return has_word(label, "atmos") || has_word(label, "joc");
 }
+static int aud_main_name(const char *name) {
+  char s[128];
+  lower(name, s, sizeof s);
+  return !strstr(s, "comment") && !strstr(s, "descrip") && !strstr(s, "described") &&
+         !has_word(s, "director") && !has_word(s, "ad") && !has_word(s, "visually impaired");
+}
 #if SB_WEBOS
 static void audio_hint_file(int idx, const MkvAudio *track) {
   video_audio_atmos_hint(idx, track && sound_codec(track->codec) == SOUND_EAC3 && aud_atmos_named(track->name));
@@ -2414,11 +2420,19 @@ static int audio_file_default(const AudioTracks *a) {
   int preferCompanion = aud_convert_needed(a->file[pick].codec);
   unsigned pass = best_audio_passthrough();
   const char *lang = a->file[pick].lang;
+  int minChannels = a->file[pick].channels < 6 ? a->file[pick].channels : 6;
+  if (preferCompanion)
+    for (int i = 0; i < a->nFile; i++)
+      if (a->file[i].channels > minChannels && lang_match(a->file[i].lang, lang) &&
+          aud_main_name(a->file[i].name) && !aud_convert_needed(a->file[i].codec))
+        minChannels = a->file[i].channels;
   for (int i = 0; i < a->nFile; i++) {
-    if (i != pick && (!lang[0] || !lang_match(a->file[i].lang, lang)))
+    if (i != pick && (!lang_match(a->file[i].lang, lang) || !aud_main_name(a->file[i].name) ||
+                      (preferCompanion && a->file[i].channels < minChannels)))
       continue;
     int j = a->map[i], codec = sound_codec(a->file[i].codec);
-    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name);
+    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name) ||
+                (codec == SOUND_TRUEHD && a->file[i].channels >= 8 && sound_codec_passes(codec, pass));
     int quality = aud_convert_needed(a->file[i].codec) ? -1 : 4 * sound_atmos_priority(codec, atmos, pass, 0);
     if (quality >= 0 && preferCompanion)
       quality += codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3;

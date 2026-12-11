@@ -14,3 +14,9 @@ cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
   "$ROOT/tests/best/early_flow_test.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$ROOT/build/early_flow_test"
 "$ROOT/build/early_flow_test"
+cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -pthread \
+  ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
+  -DSB_APP_ID='"test"' -I"$ROOT/src/platform/desktop" -include target.h \
+  "$ROOT/tests/best/audio_test.c" "$ROOT/src/core/soundpath.c" "$ROOT/src/core/subs_lang.c" \
+  "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$ROOT/build/audio_test"
+"$ROOT/build/audio_test"
