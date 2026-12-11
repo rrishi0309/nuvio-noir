@@ -28,6 +28,10 @@ jobs:
         run: tests/dts/sound.sh
       - name: Original-language audio
         run: tests/audorig/run.sh
+      - name: Format facts
+        run: tests/fmtfacts/run.sh
+      - name: Warm sources
+        run: tests/warm/run.sh
 
   webos:
     runs-on: ubuntu-latest

@@ -1196,8 +1196,7 @@ static unsigned streams_req(const char *type, const char *vid, int only, unsigne
       int gi = idx++; if (only >= 0 && gi != only) continue;
       if (r->warm && gi >= WARM_GROUPS) break;
       const cJSON *kept = r->keep ? NULL : kept_get(r, gi);
-      /* Stream listings only. Stremio has no lookup-only flag, so fresh background requests require this addon hint. */
-      if (r->warm && !kept && !js_bool(js_obj(js_obj(ad, "manifest"), "behaviorHints"), "streamLookupOnly", 0)) continue;
+      /* (warming asks the same addons Sources would a moment later; it runs only from Detail, one title at a time) */
       r->count++;
       if (gi < WARM_GROUPS && (answered & (1ull << gi))) continue;
       StreamPart *p = calloc(1, sizeof *p); p->req = r; p->idx = gi; p->at = SDL_GetTicks(); copy_str(p->name, sizeof p->name, addon_name(ad));

@@ -129,7 +129,7 @@ const char *sb_host_class(const char *url); /* an addon's address as the logs sa
 /* the same, also told after each answer how many addons are still out of how many (the "waiting for N addons" line) */
 typedef void (*StreamAnsCb)(int pending, int count, void *ud);
 unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans, void *ud);
-/* Warm reads embedded/kept answers and addons whose manifest declares behaviorHints.streamLookupOnly. */
+/* Warm: the first WARM_GROUPS stream addons for a title, ahead of Sources (one title in flight, never while playing). */
 unsigned sb_streams_warm(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans, void *ud);
 void sb_streams_warm_cancel(unsigned tok);
 unsigned sb_stream_scope(void); /* account, profile, addon configuration and enabled order */
