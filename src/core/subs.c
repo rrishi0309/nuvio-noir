@@ -719,7 +719,7 @@ static void list_parse(SubJob *j) {
   cJSON *js = j->body && j->status == 200 ? cJSON_ParseWithLength((const char *)j->body, j->len) : NULL;
   const cJSON *arr = js_arr(js, "subtitles"), *s;
   if (j->body && j->status == 200 && !js)
-    fprintf(stderr, "[subs] %s: the answer is not JSON\n", j->fq->sources[j->src].name);
+    fprintf(stderr, "[subs] subtitle addon %d: the answer is not JSON\n", j->fq->sources[j->src].order);
   j->parsed = js != NULL;
   int n = j->raw = arr ? cJSON_GetArraySize(arr) : 0;
   if (n > 400)
@@ -829,23 +829,8 @@ static int find_add(FindQ *f, const SubEntry *e, int n) {
     qsort(f->all, f->n, sizeof *f->all, cmp_entry);
   return duplicates;
 }
-static void addon_host(const char *url, char *host, size_t cap) {
-  const char *p = strstr(url, "://");
-  if (!p) {
-    snprintf(host,cap,"?");
-    return;
-  }
-  p += 3;
-  const char *end = p + strcspn(p, "/?#");
-  for (const char *x = p; x < end; x++)
-    if (*x == '@')
-      p = x+1;
-  snprintf(host,cap,"%.*s",(int)(end-p),p);
-}
-static void log_skipped(const char *name, const char *url, const char *reason) {
-  char host[128];
-  addon_host(url,host,sizeof host);
-  fprintf(stderr,"[subs] addon %s (%s): skipped: %s\n",name,host,reason);
+static void log_skipped(int order, const char *reason) {
+  fprintf(stderr, "[subs] subtitle addon %d skipped: %s\n", order, reason);
 }
 static void find_answer(SubJob *j) {
   FindQ *f = j->fq;
@@ -854,17 +839,15 @@ static void find_answer(SubJob *j) {
   if (f->sources[j->src].preferred)
     f->preferredPending = 0;
   int before = f->n, dup = find_add(f, j->got, j->ngot);
-  char host[128];
-  const char *name = f->sources[j->src].name;
-  addon_host(f->base[j->src], host, sizeof host);
+  int order = f->sources[j->src].order;
   if (j->parsed)
     f->nok++;
   if (j->status > 0)
-    fprintf(stderr, "[subs] addon %s (%s): http %d, %d raw, %d kept, dropped: %d no-url, %d long-url, "
-            "%d lang-cap, %d dup, %d source-cap\n", name, host, j->status, j->raw, f->n-before,
+    fprintf(stderr, "[subs] subtitle addon %d: HTTP %d, %d raw, %d kept, dropped: %d no-url, %d long-url, "
+            "%d lang-cap, %d dup, %d source-cap\n", order, j->status, j->raw, f->n - before,
             j->noUrl, j->longUrl, j->langCap, dup, j->sourceCap);
   else
-    fprintf(stderr, "[subs] addon %s (%s): no answer after %.1fs\n", name, host, j->elapsed / 1000.0);
+    fprintf(stderr, "[subs] subtitle addon %d: no answer after %.1fs\n", order, j->elapsed / 1000.0);
   find_deliver(f);
 }
 /* the hash (when the file can be read in ranges), then one request per source */
@@ -922,7 +905,7 @@ void subs_find(const SubQuery *q, const SubEntry *own, int nown, const char *pre
       order++;
       if (!addon_serves_subs(ad, q->type, q->vid)) {
         if (addon_serves_subs(ad, "movie", NULL))
-          log_skipped(addon_name(ad), js_str(ad,"transportUrl",""), "ineligible type or id prefix");
+          log_skipped(order, "ineligible type or id prefix");
         continue;
       }
       int selected = 0;
@@ -933,11 +916,11 @@ void subs_find(const SubQuery *q, const SubEntry *own, int nown, const char *pre
       }
       if (f->nsrc >= SUBS_ADDONS_MAX) {
         if (!selected) {
-          log_skipped(addon_name(ad),js_str(ad,"transportUrl",""),"over the 16-provider cap");
+          log_skipped(order, "over the 16-provider cap");
           continue;
         }
         int last = SUBS_ADDONS_MAX - 1;
-        log_skipped(f->sources[last].name, f->base[last], "over the 16-provider cap");
+        log_skipped(f->sources[last].order, "over the 16-provider cap");
       }
       int index = f->nsrc < SUBS_ADDONS_MAX ? f->nsrc++ : SUBS_ADDONS_MAX - 1;
       SubFindSource *source = &f->sources[index];

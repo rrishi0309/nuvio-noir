@@ -549,7 +549,7 @@ static char *pass_tokens(const char *s) {
 static char *pass_service_lines(const char *text) {
   static const char *const privatePrefixes[] = {
     "[nuvio] addon waiting for its manifest:", "[nuvio] manifest failed ", "[addon] streams from ",
-    "[btr] rate limit from ", "[best] first in the addon's list:", "[video] ev {", "[video] reply {",
+    "[btr] rate limit from ", "[subs] addon ", "[best] first in the addon's list:", "[video] ev {", "[video] reply {",
     "[video] load {", "[video] volume 0 {", "[video] screen saver request not answered:",
     "[video] screen saver request refused"
   };
@@ -563,7 +563,10 @@ static char *pass_service_lines(const char *text) {
     if (tag && tag < end) {
       for (size_t i = 0; i < sizeof privatePrefixes / sizeof *privatePrefixes; i++)
         redact |= !strncmp(tag, privatePrefixes[i], strlen(privatePrefixes[i]));
-      if (!strncmp(tag, "[luna] ", 7)) {
+      if (!strncmp(tag, "[best] ", 7)) {
+        const char *summary = strstr(tag, " | ");
+        redact |= summary && summary < end;
+      } else if (!strncmp(tag, "[luna] ", 7)) {
         const char *failure = strstr(tag, " failed: "), *refusal = strstr(tag, " refused");
         redact |= (failure && failure < end) || (refusal && refusal < end);
       }

@@ -7097,13 +7097,14 @@ static void on_p2p(void *ud, const char *url, const char *err, uint64_t size) {
   start_video();
 }
 static void on_yt(const Trailer *t, const char *err, void *ud) {
+  (void)err;
   if (!P.open || P.closing || (unsigned)(uintptr_t)ud != p2pTok)
     return;
   P.resolving = 0;
   P.ytTok = 0;
   if (!t) {
     fail(T("Couldn’t play this YouTube video"));
-    fprintf(stderr, "[player] YouTube: %s\n", err ? err : "?");
+    fprintf(stderr, "[player] YouTube playback lookup failed\n");
     return;
   }
   snprintf(P.url, sizeof P.url, "%s", t->url);
@@ -7145,7 +7146,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
 #else
     (void)proxied;
 #endif
-    fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url);
+    fprintf(stderr, "[player] the stream uses the header proxy\n");
   } /* every request for it carries them */
   char info[700];
   sb_stream_info(s, info, sizeof info);

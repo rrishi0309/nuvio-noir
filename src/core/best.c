@@ -2623,11 +2623,7 @@ static void decide(int force) {
     }
   }
   F.fin = 1;
-  char info[2048];
-  best_stream_info(b, info, sizeof info);
-  if (strlen(info) > 160)
-    info[160] = 0;
-  fprintf(stderr, "[best] %s | %s\n", r.sum, info);
+  fprintf(stderr, "[best] selected stream (resolution %d, P2P %d)\n", r.res, b->p2p);
   Stream pick = *b;
   if (F.status)
     F.status(r.sum, F.ud);
