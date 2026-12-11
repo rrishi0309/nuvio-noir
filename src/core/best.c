@@ -3,9 +3,10 @@
    asked once (its panel, HDR / Dolby Vision, the codecs its media engine takes), the connection is measured
    once when the setting is switched on. Each stream is read from its own text: resolution, HDR, audio,
    source, size (with the running time: its bitrate), seeds. Debrid files are taken at the best quality the
-   TV and the line carry, torrents need live peers. The scoring is the web app's, number for number. */
+   TV and the line carry, torrents need live peers. The Dolby preference builds on the web app's original score. */
 #include "core/best.h"
 #include "core/i18n.h"
+#include "core/soundpath.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,15 +97,21 @@ static int codec_ch(const char *s, const char *w, int bounds) {
   }
   return 0;
 }
+static const char *ddplus_at(const char *s) {
+  for (const char *p = s; (p = strstr(p, "ddp")); p++) if (word_at(s, p, 3, 1, 0)) return p;
+  static const char *const names[] = { "dd+", "eac3", "e-ac3", "eac-3", "e-ac-3", "dolby digital plus" };
+  const char *first = NULL; for (size_t i = 0; i < sizeof names / sizeof *names; i++) { const char *p = strstr(s, names[i]); if (p && (!first || p < first)) first = p; }
+  return first;
+}
 void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048]; lower(label, s, sizeof s); blank(s, "._");
   const char *au = "";
   if (strstr(s, "truehd")) au = "TrueHD"; else if (dts_then(s, "x", 1)) au = "DTS:X"; else if (dts_hd_ma(s) || dts_then(s, "ma", 1)) au = "DTS-HD MA";
   else if (dts_then(s, "hd", 0)) au = "DTS-HD"; else if (has_word(s, "dts")) au = "DTS";
-  else if (find_w(s, "ddp", 1, 0) || strstr(s, "dd+") || strstr(s, "eac3") || strstr(s, "e-ac3") || strstr(s, "eac-3") || strstr(s, "e-ac-3") || strstr(s, "dolby digital plus")) au = "EAC3";
+  else if (ddplus_at(s)) au = "EAC3";
   else if (has_word(s, "dd") || codec_ch(s, "dd", 1) || has_word(s, "ac3") || has_word(s, "ac-3") || strstr(s, "dolby digital")) au = "AC3";
   else if (has_word(s, "aac") || codec_ch(s, "aac", 0) || strstr(s, "aac2")) au = "AAC"; else if (has_word(s, "opus")) au = "Opus"; else if (has_word(s, "flac")) au = "FLAC"; else if (has_word(s, "mp3")) au = "MP3";
-  int atmos = strstr(s, "atmos") != NULL; char a[24]; snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
+  int atmos = strstr(s, "atmos") != NULL || (!strcmp(au, "EAC3") && has_word(s, "joc")); char a[24]; snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
   /* channels: the first "5 1" not glued to another number */
   char ch[8] = "";
   if (*a) for (const char *p = s; *p; p++) if (p[0] >= '1' && p[0] <= '9' && (p == s || (!is_dig((unsigned char)p[-1]) && p[-1] != '.')) && (p[1] == ' ' || p[1] == '.') && (p[2] == '0' || p[2] == '1') && !is_dig((unsigned char)p[3])) { snprintf(ch, sizeof ch, "%c.%c", p[0], p[2]); break; }
@@ -151,8 +158,31 @@ static void to_fixed1(double v, char *out, size_t cap) {
 /* another track named beside a DTS / TrueHD one ("DTS-HD MA 5.1 + AC3", "TrueHD Atmos / DD 5.1"): the file has a
    sound this TV plays */
 static int other_audio(const char *l) {
-  return find_w(l, "ddp", 1, 0) || strstr(l, "dd+") || strstr(l, "eac3") || strstr(l, "e ac3") || strstr(l, "dolby digital") || has_word(l, "dd") || codec_ch(l, "dd", 1)
+  return find_w(l, "ddp", 1, 0) || strstr(l, "dd+") || strstr(l, "eac3") || strstr(l, "e ac3") || strstr(l, "e ac 3") || strstr(l, "eac 3") || strstr(l, "dolby digital") || has_word(l, "dd") || codec_ch(l, "dd", 1)
     || has_word(l, "ac3") || has_word(l, "aac") || codec_ch(l, "aac", 0) || has_word(l, "mp3") || has_word(l, "opus") || has_word(l, "flac");
+}
+/* A TrueHD label may also name a Dolby companion. Attribute Atmos to DD+ only where its own label says so. */
+static int dolby_companion(const char *label, char *au, size_t cap) {
+  char l[2048]; lower(label, l, sizeof l); blank(l, "._");
+  const char *p = ddplus_at(l); int plus = p != NULL;
+  if (!p) for (const char *s = l; *s; s++) if ((s == l || !wch((unsigned char)s[-1])) &&
+      ((!strncmp(s, "dd", 2) && (word_at(l, s, 2, 1, 1) || codec_ch(s, "dd", 1))) ||
+      (!strncmp(s, "ac3", 3) && word_at(l, s, 3, 1, 1)) || (!strncmp(s, "ac-3", 4) && word_at(l, s, 4, 1, 1)) ||
+      !strncmp(s, "dolby digital", 13))) { p = s; break; }
+  if (!p) { au[0] = 0; return 0; }
+  char track[96]; size_t n = strcspn(p, "/|\n"); if (n >= sizeof track) n = sizeof track - 1;
+  memcpy(track, p, n); track[n] = 0;
+  char *other = strstr(track, "truehd"); if (other) *other = 0;
+  best_audio_of(track, au, cap);
+  const char *codec = plus ? "EAC3" : "AC3";
+  if (strncmp(au, codec, strlen(codec))) snprintf(au, cap, "%s", codec);
+  if (!plus) { char *at = strstr(au, " Atmos"); if (at) memmove(at, at + 6, strlen(at + 6) + 1); }
+  return 1;
+}
+static const char *atmos_fallback(const char *audio) {
+  if (!*audio) return T("Atmos needs eARC");
+  char dd[32]; snprintf(dd, sizeof dd, "%s%s", !strncmp(audio, "AC3", 3) ? "DD" : "DD+", audio + (!strncmp(audio, "AC3", 3) ? 3 : 4));
+  return T1("Atmos needs eARC — plays as {audio} here", "audio", dd);
 }
 
 /* ---- the score ------------------------------------------------------------------------------------ */
@@ -221,45 +251,68 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     if (strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "\xe2\x8f\xb3")) return 0; }
   int sd = p2p ? seeds_of(t) : -1; if (p2p && sd >= 0 && sd < 8) return 0; /* a torrent needs a healthy swarm: a thin one stalls */
   const char *rl = best_res_of(t); int r = res_n(rl), rr = r ? r : 720; char hd[32], au[32], a0[32]; best_hdr_of(t, hd, sizeof hd); best_audio_of(t, au, sizeof au);
+  int prefer = best_prefer_dolby(), thd = strstr(au, "TrueHD") != NULL, lostAtmos = 0;
+  if (prefer && thd && !c->truehd) { char fallback[32]; int has = dolby_companion(t, fallback, sizeof fallback);
+    lostAtmos = strstr(au, "Atmos") && !strstr(fallback, "Atmos");
+    if (has) { snprintf(au, sizeof au, "%s", fallback); thd = 0; } }
   snprintf(a0, sizeof a0, "%s", au); { char *sp = strchr(a0, ' '); if (sp) *sp = 0; }
   if (r > (c->maxRes ? c->maxRes : 1080)) return 0; /* above the panel's resolution: the TV fails to play it */
   double sc = by_res(rr, 400, 340, 300, 200, 80);
   if (!r) sc -= 40;
   sc += strstr(l, "remux") ? 30 : (strstr(l, "bluray") || strstr(l, "blu ray") || strstr(l, "bdrip") || strstr(l, "brrip")) ? 24 : (strstr(l, "webdl") || strstr(l, "web dl") || strstr(l, "webrip") || has_word(l, "web")) ? 20 : strstr(l, "hdtv") ? 4 : 0;
   if (hd[0]) sc += c->hdr ? 12 : -10;
-  int dv = has_word(l, "dv") || has_word(l, "dovi") || has_word(l, "dolby vision"); if (dv) sc += c->dv ? 20 : (strstr(l, "hdr") ? -5 : -30); /* the TV's own Dolby Vision first; without it the HDR base plays */
-  int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL, thd = strstr(au, "TrueHD") != NULL, cdts = dm == 1 ? 0 : c->dts; /* DTS: Off, neither favoured nor avoided; Convert, it will be; Auto, what was found out */
+  int dv = prefer ? !strncmp(hd, "DV", 2) : has_word(l, "dv") || has_word(l, "dovi") || has_word(l, "dolby vision");
+  if (dv) sc += c->dv ? (prefer ? 92 : 20) : (strstr(l, "hdr") ? -5 : -30); /* without Dolby Vision the HDR base may play */
+  if (prefer && c->hdr && !strncmp(hd, "HDR10+", 6)) sc += 3;
+  int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL;
+  int cdts = dm != 1 && (c->dts || sound_codec_passes(sound_codec(au), c->pass));
   int mute = ((dts && !cdts && dm != 1) || (thd && !c->truehd)) && !other_audio(l); /* nothing else named: the sound is the one this TV can't decode (DTS set to Convert: it will be) */
   if ((dts && cdts) || (thd && c->truehd)) sc += 16; /* the TV decodes the special track: the best sound it can give */
   else if (dts || thd) sc -= 45;                       /* the file's other tracks have to stand in */
   else if (!strcmp(a0, "EAC3")) sc += 14; else if (!strcmp(a0, "AC3")) sc += 12; else if (!strcmp(a0, "AAC")) sc += 8; else if (!strcmp(a0, "Opus") || !strcmp(a0, "FLAC")) sc -= 15;
-  if (strstr(au, "Atmos")) sc += 6;
+  if (strstr(au, "Atmos")) {
+    if (!prefer) sc += 6;
+    else if (thd && c->truehd) sc += c->pass & SOUND_PASS_TRUEHD ? 52 : 26;
+    else if (!strcmp(a0, "EAC3")) sc += 34;
+  }
+  if (lostAtmos) sc -= 18;
   int nodec = 0; if (has_word(l, "av1") && !c->av1) { sc -= 200; nodec = 1; } /* nothing to fall back to: the picture won't decode */
   { int ten = has_word(l, "10bit") || strstr(l, "10 bit") || has_word(l, "hi10") || has_word(l, "hi10p"), hevc = has_word(l, "x265") || has_word(l, "hevc") || has_word(l, "h265") || strstr(l, "h 265");
     int avc = has_word(l, "x264") || has_word(l, "h264") || strstr(l, "h 264") || has_word(l, "avc");
     if ((has_word(l, "hi10") || has_word(l, "hi10p") || (ten && avc)) && !hevc) return 0; /* 10-bit H.264 (Hi10P, common in anime): no TV's decoder takes it, the player only fails */
     if (hevc && ten && best_fmt_avoided(FMT_HEVC10)) return 0; } /* (HEVC 10-bit this TV refused twice) */
   sc += lang_score(t, l); /* the user's languages (settings) */
-  double mb = size_mb(t), need = mb ? mb * 8 / (dur * 60) : by_res(rr, 22, 12, 8, 4, 2);
+  double mb = prefer && s->size > 0 ? s->size / 1048576.0 : size_mb(t), need = mb ? mb * 8 / (dur * 60) : by_res(rr, 22, 12, 8, 4, 2);
   if (mb) sc += fmin(18, need / by_res(rr, 20, 10, 6, 3, 1.5) * 8); /* more bitrate for the same picture: better */
   double line = mbps ? mbps : (p2p ? 40 : 100), cap = p2p ? fmin(line, sd > 0 ? 2 + sd * 0.8 : 4) : line; /* a swarm gives roughly 0.8 Mbps a seed (1.5 promised too much: an anime swarm far away, a few seeds, crawled) */
   sc += p2p ? (sd < 0 ? -80 : fmin(45, 7 * log(sd + 1) / M_LN2) - 35) : 40; /* seeds unknown: its health can't be told */
   if (!o) return 1;
   o->s = s; o->sc = sc; o->need = need; o->cap = cap; o->mute = mute; o->nodec = nodec; if (resOut) *resOut = r;
   /* the summary: "4K  ·  DV HDR10  ·  EAC3 Atmos 5.1  ·  29.3 GB  ·  484 seeds" */
+  if (prefer && dv && !c->dv) { const char *base = strstr(hd, " · "); if (base && c->hdr) memmove(hd, base + 4, strlen(base + 4) + 1); else hd[0] = 0; }
+  if (prefer && thd && !c->truehd) au[0] = 0;
   char parts[5][48]; int np = 0;
   if (*rl) snprintf(parts[np++], 48, "%s", rl);
   if (hd[0]) { char h2[32]; size_t k = 0; for (const char *p = hd; *p && k + 1 < sizeof h2; ) { if (!strncmp(p, " \xc2\xb7 ", 4)) { h2[k++] = ' '; p += 4; } else h2[k++] = *p++; } h2[k] = 0; snprintf(parts[np++], 48, "%s", h2); }
   if (au[0]) snprintf(parts[np++], 48, "%s", au);
   if (mb) { if (mb >= 1024) { char f[32]; to_fixed1(mb / 1024, f, sizeof f); snprintf(parts[np++], 48, "%s GB", f); } else snprintf(parts[np++], 48, "%.0f MB", floor(mb + 0.5)); }
   if (p2p) { if (sd >= 0) { char n[16]; snprintf(n, sizeof n, "%d", sd); snprintf(parts[np++], 48, "%s", T1("{n} seeds", "n", n)); } } else snprintf(parts[np++], 48, "%s", T("Direct"));
-  size_t k = 0; o->sum[0] = 0; for (int i = 0; i < np; i++) k += snprintf(o->sum + k, k < sizeof o->sum ? sizeof o->sum - k : 0, "%s%s", i ? "  \xc2\xb7  " : "", parts[i]);
+  size_t k = 0; o->sum[0] = 0; for (int i = 0; i < np && k < sizeof o->sum; i++) k += snprintf(o->sum + k, sizeof o->sum - k, "%s%s", i ? "  \xc2\xb7  " : "", parts[i]);
+  if (lostAtmos && k < sizeof o->sum) snprintf(o->sum + k, sizeof o->sum - k, "  ·  %s", atmos_fallback(au));
   return 1;
 }
-static const TvCaps FALLBACK = { 1080, 0, 0, 0, 0, 0 };
+static const TvCaps FALLBACK = { .maxRes = 1080 };
+static const TvCaps *device_caps(TvCaps *fallback) {
+  const TvCaps *c = best_caps(); if (c) return c;
+  *fallback = FALLBACK;
+#ifndef SB_BEST_PURE
+  fallback->pass = best_audio_passthrough(); fallback->truehd = best_truehd_decodes() || (fallback->pass & SOUND_PASS_TRUEHD);
+#endif
+  return fallback;
+}
 /* c NULL: the kept caps, else a 1080p panel (a caller asking only for the summary line); mbps < 0: the measured speed */
 int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out) {
-  if (!c) c = best_caps(); if (!c) c = &FALLBACK; if (mbps < 0) mbps = best_net_mbps();
+  TvCaps fallback; if (!c) c = device_caps(&fallback); if (mbps < 0) mbps = best_net_mbps();
   return rate(s, c, mbps, durMin, out, NULL); }
 /* what a list shows of a stream (the player's sources): its facts, size and source, the release's name, and the one
    thing that matters most for this TV, if any (out: it won't play here at all). Read as the score reads it */
@@ -272,16 +325,20 @@ static void rel_name(const Stream *s, char *out, size_t cap) { /* the release: t
   if (best && bs >= 4) { snprintf(out, cap, "%.*s", bl, best); return; }
   out[0] = 0; }
 void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, BestFacts *f) {
-  memset(f, 0, sizeof *f); if (!c) c = best_caps(); if (!c) c = &FALLBACK; if (mbps < 0) mbps = best_net_mbps(); if (durMin <= 0) durMin = 110;
+  TvCaps local; memset(f, 0, sizeof *f); if (!c) c = device_caps(&local); if (mbps < 0) mbps = best_net_mbps(); if (durMin <= 0) durMin = 110;
   char t[2048], l[2048]; best_stream_info(s, t, sizeof t); lower(t, l, sizeof l); blank(l, "._-[]()");
   const char *rl = best_res_of(t); int r = res_n(rl); char hd[32], au[32]; best_hdr_of(t, hd, sizeof hd); best_audio_of(t, au, sizeof au);
+  char fallback[32] = ""; int lostAtmos = !c->truehd && strstr(au, "TrueHD") && strstr(au, "Atmos");
+  if (lostAtmos) { if (dolby_companion(t, fallback, sizeof fallback)) snprintf(au, sizeof au, "%s", fallback);
+    else { char *at = strstr(au, " Atmos"); memmove(at, at + 6, strlen(at + 6) + 1); }
+    lostAtmos = !strstr(fallback, "Atmos"); }
   { char h2[32]; size_t k = 0; for (const char *p = hd; *p && k + 1 < sizeof h2; ) { if (!strncmp(p, " \xc2\xb7 ", 4)) { h2[k++] = ' '; p += 4; } else h2[k++] = *p++; } h2[k] = 0; snprintf(hd, sizeof hd, "%s", h2); }
   /* the languages it names (as the score reads them), three at most; "Multi" when it says so and names none */
   char lg[32] = ""; { LangSet m = langs_named(t, l); int n = 0; size_t o = 0; for (int i = 0; i < NLANG && n < 3; i++) if (m & (1ull << i)) { o += snprintf(lg + o, sizeof lg - o, "%s%s", n ? " " : "", LANG2[i]); n++; }
     if (!n && (has_word(l, "multi") || has_word(l, "dual"))) snprintf(lg, sizeof lg, "Multi"); }
   const char *parts[4]; int np = 0; if (*rl) parts[np++] = rl; if (hd[0]) parts[np++] = hd; if (au[0]) parts[np++] = au; if (lg[0]) parts[np++] = lg;
   { size_t k = 0; for (int i = 0; i < np; i++) k += snprintf(f->facts + k, k < sizeof f->facts ? sizeof f->facts - k : 0, "%s%s", i ? "  \xc2\xb7  " : "", parts[i]); }
-  double mb = size_mb(t); if (!mb && s->size > 0) mb = s->size / 1048576.0; int p2p = s->p2p, sd = p2p ? seeds_of(t) : -1;
+  double mb = s->size > 0 ? s->size / 1048576.0 : size_mb(t); int p2p = s->p2p, sd = p2p ? seeds_of(t) : -1;
   { char sz[24] = "", so[48]; if (mb >= 1024) { char g[16]; to_fixed1(mb / 1024, g, sizeof g); snprintf(sz, sizeof sz, "\xe2\x80\x8e%s GB", g); } else if (mb > 0) snprintf(sz, sizeof sz, "\xe2\x80\x8e%.0f MB", floor(mb + 0.5)); /* (a left-to-right mark first: in a right-to-left line the figure and its unit stay "61.7 GB") */
     if (p2p) { if (sd >= 0) { char n[16]; snprintf(n, sizeof n, "%d", sd); snprintf(so, sizeof so, "%s", T1("{n} seeds", "n", n)); } else snprintf(so, sizeof so, "%s", T("Torrents")); } else snprintf(so, sizeof so, "%s", T("Direct"));
     snprintf(f->meta, sizeof f->meta, "%s%s%s", sz, sz[0] ? "  \xc2\xb7  " : "", so); }
@@ -293,7 +350,8 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
   int avc = has_word(l, "x264") || has_word(l, "h264") || strstr(l, "h 264") || has_word(l, "avc"), hi10 = (has_word(l, "hi10") || has_word(l, "hi10p") || (ten && avc)) && !hevc;
   int maxr = c->maxRes ? c->maxRes : 1080;
   int unc = 0; if (!p2p) { char nt[1100], raw[1100]; snprintf(raw, sizeof raw, "%s %s", s->name, s->title); lower(raw, nt, sizeof nt); unc = strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") || strstr(nt, "\xe2\x8f\xb3"); }
-  int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL, thd = strstr(au, "TrueHD") != NULL, cdts = dm == 1 ? 1 : c->dts, mute = ((dts && !cdts) || (thd && !c->truehd)) && !other_audio(l);
+  int dm = best_dts_mode(), dts = dm != 2 && strstr(au, "DTS") != NULL, thd = strstr(au, "TrueHD") != NULL;
+  int cdts = dm == 1 || c->dts || sound_codec_passes(sound_codec(au), c->pass), mute = ((dts && !cdts) || (thd && !c->truehd)) && !other_audio(l);
   double need = mb ? mb * 8 / (durMin * 60) * (p2p ? 1.6 : 1.15) : 0, /* (the pick's own headroom: the warning agrees with it) */ line = mbps > 0 ? mbps : 0, cap = p2p ? (line > 0 ? fmin(line, sd > 0 ? 2 + sd * 0.8 : 4) : (sd > 0 ? 2 + sd * 0.8 : 0)) : line;
   char rb[16]; snprintf(rb, sizeof rb, "%dp", maxr >= 2160 ? 2160 : maxr);
   if (cam) { f->out = 1; snprintf(f->warn, sizeof f->warn, "%s", T("Camera recording")); }
@@ -303,6 +361,7 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
   else if (hevc && ten && best_fmt_avoided(FMT_HEVC10)) { f->out = 1; snprintf(f->warn, sizeof f->warn, "%s", T("This TV can\xe2\x80\x99t play HEVC 10-bit video")); }
   else if (unc) snprintf(f->warn, sizeof f->warn, "%s", T("Not cached yet: slow to start"));
   else if (p2p && sd >= 0 && sd < 8) snprintf(f->warn, sizeof f->warn, "%s", T("Few seeds: slow to start")); /* (how many is in its meta; a number here would need each language's plural forms) */
+  else if (lostAtmos) snprintf(f->warn, sizeof f->warn, "%s", atmos_fallback(fallback));
   else if (mute) snprintf(f->warn, sizeof f->warn, "%s", dts ? T("DTS sound: this TV can\xe2\x80\x99t play it") : T("This TV can\xe2\x80\x99t play this video\xe2\x80\x99s sound (DTS or TrueHD)"));
   else if (need > 0 && cap > 0 && need > cap) snprintf(f->warn, sizeof f->warn, "%s", T("Too heavy for your internet speed"));
 }
@@ -310,14 +369,16 @@ void best_facts(const Stream *s, const TvCaps *c, double mbps, double durMin, Be
    carries without buffering: a file's average bitrate (its size over the running time) plus headroom must fit the
    speed measured when the setting was switched on: 15% for a direct (debrid) file, a steady line the player buffers
    ahead on (30% kept an 80 GB remux off a 100 Mbit/s TV that measures 90), 60% for a torrent, whose swarm is uneven. The first resolution with such a stream wins (its
-   best one); when nothing fits anywhere, the lightest stream at the TV's resolution. */
+   best one); with the Dolby preference off, the old fallback is the lightest stream at the TV's resolution. */
 const Stream *best_pick(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out) {
-  if (!c) { c = best_caps(); if (!c) c = &FALLBACK; }
+  TvCaps fallback; if (!c) c = device_caps(&fallback);
   if (mbps < 0) mbps = best_net_mbps();
   if (durMin <= 0) durMin = 100;
-  int mx = c->maxRes ? c->maxRes : 1080;
+  int mx = c->maxRes ? c->maxRes : 1080, prefer = best_prefer_dolby();
   BestRate *rs = n > 0 ? malloc(n * sizeof *rs) : NULL; int *tk = n > 0 ? malloc(n * sizeof *tk) : NULL, m = 0;
-  for (int i = 0; i < n; i++) { int res = 0; if (!list[i] || !list[i]->url[0] || !rate(list[i], c, mbps, durMin, &rs[m], &res)) continue; tk[m++] = res == mx ? 0 : 1 + (mx - res); }
+  for (int i = 0; i < n; i++) { int res = 0; if (!list[i] || !list[i]->url[0] || !rate(list[i], c, mbps, durMin, &rs[m], &res)) continue;
+    if (prefer && rs[m].need * (rs[m].s->p2p ? 1.6 : 1.15) > rs[m].cap) continue;
+    tk[m++] = res == mx ? 0 : 1 + (mx - res); }
   { /* what can play here first: a picture this TV won't decode (nodec: AV1 without its decoder) is left out while anything
        else can play (the resolution tiers below took such a file at the TV's own resolution over a playable one a tier
        down: a stream that never starts). Sound it can't decode (mute: DTS / TrueHD) stays a soft preference only: it is
@@ -345,6 +406,7 @@ int best_dts_mode(void) { return 0; } /* the scoring test: Auto, as the web app 
 #endif
 #ifndef SB_BEST_PURE
 int best_on(void) { return !strcmp(store_get("autoBest", "false"), "true"); }
+int best_prefer_dolby(void) { return strcmp(store_get("preferDolby", "true"), "false") != 0; }
 int best_dur(const cJSON *meta, const char *type) {
   const cJSON *rt = meta ? cJSON_GetObjectItemCaseSensitive(meta, "runtime") : NULL; char b[64] = "";
   if (cJSON_IsString(rt) && rt->valuestring) snprintf(b, sizeof b, "%s", rt->valuestring); else if (cJSON_IsNumber(rt)) snprintf(b, sizeof b, "%g", rt->valuedouble);
@@ -358,21 +420,65 @@ int best_dur(const cJSON *meta, const char *type) {
 static pthread_mutex_t mailMu = PTHREAD_MUTEX_INITIALIZER;
 static struct { int capsReady, capsSure, dtsCfg, speedReady, speedOk; TvCaps caps; double mbps; } mail;
 
+/* ARC state is the negotiated link and its receiver's descriptors. tv.model.edidType is the TV's own
+   HDMI input declaration and can advertise DTS even when the current receiver cannot take it. */
+static SoundPath soundPath;
+static struct { SoundPath reply; unsigned gen, replyGen; int ready, busy; Uint32 askedAt; } soundProbe;
+static int sound_mode(void) {
+  const char *m = store_get("soundSystem", "auto"); return !strcmp(m, "receiver") ? SOUND_RECEIVER : !strcmp(m, "speakers") ? SOUND_SPEAKERS : SOUND_AUTO;
+}
+void best_sound_settings(const char *out, const char *digital, int earc) {
+  if (sound_path_settings(&soundPath, out, digital, earc)) { soundProbe.gen++; soundProbe.askedAt = 0; best_ctx(); }
+}
+unsigned best_audio_passthrough(void) { return sound_path_caps(&soundPath, sound_mode()); }
+int best_audio_output(int codec) {
+  int mode = sound_mode();
+  if (sound_codec_passes(codec, sound_path_caps(&soundPath, mode))) return 1;
+  if (soundPath.digital == SOUND_DIGITAL_PCM || soundPath.out == SOUND_OUT_LOCAL || (mode == SOUND_SPEAKERS && !soundPath.out)) return 0;
+  if (soundPath.out >= SOUND_OUT_ARC && soundPath.link != SOUND_LINK_INACTIVE &&
+      soundPath.digital == SOUND_DIGITAL_PASS && (codec == SOUND_EAC3 || codec == SOUND_AC3)) return 1;
+  return -1;
+}
+static void *sound_worker(void *arg) {
+  char *r = plat_luna_call("luna://com.webos.service.arccontroller/getARCState", "{}", 1500);
+  SoundPath p = { 0 }; sound_path_receiver(&p, r); free(r);
+  pthread_mutex_lock(&mailMu); soundProbe.reply = p; soundProbe.replyGen = (unsigned)(uintptr_t)arg; soundProbe.ready = 1; pthread_mutex_unlock(&mailMu);
+  return NULL;
+}
+static void sound_tick(void) {
+  if (soundProbe.busy) { SoundPath p; unsigned gen; int ready;
+    pthread_mutex_lock(&mailMu); ready = soundProbe.ready; p = soundProbe.reply; gen = soundProbe.replyGen; soundProbe.ready = 0; pthread_mutex_unlock(&mailMu);
+    if (!ready) return;
+    soundProbe.busy = 0;
+    if (gen == soundProbe.gen && p.link != SOUND_LINK_UNKNOWN) {
+      unsigned old = best_audio_passthrough(); soundPath.link = p.link; soundPath.formatsKnown = p.formatsKnown; soundPath.formats = p.formats;
+      if (old != best_audio_passthrough()) best_ctx(); }
+  }
+  if (soundPath.out < SOUND_OUT_ARC) return;
+  Uint32 now = SDL_GetTicks();
+  if (soundProbe.askedAt && now - soundProbe.askedAt < (soundPath.link == SOUND_LINK_INACTIVE ? 3000u : 10000u)) return;
+  pthread_t t; soundProbe.askedAt = now ? now : 1;
+  if (!pthread_create(&t, NULL, sound_worker, (void *)(uintptr_t)soundProbe.gen)) { soundProbe.busy = 1; pthread_detach(t); }
+}
+
 /* ---- what the TV can show and decode ---------------------------------------------------------------- */
 static TvCaps caps; static int capsKnown = -1, capsAsking;
 typedef struct { void (*cb)(const TvCaps *, void *); void *ud; } CapsWait;
 static CapsWait capsWaits[8]; static int nCapsWaits;
 const TvCaps *best_caps(void) {
+  static TvCaps effective;
   if (capsKnown < 0) { const cJSON *n = store_node("tvCaps2"); capsKnown = 0;
-    if (cJSON_IsObject(n) && cJSON_GetObjectItemCaseSensitive(n, "maxRes")) { caps.maxRes = (int)js_num(n, "maxRes", 1080); caps.hdr = js_bool(n, "hdr", 0); caps.dv = js_bool(n, "dv", 0); caps.av1 = js_bool(n, "av1", 0); caps.truehd = js_bool(n, "truehd", 0); capsKnown = 1;
+    if (cJSON_IsObject(n) && cJSON_GetObjectItemCaseSensitive(n, "maxRes")) { caps.maxRes = (int)js_num(n, "maxRes", 1080); caps.hdr = js_bool(n, "hdr", 0); caps.dv = js_bool(n, "dv", 0); caps.av1 = js_bool(n, "av1", 0); caps.truehd = js_bool(n, "truehdCfg", 0); capsKnown = 1;
       caps.dts = best_learned("dts") == 1 || (best_learned("dts") < 0 && js_bool(n, "dtsCfg", 0));
       /* what playback taught: a format this TV refused twice counts as one it can't play */
       if (best_fmt_avoided(FMT_AV1)) caps.av1 = 0; if (best_fmt_avoided(FMT_DV)) caps.dv = 0; if (best_fmt_avoided(FMT_HDR)) caps.hdr = 0; if (best_fmt_avoided(FMT_4K) && caps.maxRes > 1080) caps.maxRes = 1080; } } /* the old "dts" (a guess from the webOS release) no longer counts */ /* the old "dts" (a guess from the webOS release) no longer counts */
-  if (capsKnown > 0 && caps.dts && best_tv_lacks_dts()) caps.dts = 0; /* (#43: the year known after the caps were read) */
-  return capsKnown > 0 ? &caps : NULL;
+  if (capsKnown <= 0) return NULL;
+  effective = caps; if (effective.dts && best_tv_lacks_dts()) effective.dts = 0; /* (#43: the year known after the caps were read) */
+  effective.pass = best_audio_passthrough(); effective.truehd = best_truehd_decodes() || (effective.pass & SOUND_PASS_TRUEHD);
+  return &effective;
 }
 /* the learned flags sit beside the asked ones in tvCaps2 ("dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls"): kept when the caps are asked again */
-static const char *learned_key(const char *what) { return !strcmp(what, "dts") ? "dtsLearned" : what; }
+static const char *learned_key(const char *what) { return !strcmp(what, "dts") ? "dtsLearned" : !strcmp(what, "truehd") ? "truehdLearned" : what; }
 /* Settings > Audio > DTS sound: "auto" (playback finds out), "convert" (always converted), "off" (the TV plays it) */
 int best_dts_mode(void) { const char *m = store_get("dtsMode", "auto"); return !strcmp(m, "convert") ? 1 : !strcmp(m, "off") ? 2 : 0; }
 /* once, from this version: what the local stream taught before is forgotten (a failed restart there could end the next
@@ -391,6 +497,10 @@ int best_learned(const char *what) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(store_node("tvCaps2"), learned_key(what));
   return cJSON_IsBool(v) ? cJSON_IsTrue(v) : -1;
 }
+int best_truehd_decodes(void) {
+  int seen = best_learned("truehd");
+  return seen >= 0 ? seen : capsKnown > 0 ? caps.truehd : js_bool(store_node("tvCaps2"), "truehdCfg", 0);
+}
 void best_learn(const char *what, int yes) {
   if (best_learned(what) == !!yes) return;
   const cJSON *o = store_node("tvCaps2"); cJSON *n = cJSON_IsObject(o) ? cJSON_Duplicate(o, 1) : cJSON_CreateObject(); if (!n) return;
@@ -407,12 +517,12 @@ void best_ctx(void) { extern void crashrep_ctx(const char *topic, const char *fm
   const TvCaps *c = best_caps(); const char *yn[3] = { "?", "no", "yes" }; TvCaps st;
   if (!c) { const cJSON *o = store_node("tvCaps2"), *m = cJSON_GetObjectItemCaseSensitive(o, "maxRes"); /* (not asked this run yet: what the last probe kept) */
     if (cJSON_IsNumber(m)) { memset(&st, 0, sizeof st); st.maxRes = (int)m->valuedouble; st.hdr = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "hdr")); st.dv = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "dv"));
-      st.av1 = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "av1")); st.truehd = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "truehd")); c = &st; } }
+      st.av1 = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "av1")); st.truehd = best_truehd_decodes(); c = &st; } }
   #define YN(k) yn[best_learned(k) + 1]
   char mr[12] = "?"; if (c && c->maxRes > 0) snprintf(mr, sizeof mr, "%d", c->maxRes);
-  int dl = best_learned("dts"); const char *dts = dl == 1 ? "plays" : dl == 0 || best_tv_lacks_dts() ? "converted" : "untested";
+  int dl = best_learned("dts"); unsigned pass = best_audio_passthrough(); const char *dts = pass & SOUND_PASS_DTS ? "passthrough" : dl == 1 ? "plays" : dl == 0 || best_tv_lacks_dts() ? "converted" : "untested";
   crashrep_ctx("tv", "maxRes=%s hdr=%s dv=%s dts=%s truehd=%s av1=%s | dv lessons: 8.1 in HLS %s, 5 in HLS %s, HEVC in HLS %s | dtsMode=%s dv7Convert=%s",
-    mr, c ? (c->hdr ? "yes" : "no") : "?", c ? (c->dv ? "yes" : "no") : "?", dts, c ? (c->truehd ? "yes" : "no") : "?", c ? (c->av1 ? "yes" : "no") : "?",
+    mr, c ? (c->hdr ? "yes" : "no") : "?", c ? (c->dv ? "yes" : "no") : "?", dts, pass & SOUND_PASS_TRUEHD ? "passthrough" : c ? (c->truehd ? "yes" : "no") : "?", c ? (c->av1 ? "yes" : "no") : "?",
     YN("dv81Hls"), YN("dv5Hls"), YN("hlsHevcOk"), store_get("dtsMode", "auto"), store_get("dv7Convert", "true"));
   { char snd[300], pic[300]; best_tv_configs(snd, sizeof snd, pic, sizeof pic);
     if (!strcmp(snd, "?")) snprintf(snd, sizeof snd, "%.290s", store_get("tvCfgSound", "?")); if (!strcmp(pic, "?")) snprintf(pic, sizeof pic, "%.290s", store_get("tvCfgPic", "?")); /* (kept from the last probe) */
@@ -445,11 +555,11 @@ static void *caps_worker(void *arg) {
        firmware has one (dtsCfg); what playback shows (best_learn) wins over it, and the player tries the TV's own
        decoder while nothing is known.
      - AV1: decoded from the 2020 sets on (webOS 5+), the 4K panels at least; earlier sets have no AV1 at all.
-     - TrueHD: these TVs only pass it through to an eARC receiver and are silent without one: never counted.
+     - TrueHD: use a native decoder declaration where it exists. The receiver, if any, is checked separately.
      A wrong "no" only costs a little score; a wrong "yes" would pick a stream that plays without sound or
      picture, so every doubt is a no. */
   int v = webos_major(), dtsCfg = -1;
-  c.dts = 0; c.av1 = v >= 6 || (v == 5 && c.maxRes == 2160); c.truehd = 0;
+  c.dts = 0; c.av1 = v >= 6 || (v == 5 && c.maxRes == 2160);
   r = plat_luna_call("luna://com.webos.service.config/getConfigs", "{\"configNames\":[\"tv.model.*\"]}", 3000);
   j = r ? cJSON_Parse(r) : NULL; free(r); k = cJSON_GetObjectItemCaseSensitive(j, "configs");
   { /* the TV's own word on its sound and picture (its model configs, as they are: never a guess), for the reports */
@@ -465,7 +575,8 @@ static void *caps_worker(void *arg) {
     pthread_mutex_lock(&cfgMu); snprintf(cfgSound, sizeof cfgSound, "%s", cJSON_IsObject(k) ? (al ? a : "none listed") : "?"); snprintf(cfgPic, sizeof cfgPic, "%s", cJSON_IsObject(k) ? (pl ? pi : "none listed") : "?"); pthread_mutex_unlock(&cfgMu); }
   if (cJSON_IsObject(k)) { const cJSON *e; cJSON_ArrayForEach(e, k) { if (!e->string || !cJSON_IsBool(e)) continue; /* tv.model.supportDTS and the like, on firmware that has one */
       char lk[96]; size_t q = 0; for (; e->string[q] && q + 1 < sizeof lk; q++) lk[q] = (char)(e->string[q] >= 'A' && e->string[q] <= 'Z' ? e->string[q] + 32 : e->string[q]); lk[q] = 0;
-      if (strstr(lk, "dts") && !strstr(lk, "pass") && !strstr(lk, "spdif")) { dtsCfg = cJSON_IsTrue(e); fprintf(stderr, "[best] the TV's config: %s %s\n", e->string, dtsCfg ? "true" : "false"); } } }
+      if (strstr(lk, "dts") && !strstr(lk, "pass") && !strstr(lk, "spdif")) { dtsCfg = cJSON_IsTrue(e); fprintf(stderr, "[best] the TV's config: %s %s\n", e->string, dtsCfg ? "true" : "false"); }
+      if (strstr(lk, "truehd") && strstr(lk, "decod") && !strstr(lk, "pass")) c.truehd |= cJSON_IsTrue(e); } }
   cJSON_Delete(j);
   c.dts = dtsCfg == 1; /* what playback learned is applied on the main thread (caps_landed) */
   const char *ov = getenv("SB_TVCAPS"); /* testing: SB_TVCAPS="maxRes=2160,hdr=1,dv=1,av1=0,dts=1,truehd=0" */
@@ -477,7 +588,7 @@ static void *caps_worker(void *arg) {
   return NULL;
 }
 void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud) {
-  if (best_caps()) { if (cb) cb(&caps, ud); return; }
+  const TvCaps *known = best_caps(); if (known) { if (cb) cb(known, ud); return; }
   if (cb && nCapsWaits < 8) { capsWaits[nCapsWaits].cb = cb; capsWaits[nCapsWaits].ud = ud; nCapsWaits++; }
   if (capsAsking) return;
   (void)plat_tv_year(); /* (#43: the model asked now, on this thread, so its year is known before the first film) */
@@ -489,14 +600,14 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
   if (best_learned("dts") >= 0) caps.dts = best_learned("dts"); /* learned while the worker asked */
   if (sure) { /* kept only when the TV answered: a guess serves this run only */
   cJSON *n = cJSON_CreateObject(); cJSON_AddNumberToObject(n, "maxRes", c->maxRes); cJSON_AddBoolToObject(n, "hdr", c->hdr); cJSON_AddBoolToObject(n, "dv", c->dv);
-  cJSON_AddBoolToObject(n, "av1", c->av1); cJSON_AddBoolToObject(n, "truehd", c->truehd); if (dtsCfg >= 0) cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
-  static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls" }; /* what playback taught stays */
-  for (int i = 0; i < 4; i++) { int v = best_learned(KEEP[i]); if (v >= 0) cJSON_AddBoolToObject(n, KEEP[i], v); }
+  cJSON_AddBoolToObject(n, "av1", c->av1); cJSON_AddBoolToObject(n, "truehdCfg", c->truehd); if (dtsCfg >= 0) cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
+  static const char *const KEEP[] = { "dts", "truehd", "hlsHevcOk", "dv81Hls", "dv5Hls" }; /* what playback taught stays */
+  for (size_t i = 0; i < sizeof KEEP / sizeof *KEEP; i++) { int v = best_learned(KEEP[i]); if (v >= 0) cJSON_AddBoolToObject(n, learned_key(KEEP[i]), v); }
   { const cJSON *o = store_node("tvCaps2"); static const char *const RK[] = { "refAv1", "refHevc10", "refDv", "ref4k", "refHdr" }; for (int i = 0; i < 5; i++) { double v = js_num(o, RK[i], 0); if (v > 0) cJSON_AddNumberToObject(n, RK[i], v); } } /* (and the refusals counted) */
   store_set_node("tvCaps2", n); }
   best_ctx();
   int nw = nCapsWaits; CapsWait w[8]; memcpy(w, capsWaits, sizeof w); nCapsWaits = 0;
-  for (int i = 0; i < nw; i++) w[i].cb(&caps, w[i].ud);
+  for (int i = 0; i < nw; i++) w[i].cb(best_caps(), w[i].ud);
 }
 
 /* ---- the line: six downloads at once for 7 s, the first second left out (connections still opening) ---------- */
@@ -613,6 +724,7 @@ void best_choose_cancel(unsigned tok) { if (F.on && F.tok == tok) flow_end(); }
 
 void best_tick(void) {
   static unsigned frame; if (frame == app_frame() && frame) return; frame = app_frame(); /* safe to call from more than one place */
+  sound_tick();
   int cr = 0, csure = 0, ccfg = -1, sr = 0, sok = 0; TvCaps c; double mb = 0;
   pthread_mutex_lock(&mailMu); if (mail.capsReady) { cr = 1; c = mail.caps; csure = mail.capsSure; ccfg = mail.dtsCfg; mail.capsReady = 0; } if (mail.speedReady) { sr = 1; sok = mail.speedOk; mb = mail.mbps; mail.speedReady = 0; } pthread_mutex_unlock(&mailMu);
   if (cr) caps_landed(&c, csure, ccfg);
@@ -625,7 +737,6 @@ void best_tick(void) {
 #endif
 
 /* ---- formats this TV refused (see best.h) ---- */
-static const char *const FMT_KEY[5] = { "refAv1", "refHevc10", "refDv", "ref4k", "refHdr" };
 static int fmt_bit(int fmt) { for (int i = 0; i < 5; i++) if (fmt == 1 << i) return i; return -1; }
 const char *best_fmt_word(int fmt) { static const char *const W[5] = { "AV1", "HEVC 10-bit", "Dolby Vision", "4K", "HDR" }; int b = fmt_bit(fmt); return b >= 0 ? W[b] : "?"; }
 int best_fmt_of(const char *label) {
@@ -641,6 +752,7 @@ int best_fmt_of(const char *label) {
 int best_fmt_blame(const char *label) { int f = best_fmt_of(label);
   if (f & FMT_AV1) return FMT_AV1; if ((f & FMT_DV) && !(f & FMT_HDR)) return FMT_DV; if (f & FMT_HEVC10) return FMT_HEVC10; if (f & FMT_HDR) return FMT_HDR; if (f & FMT_4K) return FMT_4K; return 0; }
 #ifndef SB_BEST_PURE
+static const char *const FMT_KEY[5] = { "refAv1", "refHevc10", "refDv", "ref4k", "refHdr" };
 static int fmt_count(int b) { return (int)js_num(store_node("tvCaps2"), FMT_KEY[b], 0); }
 static void fmt_set(int b, int v) { const cJSON *o = store_node("tvCaps2"); cJSON *n = cJSON_IsObject(o) ? cJSON_Duplicate(o, 1) : cJSON_CreateObject(); if (!n) return;
   cJSON_DeleteItemFromObjectCaseSensitive(n, FMT_KEY[b]); if (v > 0) cJSON_AddNumberToObject(n, FMT_KEY[b], v); store_set_node("tvCaps2", n); capsKnown = -1; } /* (the caps read again with it) */

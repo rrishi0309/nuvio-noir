@@ -7,7 +7,7 @@
 #include "core/stremio.h"
 
 /* ---- what the TV can show and decode ---- */
-typedef struct { int maxRes, hdr, dv, av1, dts, truehd; } TvCaps;   /* dts: 1 only once this TV was seen playing DTS */
+typedef struct { int maxRes, hdr, dv, av1, dts, truehd; unsigned pass; } TvCaps; /* dts: the TV decoder; pass: the active receiver's formats */
 const TvCaps *best_caps(void);         /* the kept answer, or NULL when never asked */
 /* what playback taught about this TV, kept for good in tvCaps2: "dts" (its decoder plays DTS: an error 200 on a
    DTS track says no, a DTS track playing 3 s without one says yes), "hlsHevcOk" (HEVC inside the local HLS
@@ -27,6 +27,10 @@ int  best_fmt_avoided(int fmt);
 const char *best_fmt_word(int fmt);     /* "AV1", "HEVC 10-bit"... (for the log) */
 int  best_tv_lacks_dts(void); /* (#43) an LG set of 2025 or later (webOS 25+, its model's year known): no DTS decoder, though it plays the picture without a word */
 int  best_dts_mode(void);   /* Settings > Audio > DTS sound: 0 auto, 1 convert, 2 off (the TV plays it) */
+void best_sound_settings(const char *out, const char *digital, int earc); /* latest webOS settings, from Luna on the main thread */
+unsigned best_audio_passthrough(void); /* SOUND_PASS_* for the current route and Sound system setting */
+int best_truehd_decodes(void); /* an explicit native decoder capability, overridden by observed playback */
+int best_audio_output(int codec); /* -1 unknown, 0 handled by the TV, 1 passthrough expected */
 /* asks once (two luna calls on a worker, then kept); cb on the main thread, at once when already known */
 void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud);
 
@@ -43,6 +47,7 @@ void best_speed_run(void (*cb)(int ok, double mbps, void *ud), void *ud);
 void best_speed_cancel(void);          /* stops the downloads; cb is not called */
 
 int  best_on(void);                    /* the setting */
+int  best_prefer_dolby(void);          /* prefer playable Dolby Vision and Atmos in the best-stream picker */
 
 /* ---- the score (pure: no state, unit-testable) ---- */
 typedef struct { const Stream *s; double sc, need, cap; int mute, nodec; char sum[192]; } BestRate;   /* mute: its text names only DTS / TrueHD and this TV can't decode it (converted: a soft preference); nodec: its picture won't decode here (AV1 without the decoder): left out while anything else can play */

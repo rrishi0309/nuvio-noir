@@ -16,5 +16,6 @@ unsigned sound_path_caps(const SoundPath *p, int mode);
 int sound_codec(const char *codec);
 int sound_codec_passes(int codec, unsigned caps);
 int sound_codec_bad(int codec, unsigned caps, int dtsMode, int dtsUnavailable, int forceDts);
+int sound_atmos_priority(int codec, int atmos, unsigned caps, int preferDolby); /* compare playable tracks */
 int sound_track_action(const char *codec, int bad); /* audio decision if changing the picture, given a Matroska codec */
 #endif

@@ -311,6 +311,7 @@ void crashrep_ctx(const char *topic, const char *fmt, ...) { char t[360]; va_lis
 void crashrep_ctx_soft(const char *topic, const char *fmt, ...) { int has = 0; pthread_mutex_lock(&ctxMu); for (int i = 0; i < ctxN; i++) if (!strcmp(ctxT[i].topic, topic)) has = 1; pthread_mutex_unlock(&ctxMu);
   if (has) return; char t[360]; va_list ap; va_start(ap, fmt); vsnprintf(t, sizeof t, fmt, ap); va_end(ap); crashrep_ctx(topic, "%s", t); } /* (only while the topic has no line: a film's own stays) */
 __attribute__((weak)) void best_ctx(void) {} /* (core/best.c: the TV's lines; none in a test without it) */
+__attribute__((weak)) void best_sound_settings(const char *out, const char *digital, int earc) { (void)out; (void)digital; (void)earc; }
 int crashrep_ctx_dump(char *out, size_t cap) { size_t k = 0; if (!cap) return 0; out[0] = 0;
   pthread_mutex_lock(&ctxMu); for (int i = 0; i < ctxN && k + 1 < cap; i++) { int w = snprintf(out + k, cap - k, "%s %s\n", ctxT[i].topic, ctxT[i].text); if (w < 0) break; k += (size_t)w; if (k >= cap) { k = cap - 1; break; } } pthread_mutex_unlock(&ctxMu);
   if (k + 1 < cap) { int w = snprintf(out + k, cap - k, "net %s\n", netNow); if (w > 0) k += (size_t)w; if (k >= cap) k = cap - 1; } return (int)k; }
@@ -338,21 +339,61 @@ static void on_power(const char *payload, void *ud) { (void)ud; cJSON *j = cJSON
   cJSON_Delete(j); }
 /* where the sound goes, as the TV tells it (webOS: its sound settings, answering again on a change): one line when it
    changes, "[audio] out: ARC, passthrough yes"; nothing where the platform does not say */
-static void on_sound(const char *payload, void *ud) { (void)ud; static char last[96]; cJSON *j = cJSON_Parse(payload); if (!j) return;
+static pthread_mutex_t soundMu = PTHREAD_MUTEX_INITIALIZER;
+static struct { char out[48], digital[24]; int earc, pending, answered, refused; unsigned attempt; } soundMail;
+static unsigned long soundSub; static Uint32 soundAsked;
+static const char *const SOUND_KEYS[] = {
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"soundOutputDigital\",\"eArcSupport\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"digitalSoundOutput\",\"eArcSupport\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"digitalSoundOutput\",\"soundOutputDigital\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"soundOutputDigital\"],\"subscribe\":true}"
+};
+static void on_sound(const char *payload, void *ud) { cJSON *j = cJSON_Parse(payload); if (!j) return;
   const cJSON *st = cJSON_GetObjectItemCaseSensitive(j, "settings"); if (!st) st = j;
   const cJSON *o = cJSON_GetObjectItemCaseSensitive(st, "soundOutput"), *d = cJSON_GetObjectItemCaseSensitive(st, "digitalSoundOutput");
   if (!cJSON_IsString(d)) d = cJSON_GetObjectItemCaseSensitive(st, "soundOutputDigital"); /* (the name older sets use: a 2018 LG answers only to this one) */
-  if (cJSON_IsString(o)) { const char *v = o->valuestring, *nm = !strcmp(v, "tv_speaker") ? "TV speakers" : strstr(v, "arc") ? "ARC/eARC" : strstr(v, "optical") ? "optical" : strstr(v, "bt_") ? "Bluetooth" : strstr(v, "headphone") ? "headphones" : v;
-    const char *pt = cJSON_IsString(d) ? (!strcasecmp(d->valuestring, "passThrough") ? "yes" : !strcasecmp(d->valuestring, "pcm") ? "no" : d->valuestring) : "?";
-    char now[96]; snprintf(now, sizeof now, "%s, passthrough %s", nm, pt); if (strcmp(now, last)) { snprintf(last, sizeof last, "%s", now); fprintf(stderr, "[audio] out: %s\n", now); }
-    crashrep_ctx("audio", "out %s (%s), digital %s, passthrough %s", nm, v, cJSON_IsString(d) ? d->valuestring : "?", pt); }
+  const cJSON *e = cJSON_GetObjectItemCaseSensitive(st, "eArcSupport"); const char *es = cJSON_GetStringValue(e);
+  int earc = cJSON_IsTrue(e) || (es && (!strcasecmp(es, "on") || !strcasecmp(es, "true"))) ? 1 :
+    cJSON_IsFalse(e) || (es && (!strcasecmp(es, "off") || !strcasecmp(es, "false"))) ? -1 : 0;
+  pthread_mutex_lock(&soundMu);
+  if ((unsigned)(uintptr_t)ud == soundMail.attempt) {
+    if (cJSON_IsString(o)) snprintf(soundMail.out, sizeof soundMail.out, "%s", o->valuestring);
+    if (cJSON_IsString(d)) snprintf(soundMail.digital, sizeof soundMail.digital, "%s", d->valuestring);
+    if (earc) soundMail.earc = earc;
+    if (cJSON_IsString(o) || cJSON_IsString(d) || earc) soundMail.pending = soundMail.answered = 1;
+    if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "returnValue")) || cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "subscribed"))) soundMail.refused = 1;
+  }
+  pthread_mutex_unlock(&soundMu);
   cJSON_Delete(j); }
+static void sound_subscribe(void) { /* some sets reject a request containing a key they do not know */
+  unsigned a = soundMail.attempt; if (a >= sizeof SOUND_KEYS / sizeof *SOUND_KEYS) return;
+  soundAsked = SDL_GetTicks();
+  soundSub = plat_luna_subscribe("luna://com.webos.settingsservice/getSystemSettings", SOUND_KEYS[a], on_sound, (void *)(uintptr_t)a);
+}
+static void sound_sub_tick(void) {
+  char out[48], digital[24]; int earc, pending, retry;
+  pthread_mutex_lock(&soundMu);
+  memcpy(out, soundMail.out, sizeof out); memcpy(digital, soundMail.digital, sizeof digital); earc = soundMail.earc;
+  pending = soundMail.pending; soundMail.pending = 0;
+  retry = soundMail.attempt < sizeof SOUND_KEYS / sizeof *SOUND_KEYS &&
+    (soundMail.refused || (!soundMail.answered && (!soundSub || SDL_GetTicks() - soundAsked >= 3000)));
+  if (retry) { soundMail.attempt++; soundMail.answered = soundMail.refused = 0; }
+  pthread_mutex_unlock(&soundMu);
+  if (retry) { if (soundSub) plat_luna_cancel(soundSub); soundSub = 0; sound_subscribe(); }
+  if (!pending) return;
+  best_sound_settings(out, digital, earc);
+  if (out[0]) { const char *nm = !strcmp(out, "tv_speaker") ? "TV speakers" : strstr(out, "arc") ? "ARC/eARC" : strstr(out, "optical") ? "optical" : strstr(out, "bt_") ? "Bluetooth" : strstr(out, "headphone") ? "headphones" : out;
+    const char *pt = !strcasecmp(digital, "passThrough") ? "yes" : !strcasecmp(digital, "pcm") ? "no" : digital[0] ? digital : "?";
+    static char last[96]; char now[96]; snprintf(now, sizeof now, "%s, passthrough %s", nm, pt);
+    if (strcmp(now, last)) { snprintf(last, sizeof last, "%s", now); fprintf(stderr, "[audio] out: %s\n", now); }
+    crashrep_ctx("audio", "out %s (%s), digital %s, passthrough %s", nm, out, digital[0] ? digital : "?", pt); }
+}
 void crashrep_start(void) {
   startTicks = SDL_GetTicks();
   { int has = 0; pthread_mutex_lock(&ctxMu); for (int i = 0; i < ctxN; i++) if (!strcmp(ctxT[i].topic, "audio")) has = 1; pthread_mutex_unlock(&ctxMu);
     if (!has) crashrep_ctx("audio", "out ?, digital ?, passthrough ?"); } /* (always an audio line: the platform's own answer replaces it) */
   best_ctx(); /* (the TV's lines from the start, from what the last probe kept: a summary from the menus has them too) */
-  { static int sndOn; if (!sndOn) { sndOn = 1; plat_luna_subscribe("luna://com.webos.settingsservice/getSystemSettings", "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"digitalSoundOutput\",\"soundOutputDigital\"],\"subscribe\":true}", on_sound, NULL); } }
+  { static int sndOn; if (!sndOn) { sndOn = 1; sound_subscribe(); } }
   { static int pwOn; if (!pwOn) { pwOn = 1; plat_luna_subscribe("luna://com.webos.service.tvpower/power/getPowerState", "{\"subscribe\":true}", on_power, NULL); } }
   { static int netOn; if (!netOn) { netOn = 1; plat_luna_subscribe("luna://com.webos.service.connectionmanager/getStatus", "{\"subscribe\":true}", on_net, NULL); } }
   if (!crashrep_available() || !dir[0] || !pending()) return;
@@ -462,6 +503,7 @@ static void stats_tick(void) { if (perfSent) { perfSent = 0; perf_reset(); char 
   char day[16]; stats_today(day, sizeof day); if (!strcmp(store_get("statsSent", ""), day) && !strcmp(store_get("statsDay", ""), day) && strcmp(store_get("statsAlert", ""), day)) return; /* (today's went: an older day's waiting one goes the next day) */
   lastTry = t; statsBusy = 1; pthread_t th; if (pthread_create(&th, NULL, stats_job, NULL)) statsBusy = 0; else pthread_detach(th); }
 void crashrep_tick(void) {
+  sound_sub_tick();
   if (!crashrep_available() || !dir[0] || SDL_GetTicks() - startTicks < 8000) return; /* (the app's own start first) */
   stats_tick();
   if (done) return;

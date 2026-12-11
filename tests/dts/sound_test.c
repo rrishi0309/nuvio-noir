@@ -14,6 +14,7 @@ int main(void) {
   unsigned caps = sound_path_caps(&p, SOUND_AUTO);
   assert(caps == (SOUND_PASS_TRUEHD | SOUND_PASS_DTS | SOUND_PASS_DTSHD));
   assert(!sound_codec_bad(SOUND_TRUEHD, caps, 0, 1, 0));
+  assert(sound_atmos_priority(SOUND_TRUEHD, 1, caps, 1) > sound_atmos_priority(SOUND_EAC3, 1, caps, 1));
   assert(!sound_codec_bad(SOUND_DTSHD, caps, 0, 1, 0));
   assert(sound_codec_bad(SOUND_DTSHD, caps, 1, 0, 0));
   assert(sound_codec_bad(SOUND_DTSHD, caps, 0, 0, 1));
@@ -45,13 +46,15 @@ int main(void) {
   assert(sound_path_settings(&p, NULL, "pcm", 0));
   assert(!sound_path_caps(&p, SOUND_RECEIVER));
 
-  const char *local[] = { "tv_speaker", "bt_soundbar", "optical", "tv_speaker_optical" };
+  const char *local[] = { "tv_speaker", "bt_soundbar", "optical", "tv_speaker_optical", "dolbyAtmosFlexConnect", "unknown_new_route" };
   for (unsigned i = 0; i < sizeof local / sizeof *local; i++) {
     sound_path_settings(&p, local[i], "passThrough", 1);
     assert(!sound_path_caps(&p, SOUND_RECEIVER));
     assert(sound_codec_bad(SOUND_TRUEHD, sound_path_caps(&p, SOUND_AUTO), 0, 0, 0));
     assert(!sound_codec_bad(SOUND_EAC3, 0, 0, 1, 0));
   }
+  assert(sound_atmos_priority(SOUND_EAC3, 1, 0, 0) > sound_atmos_priority(SOUND_AC3, 0, 0, 0));
+  assert(sound_atmos_priority(SOUND_EAC3, 1, 0, 1) > sound_atmos_priority(SOUND_TRUEHD, 1, 0, 1));
   assert(sound_path_settings(&p, "external_arc", "passThrough", -1));
   assert(!sound_path_caps(&p, SOUND_AUTO));
   assert(sound_path_settings(&p, "external_earc", "passThrough", 1));

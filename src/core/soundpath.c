@@ -56,7 +56,7 @@ int sound_codec(const char *codec) {
   char c[32]; size_t i = 0; for (; codec[i] && i + 1 < sizeof c; i++) c[i] = (char)tolower((unsigned char)codec[i]); c[i] = 0;
   if (strstr(c, "dts")) return strstr(c, "hd") || strstr(c, "-x") || strstr(c, "dts:x") || strstr(c, "dtsx") || strstr(c, "/ma") ? SOUND_DTSHD : SOUND_DTS;
   if (strstr(c, "truehd") || strstr(c, "true hd") || strstr(c, "mlp")) return SOUND_TRUEHD;
-  if (strstr(c, "eac3") || strstr(c, "e-ac3") || strstr(c, "e-ac-3") || strstr(c, "ec-3") || strstr(c, "dd+") || !strncmp(c, "ddp", 3) || strstr(c, "dolby digital plus")) return SOUND_EAC3;
+  if (strstr(c, "eac3") || strstr(c, "e-ac3") || strstr(c, "e-ac-3") || strstr(c, "ec-3") || !strcmp(c, "ec3") || strstr(c, "dd+") || !strncmp(c, "ddp", 3) || strstr(c, "dolby digital plus") || strstr(c, "dolbydigitalplus")) return SOUND_EAC3;
   return strstr(c, "ac3") || strstr(c, "ac-3") ? SOUND_AC3 : SOUND_OTHER;
 }
 int sound_codec_passes(int codec, unsigned caps) {
@@ -68,6 +68,11 @@ int sound_codec_bad(int codec, unsigned caps, int dtsMode, int dtsUnavailable, i
   if (codec == SOUND_TRUEHD) return !sound_codec_passes(codec, caps);
   return (codec == SOUND_DTS || codec == SOUND_DTSHD) &&
     (forceDts || dtsMode == 1 || (dtsMode == 0 && !sound_codec_passes(codec, caps) && dtsUnavailable));
+}
+int sound_atmos_priority(int codec, int atmos, unsigned caps, int preferDolby) {
+  int receiver = !!(caps & SOUND_PASS_TRUEHD);
+  if (codec == SOUND_EAC3 && atmos) return receiver ? 2 : 3; /* the TV renders DD+ Atmos to its speakers or FlexConnect */
+  return (receiver || preferDolby) && codec == SOUND_TRUEHD ? (atmos ? (receiver ? 3 : 2) : 1) : 0;
 }
 int sound_track_action(const char *codec, int bad) {
   int k = sound_codec(codec);
