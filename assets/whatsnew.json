@@ -80,11 +80,6 @@
           "icon": "g_spark",
           "title": "OLED idle dim",
           "text": "The interface dims and shifts during idle time. Change the delay in Settings › Appearance."
-        },
-        {
-          "icon": "wn_new",
-          "title": "A new launcher icon",
-          "text": "Look for the blue-violet N with a play symbol in the middle."
         }
       ]
     }
