@@ -1,6 +1,6 @@
 # Nuvio Noir on the LG C6
 
-Audit date 2026-12-11. Target is the stock OLED65C6PUA on webOS 11.2.0, firmware 43.22.38, with two LG M5 speakers over Dolby Atmos FlexConnect. The Mac preview measures the app's UI and local media tests. The C6's native compositor, usable app memory, installed curl features, audio routes and seek accuracy require device measurements. Use **Settings → About → This TV** alongside the local application log. [C6 capabilities](C6-CAPABILITIES.md)
+Audit date 2026-12-11. Target is the stock OLED65C6PUA on webOS 26, with two LG M5 speakers over Dolby Atmos FlexConnect. Its webOS build and firmware are unknown until the owner's set gives a **This TV** sample; the webOS 11.2.0 / 43.21.98 pair in the capabilities note is a community report from an OLED77C68LA. The Mac preview measures the app's UI and local media tests. The C6's native compositor, usable app memory, installed curl features, audio routes and seek accuracy require device measurements. Use **Settings → About → This TV** alongside the local application log. [C6 capabilities](C6-CAPABILITIES.md)
 
 ## Dependency audit
 
@@ -24,7 +24,7 @@ Rust versions below come from `tools/dovi/Cargo.lock` and the crates.io stable v
 
 | Crate | Starting version → current stable | Benefit and decision |
 | --- | --- | --- |
-| `dolby_vision` | 3.3.2 → 3.4.0 | **Updated.** Improved RPU metadata compatibility, such as Level 253, plus newer bitstream helpers. Medium risk from bit-level parsing and changed transitive requirements. [crate](https://crates.io/crates/dolby_vision), [upstream release notes](https://github.com/quietvoid/dovi_tool/releases/tag/2.3.4) |
+| `dolby_vision` | 3.3.2 → 3.4.0 | **Updated.** Improved RPU metadata compatibility, such as Level 253, plus newer bitstream helpers. Medium risk from bit-level parsing and changed transitive requirements. [crate](https://crates.io/crates/dolby_vision), [upstream release notes](https://github.com/quietvoid/dovi_tool/releases/tag/libdovi-3.4.0) |
 | `bitvec_helpers` | 3.1.6 → 4.0.2 | **Updated through libdovi.** Bitstream-IO 4 migration and tested FEL/MEL conversion. [crate](https://crates.io/crates/bitvec_helpers) |
 | `bitstream-io` | 2.6.0 → 4.10.0 | **Updated through libdovi.** Newer bit read/write APIs used by the helper. [crate](https://crates.io/crates/bitstream-io) |
 | `anyhow` | 1.0.104 → 1.0.105 | Error reporting maintenance with little end-user impact. Low risk. Kept the locked 1.0.104 during the libdovi migration. [crate](https://crates.io/crates/anyhow) |
