@@ -31,7 +31,7 @@
 static struct { int open, started, state, pick, sel; double at, doneAt, outAt; char out[16], err[200], url[600], screen[20]; } C; static SGlass glass;
 /* where this build's issues go, and what it says it is: each platform's own repo (an Android TV report filed on the
    webOS repo as "webOS" was the wrong place) */
-static const char *issues_url(void) { return strstr(plat_device_name(), "Android") ? "https://github.com/stremio-origin/androidtv/issues/new" : "https://github.com/stremio-origin/webos/issues/new"; }
+static const char *issues_url(void) { return "https://github.com/rrishi0309/nuvio-noir/issues/new"; } /* (Nuvio Noir: this fork's own issues) */
 static const char *plat_label(void) { return strstr(plat_device_name(), "Android") ? "Android%20TV" : "webOS"; }
 #define CW 1040.0f /* the reasons' width; the region baked for the glass: CW x CH */
 #define CH 760.0f
@@ -78,6 +78,7 @@ static void tick(float dt) {
     if (st == 1 && strlen(o) == 4) { C.state = 1; snprintf(C.out, sizeof C.out, "%s", o); C.doneAt = app_now();
       /* the issue, prefilled: its title, the log code and the build in the text */
       snprintf(C.url, sizeof C.url, "%s?title=%s&body=Log%%20code%%3A%%20%s%%0AVersion%%3A%%20%s%%20(%s)%%0A%%0AWhat%%20happened%%3A%%20", issues_url(), "Issue%20from%20the%20TV", o, update_current(), plat_label()); }
+    else if (st == 2) { C.state = 2; C.doneAt = app_now(); if (!httpd_url("/logs", C.url, sizeof C.url)) { C.state = -1; snprintf(C.err, sizeof C.err, "%s", T("No network connection")); } } /* kept on the TV: the phone opens it */
     else if (st == -1 || (st == 0 && app_now() - C.at > 40.6)) { C.state = -1; C.doneAt = app_now();
       snprintf(C.err, sizeof C.err, "%s", T(st == -1 && (!strcmp(o, "net") || !strcmp(o, "timeout")) ? "No internet connection" : "Couldn’t share the logs. Try again in a moment")); }
   }
@@ -91,12 +92,13 @@ static float ease_q(float x) { return x <= 0 ? 0 : x >= 1 ? 1 : 1 - powf(1 - x, 
    reference, the code to scan at the top on the far side), then the key's line */
 static void card_size(float *w, float *h) {
   float lh40 = text_line_height(40) + 14, plh = 26 * 1.4f, hint = 44 + 50;
-  if (C.pick) { float fw = CW - 2 * LP; int qn = text_wrap_count(T("What went wrong? Your logs go to the developer, sealed: only they can open them."), fw, 2, 26, 400, 0);
+  if (C.pick) { float fw = CW - 2 * LP; int qn = text_wrap_count(T("What went wrong? Your logs stay on this TV: open them on your phone to read or send them."), fw, 2, 26, 400, 0);
     *w = CW; *h = LP + lh40 + qn * plh + 30 + RROWS * (58 + 12) + 6 + 58 + hint; return; }
-  const char *p = T(C.state == 1 ? "Thank you. If you contact us on Discord or in GitHub issues, mention this reference." : "Sending your logs to the developer");
+  const char *p = T(C.state == 2 ? "Scan with your phone on the same Wi-Fi to open your logs. Attach them to a GitHub issue if you want help." : C.state == 1 ? "Thank you. If you contact us on Discord or in GitHub issues, mention this reference." : "Preparing your logs");
   float left = lh40, right = 0;
   if (C.state != -1) left += text_wrap_count(p, TW, 4, 26, 400, 0) * plh + 26;
   if (C.state == 1) { left += text_line_height(22) + 4 + text_line_height(60); right = QS + 16 + text_wrap_count(T("Scan to describe it on GitHub"), QS + 20, 2, 20, 500, 0) * 26; }
+  else if (C.state == 2) right = QS + 16 + text_wrap_count(T("Opens on your home network only"), QS + 20, 2, 20, 500, 0) * 26;
   else if (C.state == -1) left += text_wrap_count(C.err, TW, 3, 26, 500, 0) * plh;
   else { left += 43; right = QS; }
   *w = 2 * LP + TW + (C.state != -1 ? LP + QS : 0); *h = LP + fmaxf(left, right) + hint; }
@@ -115,8 +117,8 @@ static void draw(void) {
     if (glass.ok && glass.a.v >= 0.999f) gfx_shadow_under(x, y + 30, W, H, 32, 80, BLACK_A(150), x, y, W, H, 32); else gfx_shadow(x, y + 30, W, H, 32, 80, BLACK_A(150)); sglass_draw_in(&glass, bx, by, CW, CH, x, y, W, H, 32); gfx_ring(x, y, W, H, 32, 1, WHITE_A(22)); }
   float ty = y + P;
   if (C.pick) { float fw = W - 2 * P; /* what went wrong: the title says where the logs go */
-    text_draw(T("Share logs with the developer"), tx, ty, 40, 700, WHITE_A(255), -0.5f, fw, al); ty += text_line_height(40) + 14;
-    const char *q = T("What went wrong? Your logs go to the developer, sealed: only they can open them."); int qn = text_wrap_count(q, fw, 2, 26, 400, 0);
+    text_draw(T("Share logs"), tx, ty, 40, 700, WHITE_A(255), -0.5f, fw, al); ty += text_line_height(40) + 14;
+    const char *q = T("What went wrong? Your logs stay on this TV: open them on your phone to read or send them."); int qn = text_wrap_count(q, fw, 2, 26, 400, 0);
     text_draw_wrapped(q, tx, ty, fw, 2, 26, 400, WHITE_A(210), 0, al, 26 * 1.4f); ty += qn * 26 * 1.4f + 30;
     float gw = (fw - 24) / 2, gh = 58, gp = 12;
     for (int i = 0; i < NREASON; i++) { int col = i / RROWS, row = i % RROWS, on = i == C.sel; float bx = rtl ? x + W - P - gw - col * (gw + 24) : x + P + col * (gw + 24), by = ty + row * (gh + gp);
@@ -147,8 +149,8 @@ static void draw(void) {
       key_hint(rtl ? px + 40 : px + pw - 40, py + ph - 46, K_OK, T("Done"), WHITE_A(200), !rtl);
       gfx_opacity_pop(); }
     gfx_scale_pop(); gfx_offset_pop(); gfx_opacity_pop(); return; }
-  text_draw(T(C.state == 1 ? "Sent to the developer" : "Share logs"), tx, ty, 40, 700, WHITE_A(255), -0.5f, tw, al); ty += text_line_height(40) + 14; /* (sent: that is the news; the reference is only for a conversation) */
-  const char *p = T(C.state == 1 ? "Thank you. If you contact us on Discord or in GitHub issues, mention this reference." : "Sending your logs to the developer");
+  text_draw(T(C.state == 2 ? "Your logs are ready" : C.state == 1 ? "Sent to the developer" : "Share logs"), tx, ty, 40, 700, WHITE_A(255), -0.5f, tw, al); ty += text_line_height(40) + 14; /* (sent: that is the news; the reference is only for a conversation) */
+  const char *p = T(C.state == 2 ? "Scan with your phone on the same Wi-Fi to open your logs. Attach them to a GitHub issue if you want help." : C.state == 1 ? "Thank you. If you contact us on Discord or in GitHub issues, mention this reference." : "Preparing your logs");
   float plh = 26 * 1.4f; if (C.state != -1) { int pn = text_wrap_count(p, tw, 4, 26, 400, 0); text_draw_wrapped(p, tx, ty, tw, 4, 26, 400, WHITE_A(210), 0, al, plh); ty += pn * plh + 26; } /* (failed: there is no code to scan, only the reason) */
   if (C.state == 1) { /* the code rises in; its letters stand apart, always left to right */
     float t = (float)(app_now() - C.doneAt), k = ease_q(t / 0.3f), w = text_width(C.out, 60, 700, 12);
@@ -156,6 +158,10 @@ static void draw(void) {
     gfx_opacity_push(k); text_draw(C.out, rtl ? tx - w : tx, ty + text_line_height(22) + 4 + 8 * (1 - k), 60, 700, WHITE_A(255), 12, 0, ALIGN_LEFT); gfx_opacity_pop();
     gfx_opacity_push(k); qr_draw(C.url, qx, qy + 10 * (1 - k), QS, 24, 22); /* (to describe it on GitHub: there for who wants it, never the point) */
       text_draw_wrapped(T("Scan to describe it on GitHub"), qx + QS / 2, qy + QS + 16, QS + 20, 2, 20, 500, WHITE_A(160), 0, ALIGN_CENTER, 26); gfx_opacity_pop();
+  } else if (C.state == 2) { /* kept on the TV: the phone's page, the logs as plain text */
+    float t = (float)(app_now() - C.doneAt), k = ease_q(t / 0.3f);
+    gfx_opacity_push(k); qr_draw(C.url, qx, qy + 10 * (1 - k), QS, 24, 22);
+      text_draw_wrapped(T("Opens on your home network only"), qx + QS / 2, qy + QS + 16, QS + 20, 2, 20, 500, WHITE_A(160), 0, ALIGN_CENTER, 26); gfx_opacity_pop();
   } else if (C.state == -1) {
     text_draw_wrapped(C.err, tx, ty, tw, 3, 26, 500, WHITE_A(220), 0, al, plh);
   } else { /* the running line: a light that crosses a thin track; the code's place waits, quiet */

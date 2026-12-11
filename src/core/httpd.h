@@ -10,7 +10,7 @@
 
 /* on (or kept on) for 15 more minutes; the pages take the app's current language. 0 = the port is taken */
 int  httpd_start(void);
-/* the address to put in a QR: "http://<LAN IP>:8099/t/<token><suffix>" (suffix "", "/tmdb", "/trakt", "/ts", "/note", "/tvprobe");
+/* the address to put in a QR: "http://<LAN IP>:8099/t/<token><suffix>" (suffix "", "/tmdb", "/trakt", "/ts", "/note", "/tvprobe", "/logs");
    0 (and "") when the TV has no network address. Starts the server. */
 int  httpd_url(const char *suffix, char *out, size_t cap);
 /* the address as shown under a code, the token hidden ("/t/••••") */

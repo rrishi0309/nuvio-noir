@@ -433,6 +433,19 @@ static const char *LS_PUB = "BLIuZNSRmaaEoIiRID5ATg12qGR3pd7hV+F+IgIr4a/7cyTEro3
 const char *applog_pubkey(void) { return LS_PUB; } /* (the crash reports seal to the same key) */
 static struct { int running, state; double at; unsigned long lines; char out[64], code[5], *page, lastCode[5]; int lastOk; unsigned long lastLines; } SH; /* lastCode/lastOk: the last share that worked (its code given again when nothing was logged since) */ /* lines: lineCount when its bundle was made */ /* state: 0 working, 1 ok, -1 failed; touched under mu */
 static void share_set(int st, const char *out) { pthread_mutex_lock(&mu); SH.state = st; snprintf(SH.out, sizeof SH.out, "%s", out); SH.running = 0; free(SH.page); SH.page = NULL; pthread_mutex_unlock(&mu); }
+/* the shared text, kept for the phone page: written whole (a temporary file renamed over the last one) */
+static int share_save_local(const char *t) {
+  const char *dir = plat_data_dir(); if (!dir || !*dir || !t) return 0;
+  char path[1200], tmp[1200]; snprintf(path, sizeof path, "%s/applog-share.txt", dir); snprintf(tmp, sizeof tmp, "%s/applog-share.XXXXXX", dir);
+  int fd = mkstemp(tmp); if (fd < 0) return 0; FILE *f = fdopen(fd, "w"); int ok = f && fputs(t, f) >= 0;
+  if (f) { if (fclose(f)) ok = 0; } else close(fd);
+  if (ok && !rename(tmp, path)) { fprintf(stderr, "[logs] kept on this TV for the phone page\n"); return 1; }
+  unlink(tmp); return 0; }
+char *applog_share_read(void) { /* the kept text (malloc'd), NULL when there is none */
+  const char *dir = plat_data_dir(); if (!dir || !*dir) return NULL; char path[1200]; snprintf(path, sizeof path, "%s/applog-share.txt", dir);
+  FILE *f = fopen(path, "rb"); if (!f) return NULL; fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+  if (n <= 0 || n > 4 * 1024 * 1024) { fclose(f); return NULL; } char *b = malloc((size_t)n + 1); if (!b) { fclose(f); return NULL; }
+  size_t r = fread(b, 1, (size_t)n, f); fclose(f); b[r] = 0; return b; }
 static const char *api_base(void) { const char *r = getenv("SB_LOGS_RELAY"); return r ? r : "https://api.telegra.ph"; } /* development: a local stand-in */
 /* application/x-www-form-urlencoded, as querystring.stringify */
 static void form_add(Buf *b, const char *k, const char *v) {
@@ -493,6 +506,10 @@ static void *share_job(void *arg) {
   if (same) { fprintf(stderr, "[logs] nothing new since the last share: the same code\n"); share_set(1, SH.code); return NULL; } /* (decided now that every line is in, not before: a second report never misses what came after the first) */
   char *b0 = applog_bundle(), *b; { pthread_mutex_lock(&mu); size_t n = strlen(b0) + 96 + strlen(shNote); b = malloc(n); if (b) { if (shNote[0]) snprintf(b, n, "note %s\nreason %s\nscreen %s\n\n%s", shNote, shReason, shScreen, b0); else snprintf(b, n, "reason %s\nscreen %s\n\n%s", shReason, shScreen, b0); } shNote[0] = 0; /* (the note first, then the reason; the note said once) */ pthread_mutex_unlock(&mu); free(b0); if (!b) { share_set(-1, "seal"); return NULL; } } /* (what the viewer picked, first) */
   char *t = logscrub_share(b); free(b);
+  /* Nuvio Noir: no developer relay in this build (no CRASH_URL), so nothing is sealed to upstream's key or left on
+     telegra.ph: the scrubbed text stays on the TV (share_save_local) and the card offers it to the viewer's phone on
+     the home network (core/httpd.c "/logs"). Only a build given its own relay sends anything */
+  if (!crashrep_logs_url()[0]) { int ok = share_save_local(t); free(t); share_set(ok ? 2 : -1, ok ? "local" : "save"); return NULL; }
   unsigned char pub[65]; char *page = logseal_unb64(LS_PUB, pub, sizeof pub) == 65 ? logseal_seal(SH.code, pub, t, strlen(t)) : NULL; free(t);
   if (!page) { share_set(-1, "seal"); return NULL; }
   const char *lu = crashrep_logs_url();

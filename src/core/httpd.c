@@ -2,6 +2,7 @@
 #include "core/app.h"
 #include "core/i18n.h"
 #include "core/tvprobe.h"
+#include "core/applog.h"
 #include <stdio.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -28,7 +29,7 @@
 #define MAX_CONN 8
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static int alive, stopReq, nconn; static double deadline, tvprobeDeadline;
+static int alive, stopReq, nconn; static double deadline, tvprobeDeadline, logsDeadline;
 static char tok[17];
 static struct { int seq; char text[2100]; } typed; static struct { int seq; char text[600]; } noted; /* (noted: the Share logs note typed on the phone, 140 characters at most) */
 static struct { int seq; char url[2100]; } plink; /* a playback link sent from the page: the TV plays it at once */
@@ -196,6 +197,13 @@ static void handle(int fd) {
   const char *rest = NULL;
   if (!strncmp(target, "/t/", 3) && strlen(target) >= 19 && !strncmp(target + 3, tok, 16)) {
     rest = target + 19;
+    if (!strcmp(rest, "/logs")) { /* the shared logs (Share logs, kept on the TV): only while their card asked for this page */
+      pthread_mutex_lock(&mu); int enabled = mono() < logsDeadline; pthread_mutex_unlock(&mu);
+      if (!enabled) { reply(fd, 404, NULL, NULL, 0); return; }
+      char *lg = applog_share_read(); const char *body = lg ? lg : "No logs are ready yet. Share logs again on the TV, then reload this page.\n";
+      reply(fd, 200, "Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Disposition: inline; filename=\"nuvio-noir-logs.txt\"\r\n", body, strlen(body));
+      free(lg); return;
+    }
     if (!strcmp(rest, "/tvprobe")) {
       pthread_mutex_lock(&mu); int enabled = mono() < tvprobeDeadline; pthread_mutex_unlock(&mu);
       if (!enabled) { reply(fd, 404, NULL, NULL, 0); return; }
@@ -307,6 +315,7 @@ int httpd_url(const char *suffix, char *out, size_t cap) {
   if (suffix && !strcmp(suffix, "/tvprobe")) {
     pthread_mutex_lock(&mu); tvprobeDeadline = mono() + IDLE_SEC; pthread_mutex_unlock(&mu);
   }
+  if (suffix && !strcmp(suffix, "/logs")) { pthread_mutex_lock(&mu); logsDeadline = mono() + IDLE_SEC; pthread_mutex_unlock(&mu); }
   snprintf(out, cap, "http://%s:%d/t/%s%s", ip, port, tok, suffix ? suffix : ""); return 1;
 }
 void httpd_url_shown(const char *url, char *out, size_t cap) {
