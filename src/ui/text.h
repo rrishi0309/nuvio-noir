@@ -28,6 +28,9 @@ typedef struct {
 } SbLine;
 
 #define TEXT_SUBFONTS 20
+/* OR'd into any weight: tabular figures (every digit one width), for numbers that change in place (times, sizes,
+   Mb/s): a column of them never jitters. Opt-in per call; it is part of the weight, so part of the line's cache key */
+#define TEXT_TNUM (1 << 22)
 int  text_init(const char *assetDir, float surfaceScale);
 /* a weight that draws in the viewer's subtitle fonts: latin 1-10 (0 the app's), arabic 1-10 (0 the app's); a font lacking
    a letter of a run leaves that run in the app's own */

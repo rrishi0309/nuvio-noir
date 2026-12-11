@@ -348,7 +348,7 @@ static void glyph_push(Shaped *s, Font *f, unsigned gid, float x, float y, int b
 static void shaped_free(Shaped *s) { free(s->g); free(s->box); }
 /* shapes cps[a..b) with one font in one direction, appending glyphs at pen x; returns the advance.
    bold: a fallback face drawn for a heavy weight (it has one weight only): its outlines are thickened */
-static float shape_run(Shaped *out, Font *f, const uint32_t *cps, int a, int b, int rtl, int px, float tracking, float penX, hb_script_t sc, int bold) {
+static float shape_run(Shaped *out, Font *f, const uint32_t *cps, int a, int b, int rtl, int px, float tracking, float penX, hb_script_t sc, int bold, int tnum) {
   font_size(f, px);
   hb_buffer_t *buf = hb_buffer_create();
   hb_buffer_add_codepoints(buf, cps, b, a, b - a);
@@ -356,8 +356,8 @@ static float shape_run(Shaped *out, Font *f, const uint32_t *cps, int a, int b, 
   if (f->fam >= FAM_FB) { hb_buffer_set_script(buf, sc ? sc : HB_SCRIPT_COMMON); hb_buffer_set_flags(buf, HB_BUFFER_FLAG_REMOVE_DEFAULT_IGNORABLES); }
   else hb_buffer_set_script(buf, f->fam == FAM_ARABIC || f->fam >= FAM_SUB + 10 ? HB_SCRIPT_ARABIC : HB_SCRIPT_LATIN);
   hb_buffer_set_language(buf, hb_language_get_default());
-  hb_feature_t feats[2] = { { HB_TAG('c','v','1','1'), 1, 0, (unsigned)-1 }, { HB_TAG('s','s','0','1'), 1, 0, (unsigned)-1 } }; /* the web app's Inter features */
-  hb_shape(f->hb, buf, f->fam == FAM_LATIN ? feats : NULL, f->fam == FAM_LATIN ? 2 : 0);
+  hb_feature_t feats[3] = { { HB_TAG('c','v','1','1'), 1, 0, (unsigned)-1 }, { HB_TAG('s','s','0','1'), 1, 0, (unsigned)-1 }, { HB_TAG('t','n','u','m'), 1, 0, (unsigned)-1 } }; /* the web app's Inter features (and tabular figures when asked: TEXT_TNUM) */
+  hb_shape(f->hb, buf, f->fam == FAM_LATIN ? feats : NULL, f->fam == FAM_LATIN ? (tnum ? 3 : 2) : 0);
   unsigned n = hb_buffer_get_length(buf);
   hb_glyph_info_t *gi = hb_buffer_get_glyph_infos(buf, NULL); hb_glyph_position_t *gp = hb_buffer_get_glyph_positions(buf, NULL);
   float x = penX;
@@ -381,7 +381,7 @@ static float shape_tag(Shaped *out, const uint32_t *cps, int a, int b, int px, f
   int tpx = (int)(px * 0.56f + 0.5f); if (tpx < 6) tpx = 6;
   float gap = px * 0.1f, pad = px * 0.17f, capH = tpx * 0.727f, h = capH + px * 0.3f, mid = -px * 0.36f; /* centred on the capitals of the text */
   int g0 = out->n;
-  float tw = shape_run(out, f, l, 0, k, 0, tpx, tpx * 0.04f, pen + gap + pad, 0, 0) - tpx * 0.04f;
+  float tw = shape_run(out, f, l, 0, k, 0, tpx, tpx * 0.04f, pen + gap + pad, 0, 0, 0) - tpx * 0.04f;
   for (int i = g0; i < out->n; i++) { out->g[i].gpx = (short)tpx; out->g[i].y = mid + capH / 2; }
   out->box = realloc(out->box, (out->nbox + 1) * sizeof *out->box);
   Box *bx = &out->box[out->nbox++]; bx->x = pen + gap; bx->y = mid - h / 2; bx->w = tw + 2 * pad; bx->h = h;
@@ -390,7 +390,7 @@ static float shape_tag(Shaped *out, const uint32_t *cps, int a, int b, int px, f
 static int strong_script(hb_script_t sc) { return sc && sc != HB_SCRIPT_COMMON && sc != HB_SCRIPT_INHERITED && sc != HB_SCRIPT_UNKNOWN; }
 /* the whole line: cps are logical order; returns total advance; fills `out` in visual order */
 static float shape_line(Shaped *out, const uint32_t *cps, int n, int px, int weight, float tracking) {
-  int rw = weight & 0xfff, sl = (weight >> 12) & 31, sa = (weight >> 17) & 31; /* (the weight itself; the subtitle fonts it carries) */
+  int rw = weight & 0xfff, sl = (weight >> 12) & 31, sa = (weight >> 17) & 31, tn = (weight & TEXT_TNUM) != 0; /* (the weight itself; the subtitle fonts it carries; tabular figures) */
   if (n <= 0) return 0;
   FriBidiCharType *types = malloc(n * sizeof *types); FriBidiBracketType *brk = malloc(n * sizeof *brk);
   FriBidiLevel *levels = malloc(n * sizeof *levels);
@@ -438,7 +438,7 @@ static float shape_line(Shaped *out, const uint32_t *cps, int n, int px, int wei
     if (f->fam == FAM_ARABIC) { int all = 1; /* a letter Cairo lacks: the whole run in Noto Sans Arabic, so its letters still join */
       for (int q = r->a; q < r->b && all; q++) { uint32_t c = cps[q]; if (c > 0x20 && c != 0xa0 && !is_ign(c)) all = font_has(f, c); }
       if (!all) { Font *n2 = font_get(FAM_ARABIC_FULL, rw); if (n2) f = n2; } }
-    pen += shape_run(out, f, cps, r->a, r->b, r->lv & 1, px, tracking, pen, r->sc, rw >= 600 && f->fam >= FAM_FB);
+    pen += shape_run(out, f, cps, r->a, r->b, r->lv & 1, px, tracking, pen, r->sc, rw >= 600 && f->fam >= FAM_FB, tn);
   }
   free(types); free(brk); free(levels); free(runs); free(rl); free(map);
   out->width = pen;
