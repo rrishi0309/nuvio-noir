@@ -188,7 +188,10 @@ static void *bind_plane(void *u) {
   if (!ALIVE()) return NULL; fprintf(stderr, "[video] bind connect=%d\n", acbConnect(acb, 0, &task)); sleep_ms(200);
   if (!ALIVE()) return NULL;
   { char vd[2048]; video_data_json(vd, sizeof vd, mid); { const char *ht = strstr(vd, "\"hdrType\":\""); int real = strstr(vd, "\"displayPrimariesX0\":0,") == NULL; fprintf(stderr, "[video] bind videoData=%d (%.*s, %s)\n", acbVideoData(acb, vd, &task), ht ? (int)strcspn(ht + 11, "\"") : 1, ht ? ht + 11 : "?", real ? "the film's HDR values" : "no HDR values"); }
-    if (acbAudioData) { char ad[160]; snprintf(ad, sizeof ad, "{\"context\":\"%s\",\"audio\":{\"immersive\":\"none\"}}", mid); fprintf(stderr, "[video] bind audioData=%d\n", acbAudioData(acb, ad, &task)); } }
+    if (acbAudioData) { int atmos = 0; pthread_mutex_lock(&mu);
+      for (int i = 0; i < S.naud; i++) if (S.aud[i].idx == S.curAud) { atmos = S.aud[i].atmos; break; }
+      pthread_mutex_unlock(&mu); char ad[160]; snprintf(ad, sizeof ad, "{\"context\":\"%s\",\"audio\":{\"immersive\":\"%s\"}}", mid, atmos ? "ATMOS" : "none");
+      if (ALIVE()) fprintf(stderr, "[video] bind audioData=%d\n", acbAudioData(acb, ad, &task)); } }
   sleep_ms(300);
   if (!ALIVE()) return NULL;
   { PlaneReq q = plane_snap(); pthread_mutex_lock(&acbWinMu);
@@ -241,7 +244,8 @@ static void parse_tracks(const char *p) {
       VidTrack *t = &S.aud[S.naud]; memset(t, 0, sizeof *t); str_in(o, e, "\"language\":\"", t->lang, sizeof t->lang); if (!strcmp(t->lang, "(null)")) t->lang[0] = 0;
       char codec[16]; str_in(o, e, "\"codec\":\"", codec, sizeof codec); char imm[16]; str_in(o, e, "\"immersive\":\"", imm, sizeof imm);
       double ch = num_in(o, e, "\"channels\":");
-      snprintf(t->name, sizeof t->name, "%s%s%s", codec, ch == 6 ? " 5.1" : ch == 8 ? " 7.1" : ch == 2 ? " 2.0" : "", strcasecmp(imm, "ATMOS") ? "" : " Atmos");
+      t->atmos = !strcasecmp(imm, "ATMOS");
+      snprintf(t->name, sizeof t->name, "%s%s%s", codec, ch == 6 ? " 5.1" : ch == 8 ? " 7.1" : ch == 2 ? " 2.0" : "", t->atmos ? " Atmos" : "");
       snprintf(t->codec, sizeof t->codec, "%s", codec); t->channels = ch > 0 ? (int)ch : 0;
       t->idx = S.naud; S.naud++; o = e; } }
   const char *s = strstr(p, "\"subtitleTrackInfo\"");

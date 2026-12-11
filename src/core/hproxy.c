@@ -224,7 +224,7 @@ static int rss_mb(void) {
   FILE *f = fopen("/proc/self/statm", "r"); long a = 0, b = 0; if (f) { if (fscanf(f, "%ld %ld", &a, &b) != 2) b = 0; fclose(f); } return (int)(b * (sysconf(_SC_PAGESIZE) / 1024) / 1024);
 #endif
 }
-typedef struct Conv { unsigned id; int ord, flags, state, refs, running; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; pthread_mutex_t runMu; double t0; } Conv;
+typedef struct Conv { unsigned id; int ord, flags, state, refs, running, copyFailed; volatile int stop, dead; char err[160]; Reader rd; SbdSrc *src; sbd_info info; pthread_mutex_t runMu; double t0; } Conv;
 static Conv *conv; static unsigned convN; /* the current one, under mu */
 static void conv_unref(Conv *c) { /* the last holder frees it (the run in progress, the opening thread, the current slot) */
   pthread_mutex_lock(&mu); int last = --c->refs == 0; pthread_mutex_unlock(&mu); if (!last) return;
@@ -261,7 +261,7 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   pthread_t t; if (pthread_create(&t, NULL, conv_open, c)) { c->state = -1; snprintf(c->err, sizeof c->err, "thread"); conv_unref(c); return; } pthread_detach(t);
 }
 int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info) {
-  pthread_mutex_lock(&mu); Conv *c = conv; int st = c ? c->state : -1;
+  pthread_mutex_lock(&mu); Conv *c = conv; int st = c && !c->copyFailed ? c->state : -1;
   if (c && st > 0) { if (c->info.indexed) snprintf(url, cap, "http://127.0.0.1:%d/h/%u/index.m3u8", port, c->id); else snprintf(url, cap, "http://127.0.0.1:%d/h/%u/all.ts", port, c->id);
     if (info) { memset(info, 0, sizeof *info); info->indexed = c->info.indexed; info->dur = c->info.dur; info->outCh = c->info.outCh; info->dvIn = c->info.dvIn; info->dvOut = c->info.dvOut;
       snprintf(info->vcodec, sizeof info->vcodec, "%s", c->info.vcodec); snprintf(info->path, sizeof info->path, "%s", c->info.path); } }
@@ -306,6 +306,8 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     int r = D->run(c->src, seg, from, fd_write, &fd, &c->stop, &st, err, sizeof err);
     if (r == 0) send_all(fd, "0\r\n\r\n", 5); /* (a run cut short ends without it: the player sees it incomplete) */
     c->rd.stop = &c->dead;
+    if (r == -1 && (c->flags & SBD_COPYAUDIO) && !c->stop) { /* a mux or input error ended the copy before the segment was complete */
+      pthread_mutex_lock(&mu); c->copyFailed = 1; snprintf(c->err, sizeof c->err, "%s", err); pthread_mutex_unlock(&mu); }
     if (seg >= 0 && r == 0) { pthread_mutex_lock(&mu); paceN++; paceLen += D->seg_dur(c->src, seg); paceWall += st.wall; paceRead += st.readWait; pthread_mutex_unlock(&mu); } /* (the pace: was the converter ahead of real time, and what held it) */
     if (seg < 0) fprintf(stderr, "[dts] stream from %.0f s: %s, %.1f MB, cpu %.1f s over %.0f s\n", from, r == 0 ? "to the end" : r == -2 ? "stopped" : err, st.bytes / 1048576.0, st.cpu, st.wall);
     else fprintf(stderr, "[dts] segment %d%s: %.1f-%.1f s, %s, %.0f KB, cpu %.0f ms, wall %.0f ms (reading %.0f), queue %.1f MB, %d MB\n", seg, st.fresh ? " (seek)" : "", D->seg_start(c->src, seg), D->seg_start(c->src, seg) + D->seg_dur(c->src, seg),
