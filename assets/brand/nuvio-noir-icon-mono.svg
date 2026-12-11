@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 160 160">
-  <title>Nuvio Noir · Aperture · Monochrome</title>
-  <path fill="#f8f7f2" fill-rule="evenodd"
-    d="M84 26C114 26 134 46 134 74C134 106 108 134 76 134C46 134 26 114 26 86C26 54 52 26 84 26Z
-       M47 71L98 47Q103 45 105 50L116 81Q118 86 113 89L62 113Q57 115 55 110L44 79Q42 74 47 71Z"/>
+  <title>Nuvio Noir · Refraction · Monochrome</title>
+  <path fill="#f8f7f2"
+    d="M31 122C25 123 22 119 23 113L36 43C38 35 43 30 51 28L58 26C65 24 71 27 75 34L101 77L107 46C109 39 113 35 120 33L129 30C136 28 140 32 138 39L125 114C124 122 118 127 111 129L102 132C94 134 88 131 84 124L57 79L51 109C49 116 45 119 39 121Z"/>
 </svg>

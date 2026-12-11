@@ -15,6 +15,7 @@ MASTER = BRAND / "nuvio-noir-icon.svg"
 LAUNCHER_ICON = BRAND / "nuvio-noir-icon-80.svg"
 SVG = "http://www.w3.org/2000/svg"
 ET.register_namespace("", SVG)
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
 
 def raster(scratch, source, target, size, *, corner_radius=0, mark_only=False):
@@ -24,11 +25,13 @@ def raster(scratch, source, target, size, *, corner_radius=0, mark_only=False):
     root.set("width", str(size))
     root.set("height", str(size))
     if mark_only or corner_radius:
-        background = root.find(f"{{{SVG}}}rect[@id='background']")
+        background = root.find(f"{{{SVG}}}g[@id='background']")
         if mark_only:
             root.remove(background)
         else:
-            background.set("rx", str(corner_radius))
+            surface = background.find(f"{{{SVG}}}g[@id='surface']")
+            for layer in surface:
+                layer.set("rx", str(corner_radius))
     vector = scratch / "render.svg"
     tree.write(vector, encoding="utf-8")
     subprocess.run(
@@ -41,16 +44,17 @@ def raster(scratch, source, target, size, *, corner_radius=0, mark_only=False):
 def app_icons(scratch):
     raster(scratch, LAUNCHER_ICON, ROOT / "packaging/webos/icon.png", 80)
     raster(scratch, BRAND / "nuvio-noir-icon-130.svg", ROOT / "packaging/webos/largeIcon.png", 130)
-    raster(scratch, MASTER, ROOT / "assets/icon.png", 256, corner_radius=24)
+    raster(scratch, MASTER, ROOT / "assets/icon.png", 256, corner_radius=33)
     raster(scratch, MASTER, ROOT / "assets/logo.png", 512, mark_only=True)
     raster(scratch, BRAND / "nuvio-noir-icon-mono.svg", ROOT / "assets/splashicon.png", 400)
-    raster(scratch, MASTER, ROOT / "docs/logo-pill.png", 1024, corner_radius=28)
+    raster(scratch, MASTER, ROOT / "docs/logo-pill.png", 1024, corner_radius=35)
 
 
 def concept_sheet(scratch):
     concepts = [
+        ("Refraction · selected", "A glass N catches the light along its folds.", None),
+        ("Aperture · previous", "A lens with a tilted widescreen opening.", "aperture.svg"),
         ("Fold", "A continuous N with cut ends.", "fold.svg"),
-        ("Aperture · selected", "A lens with a tilted widescreen opening.", None),
         ("Frame cut", "A wide film frame cut on the diagonal.", "frame-cut.svg"),
         ("Light leak", "A pool of projection light catches a hard edge.", "light-leak.svg"),
     ]
