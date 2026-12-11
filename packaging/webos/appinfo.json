@@ -8,7 +8,7 @@
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "bgColor": "#07080d",
-  "iconColor": "#080b15",
+  "iconColor": "#0d0f17",
   "splashBackground": "assets/splash/webos-splash.png",
   "resolution": "1920x1080",
   "requiredPermissions": ["all", "settings.query", "systemconfig.query", "application.launcher", "physicaldevice.query"],

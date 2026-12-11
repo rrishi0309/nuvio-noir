@@ -1,12 +1,12 @@
 # Nuvio Noir · Optical Refraction Splash & Brand Artwork
 
-Cinematic launch experience, redesigned obsidian-sapphire optical crystal **N** icon, seamless LG webOS system splash handoff, and cohesive dark-cinema artwork for **Nuvio Noir** (native C11 / SDL2 / GLES2 for LG OLED65C6 on webOS 26).
+Cinematic launch experience built around an obsidian-sapphire optical crystal **N** (splash only), seamless LG webOS system splash handoff, and cohesive dark-cinema artwork for **Nuvio Noir** (native C11 / SDL2 / GLES2 for LG OLED65C6 on webOS 26).
 
 ## Seamless webOS → In-App Handoff
 
 1. **webOS System Launch Splash** (`packaging/webos/appinfo.json` → `"splashBackground": "assets/splash/webos-splash.png"`):
    - 1920×1080 RGB PNG composited directly from the same runtime textures (`backdrop.jpg`, 14% additive `caustics.jpg`, 92% alpha `mark.png`) at exact layout coordinates `(960, 430)`, mark size `356×356`, caustics `1280×720`.
-   - `bgColor` (`#07080d`) and `iconColor` (`#080b15`) match the obsidian edge tone so there is zero flash before the image loads.
+   - `bgColor` (`#07080d`) matches the obsidian edge tone so there is zero flash before the image loads. `iconColor` stays `#0d0f17` for the Refraction launcher icon.
    - No text on the system splash (per LG webOS guidelines), preventing localization or scaling jumps.
 2. **In-App Frame 0 (`t = 0.00 s`)** — [frame-01-start.png](frame-01-start.png):
    - Renders the exact same backdrop, 14% additive caustics, and 92% alpha crystal **N** at `(960, 430)` (`356×356`). Zero jump on handoff.
@@ -52,13 +52,12 @@ if (splash_art_uri(SB_ART_LOGIN_BACKDROP, uri, sizeof uri)) {
 
 Source renders from Nano Banana 3 live in `docs/design/splash/sources/` (not bundled into the webOS IPK). All generation prompts are recorded in [PROMPTS.md](PROMPTS.md), and the brief for the remaining quota-blocked secondary `assets/art/` renders is in [ART-BRIEF.md](ART-BRIEF.md).
 
-Run:
+**The launcher icon stays Refraction.** The owner chose it, and `tools/brand/render-icons.sh` still renders it from
+`assets/brand/nuvio-noir-icon.svg`. The crystal N appears only in the splash (`assets/splash/mark.png`).
 
-```bash
-bash tools/brand/render-icons.sh
-```
-
-to rebuild all derived icons, splash layers, `webos-splash.png`, `assets/art/` assets, and the launcher comparison sheet ([icon-showcase.png](icon-showcase.png)).
+The splash layers, `webos-splash.png` and the `assets/art/` files are committed as finished assets. The script that
+derived them from the source renders also re-rendered the launcher icon, so it was not kept. It is in git history at
+commit `afaef96d` (`tools/brand/render.py`) if the layers need rebuilding. Don't let it overwrite the launcher icons.
 
 ## Captures & Visual Index
 
@@ -67,4 +66,4 @@ to rebuild all derived icons, splash layers, `webos-splash.png`, `assets/art/` a
 - Frame 2 (mid light sweep & caustics ignition): [frame-02-sweep.png](frame-02-sweep.png)
 - Frame 3 ("Built by Rishi Ramesh" hero reveal): [frame-03-built-by.png](frame-03-built-by.png)
 - Frame 4 (dissolve exit into live Home): [frame-04-exit.png](frame-04-exit.png)
-- Redesigned launcher icon showcase: [icon-showcase.png](icon-showcase.png)
+- Crystal N study (not adopted as the launcher icon): [icon-showcase.png](icon-showcase.png)
