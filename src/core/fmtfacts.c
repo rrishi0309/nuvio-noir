@@ -1,10 +1,26 @@
-/* The format strip's data model. App builds compile it, and the host tests exercise it until the strip is wired in. */
+/* Source predictions and playback observations for the format strip. */
 #include "core/fmtfacts.h"
 #include "core/soundpath.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef SB_BEST_PURE
+#include "platform/plat.h"
+
+FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
+  FmtFactsInput in = { .caps = best_caps(), .pass = best_audio_passthrough(), .dtsMode = best_dts_mode(),
+                       .dtsUnavailable = best_learned("dts") == 0, .learned = best_learned,
+                       .nativeDvMkv = best_native_dv_mkv(plat_device_name()), .durMin = durMin,
+                       .mbps = best_net_mbps(), .audioLang = audioLang, .immersive = -1 };
+#if SB_WEBOS
+  const SoundPath *path = best_sound_path();
+  in.noAtmos = path->out == SOUND_OUT_ARC ||
+               (path->out == SOUND_OUT_EARC && path->digital == SOUND_DIGITAL_PCM);
+#endif
+  return in;
+}
+#endif
 
 static void chip(FmtChip *c, FmtChipState state, const char *word, const char *plays) {
   c->state = state;
@@ -131,7 +147,7 @@ static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const c
         chip(c, FMT_FALLBACK, "DV 7", "8.1");
       else
         chip(c, seen == 1 ? FMT_EXACT : FMT_UNKNOWN, seen == 1 || p7 ? name : "DV", NULL);
-    } else if (in->caps && in->caps->dv && route == FMT_ROUTE_DIRECT && !p7)
+    } else if (in->caps && in->caps->dv && route == FMT_ROUTE_DIRECT && *prof && !p7)
       chip(c, FMT_EXACT, name, NULL);
     else if (base && in->caps && !in->caps->dv && in->caps->hdr)
       chip(c, FMT_FALLBACK, "DV", "HDR10");
@@ -154,6 +170,8 @@ static void dolby_word(const char *audio, char *out, size_t cap, int dd) {
 static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const char *label, int convert,
                  FmtRoute route) {
   int codec = sound_codec(audio), atmos = strstr(audio, "Atmos") != NULL, immersive = in->observed ? in->immersive : -1;
+  if (in->noAtmos)
+    immersive = 0;
   char name[32];
   dolby_word(audio, name, sizeof name, 0);
   if (codec == SOUND_TRUEHD)
@@ -205,7 +223,7 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
     }
     return c->state == FMT_EXACT;
   }
-  if (codec == SOUND_TRUEHD && atmos && immersive == 0) {
+  if (codec == SOUND_TRUEHD && atmos && (immersive == 0 || !(in->pass & SOUND_PASS_TRUEHD))) {
     chip(c, FMT_FALLBACK, name, "TrueHD");
     return 0;
   }
@@ -303,6 +321,8 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     prediction.observed = prediction.immersive >= 0;
   }
   int atmosHere = sound(&out->audio, &prediction, audio, label, convert, route);
+  out->dvHere = dvHere || (out->range.state == FMT_FALLBACK && !strcmp(out->range.text, "DV 7 > 8.1"));
+  out->atmosHere = atmosHere;
   if (dts && !convert && !nativeDts && !sound_codec_passes(codec, in->pass) && !in->convertedAudio)
     chip(&out->audio, FMT_UNKNOWN, audio, NULL);
   int av1 = !strcmp(tags.codec, "AV1");
@@ -339,6 +359,38 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     why_line(out->why, sizeof out->why, dvHere, atmosHere, route == FMT_ROUTE_DIRECT, out->instant,
              eligible && in->mbps > 0 && need > 0 && best_rate_fits(&rate),
              langs.pri[0] && best_lang_tier(s, &langs) == 0);
+}
+
+/* Format names describe named media and the route it can use. Unknown chips are omitted. */
+void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap) {
+  if (!cap)
+    return;
+  out[0] = 0;
+  if (f->out)
+    return;
+  const FmtChip *chips[] = { &f->range, &f->audio, &f->res };
+  size_t used = 0;
+  for (size_t i = 0; i < sizeof chips / sizeof *chips; i++) {
+    const FmtChip *c = chips[i];
+    if (c->state == FMT_UNKNOWN || !strcmp(c->text, "HDR"))
+      continue;
+    const char *word = c->text, *sep = used ? " · " : "";
+    const char *arrow = strstr(word, " > ");
+    int n;
+    if (i == 0 && f->dvHere)
+      n = snprintf(out + used, cap - used, "%sDolby Vision%s", sep, arrow ? " (8.1)" : "");
+    else if (arrow) {
+      const char *from = strstr(word, " Atmos");
+      n = snprintf(out + used, cap - used, "%s%.*s → %s", sep, (int)((from && from < arrow ? from : arrow) - word),
+                   word, arrow + 3);
+    } else
+      n = snprintf(out + used, cap - used, "%s%s", sep, word);
+    if (n < 0 || (size_t)n >= cap - used) {
+      out[used] = 0;
+      break;
+    }
+    used += (size_t)n;
+  }
 }
 
 /* ---- the player (SPEC 5.5): the TV's reports first, then the app's decisions; the label alone is unknown ---- */

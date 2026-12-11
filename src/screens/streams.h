@@ -5,5 +5,6 @@ void streams_empty_note(const char *text); /* after streams_show: the words inst
 void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *epLabel);
 void streams_close(int instant);
 int streams_open(void);
+const char *streams_title_badges(const char *type, const char *vid);
 void streams_invalidate_cache(void); /* the next streams_show asks the addons again */
 #endif

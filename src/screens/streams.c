@@ -9,6 +9,7 @@
 #include "core/app.h"
 #include "core/audiolang.h"
 #include "core/best.h"
+#include "core/fmtfacts.h"
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "ui/gfx.h"
@@ -106,6 +107,7 @@ static struct {
   /* measured once, not per frame: each row's header line (in layout), the chips' words and widths (chipsLaid), the
    * total */
   char nm[MAXITEMS][600];
+  char badges[MAXITEMS][220];
   int total, chipsLaid;
   char chLbl[MAXG + 1][120], chCnt[MAXG + 1][12];
   float chW[MAXG + 1];
@@ -943,6 +945,7 @@ static void layout(void) {
   S.laid = 1;
   float y = 0;
   int lastG = -2;
+  FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
   for (int i = 0; i < S.n; i++) {
     int g = S.itemGroup[i];
     S.headY[i] = -1;
@@ -954,15 +957,27 @@ static void layout(void) {
       lastG = g;
     char *nm = S.nm[i];
     row_name(i, nm, sizeof S.nm[i]);
+    FmtFacts f;
+    fmtfacts(S.items[i], &in, &f);
+    fmtfacts_badges(&f, S.badges[i], sizeof S.badges[i]);
     const char *ds = row_desc(i);
     int ico = S.kind[i] != R_PLAIN;
     float cacheW = stream_cache_icon(S.items[i]) ? CACHE_ICO + 12 : 0;
     int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 600, 0.2f),
         dl = ds[0] ? text_wrap_count(ds, LW - 48, DS_MAX, DS_PX, 400, 0) : 0;
     S.itemY[i] = y;
-    S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + 20;
+    S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + (S.badges[i][0] ? DS_LH : 0) + 20;
     y += S.itemH[i] + 8;
   }
+}
+const char *streams_title_badges(const char *type, const char *vid) {
+  if (!S.key[0] || strcmp(type, S.type) || strcmp(vid, S.vid))
+    return "";
+  layout();
+  for (int i = 0; i < S.n; i++)
+    if (S.kind[i] == R_BEST || S.kind[i] == R_RESUME)
+      return S.badges[i];
+  return S.n == 1 ? S.badges[0] : "";
 }
 static void tick(float dt) {
   tween_tick(&S.x, dt > 0.034f ? 0.034f : dt);
@@ -1374,6 +1389,11 @@ a name line and two lines of words in the waiting look), fading down the list */
     int nl = text_draw_wrapped(nm, tx, ty + (NM_LH - text_line_height(NM_PX)) / 2,
                                LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 600, nc, 0.2f, al, NM_LH);
     ty += nl * NM_LH + 8;
+    if (S.badges[i][0]) {
+      text_draw(S.badges[i], rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? ACC_FG : WHITE_A(232), 0,
+                LW - 48, al);
+      ty += DS_LH;
+    }
     if (ds[0])
       text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48,
                         DS_MAX, DS_PX, 400, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);

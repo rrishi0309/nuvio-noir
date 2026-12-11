@@ -2360,6 +2360,13 @@ static void draw(void) {
   y += 22;
   meta_draw_p(&DC.mp[drewLogo ? 1 : 0], lx, y, WHITE_A(230), al);
   y += text_line_height(27);
+  char vid[80];
+  const char *formats = play_target(vid, sizeof vid) ? streams_title_badges(D.p.it.type, vid) : "";
+  if (*formats) {
+    y += 10;
+    text_draw(formats, lx, y, 24, 600, WHITE_A(230), 0, W * 0.68f, al);
+    y += text_line_height(24);
+  }
   /* the facts: the awards in gold, the country */
   if (D.nfacts) {
     y += 12;

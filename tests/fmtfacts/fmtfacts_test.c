@@ -255,6 +255,22 @@ int main(void) {
   in.caps = NULL;
   chip(facts("AV1", "").video, FMT_UNKNOWN, "AV1 ?");
   in.caps = &c6;
+  char badges[220];
+  f = facts("4K DV 8.1 E-AC-3 JOC", "example.mp4");
+  fmtfacts_badges(&f, badges, sizeof badges);
+  assert(!strcmp(badges, "Dolby Vision · DD+ Atmos · 4K"));
+  in.noAtmos = 1;
+  f = facts("DV 8.1 E-AC-3 JOC", "example.mp4");
+  fmtfacts_badges(&f, badges, sizeof badges);
+  assert(!strstr(badges, "Atmos"));
+  in.noAtmos = 0;
+  in.pass = 0;
+  f = facts("HDR10+ DTS 5.1", "example.mkv");
+  fmtfacts_badges(&f, badges, sizeof badges);
+  assert(!strcmp(badges, "HDR10+ → HDR10 · DTS → DD 5.1"));
+  f = facts("DV Opus", "example.mkv");
+  fmtfacts_badges(&f, badges, sizeof badges);
+  assert(!*badges);
   strip_tests();
   puts("Format facts passed");
 }
