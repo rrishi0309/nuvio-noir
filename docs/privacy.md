@@ -12,9 +12,9 @@ Casting on LG and Android responds to compatible applications on the local netwo
 
 ## Accounts and updates
 
-Nuvio Noir stores your session on the device. Signing out of Nuvio on the TV only ends the TV session. Signing in, using a locked profile, or syncing an account sends the information required by the selected service. A Nuvio sign-in can send the device's name and type to create the QR session. A built-in subtitles request may send a video ID, size and hash, and an external addon can receive the file name as well.
+Nuvio Noir stores your session on the device. Signing out of Nuvio on the TV only ends the TV session. Signing in, using a locked profile, or syncing an account sends the information required by the selected service. A Nuvio sign-in can send the device's name and type to create the QR session. Account requests only go to the configured service endpoints. Nuvio addon failure logs include the hostname and HTTP status. A built-in subtitles request may send a video ID, size and hash, and an external addon can receive the file name as well.
 
-The automatic update check runs after startup and about every six hours while the app stays open. The release manifest and GitHub fallback receive ordinary connection and app-version information. They receive no account, device identifier or watch history. Downloading an update is a separate action and uses the package digest when available.
+The automatic update check runs after startup and about every six hours while the app stays open. The release manifest and GitHub fallback receive ordinary connection and app-version information. They receive no account, device identifier or watch history. Downloading an update is a separate action and verifies the package's SHA-256 digest.
 
 ## Crash information
 
