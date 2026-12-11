@@ -765,15 +765,53 @@ static unsigned choose(const char *type, const char *vid, int durMin, StreamPart
 unsigned best_choose(const char *type, const char *vid, int durMin, BestStatusCb status, BestDoneCb done, void *ud) {
   warm_cancel(); return choose(type, vid, durMin, NULL, status, done, ud);
 }
+/* development only (SB_STREAMS_DEMO=1): the title page's look-up answered after 1.2 s by three made-up add-ons, so
+   Nuvio Noir's title page and Sources can be looked at and shot without an account. Placeholder release names and
+   addresses that go nowhere: nothing here plays */
+static struct { unsigned tok, n; double at; int dur; StreamPartCb part; BestDoneCb done; void *ud; } DM;
+static void demo_answer(void) {
+  static const struct { int g, p2p; const char *n, *t; } R[] = {
+    { 0, 0, "[RD+] Addon A\n4K DV", "Release.Name.2160p.WEB-DL.DV.HDR10.DDP5.1.Atmos.H.265-GRP\n\xf0\x9f\x92\xbe 18.4 GB" },
+    { 0, 0, "[RD+] Addon A\n4K DV", "Release.Name.2160p.UHD.BluRay.REMUX.DV.HDR.HEVC.TrueHD.Atmos.7.1-GRP\n\xf0\x9f\x92\xbe 58.2 GB" },
+    { 0, 0, "[RD+] Addon A\n4K HDR", "Release.Name.2160p.BluRay.x265.HDR10.DTS-HD.MA.5.1-GRP\n\xf0\x9f\x92\xbe 32.1 GB" },
+    { 0, 0, "[RD+] Addon A\n4K", "Release.Name.2160p.WEB-DL.HDR10Plus.DDP5.1.H.265-GRP\n\xf0\x9f\x92\xbe 16.9 GB" },
+    { 0, 0, "[RD+] Addon A\n1080p", "Release.Name.1080p.BluRay.x264.DTS-HD.MA.5.1-GRP\n\xf0\x9f\x92\xbe 14.0 GB" },
+    { 0, 0, "[RD+] Addon A\n1080p", "Release.Name.1080p.WEB-DL.DDP5.1.Atmos.H.264-GRP\n\xf0\x9f\x92\xbe 7.2 GB" },
+    { 0, 0, "[RD download] Addon A\n4K DV", "Release.Name.2160p.WEB-DL.DV.DDP5.1.Atmos-GRP\n\xf0\x9f\x92\xbe 21.3 GB" },
+    { 0, 0, "[RD download] Addon A\n1080p", "Release.Name.1080p.WEBRip.x265.10bit.AAC5.1-GRP\n\xf0\x9f\x92\xbe 3.1 GB" },
+    { 1, 1, "Addon B\n4K DV | HDR", "Release.Name.2160p.WEB-DL.DV.DDP5.1.Atmos.H.265-GRP\n\xf0\x9f\x91\xa4 412 \xf0\x9f\x92\xbe 19.8 GB" },
+    { 1, 1, "Addon B\n4K", "Release.Name.2160p.BluRay.REMUX.HEVC.DTS-X.7.1-GRP\n\xf0\x9f\x91\xa4 58 \xf0\x9f\x92\xbe 61.0 GB" },
+    { 1, 1, "Addon B\n1080p", "Release.Name.1080p.WEB-DL.DDP5.1.H.264-GRP\n\xf0\x9f\x91\xa4 1204 \xf0\x9f\x92\xbe 6.1 GB" },
+    { 1, 1, "Addon B\n1080p", "Release.Name.1080p.BluRay.x264.AC3.5.1-GRP\n\xf0\x9f\x91\xa4 233 \xf0\x9f\x92\xbe 9.8 GB" },
+    { 1, 1, "Addon B\n720p", "Release.Name.720p.WEBRip.AAC2.0-GRP\n\xf0\x9f\x91\xa4 3 \xf0\x9f\x92\xbe 1.2 GB" },
+    { 2, 0, "Addon C\n1080p", "Release Name 1080p WEB-DL EAC3 5.1\n4.2 GB" },
+    { 2, 0, "Addon C\n720p", "Release Name 720p HDTV AAC 2.0\n1.4 GB" },
+  };
+  enum { NR = sizeof R / sizeof *R };
+  static const char *const A[3] = { "Addon A", "Addon B", "Addon C" };
+  StreamPartCb part = DM.part; BestDoneCb done = DM.done; void *ud = DM.ud; DM.tok = 0;
+  Stream *all = calloc(NR, sizeof *all); if (!all) { if (done) done(NULL, NULL, ud); return; }
+  for (int i = 0; i < NR; i++) { Stream *s = &all[i]; snprintf(s->addon, sizeof s->addon, "%s", A[R[i].g]); snprintf(s->name, sizeof s->name, "%s", R[i].n); snprintf(s->title, sizeof s->title, "%s", R[i].t); s->p2p = R[i].p2p;
+    if (s->p2p) snprintf(s->url, sizeof s->url, "p2p://%040d/0", i + 1); else snprintf(s->url, sizeof s->url, "https://example.invalid/demo/%d", i); }
+  for (int g = 0; g < 3; g++) { StreamGroup G; memset(&G, 0, sizeof G); snprintf(G.name, sizeof G.name, "%s", A[g]);
+    for (int i = 0; i < NR; i++) if (R[i].g == g) G.n++;
+    G.items = malloc((size_t)G.n * sizeof *G.items); if (!G.items) continue; int k = 0; for (int i = 0; i < NR; i++) if (R[i].g == g) G.items[k++] = all[i];
+    if (part) part(&G, g, ud); else free(G.items); } /* (the receiver keeps the items, or frees them) */
+  const Stream *L[NR]; for (int i = 0; i < NR; i++) L[i] = &all[i];
+  BestRate r; const Stream *s = best_pick(L, NR, DM.dur, best_caps(), -1, &r);
+  if (done) done(s, s ? &r : NULL, ud); free(all); }
 unsigned best_choose_warm(const char *type, const char *vid, int durMin, StreamPartCb part, BestDoneCb done, void *ud) {
   if (F.on) { if (done) done(NULL, NULL, ud); return 0; }
+  { static int demo = -1; if (demo < 0) demo = getenv("SB_STREAMS_DEMO") != NULL;
+    if (demo) { best_caps_probe(NULL, NULL); DM.tok = 0xD0000000u | (++DM.n & 0xFFFFFFu); DM.at = app_now() + 1.2; DM.dur = durMin; DM.part = part; DM.done = done; DM.ud = ud; return DM.tok; } }
   return choose(type, vid, durMin, part, NULL, done, ud);
 }
-void best_choose_cancel(unsigned tok) { if (F.on && F.tok == tok) flow_end(); }
+void best_choose_cancel(unsigned tok) { if (DM.tok && DM.tok == tok) DM.tok = 0; if (F.on && F.tok == tok) flow_end(); }
 
 void best_tick(void) {
   static unsigned frame; if (frame == app_frame() && frame) return; frame = app_frame(); /* safe to call from more than one place */
   warm_tick(); sound_tick();
+  if (DM.tok && app_now() >= DM.at) demo_answer(); /* (development) */
   int cr = 0, csure = 0, ccfg = -1, sr = 0, sok = 0; TvCaps c; double mb = 0;
   pthread_mutex_lock(&mailMu); if (mail.capsReady) { cr = 1; c = mail.caps; csure = mail.capsSure; ccfg = mail.dtsCfg; mail.capsReady = 0; } if (mail.speedReady) { sr = 1; sok = mail.speedOk; mb = mail.mbps; mail.speedReady = 0; } pthread_mutex_unlock(&mailMu);
   if (cr) caps_landed(&c, csure, ccfg);

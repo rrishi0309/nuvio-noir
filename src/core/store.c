@@ -75,7 +75,11 @@ static void touch_key(const char *k) { ttouch(tree_of(k)); if (personSetHook && 
 /* the Appearance studio's previews (screens/board.c): a value read in place of the kept one while it is shown, never saved nor synced */
 static struct { char k[32], v[64]; } prevKV[8]; static int nPrev;
 const char *store_kept(const char *k, const char *def) { cJSON *v = find(k); return cJSON_IsString(v) && v->valuestring ? v->valuestring : def; }
-const char *store_get(const char *k, const char *def) { for (int i = 0; i < nPrev; i++) if (!strcmp(prevKV[i].k, k)) return prevKV[i].v; return store_kept(k, def); }
+/* a default that follows another setting, for a key the user never set: under Nuvio Noir (homeStyle 4) "Play the best
+   stream automatically" is on (docs/design/SPEC.md 3.2), so Settings shows what Play does; a choice made always wins */
+static const char *follow_default(const char *k) { return !strcmp(k, "autoBest") && !strcmp(store_get("homeStyle", "0"), "4") ? "true" : NULL; }
+const char *store_get(const char *k, const char *def) { for (int i = 0; i < nPrev; i++) if (!strcmp(prevKV[i].k, k)) return prevKV[i].v;
+  const char *v = store_kept(k, NULL), *f; return v ? v : (f = follow_default(k)) ? f : def; }
 void store_preview(const char *k, const char *v) { int i = 0; while (i < nPrev && strcmp(prevKV[i].k, k)) i++;
   if (!v) { if (i < nPrev) { prevKV[i] = prevKV[--nPrev]; serial++; } return; }
   if (i == nPrev) { if (nPrev >= 8) return; nPrev++; snprintf(prevKV[i].k, sizeof prevKV[i].k, "%s", k); } else if (!strcmp(prevKV[i].v, v)) return;
