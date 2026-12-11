@@ -6,9 +6,6 @@ static unsigned passthrough;
 unsigned best_audio_passthrough(void) {
   return passthrough;
 }
-int best_dts_mode(void) {
-  return 1;
-}
 int best_learned(const char *what) {
   (void)what;
   return -1;
@@ -19,8 +16,51 @@ void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   strcpy(pri, "eng");
   fb[0] = 0;
 }
+int video_audio_unsupported(void) {
+  return 0;
+}
+
+static void atmos_source_evidence(void) {
+  MkvAudio tracks[] = { { .codec = "A_EAC3", .lang = "eng" }, { .codec = "A_EAC3", .lang = "spa" } };
+  static const char *const names[] = { "DDP5.1 Atmos", "DD+ Atmos", "DDPA5.1", "EAC3 JOC", "ᴬᵀᴹᴼˢ", "Atmos" };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+    snprintf(P.st.filename, sizeof P.st.filename, "Release.%s.mkv", names[i]);
+    assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_LABEL);
+  }
+  strcpy(tracks[1].lang, "en");
+  assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_UNPROVEN);
+  tracks[1].lang[0] = 0;
+  assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_UNPROVEN);
+  strcpy(tracks[0].name, "English JOC");
+  assert(audio_file_atmos(tracks, 2, 0) == VID_ATMOS_NAME);
+  tracks[0].name[0] = 0;
+  strcpy(P.st.filename, "Release.TrueHD Atmos / DD+ 5.1.mkv");
+  assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_UNPROVEN);
+  strcpy(P.st.filename, "Release.TrueHD Atmos / DD+ JOC 5.1.mkv");
+  assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_LABEL);
+  strcpy(tracks[0].codec, "A_AC3");
+  assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_UNPROVEN);
+}
+
+static void dolby_tv_readings(void) {
+  VidTrack track = { .immersive = "none" };
+  assert(!dv_immersive_stable(&track, 1, 5));
+  assert(!dv_immersive_stable(&track, 1, 7));
+  assert(dv_immersive_stable(&track, 1, 8));
+  assert(!dv_immersive_stable(&track, 2, 15)); /* same value from a different load */
+  strcpy(track.immersive, "unknown");
+  assert(!dv_immersive_stable(&track, 2, 18));
+  track.immersive[0] = 0;
+  assert(!dv_immersive_stable(&track, 2, 19));
+  P.dts.fmp4 = DV_FMP4;
+  assert(!hls_video_refused("source failed to read codec parameters", 1));
+  assert(!hls_video_refused("unsupported video codec", 0));
+  assert(hls_video_refused("unsupported video codec", 1));
+}
 
 int main(void) {
+  atmos_source_evidence();
+  dolby_tv_readings();
   AudioTracks a = { .nFile = 2,
                     .map = { -1, -1, -1 },
                     .file = { { .codec = "A_TRUEHD", .lang = "eng", .channels = 8, .def = 1 },

@@ -3108,6 +3108,23 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
   }
   return file ? FILE_AUDIO_ID + i : v->idx;
 }
+#if SB_WEBOS
+static int dv_immersive_stable(const VidTrack *track, unsigned gen, double now) {
+  if (!track->immersive[0]) {
+    P.dts.immersiveAt = 0;
+    return 0; /* An absent field says nothing about what the TV rendered. */
+  }
+  if (!P.dts.immersiveAt || gen != P.dts.immersiveGen || track->idx != P.dts.immersiveTrack ||
+      strcasecmp(P.dts.immersive, track->immersive)) {
+    P.dts.immersiveAt = now;
+    P.dts.immersiveGen = gen;
+    P.dts.immersiveTrack = track->idx;
+    snprintf(P.dts.immersive, sizeof P.dts.immersive, "%s", track->immersive);
+    return 0;
+  }
+  return now - P.dts.immersiveAt >= 3;
+}
+#endif
 static void dv_immersive_tick(void) {
 #if SB_WEBOS
   if (!dv_auto_learns() || !P.dts.dv || !P.dts.copyA || !P.liveT0 || now_() - P.liveT0 < 5 ||
@@ -3116,21 +3133,9 @@ static void dv_immersive_tick(void) {
   if (!P.dts.joc || video_state() != VID_PLAYING || !video_live())
     return;
   VidTrack track;
-  if (!video_audio_report(&track) || !track.immersive[0]) {
-    P.dts.immersiveAt = 0;
-    return; /* An absent field says nothing about what the TV rendered. */
-  }
-  unsigned gen = video_load_generation();
-  double now = now_();
-  if (!P.dts.immersiveAt || gen != P.dts.immersiveGen || track.idx != P.dts.immersiveTrack ||
-      strcasecmp(P.dts.immersive, track.immersive)) {
-    P.dts.immersiveAt = now;
-    P.dts.immersiveGen = gen;
-    P.dts.immersiveTrack = track.idx;
-    snprintf(P.dts.immersive, sizeof P.dts.immersive, "%s", track.immersive);
-    return;
-  }
-  if (now - P.dts.immersiveAt < 3)
+  if (!video_audio_report(&track))
+    track.immersive[0] = 0;
+  if (!dv_immersive_stable(&track, video_load_generation(), now_()))
     return;
   int profile5 = P.dts.dv == 5;
   const char *lesson =
@@ -3290,9 +3295,14 @@ static void dts_conv_tick(void) {
 /* the TV's player refused the HLS segments' video format (webOS: 201, or a codec named); any other error says nothing
    about the TV. videoErr: the TV's player gave an error (not a timeout, not the sound refused) */
 static int hls_video_refused(const char *why, int videoErr) {
-  return videoErr && !video_audio_unsupported() &&
-         (tv_code(why, 201, 201) || (P.dts.dv == 5 ? strcasestr(why, "video codec or format not supported") != NULL
-                                                   : (strstr(why, "Codec") || strstr(why, "codec"))));
+  if (!videoErr || video_audio_unsupported())
+    return 0;
+  if (tv_code(why, 201, 201))
+    return 1;
+  if (P.dts.fmp4 || P.dts.dv == 5)
+    return strcasestr(why, "video codec or format not supported") || strcasestr(why, "unsupported video codec") ||
+           strcasestr(why, "video codec not supported");
+  return strcasestr(why, "codec") != NULL;
 }
 static void dts_conv_failed(const char *why, int videoErr) {
   if (P.r81.on) { /* (#81: no retry, no original stream) */
@@ -3426,7 +3436,7 @@ static void dts_tick(void) {
   int rejected = !P.dts.nativeOrd && unsup && (hidden || (j >= 0 && audio_native_current() == a.native[j].idx));
   if (SB_HAS_DTS && !P.dts.fellBack && dts_allowed(kind) &&
       (aud_convert_needed(codec) || (hidden && !pass) || rejected)) {
-    if (kind == 1 && !pass && !best_dts_mode() && rejected && dts_native_sure(&a, j))
+    if (kind == 1 && !pass && !best_dts_mode() && rejected && dts_native_sure(&a, j) && dv_auto_learns())
       best_learn("dts", 0); /* (only the TV's own DTS track, surely the one playing, refused) */
     if (ord < 0 && !a.nFile) {
       ord = j; /* the platform supplied the complete list for this container */
