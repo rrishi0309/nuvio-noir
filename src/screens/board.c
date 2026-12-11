@@ -1342,7 +1342,7 @@ static void board_tick(float dt) {
     else if (sp && b->nfeat && !topNav.active && !b->scoped[0] && b->heroSet && b->heroSpot) { const Item *it = &b->hero; char pu[512], lu[512]; accent_scope(it->id, sb_poster_of(it, pu, sizeof pu), sb_logo_of(it, lu, sizeof lu)); snprintf(b->scoped, sizeof b->scoped, "%s", it->id); }
     if (b->featAt && app_now() >= b->featAt) { b->featAt = 0;
       if (sp && !topNav.active && !fy_car(b)) { if (app_idle() < FEAT_SECS - 0.25) feat_arm(b); else feat_go(b, 1); } } } /* (something pressed meanwhile: its timer starts again) */
-  if (b->heroPending && app_now() >= b->heroAt && !(b->kind == 0 && style_shown() == LY_NOIR && app_idle() < DWELL_HERO)) { b->heroPending = 0; hero_apply(b); } /* (Noir: never while a key repeats) */
+  if (b->heroPending && app_now() >= b->heroAt && !(b->kind == 0 && style_shown() == LY_NOIR && app_idle() < DWELL_HERO && !b->fastBg)) { b->heroPending = 0; hero_apply(b); } /* (Noir: never while a key repeats; back on Home from a page, at once) */
   hero_tick(b, dt); logos_ahead(b, 0);
   /* the rows above the focused one scroll out of the way and fade as they go (0.14 s); only the focused row and
      the next one are shown, a row coming into view fades in (0.28 s) */

@@ -97,7 +97,8 @@ float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int alig
 #define PH_SPEED 760.0f /* units a second: a light crosses a poster in about a third of a second, one every 1.8 s */
 #define PH_PEAK 0.085f  /* the light's strength at its middle: low, a gleam on frosted glass, never a white band */
 #define PH_HALF 440.0f  /* half the light's width */
-#define PH_TINT RGB(0xdc, 0xd8, 0xf2) /* a cool lavender white: the light takes the surface's hue */
+static int cardNoir; /* Nuvio Noir's cards (card_noir, below) */
+#define PH_TINT (cardNoir ? C_TEXT1 : RGB(0xdc, 0xd8, 0xf2)) /* a cool lavender white: the light takes the surface's hue (Noir's: neutral, as its surfaces) */
 void gfx_xform_point(float *x, float *y); /* layout -> screen with the current transform (gfx.c) */
 static float ph_profile(float d) { float x = 1 - fabsf(d) / PH_HALF; if (x <= 0) return 0; return x * x * x * (x * (x * 6 - 15) + 10); } /* one wide soft swell: an S-curve (smootherstep) from the middle out, no core, no edge */
 /* the light's value (0..1) at a point of the tile (X in 0..PH_P, Y in 0..PH_VH); periodic in X */
@@ -170,7 +171,7 @@ static float ph_at(float ph, int rtl, float x, float y) {
   gfx_xform_point(&x, &y); float X = ph_lx(x, rtl) - ph; X = fmodf(X, PH_P); if (X < 0) X += PH_P;
   return ph_tile(X, clampf(y - PH_Y0, 0, PH_VH));
 }
-#define PH_SURF RGB(0x1e, 0x1c, 0x27)
+#define PH_SURF (cardNoir ? C_SURF2 : RGB(0x1e, 0x1c, 0x27)) /* (Noir: SPEC 2's neutral surface, never the purple) */
 void ph_surface(float x, float y, float w, float h, float r) { gfx_rrect_v(x, y, w, h, r, col_mix(PH_SURF, 0xffffffffu, 0.062f), col_mix(PH_SURF, 0xffffffffu, 0.014f)); if (w > 8 && h > 8) gfx_ring(x, y, w, h, r, 1, WHITE_A(12)); }
 void ph_box(float x, float y, float w, float h, float r) {
   if (w <= 0 || h <= 0) return;
@@ -305,7 +306,6 @@ int card_marks(const Item *it, float bx, float by, int dir) {
   return watched + inLib; }
 /* the Live now band's last card: All channels, a quiet glass tile with the live mark and its words */
 /* Nuvio Noir's cards (card_noir): corners of 24; a wide card's words inside it over a fade, a 4 px bar inset 12 */
-static int cardNoir;
 void card_noir(int on) { cardNoir = on; }
 #define CARD_RR (cardNoir ? RAD_CARD : CARD_R)
 static void allch_tile(float x, float y, float w, float h) { livewall_card(x, y, w, h, CARD_RR, 0); }
@@ -313,13 +313,13 @@ static void allch_tile(float x, float y, float w, float h) { livewall_card(x, y,
    from its middle; the bar under them, 4 high, 12 in from the edges (white: what is watched, the rest a quiet track) */
 static void noir_wide_foot(const Item *it, const CardPrep *cp, float x, float y, float w, float h) {
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT; float in = 16, tx = rtl ? x + w - in : x + in, bar = it->progress > 0 ? 12 + 4 + 10 : 14;
-  size_t nl = strlen(it->name); const char *ep = !strncmp(cp->lbl, it->name, nl) && cp->lbl[nl] == ' ' ? cp->lbl + nl + 2 : ""; /* (card_prep's label: the name, two spaces, "S2 E4") */
+  size_t nl = strlen(it->name); const char *ep = !strncmp(cp->lbl, it->name, nl) && cp->lbl[nl] == ' ' && cp->lbl[nl + 1] == ' ' ? cp->lbl + nl + 2 : ""; /* (both spaces there: never read past a label cut after the first) */ /* (card_prep's label: the name, two spaces, "S2 E4") */
   char sub[160]; snprintf(sub, sizeof sub, "%s%s%s", ep, ep[0] && cp->left[0] ? "  \xc2\xb7  " : "", cp->left);
   float l1 = text_line_height(T_META.px), l2 = sub[0] ? text_line_height(T_CAPTION.px) : 0, gh = h * 0.62f;
   gfx_rrect_v(x, y + h - gh, w, gh, RAD_CARD, BLACK_A(0), BLACK_A(224));
   float ty = y + h - bar - l2 - l1;
   text_draw(it->name, tx, ty, T_META.px, 600, C_TEXT1, 0, w - 2 * in, al);
-  if (sub[0]) text_draw(sub, tx, ty + l1, T_CAPTION.px, T_CAPTION.weight, C_TEXT2, 0, w - 2 * in, al);
+  if (sub[0]) text_draw(sub, tx, ty + l1, T_CAPTION.px, T_CAPTION.weight | TEXT_TNUM, C_TEXT2, 0, w - 2 * in, al); /* (its time left changes in place: tabular figures) */
   if (it->progress > 0) { float bw = w - 24, pw = fmaxf(bw * (it->progress > 1 ? 1 : it->progress), 4); /* (as noirkit's bar, from the reading side) */
     gfx_rrect(x + 12, y + h - 16, bw, 4, 2, WHITE_A(64)); gfx_rrect(rtl ? x + 12 + bw - pw : x + 12, y + h - 16, pw, 4, 2, C_TEXT1); } }
 static int card_body(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label, int loadArt) {

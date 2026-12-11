@@ -115,7 +115,7 @@ void btr_tick(float dt) {
                 board_spot_up(), pace_period() > 21.5, noir() ? (float)DWELL_LOAD : card_mode() ? 1.5f : 0 };
   if (homeedit_on()) { if (!f) v.blocked = 1; else { v.wait = stWait; bgt_now(); } } /* (the studio's preview: decided every frame, started without the usual rest) */
   if (card_mode()) { float x, y, w, h; if (!board_trailer_rect(&x, &y, &w, &h)) v.blocked = 1; } /* (in the poster: only a poster can grow; a wide or round card, the grid: none) */
-  if (noir()) { noir_lookup(f); bgt_now(); } /* (Noir: decided every frame, so it loads at DWELL_LOAD, not on the next one-second beat) */
+  if (noir()) { if (!v.blocked && !v.shedding) noir_lookup(f); bgt_now(); } /* (Noir: decided every frame, so it loads at DWELL_LOAD, not on the next one-second beat; nothing looked up behind the saver, a sheet or another app, or while frames run late) */
   bgt_tick(&v);
   if (handing && (player_art_full() || !player_open() || app_now() - handAt > 1.5)) { handing = 0; bgt_release_now(); B.under = 0; B.backing = 0; tween_set(&B.cover, 1); tween_set(&B.zoom, 1); tween_set(&B.melt, 0); } /* covered: now it goes */
   if (B.own && !player_open()) {

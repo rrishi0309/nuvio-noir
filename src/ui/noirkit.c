@@ -39,7 +39,7 @@ float nk_focus_begin(unsigned long long key, int focused, float x, float y, floa
     k = e->k.v; }
   float s = 1 + ui_motion_zoom(NX_LIFT) * k;
   gfx_scale_push(s, s, x + w / 2, y + h / 2);
-  if (!rm && k > 0.002f) gfx_shadow(x, y + 12, w, h, r, 30, BLACK_A((int)(140 * k)));
+  if (!rm && k > 0.002f) gfx_shadow_under(x, y + 12, w, h, r, 30, BLACK_A((int)(140 * k)), x, y, w, h, r); /* (the card is opaque: nothing filled under it) */
   return k;
 }
 void nk_ring(float x, float y, float w, float h, float r, float a) { if (a > 0.003f) gfx_ring_out(x, y, w, h, r, NX_RING_W, col_alpha(C_FOCUS, a)); }
@@ -109,11 +109,11 @@ void nk_progress(float x, float y, float w, float h, float played, float buffere
 }
 
 /* ---- key hints ---- */
-static unsigned seenMask; static int seenRead;
-static unsigned key_bit(int key) { return key > 0 && key < 32 ? 1u << key : 0; }
-static void seen_load(void) { if (seenRead) return; seenRead = 1; seenMask = (unsigned)strtoul(store_get("nkKeysSeen", "0"), NULL, 16); }
+static unsigned long long seenMask; static int seenRead; /* (64 bits: the number keys and the mic, slice G1, fit; the saved hex reads the same) */
+static unsigned long long key_bit(int key) { return key > 0 && key < 64 ? 1ull << key : 0; }
+static void seen_load(void) { if (seenRead) return; seenRead = 1; seenMask = strtoull(store_get("nkKeysSeen", "0"), NULL, 16); }
 void nk_key_seen(int key) {
-  unsigned b = key_bit(key); if (!b || key == K_CHAR || key == K_CURSOR_SHOW || key == K_CURSOR_HIDE) return;
-  seen_load(); if (seenMask & b) return; seenMask |= b; char v[16]; snprintf(v, sizeof v, "%x", seenMask); store_set("nkKeysSeen", v); }
+  unsigned long long b = key_bit(key); if (!b || key == K_CHAR || key == K_CURSOR_SHOW || key == K_CURSOR_HIDE) return;
+  seen_load(); if (seenMask & b) return; seenMask |= b; char v[24]; snprintf(v, sizeof v, "%llx", seenMask); store_set("nkKeysSeen", v); }
 int nk_key_was_seen(int key) { seen_load(); return (seenMask & key_bit(key)) != 0; }
 float nk_key_hint(float x, float y, int key, const char *label, uint32_t col, int alignRight) { return nk_key_was_seen(key) ? key_hint(x, y, key, label, col, alignRight) : 0; }
