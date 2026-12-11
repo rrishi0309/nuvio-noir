@@ -2,16 +2,20 @@
 """Record a Nuvio Noir Remote diagnostics session on the same network."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 import http.client
 from ipaddress import IPv4Address
 import json
+import math
 import os
 from pathlib import Path
 import re
 import socket
+import stat
 import sys
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 
@@ -21,7 +25,12 @@ LAN = (
     (0xc0a80000, 16), (0xa9fe0000, 16),
 )
 MAX_BODY = 4 * 1024 * 1024
-NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
+MAX_LOG_LINES = 500
+MAX_LINE = 4096
+MAX_SUMMARIES = 64
+MAX_SEQ = (1 << 53) - 1
+DIRECTORY_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError, RecursionError)
 
 
 class Feed:
@@ -64,21 +73,47 @@ class Feed:
         return data
 
 
+@contextmanager
 def output_directory():
-    base = (Path.home() / "nuvio-noir-diag").resolve()
+    home = Path.home().resolve()
+    base = home / "nuvio-noir-diag"
     repo = Path(__file__).resolve().parents[2]
     if base == repo or repo in base.parents:
         raise ValueError("diagnostics output must be outside the repository")
-    base.mkdir(mode=0o700, exist_ok=True)
-    minute = datetime.now().strftime("%Y-%m-%d_%H%M")
-    attempt = 1
-    while True:
-        path = base / (minute if attempt == 1 else f"{minute}-{attempt:02d}")
+    home_fd = os.open(home, DIRECTORY_FLAGS)
+    try:
         try:
-            path.mkdir(mode=0o700)
-            return path
+            os.mkdir(base.name, 0o700, dir_fd=home_fd)
         except FileExistsError:
-            attempt += 1
+            pass
+        base_fd = os.open(base.name, DIRECTORY_FLAGS, dir_fd=home_fd)
+        try:
+            root = os.fstat(base_fd)
+            if root.st_uid != os.getuid() or stat.S_IMODE(root.st_mode) & 0o022:
+                raise ValueError("diagnostics output root must be owned by the user and protected from writes")
+            minute = datetime.now().strftime("%Y-%m-%d_%H%M")
+            for attempt in range(1, 10000):
+                name = minute if attempt == 1 else f"{minute}-{attempt:02d}"
+                try:
+                    os.mkdir(name, 0o700, dir_fd=base_fd)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise ValueError("could not allocate a diagnostics session directory")
+            session_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=base_fd)
+            try:
+                yield base / name, session_fd
+            finally:
+                os.close(session_fd)
+        finally:
+            os.close(base_fd)
+    finally:
+        os.close(home_fd)
+
+
+def clean(value):
+    return "".join(c for c in value if unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
 
 
 def shown(value):
@@ -86,7 +121,7 @@ def shown(value):
         return "unreported"
     if isinstance(value, bool):
         return "yes" if value else "no"
-    return " ".join(str(value).split())
+    return " ".join(clean(str(value)).split()) or "unreported"
 
 
 WATCH_FIELDS = {
@@ -95,6 +130,7 @@ WATCH_FIELDS = {
     "immersive": "TV immersive",
     "fallback": "Fallback",
     "lastError": "Error",
+    "videoErrorCode": "Video service error code",
 }
 PLAYBACK_FIELDS = {
     "playbackState": "Playback state", "route": "Playback route", "dolbyVisionProfile": "Dolby Vision profile",
@@ -104,21 +140,100 @@ PLAYBACK_FIELDS = {
     "immersive": "TV immersive", "soundOutput": "TV sound output", "positionSeconds": "Position (s)",
     "durationSeconds": "Duration (s)", "buffering": "Buffering", "proxyRequests": "Proxy requests",
     "proxyCuts": "Proxy cuts", "fallback": "Fallback", "lastError": "Last error",
+    "videoErrorCode": "Video service error code",
 }
+STATUS_OBJECTS = {"nowPlaying", "soundPath", "caps", "settings", "dolbyVisionLessons"}
+PLAYBACK_NUMBERS = {"fps", "audioChannels", "audioTrackIndex", "positionSeconds", "durationSeconds",
+                    "proxyRequests", "proxyCuts", "videoErrorCode"}
+
+
+def number(value):
+    return (type(value) is int and -MAX_SEQ <= value <= MAX_SEQ
+            or type(value) is float and math.isfinite(value))
+
+
+def scalar(value):
+    return (value is None or isinstance(value, bool) or number(value)
+            or isinstance(value, str) and len(value) <= MAX_LINE)
+
+
+def validate_status(status):
+    if len(status) > 100:
+        raise ValueError("too many status fields")
+    for key, value in status.items():
+        if len(key) > 128:
+            raise ValueError("invalid status field")
+        if key in STATUS_OBJECTS and value is not None:
+            if (not isinstance(value, dict) or len(value) > 100
+                    or any(len(name) > 128 or not scalar(item) for name, item in value.items())):
+                raise ValueError("invalid nested status")
+        elif not scalar(value):
+            raise ValueError("invalid status")
+    uptime = status.get("uptimeSeconds")
+    if uptime is not None and (not number(uptime) or uptime < 0):
+        raise ValueError("invalid uptime")
+    for key, value in (status.get("nowPlaying") or {}).items():
+        if value is None or key not in PLAYBACK_FIELDS:
+            continue
+        if key == "buffering":
+            valid = isinstance(value, bool)
+        elif key in PLAYBACK_NUMBERS:
+            valid = number(value)
+        else:
+            valid = isinstance(value, str)
+        if not valid:
+            raise ValueError("invalid playback field")
+
+
+def sequence(value):
+    return type(value) is int and 0 <= value <= MAX_SEQ
+
+
+def validate_log(page, since):
+    lines, next_seq = page.get("lines"), page.get("next")
+    if not isinstance(lines, list) or len(lines) > MAX_LOG_LINES or not sequence(next_seq):
+        raise ValueError("invalid log page")
+    previous = 0 if next_seq < since else since
+    for item in lines:
+        if not isinstance(item, dict):
+            raise ValueError("invalid log entry")
+        seq, line = item.get("seq"), item.get("text")
+        if (not sequence(seq) or seq <= previous or not isinstance(line, str)
+                or len(line) > MAX_LINE or "\n" in line or "\r" in line):
+            raise ValueError("invalid log entry")
+        previous = seq
+    if next_seq != previous:
+        raise ValueError("inconsistent log cursor")
+    return lines, next_seq
+
 
 
 class Session:
-    def __init__(self, directory, feed):
-        self.directory = directory
+    def __init__(self, directory_fd, feed):
+        self.directory_fd = directory_fd
         self.feed = feed
         self.status = {}
         self.since = 0
         self.report_saved = False
         self.summaries = {}
-        (directory / "app.log").touch()
+
+    def open(self, name, mode):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+        flags |= os.O_APPEND if mode == "a" else os.O_TRUNC
+        fd = os.open(name, flags, 0o600, dir_fd=self.directory_fd)
+        return os.fdopen(fd, mode, encoding="utf-8")
+
+    def retain_summary(self, line):
+        if "[dv] summary " in line and len(line) <= MAX_LINE:
+            line = clean(line)
+            self.summaries.pop(line, None)
+            self.summaries[line] = None
+            if len(self.summaries) > MAX_SUMMARIES:
+                del self.summaries[next(iter(self.summaries))]
 
     def record_status(self):
         status = self.feed.json("status.json")
+        validate_status(status)
         previous = self.status
         now = status.get("nowPlaying")
         before = previous.get("nowPlaying")
@@ -134,33 +249,30 @@ class Session:
         old_stable = {k: v for k, v in previous.items() if k != "uptimeSeconds"}
         restarted = (status.get("uptimeSeconds") or 0) < (previous.get("uptimeSeconds") or 0)
         if not previous or stable != old_stable or restarted:
-            with (self.directory / "status.jsonl").open("a", encoding="utf-8") as file:
-                file.write(json.dumps(status, ensure_ascii=False, separators=(",", ":")) + "\n")
+            with self.open("status.jsonl", "a") as file:
+                file.write(json.dumps(status, separators=(",", ":")) + "\n")
         self.status = status
 
     def record_log(self):
         page = self.feed.json(f"log?since={self.since}")
-        lines, next_seq = page["lines"], page["next"]
-        if not isinstance(lines, list) or not isinstance(next_seq, int) or next_seq < 0:
-            raise ValueError("invalid log page")
-        with (self.directory / "app.log").open("a", encoding="utf-8") as file:
+        lines, next_seq = validate_log(page, self.since)
+        with self.open("app.log", "a") as file:
             for item in lines:
-                line = item["text"]
+                line = clean(item["text"])
                 file.write(f"{item['seq']} {line}\n")
-                if "[dv] summary " in line:
-                    self.summaries[line] = None
+                self.retain_summary(line)
         self.since = next_seq
 
     def record_report(self):
         if not self.report_saved:
             report = self.feed.read("tvreport.txt")
-            (self.directory / "tvreport.txt").write_text(report, encoding="utf-8")
+            with self.open("tvreport.txt", "w") as file:
+                file.write("\n".join(clean(line) for line in report.split("\n")))
             self.report_saved = True
 
     def record_summaries(self):
         for line in self.feed.read("summary").splitlines():
-            if "[dv] summary " in line:
-                self.summaries[line] = None
+            self.retain_summary(line)
 
     def write_summary(self):
         status = self.status
@@ -177,16 +289,16 @@ class Session:
                            ("settings", "Playback settings"), ("dolbyVisionLessons", "Dolby Vision lessons")):
             lines += [f"## {title}", ""]
             values = status.get(key) or {}
-            lines += [f"- {name} — {shown(value)}" for name, value in values.items()] or ["Unreported."]
+            lines += [f"- {shown(name)} — {shown(value)}" for name, value in values.items()] or ["Unreported."]
             lines.append("")
         lines += ["## Now playing", ""]
         lines += ([f"- {label} — {shown(now.get(key))}" for key, label in PLAYBACK_FIELDS.items()]
                   if now else ["Playback is idle."])
         lines += ["", "## Dolby Vision summaries", ""]
         lines += [f"    {line}" for line in sorted(self.summaries)] or ["No playback summaries received yet."]
-        temp = self.directory / "summary.tmp"
-        temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        temp.replace(self.directory / "summary.md")
+        with self.open("summary.tmp", "w") as file:
+            file.write("\n".join(lines) + "\n")
+        os.replace("summary.tmp", "summary.md", src_dir_fd=self.directory_fd, dst_dir_fd=self.directory_fd)
 
     def once(self):
         self.record_status()
@@ -249,13 +361,13 @@ def main():
         parser.error("could not read a valid Remote diagnostics URL")
     os.umask(0o077)
     try:
-        directory = output_directory()
-        print(f"Saving diagnostics to {directory}", flush=True)
-        session = Session(directory, feed)
-        if args.once:
-            session.once()
-        else:
-            session.watch()
+        with output_directory() as (directory, directory_fd):
+            print(f"Saving diagnostics to {clean(str(directory))}", flush=True)
+            session = Session(directory_fd, feed)
+            if args.once:
+                session.once()
+            else:
+                session.watch()
     except KeyboardInterrupt:
         return 0
     except NETWORK_ERRORS:
