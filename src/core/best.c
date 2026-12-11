@@ -51,13 +51,148 @@ static int find_w(const char *s, const char *w, int before, int after) {
 static int has_word(const char *s, const char *w) {
   return find_w(s, w, 1, 1);
 }
-static void lower(const char *s, char *out, size_t cap) {
-  size_t i = 0;
-  for (; s[i] && i + 1 < cap; i++) {
-    unsigned char c = (unsigned char)s[i];
-    out[i] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+/* Decorative Latin forms used by addon formatters. Preserve other Unicode, including language flags. */
+static char fold_char(uint32_t cp) {
+  if (cp >= 0xff01 && cp <= 0xff5e)
+    return (char)(cp - 0xfee0); /* full-width ASCII */
+  if (cp >= 0x1d400 && cp <= 0x1d6a3) {
+    unsigned block = (cp - 0x1d400) / 26, letter = (cp - 0x1d400) % 26;
+    /* Script, fraktur, double-struck and italic have holes filled by the Letterlike Symbols below. */
+    static const uint32_t holes[26] = {
+      [3] = 0x0000080, [6] = 0x00219b2, [7] = 0x0004050, [8] = 0x2020184, [10] = 0x203a084,
+    };
+    if (!(holes[block] & (1u << letter)))
+      return (char)((block % 2 ? 'a' : 'A') + letter);
   }
-  out[i] = 0;
+  if (cp >= 0x1d7ce && cp <= 0x1d7ff)
+    return (char)('0' + (cp - 0x1d7ce) % 10);
+  static const struct {
+    uint32_t start;
+    char first, count;
+  } ranges[] = {
+    { 0x2460, '1', 9 }, { 0x2474, '1', 9 }, { 0x2488, '1', 9 }, { 0x2776, '1', 9 },
+    { 0x2780, '1', 9 }, { 0x278a, '1', 9 }, { 0x249c, 'a', 26 }, { 0x24b6, 'A', 26 },
+    { 0x24d0, 'a', 26 }, { 0x1f110, 'A', 26 }, { 0x1f130, 'A', 26 },
+    { 0x1f150, 'A', 26 }, { 0x1f170, 'A', 26 },
+  };
+  for (size_t i = 0; i < sizeof ranges / sizeof *ranges; i++)
+    if (cp - ranges[i].start < (unsigned)ranges[i].count)
+      return (char)(ranges[i].first + cp - ranges[i].start);
+  static const struct {
+    uint32_t cp;
+    char plain;
+  } letters[] = {
+    { 0x00aa, 'a' }, { 0x00b2, '2' }, { 0x00b3, '3' }, { 0x00b9, '1' }, { 0x00ba, 'o' },
+    { 0x0262, 'G' }, { 0x026a, 'I' }, { 0x0274, 'N' }, { 0x0280, 'R' }, { 0x028f, 'Y' },
+    { 0x0299, 'B' }, { 0x029c, 'H' }, { 0x029f, 'L' }, { 0x02b0, 'h' }, { 0x02b2, 'j' },
+    { 0x02b3, 'r' }, { 0x02b7, 'w' }, { 0x02b8, 'y' }, { 0x02e1, 'l' }, { 0x02e2, 's' },
+    { 0x02e3, 'x' }, { 0x1d00, 'A' }, { 0x1d04, 'C' }, { 0x1d05, 'D' }, { 0x1d07, 'E' },
+    { 0x1d0a, 'J' }, { 0x1d0b, 'K' }, { 0x1d0d, 'M' }, { 0x1d0f, 'O' }, { 0x1d18, 'P' },
+    { 0x1d1b, 'T' }, { 0x1d1c, 'U' }, { 0x1d20, 'V' }, { 0x1d21, 'W' }, { 0x1d22, 'Z' },
+    { 0x1d2c, 'A' }, { 0x1d2e, 'B' }, { 0x1d30, 'D' }, { 0x1d31, 'E' }, { 0x1d33, 'G' },
+    { 0x1d34, 'H' }, { 0x1d35, 'I' }, { 0x1d36, 'J' }, { 0x1d37, 'K' }, { 0x1d38, 'L' },
+    { 0x1d39, 'M' }, { 0x1d3a, 'N' }, { 0x1d3c, 'O' }, { 0x1d3e, 'P' }, { 0x1d3f, 'R' },
+    { 0x1d40, 'T' }, { 0x1d41, 'U' }, { 0x1d42, 'W' }, { 0x1d43, 'a' }, { 0x1d47, 'b' },
+    { 0x1d48, 'd' }, { 0x1d49, 'e' }, { 0x1d4d, 'g' }, { 0x1d4f, 'k' }, { 0x1d50, 'm' },
+    { 0x1d52, 'o' }, { 0x1d56, 'p' }, { 0x1d57, 't' }, { 0x1d58, 'u' }, { 0x1d5b, 'v' },
+    { 0x1d62, 'i' }, { 0x1d63, 'r' }, { 0x1d64, 'u' }, { 0x1d65, 'v' }, { 0x1d9c, 'c' },
+    { 0x1da0, 'f' }, { 0x1dbb, 'z' }, { 0x2070, '0' }, { 0x2071, 'i' }, { 0x2074, '4' },
+    { 0x2075, '5' }, { 0x2076, '6' }, { 0x2077, '7' }, { 0x2078, '8' }, { 0x2079, '9' },
+    { 0x207a, '+' }, { 0x207b, '-' }, { 0x207c, '=' }, { 0x207d, '(' }, { 0x207e, ')' },
+    { 0x207f, 'n' }, { 0x2080, '0' }, { 0x2081, '1' }, { 0x2082, '2' }, { 0x2083, '3' },
+    { 0x2084, '4' }, { 0x2085, '5' }, { 0x2086, '6' }, { 0x2087, '7' }, { 0x2088, '8' },
+    { 0x2089, '9' }, { 0x208a, '+' }, { 0x208b, '-' }, { 0x208c, '=' }, { 0x208d, '(' },
+    { 0x208e, ')' }, { 0x2090, 'a' }, { 0x2091, 'e' }, { 0x2092, 'o' }, { 0x2093, 'x' },
+    { 0x2095, 'h' }, { 0x2096, 'k' }, { 0x2097, 'l' }, { 0x2098, 'm' }, { 0x2099, 'n' },
+    { 0x209a, 'p' }, { 0x209b, 's' }, { 0x209c, 't' }, { 0x2102, 'C' }, { 0x210a, 'g' },
+    { 0x210b, 'H' }, { 0x210c, 'H' }, { 0x210d, 'H' }, { 0x210e, 'h' }, { 0x2110, 'I' },
+    { 0x2111, 'I' }, { 0x2112, 'L' }, { 0x2113, 'l' }, { 0x2115, 'N' }, { 0x2119, 'P' },
+    { 0x211a, 'Q' }, { 0x211b, 'R' }, { 0x211c, 'R' }, { 0x211d, 'R' }, { 0x2124, 'Z' },
+    { 0x2128, 'Z' }, { 0x212a, 'K' }, { 0x212c, 'B' }, { 0x212d, 'C' }, { 0x212f, 'e' },
+    { 0x2130, 'E' }, { 0x2131, 'F' }, { 0x2133, 'M' }, { 0x2134, 'o' }, { 0x2139, 'i' },
+    { 0x2145, 'D' }, { 0x2146, 'd' }, { 0x2147, 'e' }, { 0x2148, 'i' }, { 0x2149, 'j' },
+    { 0x24ea, '0' }, { 0x24ff, '0' }, { 0x2c7c, 'j' }, { 0x2c7d, 'V' }, { 0xa730, 'F' },
+    { 0xa731, 'S' }, { 0xa7af, 'Q' }, { 0xa7f2, 'C' }, { 0xa7f3, 'F' }, { 0xa7f4, 'Q' },
+    { 0x107a5, 'q' }, { 0x1d6a4, 'i' }, { 0x1d6a5, 'j' },
+  };
+  size_t lo = 0, hi = sizeof letters / sizeof *letters;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (cp == letters[mid].cp)
+      return letters[mid].plain;
+    if (cp < letters[mid].cp)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return 0;
+}
+static int label_codepoint(const unsigned char *p, uint32_t *cp) {
+  *cp = *p;
+  if (*p < 0x80)
+    return 1;
+  if (*p < 0xc2 || *p > 0xf4)
+    return 0;
+  int n = *p >= 0xf0 ? 4 : *p >= 0xe0 ? 3 : 2;
+  uint32_t v = *p & (0x7fu >> n);
+  for (int i = 1; i < n; i++) {
+    if ((p[i] & 0xc0) != 0x80)
+      return 0; /* includes NUL if a field was cut mid-character */
+    v = (v << 6) | (p[i] & 0x3f);
+  }
+  if ((n == 3 && v < 0x800) || (n == 4 && v < 0x10000) || (v >= 0xd800 && v <= 0xdfff) || v > 0x10ffff)
+    return 0;
+  *cp = v;
+  return n;
+}
+static int label_space(uint32_t cp) {
+  return cp == ' ' || (cp >= 9 && cp <= 13) || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) ||
+         cp == 0x2028 || cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000 || cp == 0xfeff;
+}
+static void fold_label(const char *s, char *out, size_t cap, int joined) {
+  if (!cap)
+    return;
+  size_t o = 0;
+  int units = 0, space = 0, folded = 0;
+  const unsigned char *p = (const unsigned char *)s;
+  while (*p) {
+    uint32_t cp;
+    int n = label_codepoint(p, &cp);
+    if (!n) {
+      p++;
+      continue;
+    }
+    if (joined && label_space(cp)) {
+      space = o != 0;
+      folded = 0;
+      p += n;
+      continue;
+    }
+    if (folded && (cp == 0xfe0e || cp == 0xfe0f)) {
+      p += n;
+      continue;
+    }
+    char a = n == 1 ? (char)cp : fold_char(cp);
+    folded = n > 1 && a != 0;
+    int u = (n == 4 ? 2 : 1) + space, bytes = a ? 1 : n;
+    if (o + (size_t)(bytes + space) >= cap || (joined && units + u > 600))
+      break;
+    if (space)
+      out[o++] = ' ';
+    if (a)
+      out[o++] = !joined && a >= 'A' && a <= 'Z' ? (char)(a + ('a' - 'A')) : a;
+    else {
+      memcpy(out + o, p, (size_t)n);
+      o += (size_t)n;
+    }
+    p += n;
+    units += u;
+    space = 0;
+  }
+  out[o] = 0;
+}
+static void lower(const char *s, char *out, size_t cap) {
+  fold_label(s, out, cap, 0);
 }
 StreamCache best_stream_cache_label(const char *name, const char *description) {
   char raw[sizeof((Stream *)0)->name + sizeof((Stream *)0)->title], label[sizeof raw];
@@ -95,56 +230,11 @@ static const char *opt_sp_dash(const char *p) {
   return p;
 }
 
-/* JavaScript's \s, in UTF-8: the length of the space at p, 0 when none */
-static int js_space(const unsigned char *p) {
-  if (*p == ' ' || (*p >= 9 && *p <= 13))
-    return 1;
-  if (p[0] == 0xc2 && p[1] == 0xa0)
-    return 2;
-  if (p[0] == 0xe1 && p[1] == 0x9a && p[2] == 0x80)
-    return 3;
-  if (p[0] == 0xe2 && p[1] == 0x80 && ((p[2] >= 0x80 && p[2] <= 0x8a) || p[2] == 0xa8 || p[2] == 0xa9 || p[2] == 0xaf))
-    return 3;
-  if (p[0] == 0xe2 && p[1] == 0x81 && p[2] == 0x9f)
-    return 3;
-  if (p[0] == 0xe3 && p[1] == 0x80 && p[2] == 0x80)
-    return 3;
-  if (p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf)
-    return 3;
-  return 0;
-}
-/* everything the addon says about a stream, as the web joins it: spaces folded, at most 600 UTF-16 units */
+/* The addon's text for parsing: folded letter styles and spaces, at most 600 UTF-16 units of input. */
 void best_stream_info(const Stream *s, char *out, size_t cap) {
   char raw[1200];
   snprintf(raw, sizeof raw, "%s %s %s", s->name[0] ? s->name : s->addon, s->title, s->filename);
-  size_t o = 0;
-  int units = 0, sp = 0;
-  const unsigned char *p = (const unsigned char *)raw;
-  while (*p == ' ' || js_space(p))
-    p += js_space(p);
-  while (*p && o + 5 < cap) {
-    int k = js_space(p);
-    if (k) {
-      sp = 1;
-      p += k;
-      continue;
-    }
-    if (sp) {
-      if (units >= 600)
-        break;
-      out[o++] = ' ';
-      units++;
-      sp = 0;
-    }
-    int len = *p < 0x80 ? 1 : *p >= 0xf0 ? 4 : *p >= 0xe0 ? 3 : *p >= 0xc0 ? 2 : 1, u = len == 4 ? 2 : 1;
-    if (units + u > 600)
-      break;
-    for (int i = 0; i < len && p[i]; i++)
-      out[o++] = (char)p[i];
-    p += len;
-    units += u;
-  }
-  out[o] = 0;
+  fold_label(raw, out, cap, 1);
 }
 
 const char *best_res_of(const char *label) {

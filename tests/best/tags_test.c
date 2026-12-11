@@ -44,7 +44,53 @@ static Stream mk(const char *name, const char *title, const char *file, double b
   return s;
 }
 
+static void decorative_labels(void) {
+  static const struct {
+    const char *name, *title, *file, *res, *hdr, *audio, *codec, *lang, *code;
+  } cases[] = {
+    { "[RD+] AIOStreams\n²¹⁶⁰ᵖ", "ᴅᴏʟʙʏ ᴠɪꜱɪᴏɴ · ᴅᴅᴘ ᴀᴛᴍᴏꜱ 5.1 · ᴇɴɢʟɪꜱʜ · ʜᴇᴠᴄ",
+      "Example.2026.WEB-DL.mkv", "4K", "DV", "EAC3 Atmos 5.1", "HEVC", "EN", "eng" },
+    { "[AD+] Torrentio\n𝟏𝟎𝟖𝟎𝐩", "Example.2026.BluRay.𝐃𝐨𝐥𝐛𝐲 𝑽𝒊𝒔𝒊𝒐𝒏.ＤＴＳ-ＨＤ ＭＡ.ＡＶＣ\n🌐 Ⓢⓟⓐⓝⓘⓢⓗ",
+      "", "1080p", "DV", "DTS-HD MA", "AVC", "ES", "spa" },
+    { "[PM+] Comet\n🅷🅳🆁₁₀⁺", "Example.𝟸𝟷𝟼𝟶𝚙.WEB-DL.🅰️🆅①.ᵃᵃᶜ\n✓ ꜰʀᴇɴᴄʜ",
+      "", "4K", "HDR10+", "AAC", "AV1", "FR", "fre" },
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    Stream s = mk(cases[i].name, cases[i].title, cases[i].file, 0);
+    BestLangs langs = { "", "", "" };
+    snprintf(langs.pri, sizeof langs.pri, "%s", cases[i].code);
+    StreamTags t;
+    best_stream_tags(&s, &langs, "Example", &t);
+    eq("styled resolution", t.res, cases[i].res);
+    eq("styled HDR", t.hdr, cases[i].hdr);
+    eq("styled audio", t.audio, cases[i].audio);
+    eq("styled codec", t.codec, cases[i].codec);
+    eq("styled language", t.langs, cases[i].lang);
+    const char *const other[] = { "jpn" }, *const named[] = { cases[i].code };
+    if (best_lang_tier(&s, &langs) != 0 || best_audio_hidden(&s, named, 1) || !best_audio_hidden(&s, other, 1)) {
+      printf("FAIL styled language ranking and filter for %s\n", cases[i].code);
+      fails++;
+    }
+    eq("original name", s.name, cases[i].name);
+    eq("original title", s.title, cases[i].title);
+    if (i == 0) {
+      char raw[500];
+      best_raw_text(&s, raw, sizeof raw);
+      if (!strstr(raw, cases[i].title)) {
+        printf("FAIL source details lost the original styling\n");
+        fails++;
+      }
+    }
+  }
+  char out[48];
+  best_hdr_of("ᴅᴏʟʙʏ ᴠɪꜱɪᴏɴ", out, sizeof out);
+  eq("standalone HDR reader", out, "DV");
+  best_audio_of("ＤＤＰ ᴀᴛᴍᴏꜱ", out, sizeof out);
+  eq("standalone audio reader", out, "EAC3 Atmos");
+}
+
 int main(void) {
+  decorative_labels();
   StreamTags t;
   /* Torrentio: the quality in the name, the size and seeds in the second line, flags last */
   Stream a =
