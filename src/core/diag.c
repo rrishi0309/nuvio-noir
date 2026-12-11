@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -149,6 +150,24 @@ const char *diag_build_commit(void) {
 #else
   return SB_DIAG_COMMIT;
 #endif
+}
+const char *diag_choice(const char *value, const char *const choices[]) {
+  for (int i = 0; value && choices[i]; i++)
+    if (!strcasecmp(value, choices[i]))
+      return choices[i];
+  return NULL;
+}
+void diag_error(cJSON *obj, DiagError error, int serviceCode) {
+  static const char *const codes[] = { NULL, "playback", "native-video", "conversion", "conversion-timeout", "packaging" };
+  const char *code = (unsigned)error < sizeof codes / sizeof *codes ? codes[error] : NULL;
+  if (code)
+    cJSON_AddStringToObject(obj, "lastError", code);
+  else
+    cJSON_AddNullToObject(obj, "lastError");
+  if (serviceCode > 0)
+    cJSON_AddNumberToObject(obj, "videoErrorCode", serviceCode);
+  else
+    cJSON_AddNullToObject(obj, "videoErrorCode");
 }
 void diag_string(cJSON *obj, const char *key, const char *value) {
   if (!value || !*value) {

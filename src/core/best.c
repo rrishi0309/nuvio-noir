@@ -2527,7 +2527,7 @@ static void decide(int force) {
         snprintf(r.sum, sizeof r.sum, "%s", b->addon);
       }
       r.s = b;
-      fprintf(stderr, "[best] first in the addon's list: %s, place %d of the addons\n", b->addon, at + 1);
+      fprintf(stderr, "[best] first in addon %d's list\n", at + 1);
     }
   } else {
     int early = !F.done && !force && el < 12;

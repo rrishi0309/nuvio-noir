@@ -28,6 +28,7 @@
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,6 +94,7 @@ static struct {
   char mediaId[64];
   VidState st;
   int live, loaded, ended, error, playing, pausedByUs, audioUnsup;
+  int errorCode;
   int loadErr; /* #81: the first failure's errorCode in this session, until video_take_load_error */
   int clockSeen; /* #81: a position report came for this session (kept when buffering clears lastCT) */
   char err[160];
@@ -149,10 +151,10 @@ static double loadStart; /* video_load_at: where the next load is asked to begin
 static void log_payload(const char *what, const char *p) {
   if (!p)
     return;
-  size_t n = strlen(p);
-  while (n && (p[n - 1] == '\n' || p[n - 1] == ' '))
-    n--;
-  fprintf(stderr, "[video] %s %.*s\n", what, (int)(n > 600 ? 600 : n), p);
+  cJSON *json = cJSON_Parse(p);
+  fprintf(stderr, "[video] %s: return=%s error=%.0f\n", what,
+          js_bool(json, "returnValue", 0) ? "true" : "unconfirmed", js_num(json, "errorCode", 0));
+  cJSON_Delete(json);
 }
 static bool log_reply(LSHandle *h, LSMessage *m, void *u) {
   (void)h;
@@ -170,7 +172,7 @@ static int call_uri(const char *uri, const char *payload, LSFilterFunc cb, void 
   unsigned long tok = 0;
   int ok = lsCall(bus, uri, payload, cb ? cb : log_reply, ctx, &tok, err);
   if (!ok)
-    fprintf(stderr, "[video] %s failed: %s\n", uri, ((LSErrorX *)err)->message ? ((LSErrorX *)err)->message : "?");
+    fprintf(stderr, "[video] service call failed (code %d)\n", ((LSErrorX *)err)->error_code);
   if (lsErrFree)
     lsErrFree(err);
   return ok;
@@ -889,29 +891,35 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     seekWait = 0;
   }
   if (strstr(p, "errorText") && !strstr(p, "\"No Error\"")) {
-    double code = num_of(p, "\"errorCode\":");
-    char txt[96];
-    str_in(p, NULL, "\"errorText\":\"", txt, sizeof txt);
+    cJSON *json = cJSON_Parse(p);
+    double value = js_num(json, "errorCode", -1);
+    int code = value >= INT_MIN && value <= INT_MAX ? (int)value : -1;
+    const char *txt = js_str(json, "errorText", "");
     if (code == 200)
       S.audioUnsup = 1; /* the picture goes on without this audio */
-    else if (strstr(p, "is not running"))
+    else if (strstr(txt, "is not running"))
       S.died = 1; /* the pipeline died: loaded again by video_pump */
-    else if (strstr(p, "seek Failure") || code == 108 || code == 107) {
+    else if (strstr(txt, "seek Failure") || code == 108 || code == 107) {
       if (seekRefusedTries < 3) {
         seekRefusedTries++;
         seekRetryAt = SDL_GetTicks() + 800u * seekRefusedTries;
       }
     } else if (code != 0) {
       size_t l = S.error ? strlen(S.err) : 0;
+      const char *kind = strcasestr(txt, "video codec or format not supported") ||
+                         strcasestr(txt, "unsupported video codec") || strcasestr(txt, "video codec not supported")
+                             ? "unsupported video codec"
+                         : strstr(txt, "Network") ? "Network"
+                         : strcasestr(txt, "codec") ? "Codec" : "";
       if (l < sizeof S.err - 8)
-        snprintf(S.err + l, sizeof S.err - l, "%s%.0f %s", l ? "; " : "", code, txt);
+        snprintf(S.err + l, sizeof S.err - l, "%s%d %s", l ? "; " : "", code, kind);
       if (!S.error)
-        S.loadErr = (int)code;
+        S.errorCode = S.loadErr = code;
       S.error = 1;
       S.playing = 0;
       S.st = VID_ERROR;
-    } /* every code of the failure ("202 Media Not Found; 100 Playing error; 203 ..."): the player reads the reason from
-         them */
+    }
+    cJSON_Delete(json);
   }
   {
     double v = num_of(p, "\"currentTime\":");
@@ -1217,8 +1225,7 @@ int video_init(const char *ignored) {
       lsErrInit(err);
     snprintf(name, sizeof name, "com.webos.media.client.%s.%d", SB_APP_ID, (int)getpid());
     if (!lsRegister(name, &bus, err)) {
-      fprintf(stderr, "[video] LSRegister refused: %s\n",
-              ((LSErrorX *)err)->message ? ((LSErrorX *)err)->message : "?");
+      fprintf(stderr, "[video] LSRegister refused (code %d)\n", ((LSErrorX *)err)->error_code);
       if (lsErrFree)
         lsErrFree(err);
       bus = NULL;
@@ -1585,10 +1592,11 @@ VidState video_state(void) {
 const char *video_error(void) {
   return S.err;
 }
-void video_error_copy(char *out, int cap) {
+int video_error_code(void) {
   pthread_mutex_lock(&mu);
-  snprintf(out, (size_t)cap, "%s", S.err);
+  int code = S.errorCode;
   pthread_mutex_unlock(&mu);
+  return code;
 }
 int video_live(void) {
   pthread_mutex_lock(&mu);

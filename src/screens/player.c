@@ -350,7 +350,9 @@ static struct {
   int altTried, p2pRetried;
 #if SB_WEBOS || SB_PREVIEW
   const char *diagFallback;
-  char diagError[300], diagVideoCodec[32];
+  DiagError diagError;
+  int diagVideoError;
+  char diagVideoCodec[32];
   int diagHeaderProxy;
 #endif
   double lastPos;
@@ -831,12 +833,16 @@ static void set_status(const char *t) {
   snprintf(status, sizeof status, "%s", t ? t : "");
 }
 #if SB_WEBOS || SB_PREVIEW
-static void diag_video_error(char *out, int cap) {
+static int diag_native_code(void) {
 #if SB_WEBOS
-  video_error_copy(out, cap);
+  return video_error_code();
 #else
-  snprintf(out, (size_t)cap, "%s", video_error());
+  return 0;
 #endif
+}
+static void diag_remember_native_error(void) {
+  P.diagError = DIAG_ERROR_NATIVE;
+  P.diagVideoError = diag_native_code();
 }
 #endif
 /* a stream the app chose (the best one, the next episode's, Resume's remembered one) rather than one picked from a
@@ -845,9 +851,12 @@ static void diag_video_error(char *out, int cap) {
 static int autoPick, autoTries, autoFromStart; /* autoFromStart: "Watch from the beginning", kept by the retries */
 static void fail(const char *t) {
 #if SB_WEBOS || SB_PREVIEW
-  snprintf(P.diagError, sizeof P.diagError, "%s", t);
+  if (video_state() == VID_ERROR)
+    diag_remember_native_error();
+  else if (!P.diagError)
+    P.diagError = DIAG_ERROR_PLAYBACK;
 #endif
-  fprintf(stderr, "[player] %s | %s %s %s\n", t, P.type, P.id, P.vid);
+  fprintf(stderr, "[player] playback failed\n");
   P.failed = 1;
   video_unload();
   P.live = 0;
@@ -887,7 +896,7 @@ static const char *fail_reason(void) {
     *c = (char)tolower((unsigned char)*c);
   const TvCaps *c = best_caps();
   int http = !P.isP2p && !strncmp(P.url, "http", 4) && P.sizeTok;
-  fprintf(stderr, "[player] why: tv \"%s\", %s %d, peers \"%s\"\n", tv, P.isP2p ? "P2P" : "http", P.httpSt, P.p2pLine);
+  fprintf(stderr, "[player] failure: native %d, HTTP %d, P2P %d\n", atoi(tv), P.httpSt, P.isP2p);
   if (http && P.httpSt == 0)
     return T("The stream’s server didn’t answer");
   if (http && (P.httpSt == 401 || P.httpSt == 403))
@@ -1419,7 +1428,7 @@ static void on_sub_cues(int status_, Cue *cues, int n, void *ud) {
       bad->next = failedSubs;
       failedSubs = bad;
       P.subMode = SUB_SEARCH;
-      fprintf(stderr, "[subs] auto: %s failed, trying next\n", P.pick.addon);
+      fprintf(stderr, "[subs] auto: provider failed, trying next\n");
     }
   } else
     toast(T("Couldn’t load these subtitles"), 3000, NULL);
@@ -1457,7 +1466,7 @@ static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   if (mkv)
     mkv_select(mkv, -1);
   sub_begin();
-  fprintf(stderr, "[subs] chose external %s/%s\n", e->addon, e->lang);
+  fprintf(stderr, "[subs] chose external track\n");
   subs_load_as(u, P.subEnc, on_sub_cues, (void *)(uintptr_t)SL.tok);
   refresh_tray(4);
 }
@@ -1597,7 +1606,8 @@ static int auto_candidate(const SubEntry *e, const char *lang) {
   return 1;
 }
 static void auto_external(int list, const SubEntry *e, const char *why) {
-  fprintf(stderr, "[subs] auto: %s -> %s/%s\n",why,e->addon,e->lang);
+  fprintf(stderr, "[subs] auto: selected external track\n");
+  (void)why;
   set_ext_sub(list,e,1);
   sync_auto_arm();
 }
@@ -3019,15 +3029,16 @@ static void audio_restore_native(int ord, double at) {
   video_pause(); /* wait for the chosen track before resuming the original container */
   refresh_tray(3);
 }
-static int dv_retry_ts(const char *why) {
+static int dv_retry_ts(void) {
   if (!P.dts.fmp4)
     return 0;
   int retry = dv_ts_allowed(P.dts.dv);
 #if SB_WEBOS || SB_PREVIEW
-  snprintf(P.diagError, sizeof P.diagError, "%s", why);
+  if (!P.diagError)
+    P.diagError = DIAG_ERROR_CONVERSION;
   P.diagFallback = retry ? "MPEG-TS" : "Direct file";
 #endif
-  fprintf(stderr, "[dv] %s failed (%s), trying %s\n", dv_route_label(P.dts.fmp4), why,
+  fprintf(stderr, "[dv] %s failed, trying %s\n", dv_route_label(P.dts.fmp4),
           retry ? "MPEG-TS" : "the original file");
   if (!retry)
     return 0;
@@ -3059,7 +3070,8 @@ static void dts_fallback_native(int reload, double at, const char *why) {
     return; /* (once: nothing converts after a fallback, so nothing calls it again) */
 #if SB_WEBOS || SB_PREVIEW
   P.diagFallback = "Direct file";
-  snprintf(P.diagError, sizeof P.diagError, "%s", why);
+  if (!P.diagError)
+    P.diagError = DIAG_ERROR_CONVERSION;
 #endif
   P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop(); /* (a converter's late answer is dropped with it) */
@@ -3274,9 +3286,9 @@ static void dts_conv_tick(void) {
     if (now_() - P.dts.convT0 > (P.isP2p ? 60 : 30) / (P.dts.forced ? 2 : 1)) {
       const char *whyTimeout = "the converter took too long to open the file";
 #if SB_WEBOS || SB_PREVIEW
-      snprintf(P.diagError, sizeof P.diagError, "%s", whyTimeout);
+      P.diagError = DIAG_ERROR_TIMEOUT;
 #endif
-      if (dv_retry_ts(whyTimeout))
+      if (dv_retry_ts())
         return;
       if (P.dts.copyA && P.dts.dv) {
         audio_restore_native(P.dts.convOrd, P.dts.convAt);
@@ -3298,10 +3310,10 @@ static void dts_conv_tick(void) {
     }
     if (st < 0) {
 #if SB_WEBOS || SB_PREVIEW
-      snprintf(P.diagError, sizeof P.diagError, "%s", why);
+      P.diagError = DIAG_ERROR_CONVERSION;
 #endif
-      fprintf(stderr, "[dts] audio track %d: %s\n", P.dts.convOrd, why);
-      if (dv_retry_ts(why))
+      fprintf(stderr, "[dts] converter failed to open audio track %d\n", P.dts.convOrd);
+      if (dv_retry_ts())
         return;
       if (P.dts.copyA) {
         audio_restore_native(P.dts.convOrd, P.dts.convAt);
@@ -3401,7 +3413,7 @@ static void dts_conv_tick(void) {
           if (P.dts.fmp4) {
             dv_fmp4_result(yes);
             if (!yes && dv_route() == DV_AUTO) {
-              if (!dv_retry_ts("TV reported a different picture mode"))
+              if (!dv_retry_ts())
                 audio_restore_native(P.dts.convOrd, audio_position());
               return;
             }
@@ -3432,13 +3444,16 @@ static int hls_video_refused(const char *why, int videoErr) {
 }
 static void dts_conv_failed(const char *why, int videoErr) {
 #if SB_WEBOS || SB_PREVIEW
-  snprintf(P.diagError, sizeof P.diagError, "%s", why);
+  if (videoErr)
+    diag_remember_native_error();
+  else
+    P.diagError = DIAG_ERROR_CONVERSION;
 #endif
   if (P.r81.on) { /* (#81: no retry, no original stream) */
     r81_fail(why);
     return;
   }
-  fprintf(stderr, "[dts] audio track %d did not play (%s)\n", P.dts.convOrd, why);
+  fprintf(stderr, "[dts] converted audio track %d did not play\n", P.dts.convOrd);
   double at = audio_position();
   char packError[160];
   int refused = dv_auto_learns() && hls_video_refused(why, videoErr) &&
@@ -3446,7 +3461,7 @@ static void dts_conv_failed(const char *why, int videoErr) {
   if (P.dts.fmp4) {
     if (refused)
       dv_fmp4_result(0);
-    if (!dv_retry_ts(why))
+    if (!dv_retry_ts())
       audio_restore_native(P.dts.convOrd, at);
     return;
   }
@@ -6647,7 +6662,8 @@ static int r81_start(void) {
   return 1;
 }
 static void r81_fail(const char *why) {
-  fprintf(stderr, "[player] #81: the converted stream failed (%s): the TV's error stands\n", why);
+  (void)why;
+  fprintf(stderr, "[player] #81: the converted stream failed: the TV's error stands\n");
   P.dts.priorProxy = dv_proxy_stats();
   hls_conv_stop();
   P.r81.on = P.r81.armed = P.r81.holding = 0;
@@ -7605,7 +7621,7 @@ static void close_player(int goNext, int goSim) {
             dv_named_audio(), dv_value(sound->rawOutput), dv_value(sound->rawDigital), dv_value(sound->rawEarc),
             dv_sound_path(), dev, best_native_dv_mkv(dev) ? "yes" : "no", dv_value(v.hdr),
             dv_observed_at(v.firstDolbyAt, hdr), proxy.playlists, proxy.inits, proxy.video, proxy.audio, proxy.cuts,
-            proxy.packError, picture, audio);
+            proxy.packError[0] ? "yes" : "no", picture, audio);
   }
 #endif
   if (bestTok) {
@@ -8238,7 +8254,7 @@ void player_tick(float dt) {
     P.p2pRetried = 1;
 #if SB_WEBOS || SB_PREVIEW
     P.diagFallback = "Retry after P2P storage moved";
-    diag_video_error(P.diagError, sizeof P.diagError);
+    diag_remember_native_error();
 #endif
     P.startAt = P.loadAt > 0 ? P.loadAt : P.lastPos > 0 ? P.lastPos : 0;
     P.didResume = 0;
@@ -8253,7 +8269,7 @@ void player_tick(float dt) {
       P.altTried = 1;
 #if SB_WEBOS || SB_PREVIEW
       P.diagFallback = "Alternative source";
-      diag_video_error(P.diagError, sizeof P.diagError);
+      diag_remember_native_error();
 #endif
       P.r81.release = 0;
       fprintf(stderr, "[player] error, the fallback URL\n");
@@ -11987,10 +12003,16 @@ void player_diag(cJSON *status) {
   const char *output = "", *immersive = "", *declaration = "", *evidence = "";
 #if SB_WEBOS
   const SoundPath *path = best_sound_path();
-  output = path->rawOutput;
+  output = path->out == SOUND_OUT_LOCAL ? "TV speakers" : path->out == SOUND_OUT_ARC ? "ARC" :
+           path->out == SOUND_OUT_EARC ? "eARC" : "";
+  const char *digital = path->digital == SOUND_DIGITAL_PCM ? "PCM" : path->digital == SOUND_DIGITAL_AUTO ? "Auto" :
+                        path->digital == SOUND_DIGITAL_PASS ? "Pass through" : "";
   diag_string(sound, "path", dv_sound_path());
-  diag_string(sound, "digitalSoundOutput", path->rawDigital);
-  diag_string(sound, "eArcSupport", path->rawEarc);
+  diag_string(sound, "digitalSoundOutput", digital);
+  if (path->earc)
+    cJSON_AddBoolToObject(sound, "eArcSupport", path->earc > 0);
+  else
+    cJSON_AddNullToObject(sound, "eArcSupport");
 #else
   diag_string(sound, "path", "");
   diag_string(sound, "digitalSoundOutput", "");
@@ -12025,7 +12047,8 @@ void player_diag(cJSON *status) {
 #if SB_WEBOS
   VidDolbyReport v;
   video_dolby_report(&v);
-  immersive = v.audioImmersive;
+  SoundImmersive actual = sound_immersive(v.audioImmersive);
+  immersive = actual == SOUND_IMMERSIVE_ATMOS ? "Atmos" : actual == SOUND_IMMERSIVE_NONE ? "None" : "";
   declaration = v.declared;
   evidence = v.evidence;
   video_codec(codec, sizeof codec);
@@ -12067,20 +12090,27 @@ void player_diag(cJSON *status) {
     route = "Direct through header proxy";
   else if (P.isHls)
     route = "Direct HLS";
-  char error[sizeof P.diagError] = "";
-  if (state == VID_ERROR)
-    diag_video_error(error, sizeof error);
+  static const char *const codecs[] = { "AVC", "H264", "H.264", "HEVC", "H265", "H.265", "AV1", "VP8", "VP9",
+                                        "MPEG2", "MPEG4", "VC1", "AC3", "AC-3", "EAC3", "E-AC-3", "DTS",
+                                        "DTS-HD", "TRUEHD", "MLP", "AAC", "OPUS", "FLAC", "PCM", "MP3",
+                                        "V_MPEGH/ISO/HEVC", "V_MPEG4/ISO/AVC", "A_AC3", "A_EAC3", "A_TRUEHD", NULL };
+  static const char *const hdrTypes[] = { "DolbyVision", "Dolby Vision", "HDR", "HDR10", "HDR10+", "HLG", "SDR",
+                                         "Technicolor", "none", NULL };
+  DiagError error = state == VID_ERROR ? DIAG_ERROR_NATIVE : P.diagError;
+  if (!error && proxy.packError[0])
+    error = DIAG_ERROR_PACKAGING;
+  int errorCode = state == VID_ERROR ? diag_native_code() : P.diagVideoError;
 
   diag_string(p, "playbackState", st);
   diag_string(p, "route", route);
   diag_string(p, "dolbyVisionProfile", profile);
-  diag_string(p, "videoCodec", codec);
-  diag_string(p, "hdrType", hdr);
+  diag_string(p, "videoCodec", diag_choice(codec, codecs));
+  diag_string(p, "hdrType", diag_choice(hdr, hdrTypes));
   cJSON_AddNumberToObject(p, "fps", video_fps());
-  diag_string(p, "audioCodec", audio);
+  diag_string(p, "audioCodec", diag_choice(audio, codecs));
   cJSON_AddNumberToObject(p, "audioChannels", channels);
   cJSON_AddNumberToObject(p, "audioTrackIndex", index);
-  diag_string(p, "audioLanguage", lang);
+  diag_string(p, "audioLanguage", subs_lang_name(lang));
   diag_string(p, "atmosDeclaration", declaration);
   diag_string(p, "atmosEvidence", evidence);
   diag_string(p, "immersive", immersive);
@@ -12091,7 +12121,7 @@ void player_diag(cJSON *status) {
   cJSON_AddNumberToObject(p, "proxyRequests", (double)proxy.playlists + proxy.inits + proxy.video + proxy.audio);
   cJSON_AddNumberToObject(p, "proxyCuts", proxy.cuts);
   diag_string(p, "fallback", P.r81.on ? "Continuous proxy for resume" : P.diagFallback);
-  diag_string(p, "lastError", *error ? error : *P.diagError ? P.diagError : proxy.packError);
+  diag_error(p, error, errorCode);
 }
 #endif
 

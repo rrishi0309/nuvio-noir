@@ -3090,7 +3090,7 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
     o->p2p = 1;
   } else if (url && *url) {
     if (strlen(url) >= sizeof o->url) {
-      fprintf(stderr, "[streams] %s: a %u-byte address is too long to keep, left out\n", addon, (unsigned)strlen(url));
+      fprintf(stderr, "[streams] a %u-byte address is too long to keep, left out\n", (unsigned)strlen(url));
       return 0;
     }
     copy_str(o->url, sizeof o->url, url);
@@ -3188,7 +3188,7 @@ static int addon_dead(const char *nm) {
       return deadAd[i].until > time(NULL);
   return 0;
 }
-static void addon_outcome(const char *nm, int ok) {
+static void addon_outcome(const char *nm, int index, int ok) {
   int k = -1;
   for (int i = 0; i < 16 && k < 0; i++)
     if (!strcmp(deadAd[i].name, nm))
@@ -3211,7 +3211,7 @@ static void addon_outcome(const char *nm, int ok) {
   if (++deadAd[k].fails >= 2) {
     deadAd[k].fails = 0;
     deadAd[k].until = time(NULL) + 600;
-    fprintf(stderr, "[addon] %s left out of previews for 10 min (no answer twice)\n", nm);
+    fprintf(stderr, "[addon] addon %d left out of previews for 10 min (no answer twice)\n", index + 1);
   }
 }
 typedef struct {
@@ -3335,7 +3335,7 @@ static void streams_answer(StreamPart *p, const cJSON *arr) {
     }
   for (int i = 0; i < g.n; i++)
     if (sb_stream_is_limit(&g.items[i])) {
-      bgt_addons_limited(p->name, "said so in its list");
+      bgt_addons_limited(p->idx, "said so in its list");
       break;
     }
   r->total += g.n;
@@ -3368,13 +3368,13 @@ static void on_streams(int st, const unsigned char *b, size_t n, void *ud) {
   StreamPart *p = ud;
   StreamReq *r = p->req;
   if (st == 429)
-    bgt_addons_limited(p->name, "HTTP 429");
+    bgt_addons_limited(p->idx, "HTTP 429");
   if (r->bg && st != -1)
-    addon_outcome(p->name, st == 200);
+    addon_outcome(p->name, p->idx, st == 200);
   if (!r->cancelled) {
     cJSON *j = st == 200 ? net_json(b) : NULL;
     if (st != 200 || !j)
-      fprintf(stderr, "[addon] streams from %s: %s%s\n", p->name,
+      fprintf(stderr, "[addon] streams from addon %d: %s%s\n", p->idx + 1,
               st == 200 ? "not JSON"
               : st > 0  ? "HTTP error"
                         : "no answer",
@@ -3563,8 +3563,7 @@ int sb_resume_stream(const char *id, const char *vid, Stream *out) {
   if (!s)
     return 0;
   if (!resume_valid(s)) {
-    fprintf(stderr, "[resume] %s: the remembered stream (%s) is not this account's or its addon is gone: not used\n", k,
-            js_str(s, "addon", "?"));
+    fprintf(stderr, "[resume] remembered stream's account or addon is unavailable\n");
     return 0;
   }
   stream_from_saved(out, s);
