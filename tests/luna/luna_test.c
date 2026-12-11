@@ -122,5 +122,25 @@ int main(void) {
   old->cb(bus, &message, old);
   plat_luna_pump();
   assert(delivered == 1);
-  puts("Luna subscription delivery passed");
+
+  enum { CYCLES = 512 };
+  int before = 0;
+  for (HSub *s = retiredHelpers; s; s = s->next)
+    before++;
+  assert(before == 1);
+  for (int i = 0; i < CYCLES; i++) {
+    unsigned long handle = plat_luna_subscribe("subscribe", "{}", on_subscription, NULL);
+    assert(handle);
+    HCtx *stale = helper;
+    plat_luna_cancel(handle);
+    stale->cb(bus, &message, stale);
+  }
+  int after = 0;
+  for (HSub *s = retiredHelpers; s; s = s->next) {
+    assert(!s->handle);
+    after++;
+  }
+  plat_luna_pump();
+  assert(after == before + CYCLES && delivered == 1);
+  printf("Luna subscription delivery passed with %d retired helper contexts\n", after);
 }

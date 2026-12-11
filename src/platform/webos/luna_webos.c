@@ -392,6 +392,9 @@ typedef struct HSub {
   unsigned long handle;
   struct HSub *next;
 } HSub;
+/* One small context per canceled helper subscription remains reachable until process exit.
+   Helper unregister has no callback-quiescence guarantee. Slot reuse changes the handle while
+   this context stays valid for a callback the helper may already have dispatched. */
 static HSub *retiredHelpers;
 static struct {
   unsigned long handle, token;
