@@ -18,3 +18,9 @@ The profile's saved library, playback progress, and watched marks sync in both d
 - Each request writes at most 50 rows. Each snapshot requests up to 200 rows. If a snapshot hits the limit, a second bounded pull checks for positions newer than the pending TV edits before allowing an unseen key to be upserted. Deletes always require an observed key.
 - The official clients leave the progress snapshot and bulk write limits unspecified. Noir uses Android TV's 200-item recent-history size for the snapshot and the third-party client's 50-row write size.
 - The published RPC calls carry no conditional write parameter. A newer change visible on the pull is protected. An edit to the same key after that pull depends on the server's own conflict handling.
+
+## Watched marks
+
+- Explicit TV mark and unmark actions record an edit per movie or episode. Noir writes only those keys through `sync_push_watched_items` and `sync_delete_watched_items`. A mark with an equal or newer timestamp from the phone wins.
+- Watched snapshots use the official clients' 900-row pages. Absence on a capped pull cannot clear local marks or trigger an upsert. Noir sends at most 500 watched edits per request. The official watched RPC callers do not specify a batch limit.
+- Only the active Nuvio profile sends queued writes. Batches wait for acknowledgement. After a write failure, the next attempt starts with fresh pulls. No write retries automatically against the fallback endpoint after a transport error.

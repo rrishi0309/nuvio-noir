@@ -1623,6 +1623,12 @@ static void nv_stamp(cJSON *o, const char *field, int on) {
   double t = nm_now_ms();
   cJSON_AddNumberToObject(o, field, on ? t : -t);
 }
+static void nv_watched_stamp(cJSON *it, const char *key, int on) {
+  cJSON *edits = cJSON_GetObjectItemCaseSensitive(it, NM_WATCHED_EDITS);
+  if (!edits)
+    edits = cJSON_AddObjectToObject(it, NM_WATCHED_EDITS);
+  nv_stamp(edits, key, on);
+}
 /* the year as the title's metadata gives it ("2019", "2019–2021"), when that metadata is at hand */
 static void meta_year(const Item *it, char *out, size_t cap) {
   out[0] = 0;
@@ -2256,7 +2262,6 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
     k++;
   }
   cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
-  ep_encode(s, videos, flags);
   if (acct_is_nuvio()) {
     cJSON *ne = cJSON_GetObjectItemCaseSensitive(s, "nvEps");
     if (!cJSON_IsArray(ne)) {
@@ -2280,14 +2285,24 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
             at = i;
           i++;
         }
-        if (flags[k2] && at < 0 && se->valuedouble > 0) /* (a special is never added, as before; one synced in can go) */
+        int add = flags[k2] && at < 0 && se->valuedouble > 0;
+        int del = !flags[k2] && at >= 0;
+        for (int k = 0; (add || del) && k < n; k++)
+          if (!strcmp(epIds[k], js_str(v2, "id", ""))) {
+            nv_watched_stamp(lit, key, add);
+            break;
+          }
+        if (add) /* (a special is never added, as before; one synced in can go) */
           cJSON_AddItemToArray(ne, cJSON_CreateString(key));
-        else if (!flags[k2] && at >= 0)
+        else if (del)
           cJSON_DeleteItemFromArray(ne, at);
       }
       k2++;
     }
-  }
+    cJSON_DeleteItemFromObjectCaseSensitive(s, "watched");
+    cJSON_DeleteItemFromObjectCaseSensitive(s, "watchedEpisodes");
+  } else
+    ep_encode(s, videos, flags);
   if (on) {
     char iso[40];
     now_iso(iso, sizeof iso);
@@ -2309,6 +2324,8 @@ void lib_set_movie_watched(cJSON *lit, int on) {
   cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
   if (!s)
     return;
+  if (acct_is_nuvio() && lib_movie_watched(lit) != !!on)
+    nv_watched_stamp(lit, NM_WATCHED_TITLE, on);
   if (on) {
     double tw = js_num(s, "timesWatched", 0) + 1;
     char iso[40];
@@ -2621,11 +2638,15 @@ int lib_item_caught_up(const Item *it) {
 void lib_set_series_aired(cJSON *lit, const cJSON *videos, int on) {
   int nv = cJSON_GetArraySize(videos), n = 0;
   const char **ids = nv ? malloc(sizeof *ids * (size_t)nv) : NULL;
-  if (!ids)
+  if (nv && !ids)
     return;
+  int clearTitle = 0;
   if (!on) { /* unwatched: an older whole-title mark (a phone's Watched once set it as for a film) goes too */
     cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
     if (s) {
+      clearTitle = acct_is_nuvio() && js_num(s, "timesWatched", 0) > 0;
+      if (clearTitle)
+        nv_watched_stamp(lit, NM_WATCHED_TITLE, 0);
       cJSON_DeleteItemFromObjectCaseSensitive(s, "timesWatched");
       cJSON_AddNumberToObject(s, "timesWatched", 0);
       cJSON_DeleteItemFromObjectCaseSensitive(s, "flaggedWatched");
@@ -2651,6 +2672,8 @@ void lib_set_series_aired(cJSON *lit, const cJSON *videos, int on) {
   }
   if (n)
     lib_set_eps_watched(lit, videos, ids, n, on);
+  else if (clearTitle)
+    lib_save(lit);
   free(ids);
 }
 int lib_is_marked_watched(const Item *it) {

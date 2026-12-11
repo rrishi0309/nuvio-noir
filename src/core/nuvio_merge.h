@@ -9,6 +9,8 @@
 #define NM_PROGRESS_EDIT "nvProgressEdit"
 #define NM_PROGRESS_PULL_LIMIT 200
 #define NM_PROGRESS_WRITE_LIMIT 50
+#define NM_WATCHED_EDITS "nvWatchedEdits"
+#define NM_WATCHED_TITLE "title"
 
 typedef struct NmEdit {
   struct NmEdit *next;
@@ -27,10 +29,10 @@ typedef struct {
   cJSON *lib; /* this device's library, a copy: object keyed by id, changed in place */
   const cJSON *rLib, *rProg, *rWat; /* the rows that came down (arrays) */
   const cJSON *prevIds, *prevW; /* what came down last time (arrays of strings, or NULL) */
-  double last, now; /* epoch ms: the last finished sync (0 when never), this one */
+  double now; /* epoch ms at the start of the pull */
   int profile; /* p_profile_id */
   const char *client; /* p_origin_client_id */
-  int libCapped, watCapped; /* the list was longer than we fetch: nothing is pushed or inferred from it */
+  int libCapped, watCapped; /* absence from these pulls is inconclusive */
   int progCapped;
   double progSince; /* a complete second pull included rows changed since this time, even if the first was capped */
 } NmIn;
@@ -39,8 +41,6 @@ typedef struct {
   cJSON **changed;
   int nChanged; /* items of in->lib that differ from what the device had */
   NmWrite *writes;
-  char *pushW, *delW; /* JSON bodies ready to send, NULL when nothing to do */
-  int nW; /* the rows in that push (the log) */
   cJSON *libIds, *wKeys; /* to keep for next time (prevIds, prevW); owned here */
 } NmOut;
 

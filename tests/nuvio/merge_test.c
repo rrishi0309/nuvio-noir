@@ -16,7 +16,6 @@ static int fails, checks;
   } while (0)
 
 #define NOW 1800000000000.0
-#define LAST 1790000000000.0
 static cJSON *J(const char *s) {
   cJSON *j = cJSON_Parse(s);
   if (!j) {
@@ -34,8 +33,8 @@ static cJSON *item(const char *id, const char *type, int removed, const char *mt
       id, id, type, removed ? "true" : "false", mtime, lastW, off, dur, vid);
   return J(b);
 }
-#define OLD "2026-01-01T00:00:00.000Z" /* before LAST */
-#define NEW "2027-01-01T00:00:00.000Z" /* after LAST, before NOW */
+#define OLD "2026-01-01T00:00:00.000Z" /* before the tests' edits */
+#define NEW "2027-01-01T00:00:00.000Z" /* before NOW */
 static NmIn base(cJSON *lib, cJSON *rl, cJSON *rp, cJSON *rw) {
   NmIn in;
   memset(&in, 0, sizeof in);
@@ -43,7 +42,6 @@ static NmIn base(cJSON *lib, cJSON *rl, cJSON *rp, cJSON *rw) {
   in.rLib = rl;
   in.rProg = rp;
   in.rWat = rw;
-  in.last = LAST;
   in.now = NOW;
   in.profile = 2;
   in.client = "c1";
@@ -293,7 +291,7 @@ static void t_watched(void) {
   }
   CHECK(has3, "an episode watched on the phone is watched here");
   CHECK(!has2, "one unwatched on the phone is unwatched here");
-  CHECK(!o.pushW, "nothing new to send");
+  CHECK(!o.writes, "nothing new to send");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
@@ -301,16 +299,55 @@ static void t_watched(void) {
   cJSON_Delete(pw);
 }
 static void t_watched_up(void) {
-  cJSON *lib = obj_with(item("tt3", "movie", 0, NEW, NEW, 0, 0, "")), *e = J("[]");
-  cJSON *s = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt3"), "state");
+  cJSON *lib = obj_with(item("tv-watch", "movie", 0, NEW, NEW, 0, 0, "")), *e = J("[]"),
+        *rw = J("[{\"content_id\":\"phone-watch\",\"content_type\":\"movie\",\"watched_at\":1795000000000}]");
+  cJSON *l = cJSON_GetObjectItem(lib, "tv-watch");
+  cJSON *s = cJSON_GetObjectItem(l, "state");
   cJSON_ReplaceItemInObject(s, "timesWatched", cJSON_CreateNumber(1));
-  NmIn in = base(lib, e, e, e);
+  cJSON_AddNumberToObject(cJSON_AddObjectToObject(l, NM_WATCHED_EDITS), NM_WATCHED_TITLE, NOW);
+  cJSON *legacy = item("old-watch", "movie", 0, NEW, NEW, 0, 0, "");
+  cJSON_ReplaceItemInObject(cJSON_GetObjectItem(legacy, "state"), "timesWatched", cJSON_CreateNumber(1));
+  cJSON_AddItemToObject(lib, "old-watch", legacy);
+  NmIn in = base(lib, e, e, rw);
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(o.pushW && strstr(o.pushW, "tt3"), "watched here goes up");
+  NmWrite *w = o.writes;
+  CHECK(w && !strcmp(w->rpc, "sync_push_watched_items") && !w->next, "watched here goes up in one batch");
+  CHECK(w && strstr(w->body, "tv-watch") && !strstr(w->body, "phone-watch") && !strstr(w->body, "old-watch"),
+        "a fresh edit never replays phone rows or cached watched marks");
+  CHECK(w && strstr(w->body, "\"p_origin_client_id\":\"c1\""), "the watched push identifies its origin");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
+  cJSON_Delete(rw);
+}
+static void t_watched_remove(void) {
+  cJSON *lib = obj_with(item("show", "series", 0, NEW, NEW, 0, 0, "")), *e = J("[]"),
+        *rw = J("[{\"content_id\":\"show\",\"content_type\":\"series\",\"season\":1,\"episode\":1,\"watched_at\":1795000000000},"
+                "{\"content_id\":\"show\",\"content_type\":\"series\",\"season\":1,\"episode\":2,\"watched_at\":1800000000001},"
+                "{\"content_id\":\"show\",\"content_type\":\"series\",\"season\":1,\"episode\":3,\"watched_at\":1795000000000}]");
+  cJSON *l = cJSON_GetObjectItem(lib, "show"), *s = cJSON_GetObjectItem(l, "state");
+  cJSON *edits = cJSON_AddObjectToObject(l, NM_WATCHED_EDITS);
+  cJSON_AddNumberToObject(edits, "1:1", -NOW);
+  cJSON_AddNumberToObject(edits, "1:2", -NOW);
+  cJSON_AddItemToObject(s, "watchedEpisodes", J("[\"show:1:1\"]"));
+  cJSON_AddItemToObject(s, "nvEps", J("[]"));
+  NmIn in = base(lib, e, e, rw);
+  NmOut o;
+  nm_merge(&in, &o);
+  NmWrite *w = o.writes;
+  CHECK(w && !strcmp(w->rpc, "sync_delete_watched_items") && !w->next, "one explicit watched delete");
+  cJSON *body = w ? J(w->body) : NULL;
+  const cJSON *keys = js_arr(body, "p_keys");
+  CHECK(cJSON_GetArraySize(keys) == 1 && js_num(keys->child, "episode", 0) == 1,
+        "newer phone mark and unedited episode survive the TV deletion");
+  CHECK(cJSON_GetArraySize(js_arr(s, "nvEps")) == 2, "both phone marks are present locally");
+  CHECK(!js_arr(s, "watchedEpisodes"), "the old encoding cannot reinstate a removed episode");
+  cJSON_Delete(body);
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+  cJSON_Delete(rw);
 }
 static void t_big(void) { /* linear: 20000 rows against a library of 20000 */
   cJSON *lib = cJSON_CreateObject(), *rl = cJSON_CreateArray(), *e = J("[]");
@@ -343,6 +380,7 @@ int main(void) {
   t_progress_batches();
   t_watched();
   t_watched_up();
+  t_watched_remove();
   t_big();
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;

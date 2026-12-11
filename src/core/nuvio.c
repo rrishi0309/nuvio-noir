@@ -1217,7 +1217,7 @@ typedef struct Job {
   int kind[24], nb;
   cJSON *snap, *walk;
   unsigned libV;
-  double startMs, snapMs, last, progSince;
+  double startMs, snapMs, progSince;
   char scope[160], client[48];
   int done, invalid, writing;
   cJSON *rows[3], *prevIds, *prevW;
@@ -1337,7 +1337,6 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
       }
       j->watCapped = 1;
     }
-    j->last = atof(store_get("nvLastSync", "0"));
     j->snap = cJSON_CreateObject();
     j->walk = lib_all()->child;
     j->libV = lib_version();
@@ -1419,7 +1418,6 @@ static void *merge_thread(void *a) {
   in->rWat = j->rows[2];
   in->prevIds = j->prevIds;
   in->prevW = j->prevW;
-  in->last = j->last;
   in->now = j->startMs;
   in->profile = j->profile;
   in->client = j->client;
@@ -1535,14 +1533,6 @@ static void fill_names(void) {
 }
 #define SNAP_SLICE 40
 #define APPLY_SLICE 40
-static void send_body(const char *fn, char **body, int n, const char *what) {
-  if (!*body)
-    return;
-  rpc_body(fn, *body, NULL, NULL, 0);
-  *body = NULL;
-  if (n)
-    fprintf(stderr, "[nuvio] %s pushed: %d\n", what, n);
-}
 static cJSON *edit_parent(const NmWrite *w, const NmEdit *e) {
   cJSON *it = lib_get(e->id);
   return e->key ? cJSON_GetObjectItemCaseSensitive(it, w->field) : it;
@@ -1672,11 +1662,6 @@ static void job_tick(Job *j) {
     store_set_node("lib", lib); /* (the store's serial moves: whoever walks the library starts its walk again) */
   if (j->at < o->nChanged)
     return;
-  send_body("sync_delete_watched_items", &o->delW, 0, "");
-  send_body("sync_push_watched_items", &o->pushW, o->nW, "watched");
-  char t[32];
-  snprintf(t, sizeof t, "%.0f", j->startMs);
-  store_set("nvLastSync", t);
   if (j->changed)
     lib_commit();
   j->phase = J_PUSH;
