@@ -74,7 +74,9 @@ class H(BaseHTTPRequestHandler):
             g = self.gate(True)
             if g: self.note("gate", g); return self.out(g, {"message": "x"})
         if p == "/auth/v1/signup": return self.out(200, {"access_token": "anon"})
-        if p == "/auth/v1/logout": self.note("logout", 1); return self.out(204, raw=b"")
+        if p == "/auth/v1/logout":
+            self.note("logout", {"scope": parse_qs(urlparse(self.path).query).get("scope", [""])[0], "tv": user})
+            return self.out(204, raw=b"")
         if p == "/auth/v1/token":
             if "refresh_token" in self.path:
                 self.note("refresh", 1)

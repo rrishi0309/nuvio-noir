@@ -1679,8 +1679,15 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON *seen = store_node("nvSyncState"), *keys = cJSON_GetObjectItemCaseSensitive(seen, collection);
   int dirty = 0, learned = 0;
   for (NmEdit *e = w->edits; e; e = e->next) {
-    if (e->seenKey && cJSON_AddItemToArray(keys, cJSON_CreateString(e->seenKey)))
+    if (e->seenKey) {
+      cJSON *key = cJSON_CreateString(e->seenKey);
+      if (!cJSON_AddItemToArray(keys, key)) {
+        cJSON_Delete(key);
+        nv_push_soon();
+        continue; /* keep this edit until its acknowledged key can be remembered */
+      }
       learned = 1;
+    }
     cJSON *parent = edit_parent(w, e);
     const char *key = edit_key(w, e);
     if (js_num(parent, key, 0) == e->stamp) {
@@ -1786,18 +1793,24 @@ static void job_tick(Job *j) {
   if (j->at < o->nChanged)
     return;
   cJSON *seen = cJSON_CreateObject();
-  if (!seen) {
-    job_end(j, 0);
-    return;
-  }
-  cJSON_AddItemToObject(seen, "ids", o->libIds);
-  cJSON_AddItemToObject(seen, "w", o->wKeys);
-  cJSON_AddItemToObject(seen, "p", o->pKeys);
-  o->libIds = o->wKeys = o->pKeys = NULL;
   cJSON *cursors = cJSON_AddArrayToObject(seen, "cursor");
-  for (int k = 0; k < NM_COLLECTIONS; k++)
-    cJSON_AddItemToArray(cursors, cJSON_CreateNumber(j->deltaFailed[k] ? j->cursor[k] : j->nextCursor[k]));
-  int kept = store_set_node("nvSyncState", seen);
+  cJSON **keys[NM_COLLECTIONS] = { &o->libIds, &o->pKeys, &o->wKeys };
+  int kept = cursors != NULL;
+  for (int k = 0; k < NM_COLLECTIONS && kept; k++) {
+    if (cJSON_AddItemToObject(seen, syncKeys[k], *keys[k]))
+      *keys[k] = NULL;
+    else
+      kept = 0;
+    cJSON *cursor = cJSON_CreateNumber(j->deltaFailed[k] ? j->cursor[k] : j->nextCursor[k]);
+    if (!cJSON_AddItemToArray(cursors, cursor)) {
+      cJSON_Delete(cursor);
+      kept = 0;
+    }
+  }
+  if (kept)
+    kept = store_set_node("nvSyncState", seen);
+  else
+    cJSON_Delete(seen);
   if (j->changed)
     lib_commit();
   if (!kept) {

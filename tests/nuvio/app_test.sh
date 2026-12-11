@@ -80,6 +80,8 @@ fresh() { rm -rf "$D"; mkdir -p "$D"; seed; }
 TYPE="750:down,780:down,810:ok,840:down,870:right,900:right,930:right,960:right,990:ok,1020:down,1050:right,1080:right,1110:ok"
 fresh; ctl "list=1"; run oneprof "" 800
 if grep -q '\[profiles\] open, mode 1' "$O/oneprof.log"; then echo "ok   one profile: sign-in shows the chooser"; else echo "FAIL one profile skipped the chooser"; FAILS=$((FAILS + 1)); fi
+fresh; ctl "polls=0"; run chooserback "710:back" 780
+check "Back from the chooser revokes only the TV session" "[r['b'] for r in log if r['k']=='logout']==[{'scope':'local','tv':True}]"
 fresh; ctl "list=3"; run addp "100:up,130:right,620:right,650:right,680:right,710:ok,$TYPE" 1500
 check "Nuvio creation never pushes the roster" "'sync_push_profiles' not in k and len(s.get('nvProfiles') or [])==3"
 # 10. two services on one TV: each keeps its own data, and a half-finished add comes back
@@ -100,6 +102,7 @@ check "back to Stremio: Nuvio stays signed in, its data set aside" "s.get('nvRef
 check "back to Stremio: Nuvio's server is left alone" "not any(x.startswith('pull') for x in k)"
 SB_ACCT_ACTION=switch run sw3 "" 300; SB_ACCT_ACTION=logout run sw4 "" 300
 check "log out of Nuvio: Stremio carries on" "not s.get('acctKind') and s.get('authKey')=='fakeauth' and 'ttS' in lib and not s.get('nvRefresh')"
+check "explicit Nuvio sign-out uses the TV session" "[r['b'] for r in log if r['k']=='logout']==[{'scope':'local','tv':True}]"
 SB_ACCT_ACTION=logout run sw5 "" 300
 check "log out of Stremio too: nothing left" "not s.get('authKey') and not lib and not any(f.startswith('stremio') for f in acct)"
 seed2; python3 -I -c "import json,sys; p=sys.argv[1]+'/state.json'; s=json.load(open(p)); s['acctKind']='nuvio'; a=s.pop('authKey'); u=s.pop('user'); l=s.pop('lib'); json.dump(s,open(p,'w')); json.dump({'authKey':a,'user':u,'lib':l,'addons':[]},open(sys.argv[1]+'/acct/stremio.json','w'))" "$D"
