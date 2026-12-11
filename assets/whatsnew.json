@@ -75,6 +75,16 @@
           "icon": "g_sync",
           "title": "Less waiting on repeat visits",
           "text": "Noir reuses recent title details and starts finding sources while it checks what the TV can play."
+        },
+        {
+          "icon": "g_spark",
+          "title": "Discover by score, genre or year",
+          "text": "Use Discover with your TMDB key. Set a minimum score, vote count or runtime. Noir remembers movie and TV filters separately."
+        },
+        {
+          "icon": "wn_new",
+          "title": "Browse a shelf or revisit a search",
+          "text": "Press Blue on an addon shelf to browse and filter it. Recent searches stay on this profile. Remove one, clear them all or turn history off."
         }
       ]
     },
