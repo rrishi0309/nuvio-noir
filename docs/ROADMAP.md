@@ -14,21 +14,23 @@ Default picture and sound preference: **Dolby Vision + Dolby Atmos**.
 
 ## M1: Atmos and Dolby Vision first
 
+Done in code and tests (Mac + webOS builds, ranking/sound-path/conversion tests); not yet verified on the C6.
+
 Root cause (from Origin's source): `src/core/best.c` sets `c.truehd = 0` on every LG set,
 and `aud_bad()` in `src/screens/player.c` treats TrueHD as unplayable. So the player either
 switches to a lossy companion track or converts TrueHD to Dolby Digital 5.1
 (`dts_convert` → `hls_conv_start`), and Atmos is lost either way. Legacy just hands
 TrueHD to the TV, which passes it to an eARC receiver.
 
-- [ ] Detect the sound path: `com.webos.settingsservice` `soundOutput` /
+- [x] Detect the sound path: `com.webos.settingsservice` `soundOutput` /
       `digitalSoundOutput` (plus the eARC setting). With ARC/eARC + passthrough, TrueHD is
       playable: no conversion, no ranking penalty
-- [ ] Settings › Audio › **Sound system**: Auto / TV speakers or LG wireless speakers (FlexConnect) / eARC receiver (TrueHD + Atmos)
-- [ ] DD+ Atmos (E-AC-3 JOC) never converted or remuxed
-- [ ] Source ranking: **Dolby Vision + Atmos** preferred by default (DV > HDR10+ > HDR10 >
+- [x] Settings › Audio › **Sound system**: Auto / TV speakers or LG wireless speakers (FlexConnect) / eARC receiver (TrueHD + Atmos)
+- [x] DD+ Atmos (E-AC-3 JOC) never converted or remuxed
+- [x] Source ranking: **Dolby Vision + Atmos** preferred by default (DV > HDR10+ > HDR10 >
       SDR; TrueHD Atmos when eARC passthrough is on, otherwise DD+ Atmos), always within
       measured bandwidth
-- [ ] Player info shows what actually goes out: DV profile, audio codec, Atmos, passthrough
+- [x] Player info shows what actually goes out: DV profile, audio codec, Atmos, passthrough
 
 ### Every format, handled
 
