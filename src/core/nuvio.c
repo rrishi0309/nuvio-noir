@@ -284,8 +284,13 @@ void nv_scope(int index, char *out, size_t cap) { /* the file names of a profile
   snprintf(out, cap, "nv-%s-p%d", o, index);
 }
 void nv_logout(void) {
-  if (store_get("nvAccess", NULL) && !lost)
-    post("/auth/v1/logout", NULL, BEAR_USER, NULL, NULL);
+  const char *access = store_get("nvAccess", NULL);
+  if (access && *access && !lost && nv_configured()) {
+    char url[700], headers[3000];
+    snprintf(url, sizeof url, "%s/auth/v1/logout?scope=local", nvUrl);
+    snprintf(headers, sizeof headers, "apikey: %s\nAuthorization: Bearer %s\nAccept: application/json", nvKey, access);
+    net_post_hdr_t(url, "{}", "application/json", headers, 25000, NULL, NULL);
+  }
   static const char *const k[] = { "nvAccess",  "nvRefresh", "nvExp",    "nvUser",  "nvProfiles",
                                    "nvProfile", "nvOwner",   "acctKind", "nvAvCat", "nvAvAt" };
   for (unsigned i = 0; i < sizeof k / sizeof *k; i++)

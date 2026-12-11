@@ -1,0 +1,68 @@
+/* Drive the production account code against an in-memory transport. */
+#include "core/net.h"
+#include "core/nuvio.h"
+#include "core/store.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static struct {
+  char url[700], headers[3000], body[1000];
+  NetCb cb;
+  void *ud;
+} requests[24];
+static unsigned count;
+
+unsigned net_post_hdr_t(const char *url, const char *body, const char *type, const char *headers, int timeoutMs,
+                        NetCb cb, void *ud) {
+  assert(count < sizeof requests / sizeof requests[0]);
+  assert(!strcmp(type, "application/json") && timeoutMs > 0);
+  snprintf(requests[count].url, sizeof requests[count].url, "%s", url);
+  snprintf(requests[count].headers, sizeof requests[count].headers, "%s", headers);
+  snprintf(requests[count].body, sizeof requests[count].body, "%s", body);
+  requests[count].cb = cb;
+  requests[count].ud = ud;
+  return ++count;
+}
+
+unsigned net_send(const char *method, const char *url, const char *headers, const void *body, size_t len, int timeoutMs,
+                  NetCb cb, void *ud) {
+  assert(!strcmp(method, "GET") && len == 0);
+  return net_post_hdr_t(url, body, "application/json", headers, timeoutMs, cb, ud);
+}
+
+void lib_invalidate(void) {}
+void recs_account_changed(void) {}
+void plat_thread_background(int nice) { (void)nice; }
+#include <SDL2/SDL.h>
+Uint64 SDL_GetPerformanceFrequency(void) { return 1000; }
+Uint64 SDL_GetPerformanceCounter(void) { return 0; }
+Uint32 SDL_GetTicks(void) { return 0; }
+
+
+static void logout(int chosen, const char *expires) {
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", expires);
+  store_set("acctKind", "nuvio");
+  if (chosen)
+    store_set("nvProfile", "1");
+  unsigned req = count;
+  nv_logout();
+  assert(!nv_signed_in());
+  assert(count == req + 1);
+  assert(!strcmp(requests[req].url, "https://account.invalid/auth/v1/logout?scope=local"));
+  assert(!strcmp(requests[req].headers, "apikey: k\nAuthorization: Bearer tv-session\nAccept: application/json"));
+  assert(!strcmp(requests[req].body, "{}"));
+}
+
+int main(int argc, char **argv) {
+  assert(argc == 2);
+  assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
+  unsetenv("SB_NV_URL2");
+  store_init(argv[1]);
+  logout(1, "4102444800"); /* Settings sign-out with a selected profile */
+  logout(0, "0"); /* Back from the sign-in profile chooser, even when the token needs renewal */
+  puts("account logout requests passed");
+}

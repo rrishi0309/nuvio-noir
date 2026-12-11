@@ -2,6 +2,9 @@
 
 Each Nuvio profile has its own local copy. Noir pulls the profile list and PIN locks, addons, the Home catalog order, and the profile's saved TMDB credential. The TV can create a profile and verifies its PIN with Nuvio.
 
+Signing out on the TV revokes only its own Nuvio session. Going Back from the sign-in profile chooser uses
+the same local sign-out. If the TV token has expired, the TV still clears its local credentials.
+
 The profile's saved library, playback progress, and watched marks sync in both directions. Noir pulls before it writes.
 
 ## Saved library
