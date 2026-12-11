@@ -8,6 +8,7 @@
 #include "ui/glass.h"
 #include "ui/icon.h"
 #include "ui/gfx.h"
+#include "screens/art.h"
 #include "ui/shared.h"
 #include "ui/text.h"
 #include "ui/img.h"
@@ -1720,7 +1721,7 @@ static void hero_apply(Board *b) {
   if (b->cine && !b->catalogueHero)
     bg_set(NULL, 0, NULL);
   else
-    bg_set(bgu, delay, pu); /* shown ~0.4 s after the last move (the cinematic Home has none) */
+    bg_set(it->background[0] || it->poster[0] ? bgu : "", delay, pu); /* shown ~0.4 s after the last move (the cinematic Home has none) */
   if (spotOn(b) && b->nfeat) {
     char lu[512];
     accent_scope(it->id, pu, sb_logo_of(it, lu, sizeof lu));
@@ -2060,9 +2061,14 @@ static int bill_hi(void) {
   return v;
 }
 static const char *bill_src(const Item *it, char *bu, size_t cap) {
+  if (!it->background[0] && !it->poster[0] && splash_art_uri(SB_ART_FALLBACK_BACKDROP, bu, cap))
+    return bu;
   return bill_hi() ? sb_bg_large(it, bu, cap) : sb_bg_mid(it, bu, cap);
 }
 static GLuint bill_art(const char *url) {
+  char local[512];
+  if (url[0] && img_failed(url) && splash_art_uri(SB_ART_FALLBACK_BACKDROP, local, sizeof local))
+    url = local;
   return url[0] ? img_get_shaped(url, bill_hi() ? (int)BILL_W : 1280, bill_hi() ? (int)BILL_H : 573,
                                  bill_hi() ? 28 : 20, 2)
                 : 0;
@@ -2729,7 +2735,11 @@ static void offline_draw(Board *b, float y) {
   float cy = y + 70 < SB_H * 0.36f ? SB_H * 0.36f : y + 70;
   if (cy > SB_H - 330)
     cy = SB_H - 330;
-  text_draw(T("No connection"), SB_W / 2, cy, 44, 700, WHITE_A(235), 0, SB_W - 96, ALIGN_CENTER);
+  if (first_visible_row(b, 0, 1) < 0 && !spotOn(b)) {
+    cy = fmaxf(cy, 458);
+    empty_art(SB_ART_EMPTY_OFFLINE, SB_W / 2, cy - 260, 320);
+  }
+  text_draw(T("No connection"), SB_W / 2, cy, 44, TEXT_DISPLAY, WHITE_A(235), 0, SB_W - 96, ALIGN_CENTER);
   text_draw_wrapped(retrying ? "" : offline_reason(why), SB_W / 2, cy + 74, 960, 3, 28, 400, WHITE_A(160), 0,
                     ALIGN_CENTER, 40);
   const char *lbl = retrying ? T("Trying again…") : T("Try again");
@@ -4297,7 +4307,7 @@ static void board_draw(void) {
     int any = 0;
     for (int i = 0; i < b->n && !any; i++)
       any = !b->rows[i].hidden;
-    if (!any && (!b->n || app_now() - catAt > 6)) {
+    if (!any && !board_offline(b, NULL) && (!b->n || app_now() - catAt > 6)) {
       text_draw(T("No catalogues yet"), SB_W / 2, SB_H / 2 - 40, 44, 700, WHITE_A(230), 0, SB_W - 96, ALIGN_CENTER);
       text_draw_wrapped(
           T("Addons you install in Stremio or Nuvio show their catalogues here. Collections imported from "

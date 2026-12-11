@@ -647,8 +647,17 @@ static void lpill(float x, float y, float w, float h, float r, int foc, int seed
      top bar's focus) */
 #define INK (PAGE | 0xff000000u) /* the words on a focused, white control */
 void login_backdrop_draw(void) {
-  gfx_rect(0, 0, SB_W, SB_H, PAGE | 0xff000000u);
-} /* Home's own page colour, flat: the sign-in, Who's watching, the guide and the loading after signing in */
+  char uri[1024];
+  float aspect = 0;
+  GLuint art = splash_art_uri(SB_ART_LOGIN_BACKDROP, uri, sizeof uri) ? img_get(uri, 1280, 720, &aspect) : 0;
+  if (!art) {
+    gfx_rect(0, 0, SB_W, SB_H, PAGE | 0xff000000u);
+    return;
+  }
+  float u, v, r, b;
+  img_cover_uv(aspect, (float)SB_W / SB_H, 0, &u, &v, &r, &b);
+  gfx_image(art, 0, 0, SB_W, SB_H, 0, RGB(202, 210, 227), u, v, r, b);
+}
 
 /* ---- a phone (core/form.h): one column, typed on the system's keyboard. "Sign in with your browser" opens the
    service's own page for the code on this phone; once it is approved there the app goes on by itself (the same
@@ -791,6 +800,7 @@ static void draw(void) {
     return;
   }
   int rtl = app_rtl();
+  login_backdrop_draw();
   /* the box: QR half | divider | form half, centred */
   float h2 = text_line_height(40), qrH = h2 + 10 + text_line_height(24) + 26 + 300 + 20 + text_line_height(46) +
                                          (L.stat[0] ? 14 + text_line_height(24) : 0);
@@ -803,7 +813,7 @@ static void draw(void) {
         fW = 520; /* the code's half is as wide as its widest line (the web's flex box), then the box is centred */
   {
     const char *ls[3] = { T("Sign in with your phone"), T("Scan the code with your camera"), L.stat };
-    const int px[3] = { 40, 24, 24 }, wt[3] = { 700, 400, 400 };
+    const int px[3] = { 40, 24, 24 }, wt[3] = { TEXT_DISPLAY, 400, 400 };
     for (int i = 0; i < 3; i++) {
       float w = text_width(ls[i], px[i], wt[i], 0);
       if (w > qrW)
@@ -860,7 +870,7 @@ static void draw(void) {
     gfx_opacity_push(k1 < 0.004f ? 0.004f : k1);
     gfx_offset_push(0, 18 * (1 - k1));
 #if SB_PRECISE_POINTER_NAV
-    text_draw(T("Sign in"), qcx, y, 40, 700, WHITE_A(255), 0, qrW, ALIGN_CENTER);
+    text_draw(T("Sign in"), qcx, y, 40, TEXT_DISPLAY, WHITE_A(255), 0, qrW, ALIGN_CENTER);
     y += h2 + 10;
     int hover = app_ptr_over(qx, y, qrW, 54);
     gfx_rrect(qx, y, qrW, 54, 12, WHITE_A(L.qrOk ? (hover ? 235 : 210) : 32));
@@ -873,7 +883,7 @@ static void draw(void) {
     }
     y += 76;
 #else
-    text_draw(T("Sign in with your phone"), qcx, y, 40, 700, WHITE_A(255), 0, qrW, ALIGN_CENTER);
+    text_draw(T("Sign in with your phone"), qcx, y, 40, TEXT_DISPLAY, WHITE_A(255), 0, qrW, ALIGN_CENTER);
     y += h2 + 10;
 #endif
     text_draw(T("Scan the code with your camera"), qcx, y, 24, 400, WHITE_A(191), 0, qrW, ALIGN_CENTER);
@@ -895,7 +905,7 @@ static void draw(void) {
     y = by + (boxH - fH) / 2;
     gfx_opacity_push(k2 < 0.004f ? 0.004f : k2);
     gfx_offset_push(0, 18 * (1 - k2));
-    text_draw(T("Or use email"), rtl ? fx + fW : fx, y, 40, 700, WHITE_A(255), 0, fW, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    text_draw(T("Or use email"), rtl ? fx + fW : fx, y, 40, TEXT_DISPLAY, WHITE_A(255), 0, fW, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
     y += h2 + 22;
     for (int f = 0; f < 2; f++) {
       int foc = L.zone == f;

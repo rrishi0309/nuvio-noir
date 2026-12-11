@@ -1253,6 +1253,12 @@ void bg_clear(void) {
   bg_fade_away();
 }
 void bg_set(const char *u, int delayMs, const char *alt) {
+  /* NULL deliberately clears the page. An empty title URL has no fanart. */
+  char fallback[512];
+  if (u && !*u) {
+    u = splash_art_uri(SB_ART_FALLBACK_BACKDROP, fallback, sizeof fallback);
+    alt = NULL;
+  }
   if (!u || !*u) {
     if (bgCur[0] || bgWaiting)
       bg_clear();
@@ -1323,9 +1329,12 @@ void bg_tick(float dt) {
         bg_show(bgWant, tex, aspect);
       }
     } else if (img_failed(bgWant)) {
+      char fallback[512];
       if (bgAlt[0] && strcmp(bgAlt, bgWant)) {
         snprintf(bgWant, sizeof bgWant, "%s", bgAlt);
         bgAlt[0] = 0;
+      } else if (splash_art_uri(SB_ART_FALLBACK_BACKDROP, fallback, sizeof fallback) && strcmp(bgWant, fallback)) {
+        snprintf(bgWant, sizeof bgWant, "%s", fallback);
       } else {
         bgWaiting = 0;
         bgCur[0] = 0;

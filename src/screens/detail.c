@@ -1257,8 +1257,10 @@ static void bg_apply(void) {
   const char *src = D.bgKeep[0] ? D.bgKeep : NULL;
   if (!src) {
     Item it = meta_item();
-    if (!it.background[0] && !it.poster[0])
+    if (!it.background[0] && !it.poster[0]) {
+      bg_set("", 0, NULL);
       return;
+    }
     src = sb_bg_mid(&it, u, sizeof u);
     sb_poster_of(&it, alt, sizeof alt);
   } else
@@ -1513,10 +1515,8 @@ static void enter(const void *pp) {
     D.moreUntil = app_now() + 0.7; /* the card's words come in with the page (one motion); without them the synopsis
                                       waits for the details (0.7 s at most) */
     make_btns();
-    if (!D.bgKeep[0] && (D.p.it.background[0] || D.p.it.poster[0])) {
-      char u[512], a[512];
-      bg_set(sb_bg_mid(&D.p.it, u, sizeof u), 0, sb_poster_of(&D.p.it, a, sizeof a));
-    }
+    if (!D.bgKeep[0])
+      bg_apply();
     paint();
   }
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);

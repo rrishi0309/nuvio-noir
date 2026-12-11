@@ -4,6 +4,7 @@
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "ui/gfx.h"
+#include "screens/art.h"
 #include "ui/text.h"
 #include "ui/img.h"
 #include "ui/icon.h"
@@ -1246,7 +1247,12 @@ static void draw(void) {
       else
         snprintf(h, sizeof h, "%s", T1(hs == 1 ? "Results for “{q}”" : "No results for “{q}”", "q", S.q));
     }
-    text_draw(h, rx, ry, 24, 600, WHITE_A(191), 0, GRID_W, al);
+    if ((hs == 2 || hs == 4) && !S.nsug) {
+      float cx = rx + (rtl ? -1 : 1) * GRID_W / 2;
+      empty_art(hs == 2 ? SB_ART_EMPTY_OFFLINE : SB_ART_EMPTY_RESULTS, cx, ry + 144, 360);
+      text_draw_wrapped(h, cx, ry + 442, GRID_W - 64, 3, 32, TEXT_DISPLAY, WHITE_A(235), 0, ALIGN_CENTER, 43);
+    } else
+      text_draw(h, rx, ry, 24, 600, WHITE_A(191), 0, GRID_W, al);
   }
   ry += text_line_height(24) + 18;
   if (S.nsug) {

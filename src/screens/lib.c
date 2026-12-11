@@ -10,6 +10,7 @@
 #include "core/store.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
+#include "screens/art.h"
 #include "ui/text.h"
 #include "ui/img.h"
 #include "ui/icon.h"
@@ -684,12 +685,14 @@ static void draw(void) {
   /* the grid: the focused row on top, the rows around it */
   gfx_clip_push(34, GRID_TOP, SB_W - 34, SB_H - GRID_TOP);
   if (!L.n) {
-    float y = GRID_TOP + 14 + 30;
+    float y = GRID_TOP + 330;
     int any = L.nall > 0;
-    text_draw(any ? T("Nothing here yet") : T("Your library is empty."), hx, y, 30, 600, WHITE_A(217), 0, SB_W - 96,
-              al);
-    text_draw(any ? T("Try another filter") : T("Hold OK on any title (or use + Library) to add it here."), hx,
-              y + text_line_height(30) + 10, 25, 400, WHITE_A(191), 0, SB_W - 96, al);
+    empty_art(SB_ART_EMPTY_LIST, SB_W / 2, y - 280, 340);
+    text_draw(any ? T("Nothing here yet") : T("Your library is empty."), SB_W / 2, y, 40, TEXT_DISPLAY,
+              WHITE_A(243), 0, SB_W - 96, ALIGN_CENTER);
+    text_draw_wrapped(any ? T("Try another filter") : T("Hold OK on any title (or use + Library) to add it here."),
+                      SB_W / 2, y + text_line_height(40) + 12, 1240, 3, 27, TEXT_READING, WHITE_A(194), 0,
+                      ALIGN_CENTER, 38);
   }
 
   float gy = L.gridY.v;
