@@ -59,3 +59,6 @@ int rowplan_assemble(RpRow *rows, int n, int *order, int max) {
   rowplan_merge(fx, rk, m, mo);
   for (int p = 0; p < m; p++) { order[p] = sub[mo[p]]; rows[order[p]].place = p; }
   free(T); free(pick); free(done); free(sub); free(fx); free(mo); free(rk); return m; }
+/* the day's calls: what was counted on another day (or with no day) is none; what fits is what is left, never below 0 */
+int rowplan_calls_used(const char *today, const char *day, int n) { return today && day && *day && !strcmp(today, day) && n > 0 ? n : 0; }
+int rowplan_calls_grant(const char *today, const char *day, int n, int want, int cap) { int left = cap - rowplan_calls_used(today, day, n); if (left <= 0 || want <= 0) return 0; return want < left ? want : left; }

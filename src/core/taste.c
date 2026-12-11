@@ -2,6 +2,7 @@
 #include "core/taste.h"
 #include "core/tastegraph.h"
 #include "core/tastectx.h"
+#include "core/rowplan.h"
 #include "core/store.h"
 #include "core/tmdb.h"
 #include "core/net.h"
@@ -242,6 +243,13 @@ static void *worker(void *arg) {
   j->st.requests = fc.n; j->st.nodes = g.nn; j->st.picks = n; j->st.seconds = (SDL_GetTicks() - t0) / 1000.0; j->st.baseline = j->baseline; tg_free(&g);
   __sync_synchronize(); jobDone = 1; return NULL; }
 static TasteStats last;
+/* the TMDB requests Taste's builds made today, kept for the whole TV ("tasteReqDay" {"d", "n"} in the store's root:
+   not "tasteCalls", a person's own) and logged with Noir's (SPEC 4.4): counts only. The builds keep their own limits;
+   Noir's calls are capped in core/tmdb.c */
+static void calls_day(int k) { char d[16]; time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); strftime(d, sizeof d, "%Y-%m-%d", &tm);
+  const cJSON *o = store_root_node("tasteReqDay"); int n = rowplan_calls_used(d, js_str(o, "d", ""), (int)js_num(o, "n", 0)) + (k > 0 ? k : 0);
+  if (k > 0) { cJSON *c = cJSON_CreateObject(); cJSON_AddStringToObject(c, "d", d); cJSON_AddNumberToObject(c, "n", n); store_root_set_node("tasteReqDay", c); }
+  fprintf(stderr, "[taste] TMDB requests today: %d by Taste's builds, %d of %d by Noir's rows\n", n, tmdb_noir_calls(), RP_CALLS_DAY); }
 void taste_stats(TasteStats *s) { *s = last; }
 
 /* ---- the pool: kept per profile a day (it is cheap to make again) ---- */
@@ -290,6 +298,7 @@ void taste_tick(int playing) {
   if (job && jobDone) { pthread_join(th, NULL); running = 0; jobDone = 0;
     if (job->ok && !strcmp(job->pid, profiles_active())) { pool_free(); pool = job->picks; npool = job->npicks; job->picks = NULL; if (job->in.extras) memcpy(poolBec, job->becId, sizeof poolBec), memcpy(poolBecName, job->becName, sizeof poolBecName); /* (a small first build has no Because lists: the last ones kept) */ poolCold = job->out.cold; poolBaseline = job->baseline; poolQuick = job->quick != 0; poolAt = wall(); if (poolCold) coldLib = job->libv; snprintf(poolFor, sizeof poolFor, "%s", job->pid); pool_save(); ver++; }
     last = job->st; fprintf(stderr, "[taste] built%s: %d requests, %d seeds (%d positive), %d titles known, %d picks%s%s, %.1f s (tier %d)\n", job->quick == 1 ? " at once from what is kept" : job->quick == 2 ? " first, small" : "", last.requests, job->out.seeds, job->out.positive, last.nodes, last.picks, job->out.cold ? ", cold start" : "", job->baseline ? ", simpler ordering" : "", last.seconds, last.tier);
+    calls_day(last.requests);
     if (job->picks) { for (int i = 0; i < job->npicks; i++) free(job->picks[i].ov); free(job->picks); }
     if (getenv("SB_TASTE_AUDIT")) taste_audit(); /* (development: every moment's row checked, counts only) */
     if (job->quick == 1 && !npool) quickNet = 1; /* (nothing kept to make picks from: a small build over the network next) */

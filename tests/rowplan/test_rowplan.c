@@ -1,5 +1,6 @@
 /* tests/rowplan: Nuvio Noir's row planner (src/core/rowplan.c) on made-up rows: the score, the locked and moved rows,
-   the first places cleared, the type penalty, the drops, the cap, and the same plan from the same rows */
+   the first places cleared, the type penalty, the drops, the cap, the same plan from the same rows, and Noir's 40
+   TMDB calls a day (SPEC 4.4) */
 #include "core/rowplan.h"
 #include <math.h>
 #include <stdio.h>
@@ -86,6 +87,20 @@ int main(void) {
     int fixed[6]; float rk[6]; int mo[6]; for (int i = 0; i < 6; i++) { fixed[i] = a[i].fixed; rk[i] = a[i].place >= 0 ? (float)a[i].place : 99; }
     rowplan_merge(fixed, rk, 6, mo); CHECK(!memcmp(mo, oa, sizeof(int) * (size_t)na), "the merge keeps the plan's order");
     fixed[2] = 1; rk[2] = 0; rowplan_merge(fixed, rk, 6, mo); CHECK(mo[0] == 0 && (mo[1] == 1 || mo[1] == 2) && (mo[2] == 1 || mo[2] == 2), "two rows wanting place 1: both kept, in turn"); }
+
+  /* Noir's calls: 40 a day a TV (SPEC 4.4) */
+  { CHECK(rowplan_calls_used("2026-12-11", "2026-12-11", 12) == 12 && rowplan_calls_used("2026-12-11", "2026-12-10", 39) == 0 && rowplan_calls_used("2026-12-11", "", 5) == 0 && rowplan_calls_used("2026-12-11", NULL, 5) == 0, "another day's count, or none: none today");
+    CHECK(rowplan_calls_grant("2026-12-11", "2026-12-11", 0, 1, RP_CALLS_DAY) == 1 && rowplan_calls_grant("2026-12-11", "2026-12-11", 39, 1, RP_CALLS_DAY) == 1 && rowplan_calls_grant("2026-12-11", "2026-12-11", 40, 1, RP_CALLS_DAY) == 0, "the 40th fits, the 41st does not");
+    CHECK(rowplan_calls_grant("2026-12-11", "2026-12-11", 35, 10, RP_CALLS_DAY) == 5 && rowplan_calls_grant("2026-12-11", "2026-12-11", 52, 3, RP_CALLS_DAY) == 0 && rowplan_calls_grant("2026-12-11", "2026-12-11", 0, 0, RP_CALLS_DAY) == 0, "a part of a batch fits; past the cap, nothing");
+    CHECK(rowplan_calls_grant("2026-12-12", "2026-12-11", 40, 10, RP_CALLS_DAY) == 10, "the next day starts again");
+    /* a day as Noir spends it: each Top 10 list every 6 h (1 call) and an IMDb id for each title new to it (here all
+       10 every time, far more than a real day), plus 2 after each of 8 finished titles: never past 40 */
+    char day[16] = ""; int n = 0, made = 0, refused = 0;
+    for (int h = 0; h < 24; h += 6) for (int tv = 0; tv < 2; tv++) { int g = rowplan_calls_grant("2026-12-11", day, n, 1, RP_CALLS_DAY); if (!g) { refused++; continue; }
+      n = rowplan_calls_used("2026-12-11", day, n) + g; snprintf(day, sizeof day, "2026-12-11"); made += g; g = rowplan_calls_grant("2026-12-11", day, n, 10, RP_CALLS_DAY); n += g; made += g; refused += 10 - g; }
+    for (int f = 0; f < 8; f++) { int g = rowplan_calls_grant("2026-12-11", day, n, 2, RP_CALLS_DAY); n += g; made += g; refused += 2 - g; }
+    CHECK(made == 40 && n == 40 && refused > 0, "a heavy day: %d calls made (40 at most), %d refused", made, refused);
+    CHECK(rowplan_calls_grant("2026-12-12", day, n, 1, RP_CALLS_DAY) == 1, "and the next day the Top 10 is asked again"); }
 
   /* nothing at all */
   { int o[1]; CHECK(rowplan_assemble(NULL, 0, o, RP_ROWS_MAX) == 0, "no rows, no plan"); }

@@ -40,4 +40,10 @@ int   rowplan_assemble(RpRow *rows, int n, int *order, int max);
 void  rowplan_merge(const int *fixed, const float *rank, int n, int *out);
 /* F: the share of a row's first 8 titles not among seen (the ids shown in the last three sessions) */
 float rowplan_fresh(const RpRow *r, const char (*seen)[24], int nseen);
+
+/* Noir's own TMDB calls (SPEC 4.4): RP_CALLS_DAY a day a TV, counted with the day they were made ("YYYY-MM-DD", the
+   TV's local date; core/tmdb.c keeps it in the store's root). Another day's count is none: a new day starts again */
+#define RP_CALLS_DAY 40
+int   rowplan_calls_used(const char *today, const char *day, int n);                     /* the calls made today */
+int   rowplan_calls_grant(const char *today, const char *day, int n, int want, int cap); /* how many of want fit (0..want) */
 #endif

@@ -6,6 +6,7 @@
 #include "core/i18n.h"
 #include "core/app.h"
 #include "core/json.h"
+#include "core/rowplan.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -380,9 +381,13 @@ const char *tmdb_orig_lang(const char *imdbId) {
 
 /* ---- Noir's calls, counted (docs/design/SPEC.md 4.4): "noirCalls" in the store's root, {"d": the day, "n": calls} ---- */
 static void day_now(char *out, size_t cap) { time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); strftime(out, cap, "%Y-%m-%d", &tm); }
-int tmdb_noir_calls(void) { char d[16]; day_now(d, sizeof d); const cJSON *n = store_root_node("noirCalls"); return strcmp(js_str(n, "d", ""), d) ? 0 : (int)js_num(n, "n", 0); }
-static int noir_take(int k) { char d[16]; day_now(d, sizeof d); int n = tmdb_noir_calls() + k;
-  cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "d", d); cJSON_AddNumberToObject(o, "n", n); store_root_set_node("noirCalls", o); return 1; } /* (the logs: counts only, never what was asked) */
+int tmdb_noir_calls(void) { char d[16]; day_now(d, sizeof d); const cJSON *n = store_root_node("noirCalls"); return rowplan_calls_used(d, js_str(n, "d", ""), (int)js_num(n, "n", 0)); }
+/* how many of want may be made now: 40 a day a TV (core/rowplan.h). At the cap the rows keep what they have until the
+   next day; said once a day (the logs: counts only, never what was asked) */
+static int noir_grant(int want) { char d[16]; day_now(d, sizeof d); const cJSON *n = store_root_node("noirCalls"); int g = rowplan_calls_grant(d, js_str(n, "d", ""), (int)js_num(n, "n", 0), want, RP_CALLS_DAY);
+  static char said[16]; if (g < want && strcmp(said, d)) { snprintf(said, sizeof said, "%s", d); fprintf(stderr, "[tmdb] Noir's calls: %d of %d made today, the rest wait for tomorrow\n", tmdb_noir_calls(), RP_CALLS_DAY); } return g; }
+static void noir_take(int k) { char d[16]; day_now(d, sizeof d); int n = tmdb_noir_calls() + k;
+  cJSON *o = cJSON_CreateObject(); cJSON_AddStringToObject(o, "d", d); cJSON_AddNumberToObject(o, "n", n); store_root_set_node("noirCalls", o); }
 
 /* ---- Noir's Top 10 rows (SPEC 4.1): TMDB's trending films (0) and series (1) of the day, in its order. One call
    each at most every 6 h, kept in the store's root for the whole TV: "top10" {"m"|"s": {"at": its time, "l": [{"c":
@@ -420,14 +425,15 @@ static void on_top(int st, const unsigned char *b, size_t n, void *ud) { (void)n
   const cJSON *r = store_root_node("top10"); cJSON *all = cJSON_IsObject(r) ? cJSON_Duplicate(r, 1) : cJSON_CreateObject(), *one = cJSON_CreateObject();
   cJSON_AddNumberToObject(one, "at", (double)time(NULL)); cJSON_AddItemToObject(one, "l", lst); cJSON_DeleteItemFromObjectCaseSensitive(all, top_k(tv)); cJSON_AddItemToObject(all, top_k(tv), one);
   store_root_set_node("top10", all); topGen++; net_json_free(j);
-  /* the IMDb ids it doesn't know yet: one call each, once */
-  for (int i = 0; i < nw; i++) { char p[64]; snprintf(p, sizeof p, "/%s/%d/external_ids", tv ? "tv" : "movie", want[i]);
+  /* the IMDb ids it doesn't know yet: one call each, once (as many as today's calls allow: the others are asked at the next list) */
+  int g = noir_grant(nw); for (int i = 0; i < g; i++) { char p[64]; snprintf(p, sizeof p, "/%s/%d/external_ids", tv ? "tv" : "movie", want[i]);
     if (!tmdb_request(p, on_top_ext, (void *)(((uintptr_t)want[i] << 1) | (uintptr_t)tv))) break; TP[tv].ext++; noir_take(1); }
   fprintf(stderr, "[tmdb] Top 10 %s: %d titles, %d new to it; Noir's calls today %d\n", tv ? "series" : "films", k, nw, tmdb_noir_calls()); }
 int tmdb_top10_offered(void) { return tmdb_has_key() || fixture(); }
 static void top_ask(int tv) {
   if (TP[tv].busy || TP[tv].ext || !tmdb_top10_offered()) return; time_t now = time(NULL); if (TP[tv].failAt && now - TP[tv].failAt < TOP_RETRY) return;
   const cJSON *one = js_obj(store_root_node("top10"), top_k(tv)); double at = js_num(one, "at", 0); if (at > 0 && now - (time_t)at < TOP_SEC && now >= (time_t)at) return; /* (a clock put back: asked again) */
+  if (noir_grant(1) < 1) { TP[tv].failAt = now; return; } /* (today's calls spent: the kept list stays; asked again every 30 min, so once the day turns) */
   if (!tmdb_request(tv ? "/trending/tv/day?language=en-US" : "/trending/movie/day?language=en-US", on_top, (void *)(uintptr_t)tv)) return;
   TP[tv].busy = 1; noir_take(1); }
 static void top_read(int tv) { if (TP[tv].readGen == topGen) return; TP[tv].readGen = topGen; TP[tv].n = 0; const cJSON *e; int rank = 0;
