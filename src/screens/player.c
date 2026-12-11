@@ -309,7 +309,7 @@ static float kf(double at, float dur, const float *c, float delay) {
 }
 
 /* ---- state ---- */
-#define MAXBTN 8
+#define MAXBTN 9
 #define MAXROW 64
 #define AUDIO_MAX MAXROW /* the Matroska reader keeps up to 64 track entries */
 typedef struct {
@@ -592,7 +592,9 @@ static struct {
   int marked;
   char aspect[8];
   const char *res;
-  char infoKey[256];
+  char infoKey[256], health[192];
+  double healthAt;
+  int healthStats;
   int pausedShown;
   double pausedAt;
   /* P2P streams: resolved by the engine first; the file's own subtitles and chapters from the stream itself */
@@ -4200,6 +4202,8 @@ static void build_btns(void) {
     B("aud", "p_aud", T("Audio"), 0);
   const char *am = !strcmp(P.aspect, "fill") ? "Fill the screen" : !strcmp(P.aspect, "zoom") ? "Zoom" : "Original";
   B("asp", "p_asp", T(am), 0);
+  if (!P.isTrailer)
+    B("health", "info", T("Playback diagnostics"), 0);
 #undef B
   P.nbtn = i;
   if (P.bIdx >= i)
@@ -6269,6 +6273,8 @@ static void act(const char *id) {
     next_auto();
   else if (!strcmp(id, "cc"))
     cc_toggle();
+  else if (!strcmp(id, "health"))
+    P.healthStats = !P.healthStats;
   else
     open_tray(!strcmp(id, "eps") ? 1 : !strcmp(id, "src") ? 2 : !strcmp(id, "aud") ? 3 : 4);
   arm_hide();
@@ -6276,6 +6282,10 @@ static void act(const char *id) {
 static void back(void) {
   if (P.closing)
     return;
+  if (P.healthStats) {
+    P.healthStats = 0;
+    return;
+  }
   if (P.locked) {
     ph_chip_show();
     return;
@@ -7018,6 +7028,32 @@ static void roll_draw(float cx, float y, float lh, uint32_t col) {
     if (a)
       text_draw(a, mx, y - dy * (1 - t), 25, 600, col_alpha(col, t), 0, 0, ALIGN_CENTER);
   }
+}
+int player_health_stats(void) {
+  return P.open && !P.closing && P.healthStats;
+}
+
+static void health_update(void) {
+  if (now_() < P.healthAt)
+    return;
+  P.healthAt = now_() + 0.5;
+  const char *picture = T("Picture mode unreported"), *audio = T("Atmos unreported");
+  char hdr[32];
+  if (video_hdr(hdr, sizeof hdr))
+    picture = strcasestr(hdr, "dolby") ? T("Dolby Vision active") : T("Dolby Vision inactive");
+#if SB_WEBOS
+  VidDolbyReport v;
+  video_dolby_report(&v);
+  int declared = v.hasResult && !strcmp(v.declared, "ATMOS");
+  SoundImmersive reported = sound_immersive(v.audioImmersive);
+  if (reported == SOUND_IMMERSIVE_ATMOS)
+    audio = T("TV reports Atmos");
+  else if (declared)
+    audio = v.result == 0 ? T("Atmos declared") : T("Atmos declaration attempted");
+  else if (reported == SOUND_IMMERSIVE_NONE)
+    audio = T("TV reports no Atmos");
+#endif
+  snprintf(P.health, sizeof P.health, "%s · %s", picture, audio);
 }
 static void draw_osd(void);
 static void draw_tray(void);
@@ -9413,6 +9449,15 @@ static void draw_osd(void) {
       txt_sh(s, W - 64 - fsR, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT,
              128);
     } /* a quiet line just under the clock's glass, in line with the time */
+    if (P.live && !P.isTrailer && !P.healthStats && !nerds_on()) {
+      health_update();
+      static TMemo healthWidth;
+      float width = fminf(700, tm_width(&healthWidth, P.health, 22, 600, 0) + 38);
+      float x = W - 64 - fsR - width, y = 140;
+      lglass_shell(x, y, width, 42, 21, RGBA(10, 12, 22, 150), 1);
+      text_draw(P.health, x + 19, y + (42 - text_line_height(22)) / 2, 22, 600, WHITE_A(230), 0,
+                width - 38, ALIGN_LEFT);
+    }
     gfx_offset_pop();
     gfx_opacity_pop();
   }
