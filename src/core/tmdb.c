@@ -22,6 +22,7 @@
 #define MAX_ENT 400
 #define NSLOT 1024
 #define WORKERS 4 /* four titles at a time, and four seasons at a time within one: TMDB's rate limit */
+#define REQUEST_MS 12000
 #define IMG "https://image.tmdb.org/t/p/w500"
 
 /* ---- a lookup's result --------------------------------------------------------------------------- */
@@ -130,9 +131,10 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static char key[420], builtin[420], keyPath[1200], locDir[1200], apiBase[256];
 static char phoneKey[420];
 static unsigned phoneKeyGen, seenKeyGen; /* a key saved from the phone (server thread) */
+static unsigned requestKeyGen = 1; /* partitions in-memory API responses across changes of credential */
 static char srcPath[1200], keySrc[8],
     newSrc[8]; /* where the key came from: "" the user (phone or paste), "nuvio" the Nuvio account */
-static volatile int checkSt; /* the last pasted or offered key: TK_* (tmdb.h) */
+static _Atomic int checkSt; /* the last pasted or offered key: TK_* (tmdb.h) */
 static int key_ok(const char *k) {
   size_t n = strlen(k);
   if (n < 20 || n > 400)
@@ -210,16 +212,6 @@ static void call_url(const char *path, const char *k, char *url, size_t ucap, ch
     snprintf(url, ucap, "%s%s%capi_key=%s", apiBase, path, strchr(path, '?') ? '&' : '?', e);
   }
 }
-/* worker threads: a blocking call; *st the HTTP status (0 = no answer) */
-static cJSON *tmdb_get(const char *path, const char *k, int *st) {
-  char url[2048], hdr[480];
-  call_url(path, k, url, sizeof url, hdr, sizeof hdr);
-  size_t len = 0;
-  unsigned char *b = net_fetch_sync_hdr(url, hdr[0] ? hdr : NULL, &len, st, 12000);
-  cJSON *j = b ? cJSON_Parse((const char *)b) : NULL;
-  free(b);
-  return j; /* a worker thread: parsed here */
-}
 /* a key checked against TMDB before it is kept (a worker or the server thread: it waits on the network); src "" the
    user's own, "nuvio" from the account. TK_KEPT, TK_BAD (TMDB refused it, or not a key at all) or TK_NET */
 static int key_try(const char *raw, const char *src) {
@@ -227,9 +219,11 @@ static int key_try(const char *raw, const char *src) {
   strip_ws(raw, k, sizeof k);
   if (!key_ok(k))
     return TK_BAD;
+  char url[2048], hdr[480];
+  call_url("/configuration", k, url, sizeof url, hdr, sizeof hdr);
   int st = 0;
-  cJSON *j = tmdb_get("/configuration", k, &st);
-  cJSON_Delete(j);
+  size_t len;
+  free(net_fetch_sync_hdr(url, hdr[0] ? hdr : NULL, &len, &st, REQUEST_MS));
   if (st == 401 || st == 404)
     return TK_BAD;
   if (st != 200)
@@ -274,14 +268,24 @@ typedef struct Job {
   struct Job *next;
   char type[8], id[16], lang[8], key[420];
   int light, anime, err; /* anime: an IMDb id of the AniList map: its logo may come in English (or as text) */
-  unsigned gen;
+  unsigned gen, keyGen;
   Loc *v;
   int none;
 } Job;
+/* The path includes the locale and any other query parameters. Credentials are kept out of the cache key. */
+static void request_cache_key(char *out, size_t cap, unsigned keyGen, const char *path) {
+  snprintf(out, cap, "tmdb:%u:%s", keyGen, path);
+}
+static cJSON *tmdb_get(const char *path, const Job *j, int *st) {
+  char url[2048], hdr[480], cacheKey[512];
+  call_url(path, j->key, url, sizeof url, hdr, sizeof hdr);
+  request_cache_key(cacheKey, sizeof cacheKey, j->keyGen, path);
+  return net_fetch_cached_json(url, hdr[0] ? hdr : NULL, cacheKey, REQUEST_MS, st);
+}
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static Job *qHead, *qTail, *done;
 static int workersOn;
-static volatile int haveDone;
+static int haveDone;
 static double now_ms(void) {
   struct timeval tv;
   gettimeofday(&tv, NULL);
@@ -339,7 +343,7 @@ static void *season_worker(void *arg) {
     char p[160];
     snprintf(p, sizeof p, "/tv/%d/season/%d?language=%s", S->tid, S->ss[i], S->j->lang);
     int st = 0;
-    cJSON *s = tmdb_get(p, S->j->key, &st);
+    cJSON *s = tmdb_get(p, S->j, &st);
     const cJSON *e;
     pthread_mutex_lock(&S->m);
     cJSON_ArrayForEach(e, js_arr(s, "episodes")) {
@@ -366,13 +370,14 @@ static cJSON *fetch(const Job *j, int *err, int *none) {
   *err = E_OK;
   *none = 0;
   snprintf(p, sizeof p, "/find/%s?external_source=imdb_id", j->id);
-  cJSON *f = tmdb_get(p, j->key, &st);
+  cJSON *f = tmdb_get(p, j, &st);
   if (st == 401) {
     cJSON_Delete(f);
     *err = E_BADKEY;
     return NULL;
   }
-  if (!f) {
+  if (st != 200 || !f) {
+    cJSON_Delete(f);
     *err = E_NET;
     return NULL;
   }
@@ -404,8 +409,8 @@ static cJSON *fetch(const Job *j, int *err, int *none) {
   else
     snprintf(p, sizeof p, "/%s/%d?language=%s&append_to_response=images,translations&include_image_language=%s", kind,
              tid, j->lang, baseLang);
-  cJSON *d = tmdb_get(p, j->key, &st);
-  if (!d || !js_num(d, "id", 0)) {
+  cJSON *d = tmdb_get(p, j, &st);
+  if (st != 200 || !d || !js_num(d, "id", 0)) {
     cJSON_Delete(d);
     *err = E_NET;
     return NULL;
@@ -443,7 +448,8 @@ static cJSON *fetch(const Job *j, int *err, int *none) {
     name = ov = "";
   cJSON_AddStringToObject(v, "name", name);
   cJSON_AddStringToObject(v, "overview", ov);
-  cJSON_ArrayForEach(t, (enOnly ? NULL : js_arr(d, "genres"))) { /* (English: the logo only, the genres stay) */
+  const cJSON *genres = enOnly ? NULL : js_arr(d, "genres");
+  cJSON_ArrayForEach(t, genres) { /* (English: the logo only, the genres stay) */
     const char *g = js_str(t, "name", "");
     if (*g)
       cJSON_AddItemToArray(gs, cJSON_CreateString(g));
@@ -548,8 +554,8 @@ static void prune(void) { /* keep the folder small: the oldest out past 800 titl
     }
     char p[1300];
     struct stat st;
-    snprintf(p, sizeof p, "%s/%s", locDir, e->d_name);
-    snprintf(fl[n].n, 64, "%s", e->d_name);
+    snprintf(p, sizeof p, "%s/%.63s", locDir, e->d_name);
+    snprintf(fl[n].n, sizeof fl[n].n, "%.63s", e->d_name);
     fl[n].t = stat(p, &st) ? 0 : st.st_mtime;
     n++;
   }
@@ -612,6 +618,7 @@ static void run(Job *j) {
 }
 static void *worker(void *arg) {
   plat_thread_background(10);
+  net_keep_this_thread();
   (void)arg;
   for (;;) {
     pthread_mutex_lock(&mu);
@@ -627,7 +634,7 @@ static void *worker(void *arg) {
     pthread_mutex_lock(&mu);
     j->next = done;
     done = j;
-    haveDone = 1;
+    __atomic_store_n(&haveDone, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&mu);
   }
   return NULL;
@@ -637,7 +644,7 @@ static void *worker(void *arg) {
 enum { S_NONE = 0, S_PENDING, S_READY, S_ERR };
 typedef struct {
   char id[16];
-  unsigned char used, state, fullAsked, light;
+  unsigned char used, state, fullAsked;
   unsigned lastUse;
   double retryAt;
   Loc *v;
@@ -733,8 +740,6 @@ static void install(Job *j) {
     if (!e->v)
       e->state = S_READY;
     e->fullAsked = 0;
-    if (!e->v)
-      e->light = 0;
     return;
   } /* TMDB does not know it: the English stays */
   if (e->v && !e->v->pub.light && j->v->pub.light) {
@@ -762,6 +767,7 @@ static void drain(void) {
     seenKeyGen = phoneKeyGen;
     snprintf(key, sizeof key, "%s", phoneKey);
     snprintf(keySrc, sizeof keySrc, "%s", newSrc);
+    requestKeyGen++;
   }
   pthread_mutex_unlock(&mu);
   if (kg || resetReq || strcmp(tabLang, i18n_lang())) {
@@ -771,12 +777,12 @@ static void drain(void) {
   }
   if (nent > MAX_ENT)
     evict();
-  if (!haveDone)
+  if (!__atomic_load_n(&haveDone, __ATOMIC_ACQUIRE))
     return;
   pthread_mutex_lock(&mu);
   Job *list = done;
   done = NULL;
-  haveDone = 0;
+  __atomic_store_n(&haveDone, 0, __ATOMIC_RELEASE);
   pthread_mutex_unlock(&mu);
   while (list) {
     Job *j = list;
@@ -809,6 +815,7 @@ static void enqueue(const char *type, const char *id, int light, int first) {
   j->light = light;
   j->anime = anime_id(id);
   j->gen = gen;
+  j->keyGen = requestKeyGen;
   pthread_mutex_lock(&mu);
   if (!workersOn) {
     workersOn = 1;
@@ -892,6 +899,7 @@ void tmdb_key_clear(void) {
   remove(srcPath);
   keySrc[0] = 0;
   snprintf(key, sizeof key, "%s", builtin);
+  requestKeyGen++;
   resetReq = 1;
 }
 int tmdb_key_offer(const char *k, int fromNuvio) {
@@ -966,15 +974,12 @@ static Ent *ask(const char *type, const char *id, int light) {
   int full = !light && !strcmp(type, "series");
   if (e->state == S_NONE || (e->state == S_ERR && app_now() >= e->retryAt)) {
     e->state = S_PENDING;
-    e->light = (unsigned char)light;
     e->fullAsked = !light;
     enqueue(type, id, light, 0);
-  } else if (full && !e->fullAsked &&
-             ((e->state == S_PENDING && e->light) ||
-              (e->state == S_READY && e->v && e->v->pub.light && app_now() >= e->retryAt))) {
+  } else if (full && !e->fullAsked && e->state == S_READY && e->v && e->v->pub.light && app_now() >= e->retryAt) {
     e->fullAsked = 1;
-    enqueue(type, id, 0, 0);
-  } /* a row's lookup has no episodes */
+    enqueue(type, id, 0, 1);
+  } /* finish an in-flight row lookup before asking for the page's episodes */
   return e;
 }
 int tmdb_state(const char *type, const char *id, int light) {
@@ -991,6 +996,11 @@ int tmdb_state(const char *type, const char *id, int light) {
 }
 const TmdbLoc *tmdb_loc(const char *type, const char *id, int light) {
   Ent *e = ask(type, id, light);
+  return e && e->v ? &e->v->pub : NULL;
+}
+const TmdbLoc *tmdb_peek(const char *id) {
+  drain();
+  Ent *e = is_imdb(id) ? find(id, 0) : NULL;
   return e && e->v ? &e->v->pub : NULL;
 }
 void tmdb_first(const char *type, const char *id, int light) {
@@ -1094,7 +1104,10 @@ unsigned tmdb_request(const char *path, NetCb cb, void *ud) {
   drain();
   if (!key[0])
     return 0;
-  char url[2048], hdr[480];
+  char url[2048], hdr[480], cacheKey[2304];
+  if (strlen(path) >= sizeof url)
+    return 0;
   call_url(path, key, url, sizeof url, hdr, sizeof hdr);
-  return net_get_hdr(url, hdr[0] ? hdr : NULL, cb, ud);
+  request_cache_key(cacheKey, sizeof cacheKey, requestKeyGen, path);
+  return net_get_cached_json(url, hdr[0] ? hdr : NULL, cacheKey, REQUEST_MS, cb, ud);
 }

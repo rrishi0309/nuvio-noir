@@ -1,0 +1,162 @@
+#include "core/net.h"
+#include "core/tmdb.h"
+#include <SDL2/SDL.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static const char *dataDir;
+static unsigned frame;
+
+const char *plat_device_name(void) { return "fixture"; }
+const char *update_current(void) { return "0.0.0"; }
+void plat_thread_background(int nice) { (void)nice; }
+int plat_mem_total_mb(void) { return 1024; }
+const char *i18n_lang(void) { return "fr"; }
+const char *store_data_dir(void) { return dataDir; }
+const char *store_get(const char *key, const char *def) { (void)key; return def; }
+void store_set(const char *key, const char *value) { (void)key; (void)value; }
+void store_remove(const char *key) { (void)key; }
+void httpd_set_key_handler(int (*fn)(const char *key)) { (void)fn; }
+int app_anime_on(void) { return 0; }
+int anime_map_alid(const char *id) { (void)id; return 0; }
+int anime_map_ready(void) { return 1; }
+unsigned app_frame(void) { return frame; }
+double app_now(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+Uint32 SDL_GetTicks(void) { return (Uint32)(app_now() * 1000); }
+
+typedef struct {
+  int calls, status;
+  size_t bytes;
+  cJSON *json;
+} Answer;
+static void answer(int status, const unsigned char *body, size_t len, void *ud) {
+  Answer *a = ud;
+  assert(!a->calls++);
+  a->status = status;
+  a->bytes = len;
+  if (status == 200)
+    a->json = net_json(body);
+}
+static void pause_ms(long ms) {
+  struct timespec delay = { ms / 1000, ms % 1000 * 1000000 };
+  nanosleep(&delay, NULL);
+}
+static void tick(void) {
+  pause_ms(5);
+  frame++;
+  net_pump();
+}
+static void wait_answer(Answer *a, int status) {
+  double until = app_now() + 8;
+  while (!a->calls && app_now() < until)
+    tick();
+  assert(a->calls == 1);
+  assert(a->status == status);
+}
+static void check_addon(const char *base, const char *path, int timeout, int bg, size_t max, int status) {
+  char url[256];
+  snprintf(url, sizeof url, "%s%s", base, path);
+  Answer a = { 0 };
+  double start = app_now();
+  assert(net_addon_get(url, timeout, bg, max, answer, &a));
+  wait_answer(&a, status);
+  assert(app_now() - start < timeout / 1000.0 + 1.0);
+  if (status == 200) {
+    assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a.json, "whole")));
+    cJSON_Delete(a.json);
+  } else if (!status)
+    assert(!a.bytes);
+}
+static void check_tmdb(const char *path, int status, int valid) {
+  Answer a = { 0 };
+  assert(tmdb_request(path, answer, &a));
+  assert(!a.calls); /* even a cache hit is delivered by the pump */
+  wait_answer(&a, status);
+  assert((a.json != NULL) == valid);
+  cJSON_Delete(a.json);
+}
+
+int main(int argc, char **argv) {
+  assert(argc == 3 && net_init(NULL));
+  dataDir = argv[2];
+  check_addon(argv[1], "/addon/reset", 3000, 0, 0, 200);
+  check_addon(argv[1], "/addon/stall", 6000, 0, 0, 200);
+  check_addon(argv[1], "/addon/short", 3000, 1, 0, 200);
+  check_addon(argv[1], "/addon/short-always", 3000, 0, 0, 0);
+  check_addon(argv[1], "/addon/partial-stall", 500, 0, 0, 0);
+  check_addon(argv[1], "/addon/rate-limit", 3000, 0, 0, 429);
+  check_addon(argv[1], "/addon/large", 3000, 1, 4, 0);
+  for (int i = 0; i < 8; i++)
+    check_addon(argv[1], "/addon/keep-alive", 3000, 0, 0, 200);
+  char url[256];
+  snprintf(url, sizeof url, "%s/account", argv[1]);
+  Answer account = { 0 };
+  assert(net_account(url, NULL, "{}", 3000, answer, &account));
+  wait_answer(&account, 0);
+
+  for (int i = 10010; i < 10032; i++) {
+    char id[16];
+    snprintf(id, sizeof id, "tt%d", i);
+    assert(tmdb_peek(id) == NULL); /* speculative card art never schedules a lookup */
+  }
+  const char *id = "tt10001", *find = "/find/tt10001?external_source=imdb_id";
+  Answer cancelled = { 0 }, first = { 0 }, second = { 0 };
+  unsigned cancel = tmdb_request(find, answer, &cancelled);
+  assert(cancel && tmdb_request(find, answer, &first) && tmdb_request(find, answer, &second));
+  assert(tmdb_loc("movie", id, 1) == NULL);
+  pause_ms(40);
+  net_cancel(cancel);
+  wait_answer(&cancelled, -1);
+  wait_answer(&first, 200);
+  wait_answer(&second, 200);
+  assert(first.json && second.json && first.json != second.json);
+  cJSON_DeleteItemFromObjectCaseSensitive(first.json, "movie_results");
+  assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(second.json, "movie_results")));
+  cJSON_Delete(first.json);
+  cJSON_Delete(second.json);
+  check_tmdb(find, 200, 1);
+  double until = app_now() + 5;
+  while (!tmdb_peek(id) && app_now() < until)
+    tick();
+  const TmdbLoc *loc = tmdb_peek(id);
+  assert(loc && !strcmp(loc->name, "Titre fixture"));
+  check_tmdb("/find/tt10001?external_source=imdb_id&language=fr", 200, 1);
+  check_tmdb("/errors", 503, 0);
+  check_tmdb("/errors", 503, 0);
+  check_tmdb("/malformed", 200, 1); /* callers still accept a JSON prefix; the cache requires the full response */
+  check_tmdb("/malformed", 200, 1);
+  check_tmdb("/large", 200, 1);
+  check_tmdb("/large", 200, 1);
+
+  const char *series = "tt10002";
+  assert(tmdb_state("series", series, 1) == TMDB_PENDING);
+  until = app_now() + 5;
+  int state;
+  do {
+    tick();
+    state = tmdb_state("series", series, 0);
+  } while (state == TMDB_PENDING && app_now() < until);
+  assert(state == TMDB_READY);
+  const char *name;
+  loc = tmdb_loc("series", series, 0);
+  assert(loc && !loc->light && tmdb_episode(loc, 1, 1, &name, NULL) && !strcmp(name, "Pilote fixture"));
+
+  /* A key change uses a different cache scope, and validation is an actual local request. */
+  assert(tmdb_key_offer("fixture_alternate_key_12345", 0) == TKO_CHECKING);
+  until = app_now() + 5;
+  while (tmdb_key_check_state() == TK_CHECKING && app_now() < until)
+    tick();
+  assert(tmdb_key_check_state() == TK_KEPT);
+  tick();
+  check_tmdb(find, 200, 1);
+  tmdb_key_clear();
+  tick();
+  assert(!tmdb_request(find, answer, &first));
+  assert(!net_pending());
+}

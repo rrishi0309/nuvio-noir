@@ -1067,7 +1067,8 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
       return;
     }
   }
-  net_get(url, on_catalog, r);
+  if (!net_addon_get(url, 0, 0, 0, on_catalog, r))
+    on_catalog(0, NULL, 0, r);
 }
 void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemList *, int, void *), void *ud) {
   catalog_url(url, type, n, 0, cb, ud);
@@ -1087,7 +1088,10 @@ unsigned sb_search_catalog(const char *url, const char *type, int n, int bg, voi
   r->nocache = 1;
   r->cb = cb;
   r->ud = ud;
-  return bg ? net_get_bg(url, 10000, on_catalog, r) : net_get_timeout(url, 10000, on_catalog, r);
+  unsigned id = net_addon_get(url, 10000, bg, 0, on_catalog, r);
+  if (!id)
+    on_catalog(0, NULL, 0, r);
+  return id;
 }
 void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) {
   catalog_url(d->url, d->type, 16, d->noAnime, cb, ud);
@@ -1127,7 +1131,8 @@ void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, 
   r->noAnime = d->noAnime;
   r->cb = cb;
   r->ud = ud;
-  net_get(url, on_page, r);
+  if (!net_addon_get(url, 0, 0, 0, on_page, r))
+    on_page(0, NULL, 0, r);
 }
 /* every catalog that takes a search (and needs nothing else), in addon order */
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
@@ -1455,10 +1460,8 @@ static void meta_try(MetaReq *r) {
   }
   char url[ADDON_URL_MAX + 512];
   addon_url(url, sizeof url, r->bases[r->bi++], "meta", r->type, r->id, NULL);
-  if (r->prefetch)
-    net_get_bg_max(url, 10000, META_PREFETCH_MAX, on_meta, r);
-  else
-    net_get(url, on_meta, r);
+  if (!net_addon_get(url, r->prefetch ? 10000 : 0, r->prefetch, r->prefetch ? META_PREFETCH_MAX : 0, on_meta, r))
+    meta_done(r, NULL);
 }
 static void meta_go(MetaReq *r) {
   if (!r->nb) {

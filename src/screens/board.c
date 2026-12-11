@@ -84,7 +84,6 @@ typedef struct {
   unsigned cpGen, cpLg;
   int cpCrop; /* poster_cards_crop() when the cards were made: they are made again when the setting moves */
   int pf[3][2];
-  unsigned char pfWait[3];
   double pfAt[3]; /* when each range is asked again (an ask nobody repeats for 1.5 s is dropped by the loader) */
   int pfOpen; /* pfOpen: col + 1 when the open card's wide pictures around it were last asked for */
   /* a catalog that pages: where its next page starts (the items its addon sent so far), one page asked at a time */
@@ -408,7 +407,6 @@ static void prep_free(Row *r) {
   r->ncp = 0;
   for (int k = 0; k < 3; k++) {
     r->pf[k][0] = r->pf[k][1] = -1;
-    r->pfWait[k] = 0;
     r->pfAt[k] = 0;
   }
   r->pfOpen = 0;
@@ -1567,14 +1565,16 @@ static void meta_ask(Board *b, int row, int col) {
           (void *)(uintptr_t)(((uintptr_t)(b - boards) << 28) | ((uintptr_t)(b->gen & 0xff) << 20) |
                               ((uintptr_t)col << 8) | (uintptr_t)row));
 }
-static void logo_src(const Item *it, char *out, size_t cap) {
-  const TmdbLoc *L = tmdb_loc(it->type, it->id, 1);
+static void logo_for(const Item *it, const TmdbLoc *L, char *out, size_t cap) {
   if (L && L->logo && L->logo[0])
     snprintf(out, cap, "%s", L->logo);
   else if (L && L->noLogo)
     out[0] = 0; /* only a logo in another script: the name */
   else
     sb_logo_of(it, out, cap);
+}
+static void logo_src(const Item *it, char *out, size_t cap) {
+  logo_for(it, tmdb_loc(it->type, it->id, 1), out, cap);
 }
 /* 2 GB or less: fewer logos asked ahead. Decided once (an unknown size counts as large), never read again per frame */
 static int small_tv(void) {
@@ -1600,7 +1600,8 @@ static void logos_ahead(Board *b, int force) {
   int small = small_tv();
   /* a TV with 2 GB or less: the shown title's art and the next two (the billboard turns slowly), not every one */
   for (int k = 0, n = small && b->nfeat > 3 ? 3 : b->nfeat; k < n; k++) {
-    logo_src(&b->feat[small ? (b->featIdx + k) % b->nfeat : k], lu, sizeof lu);
+    const Item *it = &b->feat[small ? (b->featIdx + k) % b->nfeat : k];
+    logo_for(it, tmdb_peek(it->id), lu, sizeof lu);
     if (lu[0])
       img_prefetch_pri(lu, 520, 175);
   }
@@ -1617,7 +1618,8 @@ static void logos_ahead(Board *b, int force) {
     for (int c = lo; c <= hi; c++) {
       if (c < 0 || c >= r->items.n)
         continue;
-      logo_src(&r->items.items[c], lu, sizeof lu);
+      const Item *it = &r->items.items[c];
+      logo_for(it, tmdb_peek(it->id), lu, sizeof lu);
       if (lu[0])
         img_prefetch_pri(lu, 520, 175);
     }
@@ -2204,8 +2206,8 @@ static void url_swap(char *s, size_t cap, const char *from, const char *to) { /*
   memmove(p + lt, p + lf, ls - (size_t)(p - s) - lf + 1);
   memcpy(p, to, lt);
 }
-static void card_logo_src(const Item *it, char *out, size_t cap) {
-  logo_src(it, out, cap);
+static void card_logo_src(const Item *it, int visible, char *out, size_t cap) {
+  logo_for(it, visible ? tmdb_loc(it->type, it->id, 1) : tmdb_peek(it->id), out, cap);
   url_swap(out, cap, "//images.metahub.space/logo/", "//live.metahub.space/logo/");
   url_swap(out, cap, "metahub.space/logo/medium/", "metahub.space/logo/small/");
   url_swap(out, cap, "image.tmdb.org/t/p/w500/", "image.tmdb.org/t/p/w300/");
@@ -2216,7 +2218,7 @@ static void crop_logo(const Item *it, const CardPrep *cp, float x, float y, floa
   if (!cp || !cp->crop || a <= 0.01f)
     return;
   char lu[512];
-  card_logo_src(it, lu, sizeof lu);
+  card_logo_src(it, 1, lu, sizeof lu);
   if (!(img_shaped_loaded(cp->art, (int)w, (int)h, CARD_R, 3) ||
         img_shaped_loaded(cp->pre, (int)w, (int)h, CARD_R, 3))) {
     if (lu[0] && img_seen_shaped(cp->art, (int)w, (int)h, CARD_R, 3) &&
@@ -3318,7 +3320,7 @@ static const char *card_art(Row *r, const Item *it, int near, char *buf, size_t 
   *final = 1;
   if (r->wide || !tmdb_wanted(it->id))
     return NULL;
-  const TmdbLoc *L = tmdb_loc(it->type, it->id, 1);
+  const TmdbLoc *L = near ? tmdb_loc(it->type, it->id, 1) : tmdb_peek(it->id);
   if (L && L->poster && L->poster[0]) {
     snprintf(buf, cap, "%s", L->poster);
     char *p = strstr(buf, "/t/p/w500/");
@@ -3426,13 +3428,12 @@ static void row_prefetch(Row *r, int slot, int from, int to) {
   int again = app_now() >= r->pfAt[slot] &&
               img_has_room(); /* the same range, asked again every 0.75 s while there is room (the loader drops an ask
                                  left for 1.5 s; a full budget would only churn) */
-  if (same && !r->pfWait[slot] && !again)
+  if (same && !again)
     return;
   if (again)
     r->pfAt[slot] = app_now() + 0.75;
   r->pf[slot][0] = from;
   r->pf[slot][1] = to;
-  int wait = 0;
   int cw = (int)card_w(r), ch = (int)card_h(r), fit = r->wide ? 1 : 0;
   img_prefetch_mode(1);
   for (int i = from; i <= to; i++) {
@@ -3440,8 +3441,6 @@ static void row_prefetch(Row *r, int slot, int from, int to) {
     const CardPrep *cp = row_prep(r, i, 0, &hold, &ch2);
     if (!cp)
       continue;
-    if (r->cpSt[i] != 1)
-      wait = 1;
     int back =
         cp->crop && img_back_shaped(cp->art, cw, ch, CARD_R, 3); /* shown before: the sharp one comes straight back */
     if ((!same || ch2 || again) && cp->pre[0] && !(cp->crop && img_shaped_loaded(cp->art, cw, ch, CARD_R, 3)))
@@ -3449,13 +3448,12 @@ static void row_prefetch(Row *r, int slot, int from, int to) {
                      cp->crop ? 3 : fit); /* (not the quick crop once the sharp one is in) */
     if (cp->crop && ((img_idle() && img_shaped_loaded(cp->pre, cw, ch, CARD_R, 3)) || back)) {
       char lu[512];
-      card_logo_src(&r->items.items[i], lu, sizeof lu);
+      card_logo_src(&r->items.items[i], 0, lu, sizeof lu);
       if (lu[0] && (img_idle() || img_back_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1)))
         img_get_sized(lu, CROP_LOGO_W, CROP_LOGO_H, NULL);
     } /* its logo too */
   }
   img_prefetch_mode(0);
-  r->pfWait[slot] = (unsigned char)wait;
 }
 /* a row off screen within 3 of the focus (a few presses away, either way): what it showed before comes back ahead of
    the focus, so a return finds its cards final (sharp crop, logo, and the box picture of its card). Only pictures that
@@ -3482,7 +3480,7 @@ static void row_far_ahead(Row *r) {
     }
     if (img_seen_shaped(cp->art, cw, ch, CARD_R, 3)) {
       char lu[512];
-      card_logo_src(&r->items.items[i], lu, sizeof lu);
+      card_logo_src(&r->items.items[i], 0, lu, sizeof lu);
       if (lu[0] && img_seen_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1))
         img_ahead_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1);
       img_ahead_shaped(cp->art, cw, ch, CARD_R, 3);
@@ -3516,7 +3514,7 @@ static void row_ahead(Row *r, int cw, int ch) {
     if (d > n || i < 0 || i >= r->items.n)
       continue;
     int hold;
-    const CardPrep *cp = row_prep(r, i, 1, &hold, NULL);
+    const CardPrep *cp = row_prep(r, i, d == 0, &hold, NULL);
     if (cp && !cp->crop && !r->wide) {
       /* a poster drawn as it is (an addon's or AniList's cover, or any poster unless Settings asks for the cut): the
          open box's picture is asked ahead (the posters of the cards around are row_prefetch's, in no one's way); a
@@ -3532,7 +3530,7 @@ static void row_ahead(Row *r, int cw, int ch) {
       continue;
     if (d) {
       char lu[512];
-      card_logo_src(&r->items.items[i], lu, sizeof lu);
+      card_logo_src(&r->items.items[i], 0, lu, sizeof lu);
       if (lu[0])
         img_ahead_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1);
       img_ahead_shaped(cp->art, cw, ch, CARD_R, 3);
@@ -4209,7 +4207,7 @@ static void home_pin(Board *b) {
       if (cp->crop) {
         char lu[512];
         img_pin_shaped(cp->art, cw, ch, CARD_R, 3);
-        card_logo_src(&r->items.items[c], lu, sizeof lu);
+        card_logo_src(&r->items.items[c], 0, lu, sizeof lu);
         img_pin_shaped(lu, CROP_LOGO_W, CROP_LOGO_H, 0, -1);
       } else
         img_pin_shaped(cp->art, cw, ch, CARD_R, r->wide ? 1 : 0);
