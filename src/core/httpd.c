@@ -3,6 +3,7 @@
 #include "core/app.h"
 #include "core/i18n.h"
 #include "core/applog.h"
+#include "core/tvprobe.h"
 #include "platform/plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,7 @@
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int alive, nconn;
-static double deadline, logsDeadline;
+static double deadline, logsDeadline, tvprobeDeadline;
 static char tok[17];
 static struct {
   int seq;
@@ -547,6 +548,20 @@ static void handle(int fd) {
       free(text);
       return;
     }
+    if (!strcmp(rest, "/tvprobe")) {
+      pthread_mutex_lock(&mu);
+      int enabled = mono() < tvprobeDeadline;
+      pthread_mutex_unlock(&mu);
+      if (post || !enabled) {
+        reply(fd, 404, NULL, NULL, 0);
+        return;
+      }
+      char *report = tvprobe_read(NULL, NULL);
+      const char *body = report ? report : "No report is ready yet. Try Refresh on the TV, then reload this page.\n";
+      reply(fd, 200, "Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n", body, strlen(body));
+      free(report);
+      return;
+    }
     if (*rest && strcmp(rest, "/q") && strcmp(rest, "/tmdb") && strcmp(rest, "/tmdb/set") &&
         strcmp(rest, "/trakt") && strcmp(rest, "/trakt/set") && strcmp(rest, "/collections") &&
         strcmp(rest, "/collections/set") && strcmp(rest, "/collections/clear"))
@@ -730,6 +745,10 @@ int httpd_start(void) {
 }
 /* the first IPv4 address that is up and not the loopback (nor a self-assigned 169.254 one) */
 static int lan_ip(char *out, size_t cap) {
+#if SB_PREVIEW
+  struct in_addr a = { .s_addr = htonl(INADDR_LOOPBACK) };
+  return inet_ntop(AF_INET, &a, out, (socklen_t)cap) != NULL;
+#else
   struct ifaddrs *ifs = NULL, *i;
   out[0] = 0;
   if (getifaddrs(&ifs))
@@ -745,15 +764,19 @@ static int lan_ip(char *out, size_t cap) {
   }
   freeifaddrs(ifs);
   return out[0] != 0;
+#endif
 }
 int httpd_url(const char *suffix, char *out, size_t cap) {
   char ip[64];
   out[0] = 0;
   if (!lan_ip(ip, sizeof ip) || !httpd_start())
     return 0;
-  if (suffix && !strcmp(suffix, "/logs")) {
+  if (suffix) {
     pthread_mutex_lock(&mu);
-    logsDeadline = deadline;
+    if (!strcmp(suffix, "/logs"))
+      logsDeadline = deadline;
+    else if (!strcmp(suffix, "/tvprobe"))
+      tvprobeDeadline = deadline;
     pthread_mutex_unlock(&mu);
   }
   snprintf(out, cap, "http://%s:%d/t/%s%s", ip, HTTPD_PORT, tok, suffix ? suffix : "");

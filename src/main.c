@@ -253,6 +253,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #endif
 #include "core/castlink.h"
 #include "core/applog.h"
+#include "core/tvprobe.h"
 #include "core/httpd.h"
 #include "platform/plat.h"
 #if SB_GAMEPAD
@@ -985,6 +986,7 @@ int main(int argc, char **argv) {
     app_splash_done = 1;
     app_go(SCR_LOGIN, NULL, 1);
   }
+  tvprobe_start(win);
   profiles_at_start(); /* a Nuvio account: "Who's watching?", with Home built behind it for the last profile */
   boot_mark("page");
 

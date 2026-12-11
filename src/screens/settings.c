@@ -44,6 +44,7 @@
 #include "ui/qrcard.h"
 #include "core/update.h"
 #include "screens/logcard.h"
+#include "screens/tvreport.h"
 #include "screens/confirmcard.h"
 #include "screens/welcome.h"
 #include "ui/qr.h"
@@ -782,6 +783,7 @@ static int about_opts(void) {
         "When the app starts and every 6 hours. Off: only when you choose Check for updates", OO, 2, "true");
   set_act(&supS[n++], "__logs", "Share logs", "Open recent logs on your phone over Wi-Fi");
   set_act(&supS[n++], "__report", "Report a problem", "Open this project's GitHub issues");
+  set_act(&supS[n++], "__tvreport", "This TV", "Display, sound and system capabilities");
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
         "false"); /* under it: the list scrolls to it */
   return n;
@@ -2453,6 +2455,8 @@ static int key(int k) {
         logcard_show();
       else if (!strcmp(op->k, "__guide"))
         welcome_show_guide();
+      else if (!strcmp(op->k, "__tvreport"))
+        tvreport_show();
       else if (!strcmp(op->k, "__report")) {
         const char *url = "https://github.com/rrishi0309/nuvio-noir/issues";
 #if SB_WINDOWED

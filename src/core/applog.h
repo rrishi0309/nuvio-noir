@@ -12,6 +12,8 @@ void applog_start(const char *dataDir);
 int applog_side_fd(void);
 /* the bundle as shared, before the sharing scrub: device lines and the last 400 app lines (malloc'd) */
 char *applog_bundle(void);
+/* Keep the last TV sample outside the rotating log and shared log bundle. */
+void applog_tvprobe(const char *report);
 /* Prepare a scrubbed snapshot on a worker. A share still running can answer the next request. */
 void applog_share_start(void);
 /* 0 = working or never started, 1 = ready, -1 = failed. */

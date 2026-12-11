@@ -638,32 +638,42 @@ char *applog_bundle(void) {
   return b.p;
 }
 
-/* A complete scrubbed snapshot, written atomically for the phone page. */
+/* A complete private snapshot, written atomically. */
+static int save_snapshot(const char *name, const char *text) {
+  char path[1200], tmp[1200];
+  const char *dir = plat_data_dir();
+  if (!dir || !*dir || !text)
+    return 0;
+  snprintf(path, sizeof path, "%s/%s", dir, name);
+  snprintf(tmp, sizeof tmp, "%s/%s.XXXXXX", dir, name);
+  int fd = mkstemp(tmp);
+  if (fd < 0)
+    return 0;
+  FILE *f = fdopen(fd, "w");
+  int ok = 0;
+  if (f) {
+    ok = fputs(text, f) >= 0;
+    if (fclose(f))
+      ok = 0;
+  } else
+    close(fd);
+  ok = ok && !rename(tmp, path);
+  if (!ok)
+    unlink(tmp);
+  return ok;
+}
+
+void applog_tvprobe(const char *report) {
+  if (!save_snapshot("applog-tvprobe.log", report))
+    fprintf(stderr, "[tvprobe] could not save the local report\n");
+}
+
 static int shareState, shareRunning;
 static void *share_job(void *arg) {
   char *raw = applog_bundle();
   char *text = raw ? logscrub_share(raw) : NULL;
   free(raw);
-  char path[1200], tmp[1200];
-  const char *dir = plat_data_dir();
-  int ok = 0;
-  if (dir && *dir && text) {
-    snprintf(path, sizeof path, "%s/applog-share.txt", dir);
-    snprintf(tmp, sizeof tmp, "%s/applog-share.XXXXXX", dir);
-    int fd = mkstemp(tmp);
-    if (fd >= 0) {
-      FILE *f = fdopen(fd, "w");
-      if (f) {
-        ok = fputs(text, f) >= 0;
-        if (fclose(f))
-          ok = 0;
-      } else
-        close(fd);
-      ok = ok && !rename(tmp, path);
-      if (!ok)
-        unlink(tmp);
-    }
-  }
+  int ok = save_snapshot("applog-share.txt", text);
   free(text);
   pthread_mutex_lock(&mu);
   shareState = ok ? 1 : -1;
