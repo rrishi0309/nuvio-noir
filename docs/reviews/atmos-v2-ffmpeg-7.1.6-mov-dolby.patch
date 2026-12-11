@@ -1,0 +1,158 @@
+--- a/libavcodec/ac3_parser.c
++++ b/libavcodec/ac3_parser.c
+@@ -197,6 +197,85 @@
+     return get_bits_count(&gb);
+ }
+
++/* Read addbsi from an independent Enhanced AC-3 syncframe (ETSI TS 102 366, Annex E). */
++int avpriv_eac3_joc_complexity(const uint8_t *buf, size_t size)
++{
++    AC3HeaderInfo hdr;
++    GetBitContext gb;
++    int programs;
++
++    if (init_get_bits8(&gb, buf, size) < 0 || ff_ac3_parse_header(&gb, &hdr) < 0 ||
++        hdr.bitstream_id <= 10 || hdr.frame_type == EAC3_FRAME_TYPE_DEPENDENT ||
++        hdr.substreamid || hdr.frame_size > size)
++        return 0;
++
++    /* Cap the read at this syncframe even if dependent frames follow it. */
++    size = hdr.frame_size;
++    if (init_get_bits8(&gb, buf, size) < 0 || ff_ac3_parse_header(&gb, &hdr) < 0)
++        return 0;
++
++    skip_bits(&gb, 5); // bsid
++    programs = hdr.channel_mode ? 1 : 2;
++    for (int i = 0; i < programs; i++) {
++        skip_bits(&gb, 5); // dialnorm
++        if (get_bits1(&gb))
++            skip_bits(&gb, 8); // compr
++    }
++
++    if (get_bits1(&gb)) { // mixmdate
++        if (hdr.channel_mode > AC3_CHMODE_STEREO) {
++            skip_bits(&gb, 2);
++            if (hdr.channel_mode & 1)
++                skip_bits(&gb, 6);
++            if (hdr.channel_mode & 4)
++                skip_bits(&gb, 6);
++        }
++        if (hdr.lfe_on && get_bits1(&gb))
++            skip_bits(&gb, 5);
++        if (hdr.frame_type == EAC3_FRAME_TYPE_INDEPENDENT) {
++            for (int i = 0; i <= programs; i++)
++                if (get_bits1(&gb))
++                    skip_bits(&gb, 6);
++            switch (get_bits(&gb, 2)) {
++            case 1: skip_bits(&gb, 5); break;
++            case 2: skip_bits(&gb, 12); break;
++            case 3: skip_bits_long(&gb, (get_bits(&gb, 5) + 2) * 8); break;
++            }
++            if (hdr.channel_mode < AC3_CHMODE_STEREO)
++                for (int i = 0; i < programs; i++)
++                    if (get_bits1(&gb))
++                        skip_bits(&gb, 14);
++            if (get_bits1(&gb))
++                for (int i = 0; i < hdr.num_blocks; i++)
++                    if (hdr.num_blocks == 1 || get_bits1(&gb))
++                        skip_bits(&gb, 5);
++        }
++    }
++
++    if (get_bits1(&gb)) { // infomdate
++        skip_bits(&gb, 5);
++        if (hdr.channel_mode == AC3_CHMODE_STEREO)
++            skip_bits(&gb, 4);
++        if (hdr.channel_mode >= AC3_CHMODE_2F2R)
++            skip_bits(&gb, 2);
++        for (int i = 0; i < programs; i++)
++            if (get_bits1(&gb))
++                skip_bits(&gb, 8);
++        if (hdr.sr_code != 3)
++            skip_bits1(&gb);
++    }
++
++    if (hdr.frame_type == EAC3_FRAME_TYPE_INDEPENDENT && hdr.num_blocks != 6)
++        skip_bits1(&gb);
++    if (hdr.frame_type == EAC3_FRAME_TYPE_AC3_CONVERT &&
++        (hdr.num_blocks == 6 || get_bits1(&gb)))
++        skip_bits(&gb, 6);
++
++    if (get_bits_left(&gb) < 23 || !get_bits1(&gb) || get_bits(&gb, 6) < 1)
++        return 0;
++    return (get_bits(&gb, 8) & 1) ? get_bits(&gb, 8) : 0;
++}
++
+ int av_ac3_parse_header(const uint8_t *buf, size_t size,
+                         uint8_t *bitstream_id, uint16_t *frame_size)
+ {
+--- a/libavcodec/ac3_parser_internal.h
++++ b/libavcodec/ac3_parser_internal.h
+@@ -83,6 +83,8 @@
+  */
+ int ff_ac3_parse_header(GetBitContext *gbc, AC3HeaderInfo *hdr);
+
++int avpriv_eac3_joc_complexity(const uint8_t *buf, size_t size);
++
+ int avpriv_ac3_parse_header(AC3HeaderInfo **hdr, const uint8_t *buf,
+                             size_t size);
+
+--- a/libavformat/movenc.c
++++ b/libavformat/movenc.c
+@@ -363,6 +363,7 @@
+ }
+ 
+ struct eac3_info {
++    uint8_t complexity_index_type_a;
+     AVPacket *pkt;
+     uint8_t ec3_done;
+     uint8_t num_blocks;
+@@ -471,6 +472,8 @@
+         goto end;
+     }
+ 
++    if (track->par->codec_id == AV_CODEC_ID_EAC3 && !info->complexity_index_type_a)
++        info->complexity_index_type_a = avpriv_eac3_joc_complexity(pkt->data, pkt->size);
+     info->data_rate = FFMAX(info->data_rate, hdr->bit_rate / 1000);
+     info->ac3_bit_rate_code = FFMAX(info->ac3_bit_rate_code,
+                                     hdr->ac3_bit_rate_code);
+@@ -614,7 +617,7 @@
+     }
+ 
+     info = track->eac3_priv;
+-    size = 2 + ((32 * (info->num_ind_sub + 1) + 7) >> 3);
++    size = 2 + 4 * (info->num_ind_sub + 1) + 2 * !!info->complexity_index_type_a;
+     buf = av_malloc(size);
+     if (!buf) {
+         return AVERROR(ENOMEM);
+@@ -639,6 +642,11 @@
+             put_bits(&pbc, 9, info->substream[i].chan_loc);
+         }
+     }
++    if (info->complexity_index_type_a) {
++        put_bits(&pbc, 7, 0); // reserved
++        put_bits(&pbc, 1, 1); // flag_ec3_extension_type_a
++        put_bits(&pbc, 8, info->complexity_index_type_a);
++    }
+     flush_put_bits(&pbc);
+     size = put_bytes_output(&pbc);
+ 
+@@ -6448,6 +6456,10 @@
+ 
+         if (write_moof) {
+             avio_write_marker(s->pb, AV_NOPTS_VALUE, AVIO_DATA_MARKER_FLUSH_POINT);
++            if (mov->flags & FF_MOV_FLAG_SEPARATE_MOOF)
++                avio_write_marker(s->pb, AV_NOPTS_VALUE,
++                                  track->par->codec_type == AVMEDIA_TYPE_VIDEO ?
++                                  AVIO_DATA_MARKER_SYNC_POINT : AVIO_DATA_MARKER_BOUNDARY_POINT);
+ 
+             mov_write_moof_tag(s->pb, mov, moof_tracks, mdat_size);
+             mov->fragments++;
+@@ -8584,6 +8596,7 @@
+     { AV_CODEC_ID_HEVC,            MKTAG('h', 'e', 'v', '1') },
+     { AV_CODEC_ID_HEVC,            MKTAG('h', 'v', 'c', '1') },
+     { AV_CODEC_ID_HEVC,            MKTAG('d', 'v', 'h', '1') },
++    { AV_CODEC_ID_HEVC,            MKTAG('d', 'v', 'h', 'e') },
+     { AV_CODEC_ID_VVC,             MKTAG('v', 'v', 'c', '1') },
+     { AV_CODEC_ID_VVC,             MKTAG('v', 'v', 'i', '1') },
+     { AV_CODEC_ID_EVC,             MKTAG('e', 'v', 'c', '1') },

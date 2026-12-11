@@ -238,18 +238,17 @@ static void apply_plane_now(const PlaneReq *q) { /* the window or the crop, now 
 
 /* ---- the pipeline's events ---- */
 static void parse_tracks(const char *p) {
-  S.naud = 0; S.ntxt = 0;
   const char *a = strstr(p, "\"audioTrackInfo\"");
-  if (a) { const char *o = strchr(a, '['); while (o && *o && S.naud < 16) { o++; while (*o == ' ' || *o == ',' || *o == '\n') o++; if (*o != '{') break; const char *e = obj_end(o); if (!e) break;
+  if (a) { S.naud = 0; const char *o = strchr(a, '['); while (o && *o && S.naud < 16) { o++; while (*o == ' ' || *o == ',' || *o == '\n') o++; if (*o != '{') break; const char *e = obj_end(o); if (!e) break;
       VidTrack *t = &S.aud[S.naud]; memset(t, 0, sizeof *t); str_in(o, e, "\"language\":\"", t->lang, sizeof t->lang); if (!strcmp(t->lang, "(null)")) t->lang[0] = 0;
-      char codec[16]; str_in(o, e, "\"codec\":\"", codec, sizeof codec); char imm[16]; str_in(o, e, "\"immersive\":\"", imm, sizeof imm);
+      char codec[16]; str_in(o, e, "\"codec\":\"", codec, sizeof codec); str_in(o, e, "\"immersive\":\"", t->immersive, sizeof t->immersive);
       double ch = num_in(o, e, "\"channels\":");
-      t->atmos = !strcasecmp(imm, "ATMOS");
+      t->atmos = !strcasecmp(t->immersive, "ATMOS");
       snprintf(t->name, sizeof t->name, "%s%s%s", codec, ch == 6 ? " 5.1" : ch == 8 ? " 7.1" : ch == 2 ? " 2.0" : "", t->atmos ? " Atmos" : "");
       snprintf(t->codec, sizeof t->codec, "%s", codec); t->channels = ch > 0 ? (int)ch : 0;
       t->idx = S.naud; S.naud++; o = e; } }
   const char *s = strstr(p, "\"subtitleTrackInfo\"");
-  if (s) { const char *o = strchr(s, '['); while (o && *o && S.ntxt < 24) { o++; while (*o == ' ' || *o == ',' || *o == '\n') o++; if (*o != '{') break; const char *e = obj_end(o); if (!e) break;
+  if (s) { S.ntxt = 0; const char *o = strchr(s, '['); while (o && *o && S.ntxt < 24) { o++; while (*o == ' ' || *o == ',' || *o == '\n') o++; if (*o != '{') break; const char *e = obj_end(o); if (!e) break;
       VidTrack *t = &S.txt[S.ntxt]; memset(t, 0, sizeof *t); str_in(o, e, "\"language\":\"", t->lang, sizeof t->lang); if (!strcmp(t->lang, "(null)")) t->lang[0] = 0; /* this pipeline never names them: the file's own tracks do (mkvsubs) */
       double tn = num_in(o, e, "\"trackNum\":"); t->idx = tn >= 0 ? (int)tn : S.ntxt;
       S.ntxt++; o = e; } }
@@ -404,9 +403,9 @@ static void stop_session(void) {
 }
 void video_unload(void) { resume.on = 0; resume.pause = 0; S.diedBehind = 0; timed.on = 0; url[0] = 0; stop_session(); }
 /* an HLS playlist's address: .m3u8 / .m3u at the end of its path, or .m3u8 anywhere in it (as the player tells HLS);
-   our own converted streams (127.0.0.1 /h/) stay as they are */
+   the fMP4 master is always named HLS */
 static int hls_address(const char *u) {
-  if (!strncmp(u, "http://127.0.0.1:", 17) && strstr(u, "/h/")) { extern int best_tv_lacks_dts(void); if (!best_tv_lacks_dts()) return 0; } /* (#43: a 2025 set never completes our converted playlist's load left to guess: named HLS there, as its live streams) */
+  if (!strncmp(u, "http://127.0.0.1:", 17) && strstr(u, "/h/")) { if (strstr(u, "/master.m3u8")) return 1; extern int best_tv_lacks_dts(void); if (!best_tv_lacks_dts()) return 0; } /* (#43: a 2025 set never completes our converted playlist's load left to guess: named HLS there, as its live streams) */
   const char *q = strpbrk(u, "?#"); size_t n = q ? (size_t)(q - u) : strlen(u);
   return (n > 5 && !strncasecmp(u + n - 5, ".m3u8", 5)) || (n > 4 && !strncasecmp(u + n - 4, ".m3u", 4)) || strstr(u, ".m3u8") != NULL;
 }
@@ -489,7 +488,7 @@ double video_fps(void) { pthread_mutex_lock(&mu); double f = S.fps; pthread_mute
 int video_hdr(char *out, int cap) { pthread_mutex_lock(&mu); snprintf(out, (size_t)cap, "%s", S.hdr); pthread_mutex_unlock(&mu); return out[0] != 0; }
 int video_audio_unsupported(void) { return S.audioUnsup; }
 int video_audio_tracks(VidTrack *out, int max) { pthread_mutex_lock(&mu); int n = S.naud < max ? S.naud : max; memcpy(out, S.aud, n * sizeof *out); pthread_mutex_unlock(&mu); return n; }
-int video_audio_current(void) { return S.curAud; }
+int video_audio_current(void) { pthread_mutex_lock(&mu); int i = S.curAud; pthread_mutex_unlock(&mu); return i; }
 void video_select_audio(int idx) {
   char mid[64]; pthread_mutex_lock(&mu); snprintf(mid, sizeof mid, "%s", S.mediaId); if (idx != S.curAud) S.audioUnsup = 0; S.curAud = idx; pthread_mutex_unlock(&mu); if (!mid[0]) return;
   char b[192]; snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"type\":\"audio\",\"index\":%d}", mid, idx); call("selectTrack", b, NULL, NULL);

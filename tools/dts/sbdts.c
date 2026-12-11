@@ -30,6 +30,7 @@
 #include <libavutil/channel_layout.h>
 #include <libavutil/avstring.h>
 #include <libavutil/dovi_meta.h>
+#include <libavutil/intreadwrite.h>
 #include <libavutil/pixdesc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +45,7 @@
 #define EPS 0.0015
 #define PMT_PID 0x1000 /* the TS writer's first PMT */
 
+extern int avpriv_eac3_joc_complexity(const uint8_t *buf, size_t size); /* ffmpeg-mov-dolby.patch */
 extern ptrdiff_t sbdovi_to81(const uint8_t *src, size_t len, uint8_t *dst, size_t cap); /* tools/dovi: one RPU for 8.1, its size or -1 */
 
 typedef struct QE { AVPacket *p; double t; int seg, has; struct QE *next; } QE;   /* t: decode time (s); has: decode time known */
@@ -62,6 +64,9 @@ struct SbdSrc {
   int vEof, aEof, needKey; double keyAt;
   int64_t grid; int gridOn; double audioFrom;
   size_t peak; sbd_stats *st;
+  int mp4, prime, wroteV, wroteA;
+  unsigned char *init[3]; size_t initLen[3];
+  sbd_write audioWrite; void *audioUd; int fragmentTrack, fragmentTracks;
   int copyA, dv81; uint8_t desc[16]; int descLen; /* desc: the video's PMT descriptors (Dolby Vision), descLen 0 none */
   uint8_t *nal; size_t nalCap; uint8_t tsb[188 * 2]; int tsc; uint8_t *wb; int wbCap;
 };
@@ -231,7 +236,8 @@ static int frame_in(SbdSrc *s, AVFrame *fr) {
 static int audio_copy(SbdSrc *s, AVPacket *pk) { /* SBD_COPYAUDIO: the packet as the file has it, on the file's clock */
   if (pk->pts == AV_NOPTS_VALUE) pk->pts = pk->dts; if (pk->pts == AV_NOPTS_VALUE) { av_packet_unref(pk); return 0; }
   double t = pk->pts * av_q2d(s->atb), d = pk->duration > 0 ? pk->duration * av_q2d(s->atb) : 0;
-  if (s->audioFrom < -1e8 || t + d <= s->audioFrom + EPS) { av_packet_unref(pk); return 0; } /* before the picture starts */
+  if (s->audioFrom < -1e8 || t + d <= s->audioFrom + EPS ||
+      (s->mp4 && s->runSeg > 0 && t < s->audioFrom - EPS)) { av_packet_unref(pk); return 0; } /* before the picture starts */
   AVPacket *o = av_packet_alloc(); if (!o) { av_packet_unref(pk); return AVERROR(ENOMEM); }
   av_packet_move_ref(o, pk); o->dts = o->pts;
   int sg = s->runSeg >= 0 ? seg_at(s, t) : 0; if (sg < s->runSeg) sg = s->runSeg;
@@ -257,33 +263,102 @@ static int out_write(void *o, const uint8_t *b, int n) {
   s->tsc = k - whole; memcpy(s->tsb, s->wb + whole, (size_t)s->tsc);
   int r = out_pass(s, s->wb, whole); return r < 0 ? r : n;
 }
+/* Find a box among immediate children. */
+static const uint8_t *mp4_child(const uint8_t *b, size_t n, uint32_t tag) {
+  while (n >= 8) {
+    uint32_t len = AV_RB32(b);
+    if (AV_RB32(b + 4) == tag && len >= 8) return b;
+    if (len < 8 || len > n) break;
+    n -= len; b += len;
+  }
+  return NULL;
+}
+/* MOV labels ftyp/moov as HEADER, including when a new muxer is opened for a seek. */
+static int mp4_write(void *o, const uint8_t *b, int n, enum AVIODataMarkerType type, int64_t time) {
+  (void)time; SbdSrc *s = o;
+  if (type == AVIO_DATA_MARKER_HEADER) {
+    if (!s->prime) return n;
+    if (s->initLen[0] + n > (256 << 10)) return AVERROR(ENOMEM);
+    unsigned char *p = av_realloc(s->init[0], s->initLen[0] + n);
+    if (!p) return AVERROR(ENOMEM);
+    s->init[0] = p; memcpy(p + s->initLen[0], b, (size_t)n); s->initLen[0] += n; return n;
+  }
+  if (s->prime || !n) return n;
+  if (!s->audioWrite) return out_pass(s, b, n);
+  int start = type == AVIO_DATA_MARKER_SYNC_POINT || type == AVIO_DATA_MARKER_BOUNDARY_POINT;
+  if (start) {
+    s->fragmentTrack = type == AVIO_DATA_MARKER_SYNC_POINT ? 1 : 2;
+    s->fragmentTracks |= s->fragmentTrack;
+  }
+  sbd_write write = s->fragmentTrack == 1 ? s->w : s->fragmentTrack == 2 ? s->audioWrite : NULL;
+  void *ud = s->fragmentTrack == 1 ? s->wud : s->audioUd;
+  if (!write) return AVERROR_INVALIDDATA;
+  int len = n;
+  if (start) {
+    /* Each HLS rendition numbers its fragments independently. mfhd is the first child of moof. */
+    uint8_t h[24];
+    if (n < (int)sizeof h || AV_RB32(b + 4) != MKBETAG('m','o','o','f') || AV_RB32(b + 12) != MKBETAG('m','f','h','d')) return AVERROR_INVALIDDATA;
+    memcpy(h, b, sizeof h); AV_WB32(h + 20, s->runSeg + 1);
+    if (write(ud, h, sizeof h) < 0) { s->werr = 1; return AVERROR(EPIPE); }
+    b += sizeof h; n -= sizeof h;
+  }
+  if (n && write(ud, b, n) < 0) { s->werr = 1; return AVERROR(EPIPE); }
+  s->st->bytes += len; return len;
+}
 static void mux_close(SbdSrc *s) {
   s->tsc = 0;
   if (!s->oc) return; if (s->oc->pb) { avio_flush(s->oc->pb); av_freep(&s->oc->pb->buffer); avio_context_free(&s->oc->pb); }
   avformat_free_context(s->oc); s->oc = NULL;
 }
 static int mux_open(SbdSrc *s, char *err, int errn) {
-  const AVOutputFormat *of = av_guess_format("mpegts", NULL, NULL); int r;
-  if ((r = avformat_alloc_output_context2(&s->oc, of, NULL, NULL)) < 0) { say(err, errn, "MPEG-TS writer", r); return -1; }
+  const char *format = s->mp4 ? "mp4" : "mpegts"; int r;
+  if ((r = avformat_alloc_output_context2(&s->oc, NULL, format, NULL)) < 0) { say(err, errn, format, r); return -1; }
   unsigned char *b = av_malloc(32 * 1024); if (!b) return -1;
   s->oc->pb = avio_alloc_context(b, 32 * 1024, 1, s, NULL, out_write, NULL); if (!s->oc->pb) { av_free(b); return -1; }
   AVStream *v = avformat_new_stream(s->oc, NULL), *a = avformat_new_stream(s->oc, NULL); if (!v || !a) return -1;
-  avcodec_parameters_copy(v->codecpar, s->bsf->par_out); v->codecpar->codec_tag = 0; v->time_base = (AVRational){ 1, 90000 };
-  if (s->copyA) avcodec_parameters_copy(a->codecpar, s->ic->streams[s->ai]->codecpar); else avcodec_parameters_from_context(a->codecpar, s->enc);
+  if (avcodec_parameters_copy(v->codecpar, s->bsf->par_out) < 0) return -1;
+  v->codecpar->codec_tag = 0; v->time_base = (AVRational){ 1, 90000 };
+  if ((s->copyA ? avcodec_parameters_copy(a->codecpar, s->ic->streams[s->ai]->codecpar) : avcodec_parameters_from_context(a->codecpar, s->enc)) < 0) return -1;
   a->codecpar->codec_tag = 0; a->time_base = (AVRational){ 1, 90000 };
   { const AVDictionaryEntry *l = av_dict_get(s->ic->streams[s->ai]->metadata, "language", NULL, 0); if (l) av_dict_set(&a->metadata, "language", l->value, 0); }
-  /* every time 10 s on, the same in every segment: the first decode times (LOOK frames before the first picture) never go
-     below zero, so the muxer never shifts a run by its own first packet */
-  s->oc->output_ts_offset = 10 * AV_TIME_BASE; s->oc->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
-  AVDictionary *o = NULL; av_dict_set(&o, "mpegts_flags", "+resend_headers", 0);
-  r = avformat_write_header(s->oc, &o); av_dict_free(&o); if (r < 0) { say(err, errn, "MPEG-TS header", r); return -1; }
+  s->oc->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
+  AVDictionary *o = NULL;
+  if (s->mp4) {
+    s->oc->pb->write_data_type = mp4_write;
+    s->oc->strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL; /* MOV writes the Dolby configuration box at this level. */
+    /* In-band parameter sets are kept, including a keyframe's PPS when it differs from the header. */
+    v->codecpar->codec_tag = s->info.dvOut ? MKTAG('d','v','h','e') : MKTAG('h','e','v','1');
+    if (s->dv81) {
+      AVPacketSideData *sd = (AVPacketSideData *)av_packet_side_data_get(v->codecpar->coded_side_data, v->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+      AVDOVIDecoderConfigurationRecord *dv = sd ? (void *)sd->data : NULL;
+      if (!dv) return -1;
+      dv->dv_profile = 8; dv->el_present_flag = 0; dv->dv_bl_signal_compatibility_id = 1;
+      int n = 0;
+      if (dv_frame(s, v->codecpar->extradata, v->codecpar->extradata_size, &n) && n > 0) {
+        uint8_t *extra = av_mallocz(n + AV_INPUT_BUFFER_PADDING_SIZE); if (!extra) return -1;
+        memcpy(extra, s->nal, (size_t)n);
+        av_free(v->codecpar->extradata); v->codecpar->extradata = extra; v->codecpar->extradata_size = n;
+      }
+    }
+    s->oc->output_ts_offset = av_rescale_q(LOOK * s->fd, s->vtb, AV_TIME_BASE_Q);
+    av_dict_set(&o, "movflags", "+cmaf+delay_moov+frag_custom+frag_discont+skip_sidx+separate_moof", 0);
+    av_dict_set(&o, "use_editlist", "0", 0);
+    av_dict_set_int(&o, "fragment_index", (int64_t)s->runSeg * 2 + 1, 0);
+  } else {
+    /* Keep the same offset even when the TS muxer opens again after a seek. */
+    s->oc->output_ts_offset = 10 * AV_TIME_BASE;
+    av_dict_set(&o, "mpegts_flags", "+resend_headers", 0);
+  }
+  r = avformat_write_header(s->oc, &o); av_dict_free(&o); if (r < 0) { say(err, errn, s->mp4 ? "MP4 header" : "MPEG-TS header", r); return -1; }
   return 0;
 }
 static int write_pkt(SbdSrc *s, AVPacket *p, int video) {
   AVStream *os = s->oc->streams[video ? 0 : 1]; AVRational tb = video ? s->vtb : s->copyA ? s->atb : (AVRational){ 1, s->outRate };
   av_packet_rescale_ts(p, tb, os->time_base); p->stream_index = os->index; p->pos = -1;
   if (video) { double t = p->pts * av_q2d(os->time_base); if (s->st->first < 0) s->st->first = t; if (t > s->st->last) s->st->last = t; }
-  int r = av_write_frame(s->oc, p); av_packet_free(&p); return r;
+  int r = av_write_frame(s->oc, p); av_packet_free(&p);
+  if (r >= 0) { if (video) s->wroteV++; else s->wroteA++; }
+  return r;
 }
 
 /* ---- opening ---- */
@@ -298,11 +373,83 @@ static int enc_open(SbdSrc *s, char *err, int errn) { /* AC3 (its float encoder:
 static void src_free(SbdSrc *s) {
   mux_close(s); q_clear(&s->vq); q_clear(&s->aq);
   av_bsf_free(&s->bsf); avcodec_free_context(&s->dec); avcodec_free_context(&s->enc); swr_free(&s->swr); if (s->fifo) av_audio_fifo_free(s->fifo);
-  av_frame_free(&s->fr); av_frame_free(&s->ef); av_frame_free(&s->cv); av_packet_free(&s->pk); av_freep(&s->nal); av_freep(&s->wb);
+  av_frame_free(&s->fr); av_frame_free(&s->ef); av_frame_free(&s->cv); av_packet_free(&s->pk); av_freep(&s->nal); av_freep(&s->wb); for (int i = 0; i < 3; i++) av_freep(&s->init[i]);
   if (s->ic) avformat_close_input(&s->ic); if (s->io) { av_freep(&s->io->buffer); avio_context_free(&s->io); }
   free(s->seg); free(s);
 }
 static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
+static int sbd_run(SbdSrc *, int, double, sbd_write, void *, volatile int *, sbd_stats *, char *, int);
+/* RFC 6381 HEVC string for the base layer when there is no Dolby configuration. */
+static int hevc_codec(const AVCodecParameters *v, char *out, size_t cap) {
+  const uint8_t *h = v->extradata; if (v->extradata_size < 23 || h[0] != 1) return 0;
+  uint32_t compatibility = 0;
+  for (int i = 0; i < 32; i++) compatibility |= (uint32_t)((h[2 + i / 8] >> (7 - i % 8)) & 1) << i;
+  char space[2] = { "\0ABC"[h[1] >> 6], 0 };
+  size_t n = (size_t)snprintf(out, cap, "hev1.%s%d.%X.%c%d", space, h[1] & 31, compatibility, h[1] & 32 ? 'H' : 'L', h[12]);
+  int last = 11; while (last >= 6 && !h[last]) last--;
+  for (int i = 6; i <= last && n < cap; i++) n += (size_t)snprintf(out + n, cap - n, ".%02X", h[i]);
+  return n < cap;
+}
+static const unsigned char *init_box(const SbdSrc *s, const char *tag, size_t *n) {
+  for (size_t i = 4; i + 4 <= s->initLen[0]; i++) if (!memcmp(s->init[0] + i, tag, 4)) {
+    uint32_t len = AV_RB32(s->init[0] + i - 4);
+    if (len >= 8 && len <= s->initLen[0] - i + 4) { *n = len - 8; return s->init[0] + i + 4; }
+  }
+  return NULL;
+}
+static int mp4_init_track(SbdSrc *s, int track) {
+  /* Keep the same track ID and time bases in init and fragments. The other trak/trex can be omitted. */
+  const uint8_t *b = s->init[0]; size_t n = s->initLen[0];
+  const uint8_t *moov = mp4_child(b, n, MKBETAG('m','o','o','v'));
+  if (!moov || AV_RB32(moov) > n - (size_t)(moov - b)) return -1;
+  uint8_t *out = av_malloc(n); if (!out) return -1;
+  size_t at = (size_t)(moov - b), pos = at + 8; memcpy(out, b, pos);
+  const uint8_t *e = moov + AV_RB32(moov);
+  int trak = 0, kept = 0, trex = 0;
+  for (const uint8_t *p = moov + 8; e - p >= 8; ) {
+    uint32_t len = AV_RB32(p), tag = AV_RB32(p + 4); if (len < 8 || len > (size_t)(e - p)) break;
+    if (tag == MKBETAG('m','v','e','x')) {
+      size_t mx = pos; memcpy(out + pos, p, 8); pos += 8;
+      for (const uint8_t *q = p + 8; p + len - q >= 8; ) {
+        uint32_t k = AV_RB32(q); if (k < 8 || k > (size_t)(p + len - q)) break;
+        int isTrex = AV_RB32(q + 4) == MKBETAG('t','r','e','x');
+        if (!isTrex || (k >= 16 && AV_RB32(q + 12) == (unsigned)track)) {
+          memcpy(out + pos, q, k); pos += k; trex += isTrex;
+        }
+        q += k;
+      }
+      AV_WB32(out + mx, pos - mx);
+    } else if (tag != MKBETAG('t','r','a','k') || ++trak == track) {
+      memcpy(out + pos, p, len); pos += len; kept += tag == MKBETAG('t','r','a','k');
+    }
+    p += len;
+  }
+  if (kept != 1 || trex != 1) { av_free(out); return -1; }
+  AV_WB32(out + at, pos - at); s->init[track] = out; s->initLen[track] = pos; return 0;
+}
+static int mp4_prepare(SbdSrc *s, volatile int *stop, char *err, int errn) {
+  s->prime = 1;
+  int r = sbd_run(s, 0, 0, NULL, NULL, stop, NULL, err, errn);
+  mux_close(s); s->next = -1; s->prime = 0;
+  if (r < 0) return -1;
+  if (!s->wroteV || !s->wroteA) { snprintf(err, errn, "MP4 needs video and audio packets"); return -1; }
+  size_t n, decLen = 0; const unsigned char *dec3 = init_box(s, "dec3", &decLen);
+  if (!init_box(s, "moov", &n) || !init_box(s, "hvcC", &n) || n < 23 || !init_box(s, s->info.dvOut ? "dvhe" : "hev1", &n) ||
+      (s->info.dvOut && !init_box(s, s->info.dvOut > 7 ? "dvvC" : "dvcC", &n)) ||
+      (!strcmp(s->info.audioCodec, "ec-3") && (!init_box(s, "ec-3", &n) || decLen < 5))) {
+    snprintf(err, errn, "incomplete MP4 initialization"); return -1;
+  }
+  if (decLen >= 5) {
+    /* Skip the independent substream entries to the byte-aligned extension. */
+    size_t off = 2; int sub = (dec3[1] & 7) + 1;
+    for (int i = 0; i < sub && off + 3 <= decLen; i++) off += (dec3[off + 2] & 0x1e) ? 4 : 3;
+    if (off + 2 <= decLen && (dec3[off] & 1)) s->info.joc = dec3[off + 1];
+  }
+  if (mp4_init_track(s, 1) < 0 || mp4_init_track(s, 2) < 0) {
+    snprintf(err, errn, "MP4 track initialization"); return -1;
+  }
+  return 0;
+}
 static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int flags, double segTarget, volatile int *stop, char *err, int errn) {
   SbdSrc *s = calloc(1, sizeof *s); if (!s) { snprintf(err, errn, "out of memory"); return NULL; }
   s->rd = rd; s->ud = ud; s->size = size; s->stop = stop; s->next = -1; s->vi = s->ai = -1; av_log_set_level(getenv("SB_DTS_AVLOG") ? AV_LOG_WARNING : AV_LOG_FATAL); /* (SB_DTS_AVLOG=1: the library's own warnings) */
@@ -320,12 +467,17 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
   for (unsigned i = 0; i < s->ic->nb_streams; i++) if ((int)i != s->vi && (int)i != s->ai) s->ic->streams[i]->discard = AVDISCARD_ALL; /* other tracks are not even queued */
   AVStream *V = s->ic->streams[s->vi], *A = s->ic->streams[s->ai]; s->vtb = V->time_base; s->atb = A->time_base;
   AVRational fr = V->avg_frame_rate.num ? V->avg_frame_rate : V->r_frame_rate.num ? V->r_frame_rate : (AVRational){ 24, 1 };
+  s->info.fps = av_q2d(fr);
   s->fd = av_rescale_q(1, av_inv_q(fr), s->vtb); if (s->fd < 1) s->fd = 1;
   /* the video: start codes for MPEG-TS */
   const AVBitStreamFilter *bf = av_bsf_get_by_name(V->codecpar->codec_id == AV_CODEC_ID_HEVC ? "hevc_mp4toannexb" : "h264_mp4toannexb");
   if (!bf || av_bsf_alloc(bf, &s->bsf) < 0) { snprintf(err, errn, "no bitstream filter"); goto fail; }
   avcodec_parameters_copy(s->bsf->par_in, V->codecpar); s->bsf->time_base_in = s->vtb;
   if ((r = av_bsf_init(s->bsf)) < 0) { say(err, errn, "bitstream filter", r); goto fail; }
+  s->mp4 = !!(flags & SBD_FMP4);
+  if (s->mp4 && (!(flags & SBD_COPYAUDIO) || V->codecpar->codec_id != AV_CODEC_ID_HEVC || (flags & SBD_NOINDEX))) {
+    snprintf(err, errn, "fMP4 needs indexed HEVC with copied audio"); goto fail;
+  }
   /* the picture's Dolby Vision, from the container (Matroska's BlockAdditionMapping, MP4's dvcC / dvvC) */
   { const AVPacketSideData *sd = av_packet_side_data_get(V->codecpar->coded_side_data, V->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
     const AVDOVIDecoderConfigurationRecord *dv = sd && sd->size >= sizeof *dv ? (const void *)sd->data : NULL;
@@ -333,6 +485,24 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
       s->info.dvIn = dv->dv_profile;
       if (dv->dv_profile == 7 && (flags & SBD_DV81)) { s->dv81 = 1; s->info.dvOut = 8; dv_desc(s, 8, dv->dv_level, 1); }   /* 8.1: an HDR10 base */
       else if ((dv->dv_profile == 8 || dv->dv_profile == 5) && !dv->el_present_flag) { s->info.dvOut = dv->dv_profile; dv_desc(s, dv->dv_profile, dv->dv_level, dv->dv_bl_signal_compatibility_id); } } }
+  if (s->mp4) {
+    if (s->info.dvOut) snprintf(s->info.videoCodec, sizeof s->info.videoCodec, "dvhe.%02d.%02d", s->info.dvOut, (s->desc[11] >> 3) | ((s->desc[10] & 1) << 5));
+    else if (s->info.dvIn || !hevc_codec(V->codecpar, s->info.videoCodec, sizeof s->info.videoCodec)) {
+      snprintf(err, errn, "unsupported fMP4 video configuration"); goto fail;
+    }
+    int compat = s->desc[12] >> 4;
+    const char *range = s->info.dvOut ? compat == 4 ? "HLG" : compat == 2 ? "SDR" : "PQ" :
+      V->codecpar->color_trc == AVCOL_TRC_SMPTE2084 ? "PQ" : V->codecpar->color_trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG" : "SDR";
+    snprintf(s->info.videoRange, sizeof s->info.videoRange, "%s", range);
+    enum AVCodecID ac = A->codecpar->codec_id;
+    const char *codec = ac == AV_CODEC_ID_EAC3 ? "ec-3" : ac == AV_CODEC_ID_AC3 ? "ac-3" : NULL;
+    if (ac == AV_CODEC_ID_AAC && A->codecpar->extradata_size >= 2) {
+      int obj = A->codecpar->extradata[0] >> 3;
+      codec = obj == 2 ? "mp4a.40.2" : obj == 5 ? "mp4a.40.5" : obj == 29 ? "mp4a.40.29" : NULL;
+    }
+    if (!codec) { snprintf(err, errn, "%s can't go in the fMP4 stream as it is", avcodec_get_name(ac)); goto fail; }
+    snprintf(s->info.audioCodec, sizeof s->info.audioCodec, "%s", codec);
+  }
   if ((flags & SBD_DV81) && !s->dv81) { snprintf(err, errn, "not a Dolby Vision profile 7 picture"); goto fail; }
   if (flags & SBD_COPYAUDIO) { /* the track as it is: one the TS writer can carry */
     enum AVCodecID c = A->codecpar->codec_id;
@@ -373,11 +543,30 @@ index:
   else if (s->seg) { s->seg[0] = 0; s->nseg = 1; indexed = 0; }
   free(kf);
   s->info.indexed = indexed; s->info.nseg = s->nseg; s->info.width = V->codecpar->width; s->info.height = V->codecpar->height;
+  const AVDictionaryEntry *lang = av_dict_get(A->metadata, "language", NULL, 0);
+  if (lang && lang->value[0] && strlen(lang->value) < sizeof s->info.language &&
+      !lang->value[strspn(lang->value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")])
+    snprintf(s->info.language, sizeof s->info.language, "%s", lang->value);
+  else snprintf(s->info.language, sizeof s->info.language, "und");
   s->info.inCh = A->codecpar->ch_layout.nb_channels; s->info.outKbps = s->enc ? (int)(s->enc->bit_rate / 1000) : (int)(A->codecpar->bit_rate / 1000);
   snprintf(s->info.vcodec, sizeof s->info.vcodec, "%s", avcodec_get_name(V->codecpar->codec_id)); snprintf(s->info.acodec, sizeof s->info.acodec, "%s", avcodec_get_name(A->codecpar->codec_id));
   { char pic[40] = ""; if (s->dv81) snprintf(pic, sizeof pic, "Dolby Vision 7 as 8.1, "); else if (s->info.dvOut) snprintf(pic, sizeof pic, "Dolby Vision %d, ", s->info.dvOut);
     if (s->copyA) snprintf(s->info.path, sizeof s->info.path, "%s%s %d ch copied", pic, avcodec_get_name(A->codecpar->codec_id), s->info.outCh);
     else snprintf(s->info.path, sizeof s->info.path, "%s%s decoded, AC3 %s %d kb/s", pic, A->codecpar->codec_id == AV_CODEC_ID_DTS ? "DTS core" : "TrueHD 5.1", s->info.outCh >= 6 ? "5.1" : "2.0", s->info.outKbps); }
+  double bits = s->info.dur > 0 && size > 0 ? 12.0 * size / s->info.dur : 40000000;
+  s->info.bandwidth = (int)fmin(2147483647, fmax(1, bits));
+  if (s->mp4) {
+    if (!indexed || !s->nseg) { snprintf(err, errn, "fMP4 needs a keyframe index"); goto fail; }
+    if (mp4_prepare(s, stop, err, errn) < 0) goto fail;
+  } else if (s->info.dvOut && s->copyA && A->codecpar->codec_id == AV_CODEC_ID_EAC3) {
+    /* Expose the source JOC on TS too. The first run seeks back to its own keyframe. */
+    s->readCnt = 0; s->budget = 4 << 20;
+    for (int n = 0; n < 12 && !s->info.joc && av_read_frame(s->ic, s->pk) >= 0; ) {
+      if (s->pk->stream_index == s->ai) { n++; s->info.joc = avpriv_eac3_joc_complexity(s->pk->data, (size_t)s->pk->size); }
+      av_packet_unref(s->pk);
+    }
+    s->budget = 0;
+  }
   return s;
 fail:
   src_free(s); return NULL;
@@ -448,16 +637,17 @@ static int read_one(SbdSrc *s, char *err, int errn) {
   av_packet_unref(s->pk); return 0;
 }
 static int sbd_run(SbdSrc *s, int seg, double from, sbd_write w, void *ud, volatile int *stop, sbd_stats *st, char *err, int errn) {
-  sbd_stats dummy; if (!st) st = &dummy; memset(st, 0, sizeof *st); st->first = -1; s->st = st; s->stop = stop; s->w = w; s->wud = ud; s->werr = 0; s->readWait = 0; s->peak = 0;
+  sbd_stats dummy; if (!st) st = &dummy; memset(st, 0, sizeof *st); st->first = -1; s->st = st; s->stop = stop; s->w = w; s->wud = ud; s->werr = 0; s->readWait = 0; s->peak = 0; s->wroteV = s->wroteA = s->fragmentTrack = s->fragmentTracks = 0;
   double c0 = cpu_now(), w0 = wall_now(); int r = 0;
-  if (seg >= s->nseg) { snprintf(err, errn, "no segment %d", seg); return -1; }
+  if (seg >= s->nseg || (s->mp4 && seg < 0)) { snprintf(err, errn, "no segment %d", seg); return -1; }
   int cont = seg >= 0 && seg == s->next && s->oc;
   if (!cont) { st->fresh = 1; s->runSeg = seg; s->curVSeg = seg >= 0 ? seg : 0; double at = seg >= 0 ? s->seg[seg] : from; s->keyAt = seg >= 0 ? s->seg[seg] : -1e9; s->audioFrom = seg >= 0 ? s->seg[seg] : -1e9;
     if (fresh(s, at, err, errn) < 0) { s->next = -1; mux_close(s); return -1; } }
-  else { s->runSeg = seg; av_opt_set(s->oc->priv_data, "mpegts_flags", "+resend_headers", 0); }
+  else { s->runSeg = seg; if (!s->mp4) av_opt_set(s->oc->priv_data, "mpegts_flags", "+resend_headers", 0); }
   for (;;) {
     if (stop && *stop) { r = -2; break; }
     if (s->werr) { r = -2; break; }
+    if (s->prime && s->wroteV && s->wroteA >= 6) break;
     int cs = s->runSeg >= 0 ? seg : 0;
     QE *vh = s->vq.h, *ah = s->aq.h;
     int vDone = (vh && vh->seg > cs) || (!vh && s->vEof), aDone = (ah && ah->seg > cs) || (!ah && s->aEof);
@@ -469,7 +659,13 @@ static int sbd_run(SbdSrc *s, int seg, double from, sbd_write w, void *ud, volat
     if (s->vEof && s->aEof) { r = 0; break; }
     if ((r = read_one(s, err, errn)) < 0) break;
   }
-  if (r >= 0 || r == AVERROR(EPIPE)) { av_write_frame(s->oc, NULL); avio_flush(s->oc->pb); } /* the segment complete in itself */
+  if (r >= 0 || r == AVERROR(EPIPE)) { /* delayed moov comes out on the first flush of each new MOV muxer */
+    r = av_write_frame(s->oc, NULL);
+    if (r >= 0 && s->mp4 && !cont && !s->prime) r = av_write_frame(s->oc, NULL);
+    avio_flush(s->oc->pb);
+    if (s->oc->pb->error < 0) r = s->oc->pb->error;
+    else if (r >= 0) r = 0;
+  }
   if (r == AVERROR(EPIPE) || s->werr) r = -2;
   else if (r < -2) { say(err, errn, "write", r); r = -1; }
   s->next = r == 0 && seg >= 0 && seg + 1 < s->nseg ? seg + 1 : -1;
@@ -477,10 +673,20 @@ static int sbd_run(SbdSrc *s, int seg, double from, sbd_write w, void *ud, volat
   st->cpu = cpu_now() - c0; st->wall = wall_now() - w0; st->readWait = s->readWait; st->peakQueue = s->peak;
   return r;
 }
+static const unsigned char *sbd_init(SbdSrc *s, int track, size_t *n) { *n = s->initLen[track]; return s->init[track]; }
+static int sbd_split(SbdSrc *s, int seg, sbd_write video, void *vud, sbd_write audio, void *aud, volatile int *stop, sbd_stats *st, char *err, int errn) {
+  s->audioWrite = audio; s->audioUd = aud;
+  int r = sbd_run(s, seg, 0, video, vud, stop, st, err, errn);
+  s->audioWrite = NULL; s->audioUd = NULL;
+  if (r == 0 && s->fragmentTracks != 3) {
+    snprintf(err, errn, "an MP4 segment has no %s fragment", s->fragmentTracks == 1 ? "audio" : "video"); return -1;
+  }
+  return r;
+}
 static void sbd_close(SbdSrc *s) { if (s) src_free(s); }
 static int sbd_api_v(void) { return SBD_API_VERSION; }
 static const char *sbd_version(void) { static char v[64]; snprintf(v, sizeof v, "FFmpeg %s", av_version_info()); return v; }
-static const sbd_api API_ = { sbd_api_v, sbd_version, sbd_open, sbd_info_of, sbd_seg_start, sbd_seg_dur, sbd_run, sbd_close };
+static const sbd_api API_ = { sbd_api_v, sbd_version, sbd_open, sbd_info_of, sbd_seg_start, sbd_seg_dur, sbd_run, sbd_close, sbd_init, sbd_split };
 API const sbd_api *sbd_get(void) { return &API_; }
 
 #ifdef SBD_PREVIEW
