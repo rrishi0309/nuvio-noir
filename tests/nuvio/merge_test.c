@@ -462,12 +462,54 @@ static void t_library_type_identity(void) {
   cJSON_Delete(snapshot);
   cJSON_Delete(seen);
 }
+static void t_full_progress_page(void) {
+  cJSON *empty = J("[]"), *page = cJSON_CreateArray();
+  for (int i = 0; i < NM_PROGRESS_PULL_LIMIT; i++) {
+    char id[32];
+    snprintf(id, sizeof id, "row%d", i);
+    cJSON *row = cJSON_CreateObject();
+    cJSON_AddStringToObject(row, "content_id", id);
+    cJSON_AddStringToObject(row, "content_type", "series");
+    cJSON_AddNumberToObject(row, "season", 1);
+    cJSON_AddNumberToObject(row, "episode", 2);
+    cJSON_AddNumberToObject(row, "last_watched", NOW - 1000);
+    cJSON_AddItemToArray(page, row);
+  }
+  cJSON *match = item("row0", "series", 0, NEW, NEW, 8000, 120000, "row0:1:2");
+  cJSON *absent = item("absent", "movie", 0, NEW, NEW, 8000, 120000, "absent");
+  cJSON *lib = obj_with(match), *seen = J("[\"absent\"]");
+  cJSON_AddItemToObject(lib, "absent", absent);
+  cJSON_AddNumberToObject(match, NM_PROGRESS_EDIT, NOW);
+  cJSON_AddNumberToObject(absent, NM_PROGRESS_EDIT, NOW);
+  NmIn in = base(lib, empty, page, empty);
+  in.prevP = seen;
+  in.progCapped = in.progDeltaIncomplete = 1;
+  NmOut out;
+  nm_merge(&in, &out);
+  CHECK(!out.writes, "a full page with incomplete delta history holds progress writes");
+  nm_out_free(&out);
+  in.progDeltaIncomplete = 0;
+  nm_merge(&in, &out);
+  CHECK(out.writes && !out.writes->next && out.writes->edits && !out.writes->edits->next &&
+        !strcmp(out.writes->edits->id, "row0"), "a full 200-row page permits a newer exact episode edit");
+  CHECK(js_num(absent, NM_PROGRESS_EDIT, 0) == NOW, "an ambiguous absence remains pending");
+  nm_out_free(&out);
+  in.progDeleted = seen;
+  nm_merge(&in, &out);
+  CHECK(!js_num(absent, NM_PROGRESS_EDIT, 0), "an exact delta deletion still wins on a truncated snapshot");
+  nm_out_free(&out);
+  cJSON_Delete(seen);
+  cJSON_Delete(lib);
+  cJSON_Delete(page);
+  cJSON_Delete(empty);
+}
+
 static void t_tv_readd(void) {
   cJSON *lib = obj_with(item("old", "movie", 0, NEW, NEW, 0, 0, ""));
   cJSON *local = cJSON_GetObjectItem(lib, "old"), *empty = J("[]");
   cJSON *events = J("[{\"operation\":\"delete\",\"event_id\":2,\"content_id\":\"old\",\"content_type\":\"movie\"}]");
   cJSON *history = J("[]"), *ack = J("[\"movie\\nold\"]");
-  cJSON *rows = nm_reconcile_delta(NM_LIBRARY, empty, events, history, ack);
+  cJSON *rows = nm_reconcile_delta(NM_LIBRARY, empty, events, history, ack, NULL);
   NmIn in = base(lib, rows, empty, empty);
   in.prevIds = history;
   cJSON_AddNumberToObject(local, NM_LIBRARY_EDIT, NOW);
@@ -478,7 +520,7 @@ static void t_tv_readd(void) {
   cJSON_Delete(rows);
 
   cJSON_AddItemToArray(events, J("{\"operation\":\"upsert\",\"event_id\":1,\"content_id\":\"old\",\"content_type\":\"movie\"}"));
-  rows = nm_reconcile_delta(NM_LIBRARY, empty, events, history, ack);
+  rows = nm_reconcile_delta(NM_LIBRARY, empty, events, history, ack, NULL);
   in.rLib = rows;
   nm_merge(&in, &out);
   CHECK(!out.writes && js_bool(local, "removed", 0) && !cJSON_GetArraySize(ack),
@@ -499,7 +541,7 @@ static void t_delta_removals(void) {
   const char *keys[] = { "movie\nold", "old", "old" };
   for (int kind = 0; kind < NM_COLLECTIONS; kind++) {
     cJSON *history = J("[]");
-    cJSON *final = nm_reconcile_delta(kind, snapshot, kind == NM_PROGRESS ? progressDelete : deletes, history, NULL);
+    cJSON *final = nm_reconcile_delta(kind, snapshot, kind == NM_PROGRESS ? progressDelete : deletes, history, NULL, NULL);
     CHECK(cJSON_IsArray(final) && !cJSON_GetArraySize(final), "a deletion after the snapshot removes its row");
     int matched = 0;
     const cJSON *k;
@@ -513,7 +555,7 @@ static void t_delta_removals(void) {
                     "\"content_type\":\"movie\",\"name\":\"Resaved\"},"
                     "{\"operation\":\"delete\",\"event_id\":1,\"content_id\":\"old\",\"content_type\":\"movie\"}]");
   cJSON *history = J("[]");
-  cJSON *final = nm_reconcile_delta(NM_LIBRARY, snapshot, events, history, NULL);
+  cJSON *final = nm_reconcile_delta(NM_LIBRARY, snapshot, events, history, NULL, NULL);
   CHECK(cJSON_GetArraySize(final) == 1 && !strcmp(js_str(cJSON_GetArrayItem(final, 0), "name", ""), "Resaved"),
         "a later upsert supersedes a deletion");
   cJSON_Delete(final);
@@ -561,6 +603,7 @@ int main(void) {
   t_library_type_identity();
   t_delta_removals();
   t_tv_readd();
+  t_full_progress_page();
   t_big();
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;

@@ -562,12 +562,14 @@ static void merge_prog(Cx *c) {
   const cJSON *row;
   cJSON *it, *keys = c->out->pKeys, *lookupKeys = cJSON_CreateArray();
   unsigned n = (unsigned)cJSON_GetArraySize(in->rProg);
-  Map newest, logical, seen, server;
+  Map newest, logical, seen, server, deleted;
   map_init(&newest, n);
   map_init(&logical, n);
   map_init(&server, n);
   map_init(&seen, (unsigned)cJSON_GetArraySize(in->prevP));
   set_of(&seen, in->prevP);
+  map_init(&deleted, (unsigned)cJSON_GetArraySize(in->progDeleted));
+  set_of(&deleted, in->progDeleted);
   cJSON_ArrayForEach(row, in->rProg) {
     const char *id = js_str(row, "content_id", "");
     if (!*id)
@@ -630,9 +632,13 @@ static void merge_prog(Cx *c) {
       if (!strcmp(exactKey, key))
         remote = exact;
     }
-    if (in->progCapped || !cJSON_IsArray(in->rProg))
+    if (in->progDeltaIncomplete || !cJSON_IsArray(in->rProg))
       continue;
-    if (!remote && (((!isSeries || isEp) && map_get(&seen, key)) ||
+    int explicitlyDeleted = ((!isSeries || isEp) && map_get(&deleted, key)) ||
+                            (*storedKey && map_get(&deleted, storedKey));
+    if (!remote && in->progCapped && !explicitlyDeleted)
+      continue; /* other absent keys may be on a page we did not reach */
+    if (!remote && (explicitlyDeleted || ((!isSeries || isEp) && map_get(&seen, key)) ||
                     (*storedKey && map_get(&seen, storedKey)) || (!in->prevP && !stamp))) {
       if (stamp)
         cJSON_DeleteItemFromObjectCaseSensitive(it, NM_PROGRESS_EDIT);
@@ -721,7 +727,18 @@ static void merge_prog(Cx *c) {
       set_s(l, "_mtime", iso);
     mark(c, l);
   }
-  keep_seen(c->out, keys, in->prevP, &logical, in->progCapped || !cJSON_IsArray(in->rProg));
+  /* Retire authoritative deletes even when other absences remain ambiguous. */
+  const cJSON *previous;
+  cJSON_ArrayForEach(previous, in->prevP)
+    if (cJSON_IsString(previous) && !map_get(&logical, previous->valuestring)) {
+      int complete = !in->progDeltaIncomplete && cJSON_IsArray(in->rProg) &&
+                     (!in->progCapped || map_get(&deleted, previous->valuestring));
+      if (complete)
+        c->out->retired = 1;
+      else
+        cJSON_AddItemToArray(keys, cJSON_Duplicate(previous, 1));
+    }
+  map_free(&deleted);
   map_free(&seen);
   map_free(&logical);
   map_free(&server);
@@ -920,7 +937,7 @@ static int remember(cJSON *history, Map *seen, const char *key) {
 }
 
 cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history,
-                          cJSON *acknowledgedDeletes) {
+                          cJSON *acknowledgedDeletes, cJSON *deleted) {
   Map latest, seen, acknowledged;
   map_init(&latest, (unsigned)cJSON_GetArraySize(events));
   map_init(&seen, (unsigned)cJSON_GetArraySize(history));
@@ -953,7 +970,14 @@ cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const 
     sync_key(collection, row, 1, key, sizeof key);
     if (map_get(&acknowledged, key))
       continue; /* the TV already applied this removal when its write was acknowledged */
+    int removed = deleted && map_get(&latest, key) == row && !strcmp(js_str(row, "operation", ""), "delete");
+    if (removed)
+      cJSON_AddItemToArray(deleted, cJSON_CreateString(key));
+    char serverKey[300];
+    snprintf(serverKey, sizeof serverKey, "%s", key);
     sync_key(collection, row, 0, key, sizeof key);
+    if (removed && strcmp(serverKey, key))
+      cJSON_AddItemToArray(deleted, cJSON_CreateString(key));
     if (!remember(history, &seen, key))
       goto fail;
   }
@@ -962,7 +986,10 @@ cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const 
     if (map_get(&latest, key)) {
       if (map_get(&acknowledged, key))
         continue;
+      int removed = deleted && !strcmp(js_str(map_get(&latest, key), "operation", ""), "delete");
       sync_key(collection, row, 0, key, sizeof key);
+      if (removed)
+        cJSON_AddItemToArray(deleted, cJSON_CreateString(key));
       if (!remember(history, &seen, key))
         goto fail;
     } else {

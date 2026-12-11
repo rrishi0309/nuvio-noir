@@ -100,7 +100,12 @@ class H(BaseHTTPRequestHandler):
         if fn in {"sync_pull_library_delta", "sync_pull_watch_progress_delta",
                   "sync_pull_watched_items_delta"}: return self.out(200, [])
         if fn == "sync_pull_library": self.note("pull_lib", prof); return self.out(200, LIB.get(prof, []) if not b.get("p_offset") else [])
-        if fn == "sync_pull_watch_progress": self.note("pull_prog", prof); return self.out(200, PROG.get(prof, []))
+        if fn == "sync_pull_watch_progress":
+            self.note("pull_prog", prof)
+            query = parse_qs(urlparse(self.path).query)
+            offset = int(query.get("offset", ["0"])[0])
+            limit = int(query.get("limit", [str(b.get("p_limit", 200))])[0])
+            return self.out(200, PROG.get(prof, [])[offset:offset + limit])
         if fn == "sync_pull_watched_items": self.note("pull_wat", prof); return self.out(200, WAT.get(prof, []))
         if fn == "sync_push_profiles": self.note(fn, b); PROFILES[:] = b["p_profiles"]; return self.out(200, [])
         if fn.startswith("sync_push") or fn.startswith("sync_delete"): self.note(fn, b); return self.out(200, [])

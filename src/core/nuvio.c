@@ -1331,12 +1331,16 @@ void nv_sync_addons(void (*cb)(int, void *), void *ud) {
    Pulled here (bodies copied, not parsed), the device library copied a few titles a frame, the rest on a thread:
    parsing, merging and building what goes back. The results come back a few titles a frame. No frame pays for it. */
 enum { J_PULL, J_SNAP, J_MERGE, J_APPLY, J_PUSH };
+#define PROGRESS_PAGES 10
+#define SNAPSHOT_PAGES (21 + PROGRESS_PAGES)
 typedef struct Job {
   void (*cb)(int, void *);
   void *ud;
   int phase, stage, off, page, gen, profile, libCapped, progCapped, watCapped, changed, restarts, at, orphan;
-  char *bodies[24];
-  int kind[24], nb;
+  char *bodies[SNAPSHOT_PAGES];
+  int kind[SNAPSHOT_PAGES], nb;
+  int progressPage, progressFirst;
+  cJSON *progDeleted;
   cJSON *snap, *walk;
   unsigned libV;
   double startMs, snapMs;
@@ -1368,6 +1372,7 @@ static void job_free(Job *j) {
   for (int i = 0; i < j->nb; i++)
     free(j->bodies[i]);
   cJSON_Delete(j->snap);
+  cJSON_Delete(j->progDeleted);
   for (int i = 0; i < NM_COLLECTIONS; i++) {
     cJSON_Delete(j->rows[i]);
     cJSON_Delete(j->events[i]);
@@ -1515,7 +1520,14 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
   Job *j = ud;
   if (!usable_pull(j))
     return;
-  if (st != 200 || !b || !n || *b != '[' || j->nb == 24) {
+  if (j->stage == NM_PROGRESS && j->progressPage &&
+      (st != 200 || !b || !n || *b != '[')) {
+    j->stage = NM_WATCHED; /* use the bounded snapshot if the optional paging call is unavailable */
+    j->page = 1;
+    job_step(j);
+    return;
+  }
+  if (st != 200 || !b || !n || *b != '[' || j->nb == SNAPSHOT_PAGES) {
     fprintf(stderr, "[nuvio] sync stopped at stage %d (HTTP %d)\n", j->stage, st);
     job_end(j, 0);
     return;
@@ -1540,9 +1552,33 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
       j->libCapped = 1;
     }
     j->stage = 1;
-  } else if (j->stage == 1) {
-    j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
-    j->stage = 2;
+  } else if (j->stage == NM_PROGRESS) {
+    if (!j->progressPage) {
+      j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
+      if (j->progCapped) {
+        j->progressFirst = j->nb - 1;
+        j->progressPage = 1;
+        job_step(j);
+        return;
+      }
+    } else if (rows <= NM_PROGRESS_PULL_LIMIT &&
+               (j->progressPage > 1 || rows == NM_PROGRESS_PULL_LIMIT) &&
+               (j->progressPage == 1 || strcmp(c, j->bodies[j->nb - 2]))) {
+      if (j->progressPage == 1) {
+        free(j->bodies[j->progressFirst]);
+        j->bodies[j->progressFirst] = NULL;
+      }
+      j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
+      if (j->progCapped && j->progressPage < PROGRESS_PAGES) {
+        j->progressPage++;
+        job_step(j);
+        return;
+      }
+    } else { /* the server returned an unexpected size for the requested range */
+      free(j->bodies[--j->nb]);
+      j->bodies[j->nb] = NULL;
+    }
+    j->stage = NM_WATCHED;
     j->page = 1;
   } else {
     if (rows >= 900) {
@@ -1559,14 +1595,22 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
   job_step(j);
 }
 static void job_step(Job *j) {
-  char body[160];
+  char body[160], progressFn[110];
   const char *fn;
   if (j->stage == 0) {
     fn = "sync_pull_library";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":500,\"p_offset\":%d}", j->profile, j->off);
   } else if (j->stage == 1) {
     fn = "sync_pull_watch_progress";
-    snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, NM_PROGRESS_PULL_LIMIT);
+    int limit = NM_PROGRESS_PULL_LIMIT;
+    if (j->progressPage) {
+      /* The official progress RPC takes p_limit. PostgREST ranges page its returned rows. */
+      snprintf(progressFn, sizeof progressFn, "%s?order=last_watched.desc,progress_key.asc&limit=%d&offset=%d",
+               fn, NM_PROGRESS_PULL_LIMIT, (j->progressPage - 1) * NM_PROGRESS_PULL_LIMIT);
+      fn = progressFn;
+      limit = PROGRESS_PAGES * NM_PROGRESS_PULL_LIMIT + 1;
+    }
+    snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, limit);
   } else {
     fn = "sync_pull_watched_items";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_page\":%d,\"p_page_size\":900}", j->profile, j->page);
@@ -1596,6 +1640,8 @@ static void *merge_thread(void *a) {
   for (int k = 0; k < NM_COLLECTIONS; k++)
     j->rows[k] = cJSON_CreateArray();
   for (int i = 0; i < j->nb; i++) {
+    if (!j->bodies[i])
+      continue;
     cJSON *t = cJSON_Parse(j->bodies[i]);
     free(j->bodies[i]);
     j->bodies[i] = NULL;
@@ -1610,6 +1656,17 @@ static void *merge_thread(void *a) {
     } else
       j->invalid = 1;
     cJSON_Delete(t);
+  }
+  if (j->progressPage) {
+    /* An ignored range or shifting snapshot can repeat keys. Its absences stay inconclusive. */
+    cJSON *uniques = cJSON_CreateObject();
+    cJSON *row;
+    cJSON_ArrayForEach(row, j->rows[NM_PROGRESS]) {
+      const char *key = js_str(row, "progress_key", "");
+      if (!*key || cJSON_GetObjectItemCaseSensitive(uniques, key) || !cJSON_AddBoolToObject(uniques, key, 1))
+        j->progCapped = 1;
+    }
+    cJSON_Delete(uniques);
   }
   if (j->invalid) {
     __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
@@ -1628,7 +1685,9 @@ static void *merge_thread(void *a) {
     const cJSON *previous = js_arr(j->seen, syncKeys[k]);
     cJSON *history = previous ? cJSON_Duplicate(previous, 1) : cJSON_CreateArray();
     cJSON *acknowledged = cJSON_GetObjectItemCaseSensitive(j->seen, deleteAcks[k]);
-    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history, acknowledged) : NULL;
+    if (k == NM_PROGRESS && !j->deltaMore[k])
+      j->progDeleted = cJSON_CreateArray();
+    cJSON *rows = history ? nm_reconcile_delta(k, j->rows[k], j->events[k], history, acknowledged, k == NM_PROGRESS ? j->progDeleted : NULL) : NULL;
     if (rows && (!previous ? cJSON_AddItemToObject(j->seen, syncKeys[k], history) :
                              cJSON_ReplaceItemInObjectCaseSensitive(j->seen, syncKeys[k], history))) {
       /* A partial log may end with an event superseded by another page. Keep its history but
@@ -1658,7 +1717,9 @@ static void *merge_thread(void *a) {
   in->profile = j->profile;
   in->client = j->client;
   in->libCapped = j->libCapped || j->deltaFailed[NM_LIBRARY] || j->deltaMore[NM_LIBRARY];
-  in->progCapped = j->progCapped || j->deltaFailed[NM_PROGRESS] || j->deltaMore[NM_PROGRESS];
+  in->progCapped = j->progCapped;
+  in->progDeltaIncomplete = j->deltaFailed[NM_PROGRESS] || j->deltaMore[NM_PROGRESS];
+  in->progDeleted = in->progDeltaIncomplete ? NULL : j->progDeleted;
   in->watCapped = j->watCapped || j->deltaFailed[NM_WATCHED] || j->deltaMore[NM_WATCHED];
   nm_merge(in, &j->out);
   __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);

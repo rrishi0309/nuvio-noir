@@ -33,7 +33,8 @@ typedef struct {
   int profile; /* p_profile_id */
   const char *client; /* p_origin_client_id */
   int libCapped, watCapped; /* absence from these pulls is inconclusive */
-  int progCapped;
+  int progCapped, progDeltaIncomplete;
+  const cJSON *progDeleted; /* exact keys explicitly deleted in a complete delta */
 } NmIn;
 
 typedef struct {
@@ -47,7 +48,7 @@ typedef struct {
 typedef enum { NM_LIBRARY, NM_PROGRESS, NM_WATCHED, NM_COLLECTIONS } NmCollection;
 /* Overlay the latest delta event for each row on a snapshot and add observed keys to the profile's history. */
 cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history,
-                          cJSON *acknowledgedDeletes);
+                          cJSON *acknowledgedDeletes, cJSON *deleted);
 
 /* Update the identity of a local playback position. Returns whether the identity changed. */
 int nm_progress_playback(cJSON *state, const char *id, const char *video, int season, int episode);
