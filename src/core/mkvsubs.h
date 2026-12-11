@@ -26,6 +26,7 @@ int  mkv_tracks(MkvSession *s, MkvTrack *out, int max);
 int  mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max);  /* once listed: codec (A_DTS, A_AC3...), language, channels */
 int  mkv_video_codec(MkvSession *s, char *out, int cap);
 int  mkv_dovi(MkvSession *s, int *el);               /* once listed: the first video track's Dolby Vision profile (0 none; *el: an enhancement layer), -1 not known yet */
+int  mkv_dovi_compat(MkvSession *s);               /* base layer compatibility id, 0 when absent */
 int  mkv_has_index(MkvSession *s);
 /* styled ASS: mkv_style keeps track n's events as the file has them (its lines read so far are read again); new ones
    come from mkv_events_since (cursor starts at 0; fn is called under the session's lock: quick), the script header from

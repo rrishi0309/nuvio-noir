@@ -106,7 +106,7 @@ typedef struct { int resX, resY, nst; AssStyle st[48]; char main[64]; } AssHdr;
 typedef struct {
   int num, type, n, kind;            /* kind 0 = not text, 1 SubRip-like text, 2 ASS */
   char codec[32], lang[16], bcp[24], name[128]; int def, forced, sdh, encrypted, channels;
-  int dvProfile, dvEl;               /* Dolby Vision (its BlockAdditionMapping): the profile (0 none), an enhancement layer */
+  int dvProfile, dvEl, dvCompat;               /* Dolby Vision (its BlockAdditionMapping): the profile (0 none), an enhancement layer */
   unsigned char *priv; long privLen; int compAlgo; unsigned char *compSet; long compSetLen; int hasComp;
 } Track;
 typedef struct { double t, d; long long cl; long rel; int num; long len; } Point; /* (len: an MP4 keyframe's exact size; cl its place) */
@@ -172,7 +172,7 @@ static int range_once(MkvSession *s, long long start, long len, unsigned char **
 }
 
 /* ---- head: Segment, SeekHead, Info, Tracks, Chapters ---- */
-typedef struct { cu8 *b; long n; Info *info; Track *t; void *x; int which; long long pos; } Ctx;
+typedef struct { cu8 *b; long n; Info *info; Track *t; void *x; int which; long long pos, len; } Ctx;
 static uint32_t ass_color(const char *s) { /* "&H00FFFFFF" (AABBGGRR) -> 0xRRGGBB | 0xff000000; 0 when unparsable */
   while (*s == '&' || *s == 'H' || *s == 'h') s++;
   char hex[9]; int k = 0; while (isxdigit((unsigned char)*s) && k < 8) hex[k++] = *s++; hex[k] = 0; if (!k) return 0;
@@ -194,13 +194,13 @@ static int each_audio(void *c_, unsigned id, long d, long long sz, long at) { Ct
    6, RPU, enhancement layer and base layer present */
 static int each_addmap(void *c_, unsigned id, long d, long long sz, long at) { Ctx *c = c_; (void)at; if (sz < 0) return 0;
   if (id == ID_BLOCKADDTYPE) c->which = (int)read_uint(c->b, d, sz);
-  else if (id == ID_BLOCKADDEXTRA && sz >= 4) c->pos = d;
+  else if (id == ID_BLOCKADDEXTRA && sz >= 4) { c->pos = d; c->len = sz; }
   return 0; }
 static int each_track(void *c_, unsigned id, long d, long long sz, long at) { Ctx *c = c_; Track *t = c->t; (void)at; if (sz < 0) return 0;
   switch (id) {
     case ID_BLOCKADDMAP: { Ctx k = *c; k.which = 0; k.pos = -1; each(c->b, c->n, d, d + (long)sz, each_addmap, &k);
       if (k.pos >= 0 && (k.which == 0x64766343 || k.which == 0x64767643 || k.which == 0x64767743)) { cu8 *r = c->b + k.pos;
-        t->dvProfile = r[2] >> 1; t->dvEl = (r[3] >> 1) & 1; } } break;
+        t->dvProfile = r[2] >> 1; t->dvEl = (r[3] >> 1) & 1; t->dvCompat = k.len >= 5 ? r[4] >> 4 : 0; } } break;
     case ID_AUDIO: each(c->b, c->n, d, d + (long)sz, each_audio, c); break; /* the channels, for the audio choice */
     case ID_TRACKNUM: t->num = (int)read_uint(c->b, d, sz); break;
     case ID_TRACKTYPE: t->type = (int)read_uint(c->b, d, sz); break;
@@ -222,7 +222,7 @@ static int each_tracks(void *c_, unsigned id, long d, long long sz, long at) { C
   if (t->bcp[0] && (!t->lang[0] || !strcmp(t->lang, "und"))) { char *dash = strchr(t->bcp, '-'); if (dash) *dash = 0; snprintf(t->lang, sizeof t->lang, "%s", t->bcp); }
   if (!strcmp(t->lang, "und")) t->lang[0] = 0;
   c->info->ntr++; return 0; }
-static void parse_tracks(Info *info, cu8 *b, long n, long d, long long sz) { Ctx c = { b, n, info, NULL, NULL, 0, 0 }; info->ntr = 0; each(b, n, d, d + (long)sz, each_tracks, &c); info->haveTracks = 1; }
+static void parse_tracks(Info *info, cu8 *b, long n, long d, long long sz) { Ctx c = { b, n, info, NULL, NULL, 0, 0, 0 }; info->ntr = 0; each(b, n, d, d + (long)sz, each_tracks, &c); info->haveTracks = 1; }
 
 typedef struct { int hidden, def, n; MkvChapter l[64]; } Edition;
 typedef struct { double s, e; char name[96]; int hidden, on; } Atom;
@@ -246,7 +246,7 @@ static int each_chapters(void *c_, unsigned id, long d, long long sz, long at) {
 static int cmp_ch(const void *a, const void *b) { double x = ((const MkvChapter *)a)->s, y = ((const MkvChapter *)b)->s; return x < y ? -1 : x > y; }
 /* the default (else first visible) edition, sorted; a missing end is the next chapter's start */
 static void parse_chapters(Info *info, cu8 *b, long n, long d, long long sz) {
-  Editions *E = calloc(1, sizeof *E); Ctx c = { b, n, info, NULL, E, 0, 0 }; each(b, n, d, d + (long)sz, each_chapters, &c);
+  Editions *E = calloc(1, sizeof *E); Ctx c = { b, n, info, NULL, E, 0, 0, 0 }; each(b, n, d, d + (long)sz, each_chapters, &c);
   Edition *pick = NULL; for (int i = 0; i < E->n; i++) if (E->ed[i].def) { pick = &E->ed[i]; break; }
   if (!pick && E->n) pick = &E->ed[0];
   info->nch = 0;
@@ -282,7 +282,7 @@ static int parse_head(Info *i, cu8 *b, long n) {
   long o = il + sl + (long)sz; il = read_id(b, n, o, &id); if (!il || id != ID_SEGMENT) return 0;
   sl = read_size(b, n, o + il, &sz); if (!sl) return 0;
   i->segStart = o + il + sl; i->segEnd = sz < 0 ? -1 : i->segStart + sz; i->tscale = 1000000; i->cuesPos = i->tracksPos = i->chapPos = i->firstCluster = i->attachPos = i->seek2Pos = -1;
-  Ctx c = { b, n, i, NULL, NULL, 0, 0 }; each(b, n, (long)i->segStart, n, each_segment, &c);
+  Ctx c = { b, n, i, NULL, NULL, 0, 0, 0 }; each(b, n, (long)i->segStart, n, each_segment, &c);
   i->duration = i->duration * i->tscale / 1e9;
   return 1;
 }
@@ -479,7 +479,7 @@ static int read_block(cu8 *b, long n, long o, int trackNum, Block *out) {
   memset(out, 0, sizeof *out);
   if (end > n) { out->len = -1; out->total = end - o; return 1; }
   long long v[3] = { -1, 0, -1 };
-  if (id == ID_BLOCKGROUP) { Ctx c = { b, n, NULL, NULL, v, 0, 0 }; each(b, n, d, end, block_dur_cb, &c); } else { v[0] = d; v[1] = sz; }
+  if (id == ID_BLOCKGROUP) { Ctx c = { b, n, NULL, NULL, v, 0, 0, 0 }; each(b, n, d, end, block_dur_cb, &c); } else { v[0] = d; v[1] = sz; }
   long bl = (long)v[0], blN = (long)v[1]; if (bl < 0 || blN < 4) return 0;
   long long tn; int tl = read_size(b, n, bl, &tn); if (!tl || tn != trackNum) return 0;
   int flags = b[bl + tl + 2]; out->len = end - o; out->dur = v[2];
@@ -1093,6 +1093,11 @@ int mkv_dovi(MkvSession *s, int *el) {
   if (!s) return -1; lock(s); int p = -1;
   if (s->listed) { p = 0; for (int k = 0; k < s->info.ntr; k++) if (s->info.tr[k].type == 1) { p = s->info.tr[k].dvProfile; if (el) *el = s->info.tr[k].dvEl; break; } }
   unlock(s); return p;
+}
+int mkv_dovi_compat(MkvSession *s) {
+  if (!s) return 0; lock(s); int compat = 0;
+  if (s->listed) for (int k = 0; k < s->info.ntr; k++) if (s->info.tr[k].type == 1) { compat = s->info.tr[k].dvCompat; break; }
+  unlock(s); return compat;
 }
 int mkv_video_codec(MkvSession *s, char *out, int cap) {
   if (!s || cap <= 0) return 0; lock(s); out[0] = 0;

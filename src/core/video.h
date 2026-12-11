@@ -5,7 +5,7 @@
 #define SB_VIDEO_H
 #include <stdint.h>
 typedef enum { VID_IDLE = 0, VID_LOADING, VID_PLAYING, VID_PAUSED, VID_BUFFERING, VID_ENDED, VID_ERROR } VidState;
-typedef struct { char lang[16], name[64], codec[16]; int idx, forced, channels, atmos; } VidTrack;   /* codec and Atmos as the platform reports them */
+typedef struct { char lang[16], name[64], codec[16]; int idx, forced, channels, atmos; char immersive[16]; } VidTrack;   /* codec and Atmos as the platform reports them */
 int    video_init(const char *appId);
 void   video_load(const char *url);          /* starts loading and playing */
 void   video_live_rejoin(void);            /* a live broadcast after a pause: loaded again where it is now */

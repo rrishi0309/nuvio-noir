@@ -39,22 +39,33 @@ Two places in Origin's code:
       `digitalSoundOutput` (plus the eARC setting). With ARC/eARC + passthrough, TrueHD is
       playable: no conversion, no ranking penalty
 - [x] Settings › Audio › **Sound system**: Auto / TV speakers or LG wireless speakers (FlexConnect) / eARC receiver (TrueHD + Atmos)
-- [x] DD+ Atmos (E-AC-3 JOC) never converted or remuxed
+- [x] DD+ Atmos (E-AC-3 JOC) stays bit-for-bit intact when copied for re-streaming
 - [x] Source ranking: **Dolby Vision + Atmos** preferred by default (DV > HDR10+ > HDR10 >
       SDR; TrueHD Atmos when eARC passthrough is on, otherwise DD+ Atmos), always within
       measured bandwidth
 - [x] Player info shows what actually goes out: DV profile, audio codec, Atmos, passthrough
 - [x] Within the chosen language, the DD+ Atmos track is picked over a plain one
 
-### v2: Dolby Vision and Atmos together (next)
+### v2: Dolby Vision and Atmos together (in code, awaiting C6 verification)
 
-- [ ] Re-stream DV as fMP4/CMAF HLS with `dvh1`/`dvvC` and `ec-3`/`dec3` boxes and a
-      master playlist that declares `CODECS` and `CHANNELS="16/JOC"` (FFmpeg's mp4 muxer)
-- [ ] Runtime check: after load, read the TV's `immersive` flag for the playing track; if
-      Atmos was expected and the TV reports none, say so and offer the other choice
-- [ ] Setting **When Dolby Vision and Atmos can't both play**: prefer Atmos (play the MKV
-      directly as HDR10) / prefer Dolby Vision (re-stream). Default: ask once, then remember
-- [ ] Confirm on the C6: DV 8.1 MKV, DV 7 MKV, DV 5 MKV/MP4, each with a DD+ Atmos track
+- [x] Re-stream indexed Dolby Vision MKV as fMP4 HLS. The video initialization carries
+      `dvhe` and `dvcC` or `dvvC`. The separate audio rendition carries `ec-3` and `dec3`.
+      The master declares the Dolby Vision profile and level, the HDR range, and the source
+      JOC complexity in `CHANNELS` (for example, `16/JOC`). Audio samples are copied.
+- [x] Retry MPEG-TS after an fMP4 packaging or playback failure. An unusable copied TS
+      track falls back to the original file.
+- [x] Read the TV's `immersive` flag for the selected track. When the TV does not report
+      expected Atmos, the player gives a notice and offers the other route in Audio.
+- [x] **When Dolby Vision and Atmos can't both play** offers Auto, Prefer Atmos, and
+      Prefer Dolby Vision. Auto tries fMP4 first. After the TV explicitly reports a
+      non-Atmos flag on a copied JOC track, Auto prefers direct playback for JOC titles
+      with an HDR10 base on the TV-decodes path.
+- [x] **Settings › About › Dolby Vision route**, under **Stats for nerds**, can force Direct
+      file, Re-stream (TS), or Re-stream (fMP4). The player strip and app log show the route,
+      DV profile, audio codec and TV immersive flag.
+- [ ] On the C6 with FlexConnect, compare all three routes with the same DD+ Atmos track
+      in DV 8.1, DV 7 and DV 5 MKV. Use DV 5 MP4 as a direct-play control. Record the TV's
+      picture mode and immersive flag. Check startup and a seek on the winning route.
 
 ### Every format, handled
 

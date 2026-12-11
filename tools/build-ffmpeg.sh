@@ -2,7 +2,7 @@
 # Builds the sound converter library the app loads when a file's only sound is one the TV can't decode (DTS, TrueHD):
 #   tools/build-ffmpeg.sh webos  -> build/webos/libsbdts.so      (ARMv7 soft-float, glibc 2.17)
 #   tools/build-ffmpeg.sh mac    -> build/mac/libsbdts.dylib     (the Mac preview)
-# Inside: tools/dts/sbdts.c (Matroska / MP4 in, MPEG-TS segments out: video copied, a Dolby Vision profile 7 picture
+# Inside: tools/dts/sbdts.c (Matroska / MP4 in, MPEG-TS or fMP4 segments out: video copied, a Dolby Vision profile 7 picture
 # as 8.1, the chosen track decoded and encoded as AC3 or copied) over a minimal static FFmpeg (LGPL 2.1+, no GPL or nonfree parts, no network code: every read goes
 # through the app's own range reader). The exact configure line, the source pin and the LGPL text are kept in
 # third_party/licenses so the library can be rebuilt and relinked; it is a separate shared library for that reason
@@ -21,17 +21,24 @@ TARBALL="$ORIGIN_BUILD/src/ffmpeg-$VERSION.tar.xz"
 [ -f "$TARBALL" ] || curl -fsSL -o "$TARBALL" "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz"
 echo "$SHA256  $TARBALL" | shasum -a 256 -c - >/dev/null
 SRC="$W/ffmpeg-$VERSION"; [ -f "$SRC/configure" ] || tar -xJf "$TARBALL" -C "$W"
-# One change to the pinned source (#131, as FFmpeg 8.0 does it): hevc_mp4toannexb puts a Matroska header's parameter sets
+# The first change to the pinned source (#131, as FFmpeg 8.0 does it): hevc_mp4toannexb puts a Matroska header's parameter sets
 # in front of an IRAP packet's own, so a stale header PPS no longer overrides every keyframe's (pale, pink Dolby Vision)
 HPATCH="$ROOT/tools/dts/ffmpeg-hevc-ps-order.patch"; HFILE=libavcodec/bsf/hevc_mp4toannexb.c
 if [ "$(cat "$SRC/.sb-hevc-patch" 2>/dev/null)" != "$(shasum "$HPATCH" | cut -c1-40)" ]; then   # (the file as released, then this very patch: never an older one left in)
   tar -xJf "$TARBALL" -C "$W" "ffmpeg-$VERSION/$HFILE" && patch -s -d "$SRC" -p1 < "$HPATCH" && shasum "$HPATCH" | cut -c1-40 > "$SRC/.sb-hevc-patch"
 fi
+# FFmpeg 7.1.1 omits the E-AC-3 JOC extension in dec3 and does not let movenc write dvhe.
+MPATCH="$ROOT/tools/dts/ffmpeg-mov-dolby.patch"
+if [ "$(cat "$SRC/.sb-mov-patch" 2>/dev/null)" != "$(shasum "$MPATCH" | cut -c1-40)" ]; then
+  tar -xJf "$TARBALL" -C "$W" "ffmpeg-$VERSION/libavformat/movenc.c" "ffmpeg-$VERSION/libavcodec/ac3_parser.c" "ffmpeg-$VERSION/libavcodec/ac3_parser_internal.h"
+  patch -s -d "$SRC" -p1 < "$MPATCH"
+  shasum "$MPATCH" | cut -c1-40 > "$SRC/.sb-mov-patch"
+fi
 B="$W/build-$TARGET"; P="$W/prefix-$TARGET"
 # What the converter needs and nothing more: the DTS decoder (the core only is decoded, never the lossless XLL
-# extension), TrueHD / MLP, the AC3 encoder, the Matroska and MP4 readers, the MPEG-TS writer, the parsers and the
+# extension), TrueHD / MLP, the AC3 encoder, the Matroska and MP4 readers, the MPEG-TS and MP4 writers, the parsers and the
 # bitstream filters that turn Matroska's length-prefixed H.264 / HEVC into the start-code form MPEG-TS carries.
-COMPONENTS="--disable-everything --enable-decoder=dca,truehd,mlp --enable-encoder=ac3 --enable-demuxer=matroska,mov --enable-muxer=mpegts,adts \
+COMPONENTS="--disable-everything --enable-decoder=dca,truehd,mlp --enable-encoder=ac3 --enable-demuxer=matroska,mov --enable-muxer=mpegts,adts,mp4 \
   --enable-parser=dca,h264,hevc,ac3,aac,mlp --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,dca_core"
 # The H.264 and HEVC decoders too, for seek previews (LGPL as the rest, no scaler). In every build, releases too (the
 # owner's decision, 2026-11-13); SBD_PREVIEW=0 leaves them out, and a library without them simply has no previews.
@@ -58,7 +65,7 @@ case "$TARGET" in
 esac
 CONF="$COMMON $COMPONENTS $ARCH"
 B="$B$PV"; P="$P$PV"; mkdir -p "$B"   # (each kind its own build folder: switching never rebuilds the other)
-PSUM="$(shasum "$ROOT/tools/dts/ffmpeg-hevc-ps-order.patch" | cut -c1-12)"   # (the source change counts as the configuration: a new one builds FFmpeg again)
+PSUM="$(shasum "$HPATCH" "$MPATCH" | cut -c1-12 | tr -d '\n')"   # (the source change counts as the configuration: a new one builds FFmpeg again)
 if [ ! -f "$P/lib/libavformat.a" ] || [ "$(cat "$B/.conf" 2>/dev/null)" != "$CONF $XC $PSUM" ]; then
   echo "== FFmpeg $VERSION ($TARGET)"
   (cd "$B" && "$SRC/configure" --prefix="$P" $CONF --extra-cflags="$XC" --extra-ldflags="$XL" >/dev/null \
@@ -71,7 +78,7 @@ L="$ROOT/third_party/licenses"; mkdir -p "$L"
 cp "$SRC/COPYING.LGPLv2.1" "$L/ffmpeg-LGPL-2.1.txt"
 { echo "FFmpeg $VERSION (LGPL 2.1 or later), linked statically into libsbdts, a shared library of its own: it can be rebuilt"
   echo "and replaced, or relinked against another FFmpeg built the same way. Source: https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz"
-  echo "SHA-256 $SHA256, with one change: tools/dts/ffmpeg-hevc-ps-order.patch (hevc_mp4toannexb, #131), applied by the build. The converter's own source and the build recipe: tools/build-ffmpeg.sh, tools/dts/sbdts.c."
+  echo "SHA-256 $SHA256, with two patches: tools/dts/ffmpeg-hevc-ps-order.patch (hevc_mp4toannexb, #131) and tools/dts/ffmpeg-mov-dolby.patch (dvhe, E-AC-3 JOC and per-track fragment markers in MP4). Both are applied by the build. The converter's own source and the build recipe: tools/build-ffmpeg.sh, tools/dts/sbdts.c."
   echo; echo "configure (the TV):"; echo "  $COMMON $COMPONENTS" | sed "s#$HOME#~#g"
   echo "  --enable-cross-compile --arch=arm --target-os=linux (zig cc -target arm-linux-gnueabi.2.17 -mcpu=cortex_a9-neon -mfloat-abi=softfp), HAVE_SYSCTL 0"
 } > "$L/ffmpeg-SOURCE.txt"

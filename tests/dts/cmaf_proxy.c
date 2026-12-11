@@ -1,0 +1,32 @@
+/* Drive the real loopback proxy with a local file in place of the range reader. */
+#include "core/hproxy.h"
+#include "core/net.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+NetRange *net_range_new(void) { return malloc(1); }
+void net_range_free(NetRange *r) { free(r); }
+int net_range_get(NetRange *r, const char *path, long long at, long n, unsigned char **out, long *got, long long *total, int *status, int timeout) {
+  (void)r; (void)timeout;
+  int fd = open(path, O_RDONLY); struct stat st; *out = NULL; *got = 0;
+  if (fd < 0) return -1;
+  int rc = fstat(fd, &st); if (!rc) { *total = st.st_size; *status = 206; *out = malloc((size_t)n); if (*out) *got = pread(fd, *out, (size_t)n, at); }
+  close(fd); return rc || !*out || *got < 0 ? -1 : 0;
+}
+int net_pipe_sync(const char *u, const char *h, int head, NetHdrSink hs, NetSink ns, void *ud, int sec) {
+  (void)u; (void)h; (void)head; (void)hs; (void)ns; (void)ud; (void)sec; return -1;
+}
+int plat_mem_free_mb(void) { return -1; }
+void plat_thread_background(int nice) { (void)nice; }
+int main(int argc, char **argv) {
+  if (argc < 2 || argc > 3) return 2;
+  setenv("SB_DTS_ONE_LANE", "1", 1);
+  hls_conv_start(argv[1], 0, HC_COPYAUDIO | HC_FMP4 | (argc == 3 ? HC_DV81 : 0));
+  char url[256], err[160]; int s = 0;
+  for (int i = 0; !s && i < 500; i++) { s = hls_conv_poll(url, sizeof url, err, sizeof err, NULL); if (!s) usleep(10000); }
+  if (s != 1) { fprintf(stderr, "conversion failed: %s\n", s ? err : "timed out"); return 1; }
+  puts(url); fflush(stdout); getchar(); hls_conv_stop(); return 0;
+}
