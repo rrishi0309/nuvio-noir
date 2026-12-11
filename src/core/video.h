@@ -5,8 +5,8 @@
 #define SB_VIDEO_H
 typedef enum { VID_IDLE = 0, VID_LOADING, VID_PLAYING, VID_PAUSED, VID_BUFFERING, VID_ENDED, VID_ERROR } VidState;
 typedef struct {
-  char lang[16], name[64], codec[16];
-  int idx, forced, channels;
+  char lang[16], name[64], codec[16], immersive[16]; /* immersive: what the TV reported, empty when omitted */
+  int idx, forced, channels, atmos;
 } VidTrack; /* codec: as the platform names it ("dts", "ac3", "eac3"...), "" unknown */
 int video_init(const char *appId);
 void video_load(const char *url); /* starts loading and playing */
@@ -50,6 +50,9 @@ int video_hdr(char *out, int cap); /* the HDR type the TV reports for the stream
 int video_audio_tracks(VidTrack *out, int max);
 int video_audio_current(void);
 void video_select_audio(int idx);
+#if SB_WEBOS
+void video_audio_atmos_hint(int idx, int joc); /* declaration for the current session, separate from the TV's report */
+#endif
 int video_text_tracks(VidTrack *out, int max); /* subtitle tracks inside the file (the platform renders them) */
 void video_select_text(int idx); /* -1 = off */
 /* where the picture goes, in layout units; it is kept inside the screen (a TV's video plane goes black

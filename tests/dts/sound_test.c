@@ -33,6 +33,7 @@ int main(void) {
   assert(sound_track_action("A_DTS", 1) == SOUND_CONVERT);
   assert(sound_track_action("A_FLAC", 0) == SOUND_DIRECT);
   assert(sound_codec("E-AC-3 JOC") == SOUND_EAC3);
+  assert(sound_codec("AC3 PLUS") == SOUND_EAC3);
 
   sound_path_receiver(&p, "{\"arcActivation\":\"eARC\",\"earcCapability\":[\"DD+\",\"DTS\"]}");
   caps = sound_path_caps(&p, SOUND_AUTO);

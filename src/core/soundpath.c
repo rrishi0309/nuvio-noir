@@ -123,7 +123,8 @@ int sound_codec(const char *codec) {
   if (strstr(c, "truehd") || strstr(c, "true hd") || strstr(c, "mlp"))
     return SOUND_TRUEHD;
   if (strstr(c, "eac3") || strstr(c, "e-ac3") || strstr(c, "e-ac-3") || strstr(c, "ec-3") || !strcmp(c, "ec3") ||
-      strstr(c, "dd+") || !strncmp(c, "ddp", 3) || strstr(c, "dolby digital plus") || strstr(c, "dolbydigitalplus"))
+      strstr(c, "ac3 plus") || strstr(c, "ac-3 plus") || strstr(c, "dd+") || !strncmp(c, "ddp", 3) ||
+      strstr(c, "dolby digital plus") || strstr(c, "dolbydigitalplus"))
     return SOUND_EAC3;
   return strstr(c, "ac3") || strstr(c, "ac-3") ? SOUND_AC3 : SOUND_OTHER;
 }

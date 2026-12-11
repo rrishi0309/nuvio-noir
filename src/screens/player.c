@@ -33,6 +33,7 @@
 #include "core/mkvsubs.h"
 #include "core/audiolang.h"
 #include "core/best.h"
+#include "core/soundpath.h"
 #include "core/trailer.h"
 #include "core/tmdb.h"
 #include "core/parental.h"
@@ -2221,12 +2222,27 @@ typedef struct {
   int map[AUDIO_MAX]; /* file ordinal to position in native[], -1 if absent or ambiguous */
 } AudioTracks;
 
+static int aud_atmos_named(const char *name) {
+  char label[96];
+  lower(name, label, sizeof label);
+  return has_word(label, "atmos") || has_word(label, "joc");
+}
+#if SB_WEBOS
+static void audio_hint_file(int idx, const MkvAudio *track) {
+  video_audio_atmos_hint(idx, track && sound_codec(track->codec) == SOUND_EAC3 && aud_atmos_named(track->name));
+}
+#endif
 static void set_audio(int i, int fileOrd) {
   P.curAud = i;
   P.audioFilePick = fileOrd + 1;
   P.autoAudDone = 1;
   P.dts.pickAlt = P.dts.lateList = P.dts.noAlt = 0; /* (a track picked: no other chosen after a fallback) */
   P.dts.warned = 0;
+#if SB_WEBOS
+  MkvAudio tracks[AUDIO_MAX];
+  int n = fileOrd >= 0 ? mkv_audio_tracks(mkv, tracks, AUDIO_MAX) : 0;
+  audio_hint_file(i, fileOrd >= 0 && fileOrd < n ? &tracks[fileOrd] : NULL);
+#endif
   video_select_audio(i);
   if (P.dts.nativeOrd) {
     P.dts.nativeOrd = 0;
@@ -2242,9 +2258,10 @@ static int aud_kind(const char *codec) { /* the platform's "dts" and Matroska's 
 static int dts_allowed(int kind) {
   return kind == 2 || (kind == 1 && best_dts_mode() != 2);
 }
-static int aud_convert_needed(int kind) {
+static int aud_convert_needed(const char *codec) {
   int mode = best_dts_mode();
-  return kind == 2 || (kind == 1 && mode != 2 && (mode == 1 || best_learned("dts") == 0 || getenv("SB_DTS_CONVERT")));
+  return sound_codec_bad(sound_codec(codec), best_audio_passthrough(), mode, best_learned("dts") == 0,
+                         mode != 2 && getenv("SB_DTS_CONVERT") != NULL);
 }
 static const char *aud_codec_name(const char *codec) {
   return !strncmp(codec, "A_", 2) ? codec + 2 : codec;
@@ -2255,7 +2272,7 @@ static int audio_matches(const MkvAudio *a, const VidTrack *t) {
     if (ka || kt) {
       if (ka != kt)
         return 0;
-    } else {
+    } else if (sound_codec(a->codec) != SOUND_EAC3 || sound_codec(t->codec) != SOUND_EAC3) {
       const char *codec = aud_codec_name(a->codec);
       size_t len = strlen(t->codec);
       if (strncasecmp(codec, t->codec, len) || (codec[len] && codec[len] != '/'))
@@ -2366,6 +2383,8 @@ static int want_order(const char *out[4]) {
   return n;
 }
 static int audio_file_default(const AudioTracks *a) {
+  if (!a->nFile)
+    return 0;
   const char *want[4];
   int nw = want_order(want);
   int pick = 0, score = -1;
@@ -2382,7 +2401,22 @@ static int audio_file_default(const AudioTracks *a) {
       pick = i;
     }
   }
-  return pick;
+  /* The original selection decides the language. Prefer playable Atmos within that language. */
+  int hi = -1, selected = pick;
+  unsigned pass = best_audio_passthrough();
+  const char *lang = a->file[pick].lang;
+  for (int i = 0; i < a->nFile; i++) {
+    if (i != pick && (!lang[0] || !lang_match(a->file[i].lang, lang)))
+      continue;
+    int j = a->map[i], codec = sound_codec(a->file[i].codec);
+    int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name);
+    int quality = aud_convert_needed(a->file[i].codec) ? 0 : sound_atmos_priority(codec, atmos, pass, 0);
+    if (quality > hi || (quality == hi && i == pick)) {
+      hi = quality;
+      selected = i;
+    }
+  }
+  return selected;
 }
 static int audio_native_current(void) {
   return P.curAud >= 0 ? P.curAud : video_audio_current();
@@ -2433,12 +2467,22 @@ static void auto_audio(void) {
     return;
   VidTrack ts[AUDIO_MAX];
   int n = video_audio_tracks(ts, AUDIO_MAX);
-  for (int k = 0; k < nw; k++)
+  unsigned pass = best_audio_passthrough();
+  for (int k = 0; k < nw; k++) {
+    int pick = -1, hi = -1;
     for (int i = 0; i < n; i++)
       if (lang_match(ts[i].lang, want[k])) {
-        set_audio(ts[i].idx, -1);
-        return;
+        int quality = sound_atmos_priority(sound_codec(ts[i].codec), ts[i].atmos, pass, 0);
+        if (quality > hi) {
+          hi = quality;
+          pick = i;
+        }
       }
+    if (pick >= 0) {
+      set_audio(ts[pick].idx, -1);
+      return;
+    }
+  }
   for (int i = 0; SB_WINDOWED && i < n; i++)
     if (lang_match(ts[i].lang, "eng")) {
       set_audio(ts[i].idx, -1);
@@ -2447,6 +2491,8 @@ static void auto_audio(void) {
 }
 static int aud_copyable(const char *codec) {
   static const char *const formats[] = { "AC3", "EAC3", "AAC", "DTS", "TRUEHD", "MPEG/L3", "MPEG/L2", "MP3", "MP2" };
+  if (sound_codec(codec) == SOUND_EAC3)
+    return 1;
   codec = aud_codec_name(codec);
   for (size_t i = 0; i < sizeof formats / sizeof formats[0]; i++)
     if (!strncasecmp(codec, formats[i], strlen(formats[i])))
@@ -2580,7 +2626,7 @@ static int dv7_convert(const AudioTracks *a, int ord, const char *why) {
     return 0;
   P.dts.dvTried = 1;
   int kind = aud_kind(a->file[ord].codec);
-  int copy = !aud_convert_needed(kind) && aud_copyable(a->file[ord].codec);
+  int copy = !aud_convert_needed(a->file[ord].codec) && aud_copyable(a->file[ord].codec);
   return (copy || dts_allowed(kind)) && audio_convert(ord, copy, dv, why);
 }
 /* A stream whose text says Dolby Vision from a Blu-ray (a remux, FEL / MEL) on a TV with Dolby Vision: the first load
@@ -2672,6 +2718,7 @@ static int audio_native_playable(const AudioTracks *a) {
         rank = 4 - k;
         break;
       }
+    rank = rank * 4 + sound_atmos_priority(sound_codec(a->native[i].codec), a->native[i].atmos, 0, 0);
     if (rank > score) {
       score = rank;
       pick = a->native[i].idx;
@@ -2692,6 +2739,10 @@ static int audio_file_playable(const AudioTracks *a) {
         rank += 2 * (4 - k);
         break;
       }
+    int j = a->map[i];
+    int atmos = a->native[j].atmos || aud_atmos_named(a->file[i].name);
+    rank = (rank - a->file[i].def) * 4 + 2 * sound_atmos_priority(sound_codec(a->file[i].codec), atmos, 0, 0) +
+           a->file[i].def;
     if (rank > score) {
       score = rank;
       pick = i;
@@ -2705,7 +2756,9 @@ static void audio_file_select(int ord) {
   if (ord < 0 || ord >= a.nFile || (P.dts.conv && ord == P.dts.convOrd))
     return;
   int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
-  if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
+  if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack &&
+      (aud_convert_needed(a.file[ord].codec) ||
+       (j < 0 && dts_allowed(kind) && !sound_codec_passes(sound_codec(a.file[ord].codec), best_audio_passthrough())))) {
     int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
     if (!P.dts.conv) { /* else the file's track the TV is playing now */
       prev = 0;
@@ -2979,7 +3032,8 @@ static void dts_tick(void) {
         break;
       }
   }
-  int kind = ord >= 0 ? aud_kind(a.file[ord].codec) : j >= 0 ? aud_kind(a.native[j].codec) : 0;
+  const char *codec = ord >= 0 ? a.file[ord].codec : j >= 0 ? a.native[j].codec : "";
+  int kind = aud_kind(codec), pass = sound_codec_passes(sound_codec(codec), best_audio_passthrough());
   /* the TV listed its tracks only after the 15 s below, with none chosen then: chosen now, once */
   int late = P.dts.lateList && a.nNative;
   if (late) {
@@ -3019,8 +3073,9 @@ static void dts_tick(void) {
   }
   int hidden = ord >= 0 && j < 0 && (a.nNative || video_live() || unsup);
   int rejected = !P.dts.nativeOrd && unsup && (hidden || (j >= 0 && audio_native_current() == a.native[j].idx));
-  if (SB_HAS_DTS && !P.dts.fellBack && dts_allowed(kind) && (aud_convert_needed(kind) || hidden || rejected)) {
-    if (kind == 1 && !best_dts_mode() && rejected && dts_native_sure(&a, j))
+  if (SB_HAS_DTS && !P.dts.fellBack && dts_allowed(kind) &&
+      (aud_convert_needed(codec) || (hidden && !pass) || rejected)) {
+    if (kind == 1 && !pass && !best_dts_mode() && rejected && dts_native_sure(&a, j))
       best_learn("dts", 0); /* (only the TV's own DTS track, surely the one playing, refused) */
     if (ord < 0 && !a.nFile) {
       ord = j; /* the platform supplied the complete list for this container */
@@ -3039,6 +3094,9 @@ static void dts_tick(void) {
       refresh_tray(3);
       return;
     }
+#if SB_WEBOS
+    audio_hint_file(a.native[j].idx, &a.file[ord]);
+#endif
     P.autoAudDone = 1;
     P.audioFilePick = ord + 1;
     refresh_tray(3);
@@ -5991,7 +6049,7 @@ static int dts_defer_wanted(void) {
   char label[1100], codec[48];
   snprintf(label, sizeof label, "%s %s", P.sname, P.st.filename);
   best_audio_of(label, codec, sizeof codec);
-  return aud_convert_needed(aud_kind(codec));
+  return aud_convert_needed(codec);
 }
 static void dts_defer_tick(void) {
   int listed = mkv_listed(mkv);
@@ -6003,7 +6061,7 @@ static void dts_defer_tick(void) {
   if (a.nFile) {
     int ord = audio_file_default(&a);
     int kind = aud_kind(a.file[ord].codec);
-    if (aud_convert_needed(kind)) {
+    if (aud_convert_needed(a.file[ord].codec)) {
       if (!audio_convert(ord, 0, dv7_wanted(), "before loading the file"))
         dts_fallback_native(1, P.startAt, "conversion refused before loading the file");
       return;
