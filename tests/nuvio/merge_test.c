@@ -253,7 +253,7 @@ static void t_progress_batches(void) {
   nm_merge(&in, &o);
   CHECK(!o.writes, "unknown rows beyond a capped progress pull are held");
   nm_out_free(&o);
-  in.progSince = NOW - 1;
+  in.progCapped = 0;
   nm_merge(&in, &o);
   int batches = 0, rows = 0;
   for (NmWrite *w = o.writes; w; w = w->next) {
@@ -264,7 +264,7 @@ static void t_progress_batches(void) {
     batches++;
     cJSON_Delete(body);
   }
-  CHECK(batches == 3 && rows == 101, "all TV edits go up after a complete freshness pull");
+  CHECK(batches == 3 && rows == 101, "all TV edits go up after a complete snapshot");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
@@ -349,6 +349,43 @@ static void t_watched_remove(void) {
   cJSON_Delete(e);
   cJSON_Delete(rw);
 }
+static void t_phone_removal_wins(void) {
+  cJSON *l = item("old", "movie", 0, NEW, NEW, 8000, 120000, "old");
+  cJSON *lib = obj_with(l), *empty = J("[]"), *seen = J("[\"old\"]");
+  cJSON_AddNumberToObject(l, NM_LIBRARY_EDIT, NOW);
+  cJSON_AddNumberToObject(l, NM_PROGRESS_EDIT, NOW);
+  cJSON_AddNumberToObject(cJSON_AddObjectToObject(l, NM_WATCHED_EDITS), NM_WATCHED_TITLE, NOW);
+  cJSON *state = cJSON_GetObjectItem(l, "state");
+  cJSON_ReplaceItemInObject(state, "timesWatched", cJSON_CreateNumber(1));
+  NmIn in = base(lib, empty, empty, empty);
+  in.prevIds = in.prevW = in.prevP = seen;
+  in.libCapped = in.watCapped = in.progCapped = 1;
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(!o.writes && !o.nChanged, "capped reads hold all pending edits");
+  nm_out_free(&o);
+
+  in.libCapped = in.watCapped = in.progCapped = 0;
+  nm_merge(&in, &o);
+  CHECK(!o.writes && o.nChanged == 1, "phone removals drop pending TV edits in all three collections");
+  CHECK(js_bool(l, "removed", 0) && js_num(state, "timeOffset", -1) == 0 &&
+        js_num(state, "timesWatched", -1) == 0, "the saved title, position and watched mark clear locally");
+  CHECK(!js_num(l, NM_LIBRARY_EDIT, 0) && !js_num(l, NM_PROGRESS_EDIT, 0) &&
+        !js_num(js_obj(l, NM_WATCHED_EDITS), NM_WATCHED_TITLE, 0), "discarded edits are no longer pending");
+  CHECK(cJSON_GetArraySize(o.libIds) == 1 && cJSON_GetArraySize(o.pKeys) == 1 &&
+        cJSON_GetArraySize(o.wKeys) == 1, "seen keys survive a complete empty reply");
+  nm_out_free(&o);
+
+  cJSON_ReplaceItemInObject(state, "timeOffset", cJSON_CreateNumber(8000));
+  cJSON_ReplaceItemInObject(state, "video_id", cJSON_CreateString("old"));
+  nm_merge(&in, &o);
+  CHECK(!o.writes && js_num(state, "timeOffset", -1) == 0, "phone clears a cached position without a TV edit too");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+  cJSON_Delete(seen);
+}
+
 static void t_big(void) { /* linear: 20000 rows against a library of 20000 */
   cJSON *lib = cJSON_CreateObject(), *rl = cJSON_CreateArray(), *e = J("[]");
   for (int i = 0; i < 20000; i++) {
@@ -381,6 +418,7 @@ int main(void) {
   t_watched();
   t_watched_up();
   t_watched_remove();
+  t_phone_removal_wins();
   t_big();
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;

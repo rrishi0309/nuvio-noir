@@ -291,7 +291,7 @@ const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed",
-                                      "nvLastSync", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
+                                      "nvLastSync", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
                                       "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats" };
 /* (For You's languages are each profile's own: one watches Hindi and Malayalam, another Tamil. The ones chosen before
    this stay with the profile that was in use; the others start on Automatic. The region stays the TV's) */
@@ -336,7 +336,7 @@ void nv_logout(void) {
    never comes here */
 static const char *const ACCT_KEYS[] = {
   "authKey",         "user",        "addons",     "lib",        "streams",  "recsDismissed",
-  "recsDismissedTT", "cwDismissed", "nvLastSync", "spProfiles", "spProfile"
+  "recsDismissedTT", "cwDismissed", "nvLastSync", "nvSyncState", "spProfiles", "spProfile"
 }; /* (a Stremio account's profiles go with it) */
 #define NACCT ((int)(sizeof ACCT_KEYS / sizeof *ACCT_KEYS))
 static int stremio_file(void) {
@@ -1171,10 +1171,10 @@ typedef struct Job {
   int kind[24], nb;
   cJSON *snap, *walk;
   unsigned libV;
-  double startMs, snapMs, progSince;
+  double startMs, snapMs;
   char scope[160], client[48];
   int done, invalid, writing;
-  cJSON *rows[3], *prevIds, *prevW;
+  cJSON *rows[3], *seen;
   NmIn in;
   NmOut out;
   NmWrite *write;
@@ -1200,8 +1200,7 @@ static void job_free(Job *j) {
   cJSON_Delete(j->snap);
   for (int i = 0; i < 3; i++)
     cJSON_Delete(j->rows[i]);
-  cJSON_Delete(j->prevIds);
-  cJSON_Delete(j->prevW);
+  cJSON_Delete(j->seen);
   nm_out_free(&j->out);
   free(j);
 }
@@ -1262,24 +1261,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     }
     j->stage = 1;
   } else if (j->stage == 1) {
-    if (j->progSince) {
-      if (rows >= NM_PROGRESS_PULL_LIMIT)
-        j->progSince = 0; /* this response also hit the cap */
-    } else if (rows >= NM_PROGRESS_PULL_LIMIT) {
-      j->progCapped = 1;
-      const cJSON *it;
-      cJSON_ArrayForEach(it, lib_all()) {
-        double edit = js_num(it, NM_PROGRESS_EDIT, 0);
-        if (edit < 0)
-          edit = -edit;
-        if (edit > 1 && (!j->progSince || edit - 1 < j->progSince))
-          j->progSince = edit - 1;
-      }
-      if (j->progSince) {
-        job_step(j);
-        return;
-      }
-    }
+    j->progCapped = rows >= NM_PROGRESS_PULL_LIMIT;
     j->stage = 2;
     j->page = 1;
   } else {
@@ -1308,11 +1290,7 @@ static void job_step(Job *j) {
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":500,\"p_offset\":%d}", j->profile, j->off);
   } else if (j->stage == 1) {
     fn = "sync_pull_watch_progress";
-    if (j->progSince)
-      snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d,\"p_since_last_watched\":%.0f}", j->profile,
-               NM_PROGRESS_PULL_LIMIT, j->progSince);
-    else
-      snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, NM_PROGRESS_PULL_LIMIT);
+    snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_limit\":%d}", j->profile, NM_PROGRESS_PULL_LIMIT);
   } else {
     fn = "sync_pull_watched_items";
     snprintf(body, sizeof body, "{\"p_profile_id\":%d,\"p_page\":%d,\"p_page_size\":900}", j->profile, j->page);
@@ -1358,49 +1336,27 @@ static void *merge_thread(void *a) {
     __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
     return NULL;
   }
-  char p[1400];
-  snprintf(p, sizeof p, "%s/acct/%s.keys.json", store_data_dir(), j->scope);
-  cJSON *kept = read_json(p);
-  j->prevIds = kept ? cJSON_DetachItemFromObjectCaseSensitive(kept, "ids") : NULL;
-  j->prevW = kept ? cJSON_DetachItemFromObjectCaseSensitive(kept, "w") : NULL;
-  cJSON_Delete(kept);
+  if (!j->seen) {
+    char p[1400];
+    snprintf(p, sizeof p, "%s/acct/%s.keys.json", store_data_dir(), j->scope);
+    j->seen = read_json(p); /* migrate the saved library and watched keys from older releases */
+  }
   NmIn *in = &j->in;
   memset(in, 0, sizeof *in);
   in->lib = j->snap;
   in->rLib = j->rows[0];
   in->rProg = j->rows[1];
   in->rWat = j->rows[2];
-  in->prevIds = j->prevIds;
-  in->prevW = j->prevW;
+  in->prevIds = js_arr(j->seen, "ids");
+  in->prevW = js_arr(j->seen, "w");
+  in->prevP = js_arr(j->seen, "p");
   in->now = j->startMs;
   in->profile = j->profile;
   in->client = j->client;
   in->libCapped = j->libCapped;
   in->progCapped = j->progCapped;
-  in->progSince = j->progSince;
   in->watCapped = j->watCapped;
   nm_merge(in, &j->out);
-  {
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddItemReferenceToObject(o, "ids", j->out.libIds);
-    cJSON_AddItemReferenceToObject(o, "w", j->out.wKeys);
-    char *t = cJSON_PrintUnformatted(o);
-    cJSON_Delete(o);
-    if (t) {
-      char tmp[1440];
-      snprintf(tmp, sizeof tmp, "%s.tmp", p);
-      FILE *f = fopen(tmp, "wb");
-      if (f) {
-        size_t len = strlen(t), w = fwrite(t, 1, len, f);
-        fclose(f);
-        if (w == len)
-          rename(tmp, p);
-        else
-          remove(tmp);
-      }
-      free(t);
-    }
-  }
   __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
   return NULL;
 }
@@ -1450,6 +1406,7 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
   j->gen = syncGen;
   j->profile = nv_profile_current();
   j->startMs = nm_now_ms();
+  j->seen = cJSON_Duplicate(store_node("nvSyncState"), 1);
   nv_scope(j->profile, j->scope, sizeof j->scope);
   snprintf(j->client, sizeof j->client, "%s", store_get("nvClient", ""));
   J = j;
@@ -1512,8 +1469,13 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
     return;
   }
   NmWrite *w = j->write;
-  int dirty = 0;
+  const char *collection = !strcmp(w->field, NM_LIBRARY_EDIT) ? "ids" :
+                           !strcmp(w->field, NM_PROGRESS_EDIT) ? "p" : "w";
+  cJSON *seen = store_node("nvSyncState"), *keys = cJSON_GetObjectItemCaseSensitive(seen, collection);
+  int dirty = 0, learned = 0;
   for (NmEdit *e = w->edits; e; e = e->next) {
+    if (e->seenKey && cJSON_AddItemToArray(keys, cJSON_CreateString(e->seenKey)))
+      learned = 1;
     cJSON *parent = edit_parent(w, e);
     const char *key = edit_key(w, e);
     if (js_num(parent, key, 0) == e->stamp) {
@@ -1523,6 +1485,8 @@ static void on_write(int st, const unsigned char *b, size_t n, void *ud) {
   }
   if (dirty)
     store_set_node("lib", lib_all());
+  if (learned)
+    store_set_node("nvSyncState", seen);
   j->write = w->next;
 }
 static void job_push(Job *j) {
@@ -1616,8 +1580,22 @@ static void job_tick(Job *j) {
     store_set_node("lib", lib); /* (the store's serial moves: whoever walks the library starts its walk again) */
   if (j->at < o->nChanged)
     return;
+  cJSON *seen = cJSON_CreateObject();
+  if (!seen) {
+    job_end(j, 0);
+    return;
+  }
+  cJSON_AddItemToObject(seen, "ids", o->libIds);
+  cJSON_AddItemToObject(seen, "w", o->wKeys);
+  cJSON_AddItemToObject(seen, "p", o->pKeys);
+  o->libIds = o->wKeys = o->pKeys = NULL;
+  int kept = store_set_node("nvSyncState", seen);
   if (j->changed)
     lib_commit();
+  if (!kept) {
+    job_end(j, 0);
+    return;
+  }
   j->phase = J_PUSH;
   j->write = o->writes;
   job_push(j);
