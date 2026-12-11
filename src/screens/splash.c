@@ -18,7 +18,7 @@
    ORIGIN as its letters close up, still until Home is complete; leaving, it grows a touch and fades. Drawn, no
    picture to load. */
 static int on, waitHome, gone; static float outS; static Orbs orbs; static double t0, cap, signedAt; static Timer1 out; 
-#define MIN_UP 0.9  /* the entrance has room to finish */
+#define MIN_UP 0.55  /* cached Home can be ready during the entrance */
 /* ready = the first two rows' visible posters are in, the hero text is set and the backdrop is up:
    Home is revealed complete, never with empty cards; 2.5 s at most (a slow network), 9 s right after signing in (nothing cached yet) */
 void splash_start(int waitForHome, double signedInAt) {
