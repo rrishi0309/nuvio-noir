@@ -556,6 +556,7 @@ static struct {
     /* While converting, convOrd is the index among the original file's audio tracks. */
     int conv, convOrd, hevc, outCh;
     double convAt, convT0, okAt, deferUntil;
+    int suspended;
     int nativeOrd; /* file track to select after returning to the original container, plus one */
     double nativeUntil;
     int nOriginal;
@@ -647,6 +648,8 @@ static void save_progress(int push);
 static int r81_place_sure(void);
 static void r81_retire(void);
 static void r81_watch(void);
+static double audio_position(void);
+static HlsConvStats dv_proxy_stats(void);
 static void show_osd(int keepFocus);
 static void ph_chip_show(void);
 static void hide_osd(void);
@@ -680,12 +683,20 @@ int player_away(void) {
   if (!P.open || P.closing)
     return 0;
   VidState s = video_state();
-  if (s == VID_PLAYING || s == VID_BUFFERING || s == VID_LOADING) {
+  int playing = s == VID_PLAYING || s == VID_BUFFERING || s == VID_LOADING;
+  if (playing) {
     video_pause();
     save_progress(1);
+  }
+  if (P.dts.conv && !P.dts.suspended) {
+    double at = audio_position();
+    P.dts.convAt = at >= 0 ? at : P.lastPos;
+    P.dts.priorProxy = dv_proxy_stats();
+    P.dts.suspended = 1;
+    hls_conv_stop();
     return 1;
   }
-  return 0;
+  return playing;
 }
 int player_art_full(void) {
   return P.open && P.artA.v > 0.98f;
@@ -702,7 +713,7 @@ int player_live(void) {
   return P.open && P.live && !P.closing && P.artA.v < 0.02f;
 }
 static int paused(void) {
-  return video_state() == VID_PAUSED;
+  return P.dts.suspended || video_state() == VID_PAUSED;
 }
 int player_paused(void) {
   return P.open && !P.closing && P.live && paused();
@@ -999,7 +1010,7 @@ static int clip_suspect(void) {
 }
 static void save_progress(int push) {
   double d = dur();
-  if (!P.id[0] || P.isTrailer || !strcmp(P.type, "tv") || d <= 0 || getenv("SB_PLAY_NOSAVE"))
+  if (P.dts.suspended || !P.id[0] || P.isTrailer || !strcmp(P.type, "tv") || d <= 0 || getenv("SB_PLAY_NOSAVE"))
     return; /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
   if (P.loadAt > 0)
     return; /* the place asked isn't confirmed yet: the saved one stays */
@@ -2821,6 +2832,20 @@ static void audio_open_conversion(void) {
   }
   hls_conv_start(P.url, P.dts.convOrd, flags);
 }
+static void play_or_resume(void) {
+  if (!P.dts.suspended) {
+    video_play();
+    return;
+  }
+  P.dts.suspended = 0;
+  P.dts.conv = 1;
+  P.dts.convT0 = now_();
+  P.r81.paused = 0;
+  P.r81.clkGen = 0;
+  video_unload();
+  audio_reload_at(P.dts.convAt);
+  audio_open_conversion();
+}
 static void r81_fail(const char *why);
 static int audio_convert(int ord, int copy, int dv, const char *why) {
   if (ord < 0 || P.dts.fellBack || P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
@@ -4138,7 +4163,7 @@ static void hide_osd(void) {
 }
 static void toggle(void) {
   if (paused())
-    video_play();
+    play_or_resume();
   else {
     video_pause();
     save_progress(1);
@@ -6173,6 +6198,13 @@ void player_key(int k, int down) {
     ss_exit();
     return;
   } /* the key that wakes the screensaver does nothing else */
+  if (P.dts.suspended) {
+    if (k == K_PLAY || k == K_PLAYPAUSE || k == K_OK)
+      play_or_resume();
+    else if (k == K_BACK || k == K_STOP || k == K_EXIT)
+      close_player(0, 0);
+    return;
+  }
   if (P.failed && P.canNext && k == K_OK) {
     try_next();
     return;
@@ -7384,7 +7416,7 @@ void player_cast(int cmd, double pos) {
     video_pause();
     save_progress(1);
   } else if (cmd == 2 && paused())
-    video_play();
+    play_or_resume();
   else if (cmd == 3 && P.live) {
     resume_drop();
     video_seek(pos < 0 ? 0 : pos);
@@ -8112,7 +8144,7 @@ void player_tick(float dt) {
   if (!P.prompt.k && P.prA.v <= 0.001f)
     P.shown.k = 0;
   close_step();
-  if (P.closing)
+  if (P.closing || P.dts.suspended)
     return;
   if (P.resolving) {
     const char *st = p2p_status();

@@ -4,6 +4,8 @@
 #include "platform/plat.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <poll.h>
 #include <limits.h>
 #include <stdint.h>
 #include <time.h>
@@ -35,14 +37,33 @@ static unsigned nextId = 1;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int lsock = -1, port;
 
+static double mono_s(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec / 1e9;
+}
 static int send_all(int fd, const void *p, size_t n) {
   const char *c = p;
+  double until = mono_s() + 5;
   while (n) {
-    ssize_t k = send(fd, c, n, MSG_NOSIGNAL);
-    if (k <= 0)
+    ssize_t k = send(fd, c, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (k > 0) {
+      c += k;
+      n -= (size_t)k;
+      continue;
+    }
+    int left = (int)((until - mono_s()) * 1000);
+    if (left <= 0 || !k)
       return 0;
-    c += k;
-    n -= (size_t)k;
+    if (errno == EINTR)
+      continue;
+    if (errno != EAGAIN && errno != EWOULDBLOCK)
+      return 0;
+    struct pollfd wait = { .fd = fd, .events = POLLOUT };
+    int ready = poll(&wait, 1, left);
+    if ((ready <= 0 && !(ready < 0 && errno == EINTR)) ||
+        (wait.revents & (POLLERR | POLLHUP | POLLNVAL)))
+      return 0;
   }
   return 1;
 }
@@ -142,7 +163,6 @@ static int on_body(const unsigned char *p, size_t n, void *ud) {
    as before */
 #define HEAVY_MBPS 45
 static int start(void);
-static double mono_s(void);
 /* Reading on, a remux (50+ Mb/s) outruns one connection: NPAR ranges go out at once, each on its own kept-alive
    connection, into a 16 MiB ring (48 MiB from 2 GB). The addon's link is followed once; its final address (the debrid
    server's) is read directly after that, and asked of the addon again only when it stops answering: following the
@@ -563,11 +583,6 @@ int hls_conv_available(void) {
   SDL_free(base);
   return access(p, R_OK) == 0;
 }
-static double mono_s(void) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return t.tv_sec + t.tv_nsec / 1e9;
-}
 static int rss_mb(void) {
 #ifdef __APPLE__
   struct rusage u;
@@ -592,12 +607,17 @@ typedef struct {
   size_t n, cap;
   unsigned char *b;
 } AudioFrag;
+typedef struct ConvOutput {
+  int fd;
+  struct ConvOutput *next;
+} ConvOutput;
 typedef struct Conv {
   unsigned id, seek[2];
   int ord, flags, state, refs, running, runningFd, copyFailed, continuous;
   int runningAudio, requested[2]; /* last segment requested in each rendition, under mu */
   int audioSeg[AUDIO_CACHE]; /* cached segment + 1, under mu */
   volatile int stop, dead;
+  ConvOutput *outputs; /* linked under mu until the serving thread takes its socket back */
   char err[160];
   Reader rd;
   SbdSrc *src;
@@ -656,13 +676,25 @@ static void conv_ref_cb(void *c) {
 static void conv_unref_cb(void *c) {
   conv_unref(c);
 }
-static Conv *conv_get(unsigned id) {
+static Conv *conv_attach_output(unsigned id, ConvOutput *output) {
   pthread_mutex_lock(&mu);
-  Conv *c = conv && conv->id == id ? conv : NULL;
-  if (c)
+  Conv *c = conv && conv->id == id && conv->state > 0 ? conv : NULL;
+  if (c) {
     c->refs++;
+    output->next = c->outputs;
+    c->outputs = output;
+  }
   pthread_mutex_unlock(&mu);
   return c;
+}
+static void conv_detach_output(Conv *c, ConvOutput *output) {
+  pthread_mutex_lock(&mu);
+  ConvOutput **link = &c->outputs;
+  while (*link != output)
+    link = &(*link)->next;
+  *link = output->next;
+  pthread_mutex_unlock(&mu);
+  conv_unref(c);
 }
 /* A heavy file (a UHD remux: HEAVY_MBPS or more) gets what a remux needs, and every other file is left as it was: a
    ring of 16 MiB (48 from 2 GB) and two connections whatever the TV's memory (a TV under 1.5 GB had one connection
@@ -837,6 +869,8 @@ void hls_conv_stop(void) {
   if (c) {
     c->dead = 1;
     c->stop = 1;
+    for (ConvOutput *out = c->outputs; out; out = out->next)
+      shutdown(out->fd, SHUT_RDWR);
     pthread_cond_broadcast(&c->runChanged);
   }
   pthread_mutex_unlock(&mu);
@@ -965,15 +999,12 @@ static void conv_playlist(Conv *c, int fd, int head, const char *pl, size_t n) {
     pthread_mutex_unlock(&mu);
   }
 }
-static void conv_serve(int fd, unsigned id, const char *path, int head) {
-  Conv *c = conv_get(id);
+static void conv_serve(Conv *c, int fd, const char *path, int head) {
   int seg = -1;
   double from = 0;
   const char *nm = strchr(path + 3, '/');
-  if (!c || c->state <= 0 || !nm) {
+  if (!nm) {
     send_all(fd, not_found, sizeof not_found - 1);
-    if (c)
-      conv_unref(c);
     return;
   }
   nm++;
@@ -997,7 +1028,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
       conv_playlist(c, fd, head, pl, (size_t)n);
     else
       send_all(fd, not_found, sizeof not_found - 1);
-    conv_unref(c);
     return;
   }
   int track = !strcmp(nm, "video-init.mp4") ? 1 : !strcmp(nm, "audio-init.mp4") ? 2 : !strcmp(nm, "init.mp4") ? 0 : -1;
@@ -1009,7 +1039,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
       c->stats.inits++;
       pthread_mutex_unlock(&mu);
     }
-    conv_unref(c);
     return;
   }
   int audio = split && !strcmp(nm, "audio.m3u8");
@@ -1018,7 +1047,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     int n = c->info.nseg;
     if (n <= 0 || (size_t)n > (SIZE_MAX - 256) / 40) {
       send_all(fd, not_found, sizeof not_found - 1);
-      conv_unref(c);
       return;
     }
     size_t cap = 256 + (size_t)n * 40, k = 0;
@@ -1027,7 +1055,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
       double d = D->seg_dur(c->src, i);
       if (!isfinite(d) || d <= 0 || d > INT_MAX) {
         send_all(fd, not_found, sizeof not_found - 1);
-        conv_unref(c);
         return;
       }
       if (d > mx)
@@ -1036,7 +1063,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     char *pl = malloc(cap);
     if (!pl) {
       send_all(fd, not_found, sizeof not_found - 1);
-      conv_unref(c);
       return;
     }
     k += snprintf(
@@ -1058,7 +1084,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     else
       send_all(fd, not_found, sizeof not_found - 1);
     free(pl);
-    conv_unref(c);
     return;
   }
   audio = split && *nm == 'a';
@@ -1072,7 +1097,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
   } else if (*nm < '0' || *nm > '9' || strcmp(ext, mp4 ? ".m4s" : ".ts") || num < 0 || num >= c->info.nseg ||
              !c->info.indexed) {
     send_all(fd, not_found, sizeof not_found - 1);
-    conv_unref(c);
     return;
   } else
     seg = (int)num;
@@ -1084,7 +1108,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
       mp4 ? audio ? "audio/mp4" : "video/mp4" : "video/mp2t");
   if (head) {
     send_all(fd, h, strlen(h));
-    conv_unref(c);
     return;
   }
   /* (the head goes out at once: a player opening the next segment while still reading this one waits for it, and this
@@ -1096,7 +1119,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     c->stats.video++;
   pthread_mutex_unlock(&mu);
   if (!send_all(fd, h, strlen(h))) {
-    conv_unref(c);
     return;
   }
   int slot = mp4 ? seg % AUDIO_CACHE : 0;
@@ -1133,7 +1155,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
   if (c->dead || seek != c->seek[audio]) {
     pthread_mutex_unlock(&mu);
     pthread_mutex_unlock(&c->runMu);
-    conv_unref(c);
     return;
   }
   AudioFrag *cache = &c->audio[slot];
@@ -1142,7 +1163,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     if (chunk_out(fd, cache->b, (int)cache->n))
       send_all(fd, "0\r\n\r\n", 5);
     pthread_mutex_unlock(&c->runMu);
-    conv_unref(c);
     return;
   }
   c->stop = 0;
@@ -1215,7 +1235,6 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
     pthread_cond_broadcast(&c->runChanged);
   pthread_mutex_unlock(&mu);
   pthread_mutex_unlock(&c->runMu);
-  conv_unref(c);
 }
 #endif
 
@@ -1238,7 +1257,13 @@ static void *serve(void *a) {
   unsigned id = 0;
 #if SB_HAS_DTS
   if (sscanf(req, "%7s %255s", method, path) == 2 && sscanf(path, "/h/%u/", &id) == 1) {
-    conv_serve(fd, id, path, !strcmp(method, "HEAD"));
+    ConvOutput output = { .fd = fd };
+    Conv *c = conv_attach_output(id, &output);
+    if (c) {
+      conv_serve(c, fd, path, !strcmp(method, "HEAD"));
+      conv_detach_output(c, &output);
+    } else
+      send_all(fd, not_found, sizeof not_found - 1);
     close(fd);
     return NULL;
   }
