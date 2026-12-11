@@ -163,7 +163,8 @@ static void add_submit(void) {
 }
 static void choose(int i) {
   if (i >= prof_count()) {
-    add_open();
+    if (can_add())
+      add_open();
     return;
   }
   NvProfile p;
@@ -438,6 +439,9 @@ static void draw(void) {
       if (P.open)
         hit_act(px, py, D, D + 30, h_act, i, 0);
     }
+    if (!prof_local())
+      text_draw(T("Add profiles in the Nuvio app on your phone"), SB_W / 2, y0 + rows * RH, 14, 500,
+                WHITE_A(175), 0, SB_W - 32, ALIGN_CENTER);
   } else if (!P.pinMode) {
     int n = tile_count();
     float D = n <= 5 ? 190 : 140, G = n <= 5 ? 64 : 40, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
@@ -454,6 +458,9 @@ static void draw(void) {
       if (P.open)
         hit_add(px, y, D, D, h_foc, h_act, i, 0);
     }
+    if (!prof_local())
+      text_draw(T("Add profiles in the Nuvio app on your phone"), SB_W / 2, y + D + 94, 26, 500,
+                WHITE_A(175), 0, SB_W - 64, ALIGN_CENTER);
   } else {
     static const char *const L[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK" };
     int ph = form_touch();
@@ -565,6 +572,8 @@ void profiles_open_pin(int i, void (*back)(void)) {
 }
 /* Settings, for a Stremio account: the add form straight away, or the pad that chooses the PIN of the profile in use */
 void profiles_open_add(void) {
+  if (!can_add())
+    return;
   profiles_open(PF_SWITCH);
   P.direct = 1;
   add_open();

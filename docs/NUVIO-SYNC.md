@@ -1,6 +1,8 @@
 # Nuvio account sync
 
-Each Nuvio profile has its own local copy. Noir pulls the profile list and PIN locks, addons, the Home catalog order, and the profile's saved TMDB credential. The TV can create a profile and verifies its PIN with Nuvio.
+Each Nuvio profile has its own local copy. Noir pulls the profile list and PIN locks, addons, the Home catalog order, and the profile's saved TMDB credential. The TV verifies PINs with Nuvio. Add profiles in the Nuvio app on your phone.
+Both official clients save the whole profile list, so Noir leaves that write to the phone.
+[NuvioTV profile sync](https://github.com/NuvioMedia/NuvioTV/blob/c18ef0c6ea924409bbf91758072fd715185c06fc/app/src/main/java/com/nuvio/tv/core/sync/ProfileSyncService.kt#L70-L89) · [NuvioMobile profile repository](https://github.com/NuvioMedia/NuvioMobile/blob/d0241f2b5651b0dfd00f497f03a7faa158ba72ca/composeApp/src/commonMain/kotlin/com/nuvio/app/features/profiles/ProfileRepository.kt#L201-L221)
 
 Signing out on the TV revokes only its own Nuvio session. Going Back from the sign-in profile chooser uses
 the same local sign-out. If the TV token has expired, the TV still clears its local credentials.

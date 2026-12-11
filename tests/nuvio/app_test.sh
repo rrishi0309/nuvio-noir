@@ -75,20 +75,13 @@ ctl "fail=1"; run fallback "340:ok" 500; check "500: the second address answers"
 # 8. the server ends the session: back to sign-in, signed out, nothing left behind
 ctl "expire=1"; ctl "refuse=1"; run lost "340:ok" 500; ctl "refuse=0"
 check "session refused: signed out and forgotten" "not s.get('acctKind') and not s.get('nvRefresh') and not [f for f in acct if f.startswith('nv-')] and not lib"
-# 9. the first sign-in with one profile still asks; Add profile: one push, the whole list, every field kept
+# 9. The sign-in chooser still shows for one profile. Its old Add sequence must never send the roster.
 fresh() { rm -rf "$D"; mkdir -p "$D"; seed; }
-PUSHED="[r['b'] for r in log if r['k']=='sync_push_profiles']"
-# the name "Ab" on the QWERTY keyboard (Shift starts on): down twice to A, OK; down to Z, right 4 to B, OK; down to the last row, right twice to Done, OK
 TYPE="750:down,780:down,810:ok,840:down,870:right,900:right,930:right,960:right,990:ok,1020:down,1050:right,1080:right,1110:ok"
-fresh; ctl "list=1"; run oneprof "" 800; if grep -q '\[profiles\] open, mode 1' "$O/oneprof.log"; then echo "ok   one profile: the picker still shows on the first sign-in"; else echo "FAIL one profile went straight in"; FAILS=$((FAILS + 1)); fi
+fresh; ctl "list=1"; run oneprof "" 800
+if grep -q '\[profiles\] open, mode 1' "$O/oneprof.log"; then echo "ok   one profile: sign-in shows the chooser"; else echo "FAIL one profile skipped the chooser"; FAILS=$((FAILS + 1)); fi
 fresh; ctl "list=3"; run addp "100:up,130:right,620:right,650:right,680:right,710:ok,$TYPE" 1500
-check "add: pushed once, the whole list plus the new one" "(lambda P: len(P)==1 and [x['profile_index'] for x in P[0]['p_profiles']]==[1,2,3,4] and P[0]['p_client_max_profiles']==6)($PUSHED)"
-check "add: the rows that were there keep every field" "(lambda p: p['avatar_id']=='av1' and p['profile_background_id']=='bg1' and p['profile_background_url']=='https://example.test/b.png' and p['uses_primary_plugins'] is True and p['name']=='Sam')($PUSHED[0]['p_profiles'][0])"
-check "add: the new profile shares the primary's addons" "(lambda p: p['name']=='Ab' and p['uses_primary_addons'] is True and p['uses_primary_plugins'] is False)($PUSHED[0]['p_profiles'][3])"
-check "add: the picker holds the new profile" "len(s.get('nvProfiles') or [])==4"
-fresh; ctl "list=0"; run adde "100:up,130:right,620:right,650:ok,$TYPE" 1500
-check "add on an account with no saved profile: its first profile goes too" "(lambda P: len(P)==1 and [x['profile_index'] for x in P[0]['p_profiles']]==[1,2])($PUSHED)"
-ctl "list=3"
+check "Nuvio creation never pushes the roster" "'sync_push_profiles' not in k and len(s.get('nvProfiles') or [])==3"
 # 10. two services on one TV: each keeps its own data, and a half-finished add comes back
 seed2() { rm -rf "$D"; mkdir -p "$D/acct"; python3 -I - "$D" <<'PY'
 import json,sys
