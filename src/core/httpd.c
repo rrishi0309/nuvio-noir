@@ -1,6 +1,7 @@
 #include "core/httpd.h"
 #include "core/app.h"
 #include "core/i18n.h"
+#include "core/tvprobe.h"
 #include <stdio.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -27,7 +28,7 @@
 #define MAX_CONN 8
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static int alive, stopReq, nconn; static double deadline;
+static int alive, stopReq, nconn; static double deadline, tvprobeDeadline;
 static char tok[17];
 static struct { int seq; char text[2100]; } typed; static struct { int seq; char text[600]; } noted; /* (noted: the Share logs note typed on the phone, 140 characters at most) */
 static struct { int seq; char url[2100]; } plink; /* a playback link sent from the page: the TV plays it at once */
@@ -191,10 +192,18 @@ static void handle(int fd) {
   char *sp1 = strchr(req, ' '), *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
   if (!sp1 || !sp2 || strncmp(req, "GET ", 4)) { reply(fd, 404, NULL, NULL, 0); return; }
   *sp2 = 0; char *target = sp1 + 1, *q = strchr(target, '?'); if (q) *q++ = 0;
-  /* /t/<token>, then nothing, /q, /tmdb, /tmdb/set, /trakt or /trakt/set */
+  /* All pages share the token. The TV report also needs a recent request from its screen. */
   const char *rest = NULL;
   if (!strncmp(target, "/t/", 3) && strlen(target) >= 19 && !strncmp(target + 3, tok, 16)) {
     rest = target + 19;
+    if (!strcmp(rest, "/tvprobe")) {
+      pthread_mutex_lock(&mu); int enabled = mono() < tvprobeDeadline; pthread_mutex_unlock(&mu);
+      if (!enabled) { reply(fd, 404, NULL, NULL, 0); return; }
+      char *report = tvprobe_read(NULL, NULL);
+      const char *body = report ? report : "No report is ready yet. Try Refresh on the TV, then reload this page.\n";
+      reply(fd, 200, "Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n", body, strlen(body));
+      free(report); return;
+    }
     if (*rest && strcmp(rest, "/q") && strcmp(rest, "/p") && strcmp(rest, "/tmdb") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt") && strcmp(rest, "/trakt/set") && strcmp(rest, "/ts") && strcmp(rest, "/ts/set") && strcmp(rest, "/note") && strcmp(rest, "/note/set")) rest = NULL; }
   if (!rest) { if (!strncmp(target, "/t/", 3) || !strcmp(target, "/")) { Buf b = { 0 }; pthread_mutex_lock(&mu); stale_page(&b); pthread_mutex_unlock(&mu); reply(fd, 404, "Content-Type: text/html; charset=utf-8\r\n", b.p, b.n); free(b.p); } else reply(fd, 404, NULL, NULL, 0); return; }
   if (strcmp(rest, "/q") && strcmp(rest, "/p") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt/set") && strcmp(rest, "/ts/set") && strcmp(rest, "/note/set")) { pthread_mutex_lock(&mu); hits++; pthread_mutex_unlock(&mu); } /* a code was opened */
@@ -295,6 +304,9 @@ static int lan_ip(char *out, size_t cap) {
 int httpd_url(const char *suffix, char *out, size_t cap) {
   char ip[64]; out[0] = 0;
   if (!httpd_start() || !lan_ip(ip, sizeof ip)) return 0;
+  if (suffix && !strcmp(suffix, "/tvprobe")) {
+    pthread_mutex_lock(&mu); tvprobeDeadline = mono() + IDLE_SEC; pthread_mutex_unlock(&mu);
+  }
   snprintf(out, cap, "http://%s:%d/t/%s%s", ip, port, tok, suffix ? suffix : ""); return 1;
 }
 void httpd_url_shown(const char *url, char *out, size_t cap) {
