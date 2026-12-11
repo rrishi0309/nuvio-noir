@@ -1958,6 +1958,10 @@ static void aud_noir_col(void) {
     else for (int i = 0; i < n; i++) if (ts[i].idx == y->i) { if (!ts[i].codec[0]) break; /* (no codec reported: Origin's line stays) */ int named = aud_atmos(ts[i].name) || dv_named_joc(i) || (P.dts.joc && P.dts.jocOrd == i);
       fmtfacts_track(ts[i].codec, ts[i].channels, !ts[i].immersive[0] ? -1 : !strcasecmp(ts[i].immersive, "ATMOS"), named, &ch); break; }
     if (ch.text[0]) { signalhud_words(ch.text, w, sizeof w); snprintf(y->sub, sizeof y->sub, "%s", w); y->hh = 0; } }
+  /* audio delay (SPEC 3.8, F4): no way found to move the sound of what plays here; webOS's media pipeline takes no
+     offset, and a re-stream's would change the Dolby Vision route. So the foot points to the TV's own setting and
+     offers no control (a note: never focused) */
+  { TItem *nt = col_add(c, 0); snprintf(nt->lb, sizeof nt->lb, "%s", T("Adjust lip sync in the TV's own sound settings")); }
   P.tray.n = 0; P.tray.ncols = 1; }
 static void tray_data(void) {
   struct { int kind; } t = { P.tray.kind }; P.tray.ntabs = 0; P.tray.n = 0; cols_clear(); P.tray.title[0] = 0;
