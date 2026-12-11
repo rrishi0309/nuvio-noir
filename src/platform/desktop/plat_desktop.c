@@ -8,11 +8,10 @@
 
 static char assetDir[1024], dataDir[1024];
 void plat_pre_init(const char *appId) {
-  (void)appId;
   const char *a = getenv("SB_ASSETS");
   snprintf(assetDir, sizeof assetDir, "%s", a ? a : "assets");
   const char *h = getenv("HOME");
-  snprintf(dataDir, sizeof dataDir, "%s/Library/Application Support/StremioOrigin", h ? h : "/tmp");
+  snprintf(dataDir, sizeof dataDir, "%s/Library/Application Support/%s", h ? h : "/tmp", appId);
   char cmd[1200];
   snprintf(cmd, sizeof cmd, "mkdir -p \"%s\"", dataDir);
   if (system(cmd)) {

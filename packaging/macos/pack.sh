@@ -1,7 +1,7 @@
 #!/bin/bash
 # packaging/macos/pack.sh [--clean]: Origin for macOS (Apple Silicon, macOS 11 or later) compiled, then in OUT (default
 # dist/):
-#   <appid>_<version>_macos-arm64.dmg (+ .sha256)   Origin.app to drag to Applications; the app's updater looks for it
+#   <appid>_<version>_macos-arm64.dmg (+ .sha256)   Nuvio Noir.app to drag to Applications; the app's updater looks for it
 #                                                    (SB_PKG_KIND)
 # Run on a Mac. Needs tools/macos/build-deps.sh, and tools/build-engine.sh mac for torrents (without it the app plays
 # every other stream and hides torrents). Use --clean for a release.
@@ -11,7 +11,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../../tools/paths.sh"
 [ "$(uname -s)" = Darwin ] || { echo "the macOS package is made on a Mac"; exit 1; }
 bash "$ROOT/tools/build.sh" macos "$@"
-V="$(tr -d '[:space:]' < "$ROOT/VERSION")"; B="$BUILD_ROOT/macos"; P="$BUILD_ROOT/macos-pkg"; A="$P/dmg/Origin.app"
+V="$(tr -d '[:space:]' < "$ROOT/VERSION")"; B="$BUILD_ROOT/macos"; P="$BUILD_ROOT/macos-pkg"; A="$P/dmg/Nuvio Noir.app"
 OUT="${OUT:-$ROOT/dist}"
 ENGINE="${ENGINE:-$ROOT/build/mac/libsbengine.dylib}"   # (tools/build-engine.sh mac)
 rm -rf "$P"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" "$A/Contents/Frameworks" "$OUT"
@@ -29,7 +29,7 @@ else echo "WARNING: no P2P engine at $ENGINE (tools/build-engine.sh mac): this p
 
 # what the app reads: assets, its version (update.c: appinfo.json beside the assets), the licences
 cp -R "$ROOT/assets" "$A/Contents/Resources/assets"
-printf '{\n  "id": "%s",\n  "version": "%s",\n  "title": "Origin"\n}\n' "$APPID" "$V" > "$A/Contents/Resources/appinfo.json"
+printf '{\n  "id": "%s",\n  "version": "%s",\n  "title": "Nuvio Noir"\n}\n' "$APPID" "$V" > "$A/Contents/Resources/appinfo.json"
 L="$A/Contents/Resources/licenses"; cp -R "$ROOT/third_party/licenses" "$L"
 rm -rf "$L/dovi" "$L/mingw-w64-runtime-copyright.txt" "$L/mpv-SOURCE.txt" "$L/mpv-ios-SOURCE.txt" "$L/mpv-tvos-SOURCE.txt"; cp "$ROOT/LICENSE" "$L/Origin-GPL-3.0.txt"
 
@@ -58,6 +58,6 @@ done
 
 ln -s /Applications "$P/dmg/Applications"
 DMG="$OUT/${APPID}_${V}_macos-arm64.dmg"; rm -f "$DMG"
-hdiutil create -quiet -volname "Origin $V" -srcfolder "$P/dmg" -fs HFS+ -format ULFO -ov "$DMG"
+hdiutil create -quiet -volname "Nuvio Noir $V" -srcfolder "$P/dmg" -fs HFS+ -format ULFO -ov "$DMG"
 (cd "$OUT" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG").sha256")
 ls -l "$DMG" | awk '{printf "  %-62s %6.1f MB\n", $NF, $5/1048576}'

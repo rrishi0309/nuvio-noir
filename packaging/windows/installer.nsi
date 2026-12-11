@@ -1,17 +1,17 @@
-; Origin's Windows installer (NSIS 3): for the current user, no administrator prompt, into %LOCALAPPDATA%\Programs\Origin.
+; Origin's Windows installer (NSIS 3): for the current user, no administrator prompt, into %LOCALAPPDATA%\Programs\Nuvio Noir.
 ; Built by packaging/windows/pack.sh:  makensis -DVERSION=x.y.z -DSRC=<staged folder> -DICON=<.ico> -DOUT=<setup.exe>
 ; The app's updater runs it as  setup.exe /S /RELAUNCH : silent, and Origin opens again when it is done.
 ; Shown, it has a Privacy page with "Check for updates automatically", ticked as the app has it (HKCU\Software\<APPID>
 ; AutoUpdateCheck, which the app writes when Settings > About changes it), else on. Only when the box was changed, or
 ; with /NOUPDATECHECK (the box then off and greyed), the setup leaves SetAutoUpdateCheck, which the app takes once at
 ; its next start (src/platform/windows/plat_win.c plat_setup_prefs_load). A silent install changes nothing.
-; Settings, sign-in and caches live in %LOCALAPPDATA%\io.github.betterstremio.origin and are never touched by an update.
+; Settings, sign-in and caches live in %LOCALAPPDATA%\io.github.rrishi0309.nuvionoir and are never touched by an update.
 Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-!define APPID "io.github.betterstremio.origin"
-!define NAME "Origin"
+!define APPID "io.github.rrishi0309.nuvionoir"
+!define NAME "Nuvio Noir"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -111,7 +111,7 @@ Function FinishShow
 FunctionEnd
 Function PrivacyLink
   Pop $0
-  ExecShell "open" "https://github.com/betterstremio/origin/blob/main/docs/privacy.md"
+  ExecShell "open" "https://github.com/rrishi0309/nuvio-noir/blob/main/docs/privacy.md"
 FunctionEnd
 Function PrivacyLeave
   ${If} $noUpd == 1
@@ -171,7 +171,7 @@ Section "${NAME}"
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNKEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
-  WriteRegStr HKCU "${UNKEY}" "URLInfoAbout" "https://github.com/betterstremio/origin"
+  WriteRegStr HKCU "${UNKEY}" "URLInfoAbout" "https://github.com/rrishi0309/nuvio-noir"
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2

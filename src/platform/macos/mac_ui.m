@@ -12,8 +12,8 @@
 #include "core/i18n.h"
 #include "ui/tedit.h"
 
-#define HELP_URL "https://github.com/betterstremio/origin"
-#define ISSUES_URL "https://github.com/betterstremio/origin/issues/new"
+#define HELP_URL "https://github.com/rrishi0309/nuvio-noir"
+#define ISSUES_URL "https://github.com/rrishi0309/nuvio-noir/issues/new"
 
 static int queue[16], qn;
 static void push(int cmd) {
@@ -82,21 +82,21 @@ static NSMenu *sub(NSMenu *bar, NSString *title) {
 static void build(void) {
   const NSEventModifierFlags CMD = NSEventModifierFlagCommand;
   NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
-  NSString *app = @"Origin";
+  NSString *app = @"Nuvio Noir";
 
   NSMenu *a = sub(bar, app);
-  add(a, S("About Origin"), @selector(orderFrontStandardAboutPanel:), @"", 0, nil);
+  add(a, S("About Nuvio Noir"), @selector(orderFrontStandardAboutPanel:), @"", 0, nil);
   [a addItem:[NSMenuItem separatorItem]];
   add(a, [S("Settings") stringByAppendingString:@"…"], @selector(settings:), @",", CMD, handler);
   [a addItem:[NSMenuItem separatorItem]];
   NSMenu *svc = sub(a, S("Services"));
   NSApp.servicesMenu = svc;
   [a addItem:[NSMenuItem separatorItem]];
-  add(a, S("Hide Origin"), @selector(hide:), @"h", CMD, nil);
+  add(a, S("Hide Nuvio Noir"), @selector(hide:), @"h", CMD, nil);
   add(a, S("Hide Others"), @selector(hideOtherApplications:), @"h", CMD | NSEventModifierFlagOption, nil);
   add(a, S("Show All"), @selector(unhideAllApplications:), @"", 0, nil);
   [a addItem:[NSMenuItem separatorItem]];
-  add(a, S("Quit Origin"), @selector(terminate:), @"q", CMD, nil);
+  add(a, S("Quit Nuvio Noir"), @selector(terminate:), @"q", CMD, nil);
 
   /* Cut, Copy and Select All act on the text line being edited and are dimmed when there is none; Paste also goes to a
      card that wants a pasted code. The menu owns these keys, so the app's text lines get them from here */
@@ -116,7 +116,7 @@ static void build(void) {
   add(w, S("Bring All to Front"), @selector(arrangeInFront:), @"", 0, nil);
 
   NSMenu *h = sub(bar, S("Help"));
-  add(h, S("Origin on GitHub"), @selector(help:), @"", 0, handler);
+  add(h, S("Nuvio Noir on GitHub"), @selector(help:), @"", 0, handler);
   add(h, S("Report an Issue…"), @selector(issue:), @"", 0, handler);
 
   NSApp.mainMenu = bar;

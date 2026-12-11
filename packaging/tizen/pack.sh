@@ -11,7 +11,7 @@ V="$(cat "$ROOT/VERSION")"
 [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tizen: invalid VERSION: $V" >&2; exit 1; }
 command -v "$DOTNET" >/dev/null || { echo "tizen: .NET SDK not found (set DOTNET)" >&2; exit 1; }
 
-ASSET_ID=io.github.betterstremio.origin
+ASSET_ID="$APPID"
 APPID="$ASSET_ID" bash "$ROOT/tools/build.sh" tizen "$@"
 bash "$ROOT/tools/build-engine.sh" tizen
 ENGINE="$B/libsbengine.so"

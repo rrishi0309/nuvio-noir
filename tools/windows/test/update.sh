@@ -7,8 +7,8 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../../.." && pwd)"
 V="$(tr -d '[:space:]' < "$REPO/VERSION")"; IFS=. read -r a b c <<<"$V"; NEXT="$a.$b.$((c + 1))"
-APPID=io.github.betterstremio.origin; T="$(cd "$REPO/.." && pwd)/windows-run/update-test"; PORT=8799
-INST="$LOCALAPPDATA/Programs/Origin"; KEY='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.betterstremio.origin'
+APPID=io.github.rrishi0309.nuvionoir; T="$(cd "$REPO/.." && pwd)/windows-run/update-test"; PORT=8799
+INST="$LOCALAPPDATA/Programs/Nuvio Noir"; KEY='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.rrishi0309.nuvionoir'
 fails=0; ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 [ ! -e "$INST" ] || { echo "Origin is already installed in $INST: this test needs a PC without it"; exit 1; }
 # the real data folder (the user's own sign-in and settings) must come out of this untouched
@@ -34,7 +34,7 @@ MSYS_NO_PATHCONV=1 "$T/${APPID}_${V}_windows_setup.exe" /S </dev/null >/dev/null
 [ -f "$INST/Origin.exe" ] && [ -f "$INST/libsbengine.dll" ] && [ -f "$INST/assets/icon.png" ] && [ -f "$INST/licenses/README.txt" ] && ok "installed into $INST" || bad "installed files"
 grep -q "\"version\": \"$V\"" "$INST/appinfo.json" && ok "installed version $V" || bad "installed version"
 reg query "$KEY" //v DisplayVersion 2>/dev/null | grep -q "$V" && ok "listed in Installed apps" || bad "uninstall entry"
-[ -f "$APPDATA/Microsoft/Windows/Start Menu/Programs/Origin.lnk" ] && ok "Start menu shortcut" || bad "Start menu shortcut"
+[ -f "$APPDATA/Microsoft/Windows/Start Menu/Programs/Nuvio Noir.lnk" ] && ok "Start menu shortcut" || bad "Start menu shortcut"
 # 3. the installed app updates itself (the environment reaches the reopened app through the installer)
 python -I - "$T/data/state.json" "$REPO/assets/whatsnew.json" <<'PY'
 import json, sys
@@ -55,6 +55,6 @@ MSYS_NO_PATHCONV=1 "$INST/Uninstall.exe" /S </dev/null >/dev/null 2>&1   # (it c
 for i in $(seq 1 60); do sleep 1; [ -e "$INST" ] || break; done
 [ ! -e "$INST" ] && ok "uninstalled: the folder is gone" || bad "folder left: $(ls "$INST" 2>/dev/null | tr '\n' ' ')"
 reg query "$KEY" >/dev/null 2>&1 && bad "uninstall entry left" || ok "uninstall entry removed"
-[ ! -f "$APPDATA/Microsoft/Windows/Start Menu/Programs/Origin.lnk" ] && ok "shortcut removed" || bad "shortcut left"
+[ ! -f "$APPDATA/Microsoft/Windows/Start Menu/Programs/Nuvio Noir.lnk" ] && ok "shortcut removed" || bad "shortcut left"
 [ "$(real_print)" = "$REAL0" ] && ok "the real data folder untouched" || bad "the real data folder changed: $LOCALAPPDATA/$APPID"
 echo "fails: $fails"; [ $fails = 0 ]

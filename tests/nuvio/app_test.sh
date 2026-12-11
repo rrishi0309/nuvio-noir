@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/nuvio/app_test.sh BIN ROOT OUT: the whole app against fake_nuvio.py, driven with the remote's keys. Software rendering, about
 # 45 frames a second; the frame numbers leave room for a slow machine.
-BIN="$1"; ROOT="$2"; O="$3"; PORT=18765; H="$O/home"; D="$H/Library/Application Support/StremioOrigin"; LOG="$O/server.log"; FAILS=0
+BIN="$1"; ROOT="$2"; O="$3"; PORT=18765; H="$O/home"; D="$H/Library/Application Support/io.github.rrishi0309.nuvionoir"; LOG="$O/server.log"; FAILS=0
 mkdir -p "$O"; rm -rf "$H" "$O"/*.log "$O"/*.png; mkdir -p "$D"; : > "$LOG"
 seed() { echo '{"guideSeen":"1","whatsNewSeen":"9.9.9","introSound":"false"}' > "$D/state.json"; }
 seed

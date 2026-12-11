@@ -71,7 +71,7 @@ int main(void) {
   check(upd_bundle_blocker(NULL, 0, 1) == UPD_BLOCK_NOT_APP, "no path");
 
   /* the new bundle against the running one */
-  const char *id = "io.github.betterstremio.origin";
+  const char *id = "io.github.rrishi0309.nuvionoir";
   check(upd_bundle_refusal(id, "3.0.0", id, "3.1.0", "3.1.0") == UPD_REFUSE_NONE, "newer, same id, as offered");
   check(upd_bundle_refusal(id, "3.0.0", "com.other.app", "3.1.0", "3.1.0") == UPD_REFUSE_ID, "another bundle id");
   check(upd_bundle_refusal(id, "3.0.0", id, "3.0.0", "3.0.0") == UPD_REFUSE_NOT_NEWER, "the same version");
@@ -83,10 +83,10 @@ int main(void) {
   check(upd_bundle_refusal("", "3.0.0", "", "3.1.0", "3.1.0") == UPD_REFUSE_ID, "empty bundle ids");
 
   /* AltStore and SideStore links */
-  const char *ipa = "https://github.com/betterstremio/origin/releases/download/v3.1.0/"
-                    "io.github.betterstremio.origin_3.1.0_ios.ipa";
-  const char *enc = "https%3A%2F%2Fgithub.com%2Fbetterstremio%2Forigin%2Freleases%2Fdownload%2Fv3.1.0%2F"
-                    "io.github.betterstremio.origin_3.1.0_ios.ipa";
+  const char *ipa = "https://github.com/rrishi0309/nuvio-noir/releases/download/v3.1.0/"
+                    "io.github.rrishi0309.nuvionoir_3.1.0_ios.ipa";
+  const char *enc = "https%3A%2F%2Fgithub.com%2Frrishi0309%2Fnuvio-noir%2Freleases%2Fdownload%2Fv3.1.0%2F"
+                    "io.github.rrishi0309.nuvionoir_3.1.0_ios.ipa";
   char big[512];
   snprintf(big, sizeof big, "altstore://install?url=%s", enc);
   char ob[512];
@@ -95,9 +95,9 @@ int main(void) {
   check(upd_sideload_url("sidestore", ipa, ob, sizeof ob) && !strcmp(ob, big), "sidestore link of a release IPA");
   url("altstore", "https://example.com/a b&c.ipa", NULL);
   url("altstore", "https://github.com/another/origin/releases/download/v3.1.0/Origin.ipa", NULL);
-  url("altstore", "https://github.com/betterstremio/origin/releases/download/../Origin.ipa", NULL);
-  url("altstore", "https://github.com/betterstremio/origin/releases/download/%2e%2e/Origin.ipa", NULL);
-  url("altstore", "https://github.com/betterstremio/origin/releases/download/v3.1.0/Origin.ipa?x=.ipa", NULL);
+  url("altstore", "https://github.com/rrishi0309/nuvio-noir/releases/download/../Origin.ipa", NULL);
+  url("altstore", "https://github.com/rrishi0309/nuvio-noir/releases/download/%2e%2e/Origin.ipa", NULL);
+  url("altstore", "https://github.com/rrishi0309/nuvio-noir/releases/download/v3.1.0/Origin.ipa?x=.ipa", NULL);
   url("altstore", "https://example.com/a.ipa?x=1", NULL); /* (not ending in .ipa) */
   url("altstore", "http://example.com/a.ipa", NULL);
   url("altstore", "https://example.com/a.dmg", NULL);

@@ -23,7 +23,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
 CMD="${1:-}"; V="${2:-}"
-SLUG="${REPO_SLUG:-betterstremio/origin}"
+SLUG="${REPO_SLUG:-rrishi0309/nuvio-noir}"
 AUTHOR="${RELEASE_AUTHOR:-Better Stremio <better-stremio@users.noreply.github.com>}"
 D="$ROOT/dist/$V"
 die() { echo "STOPPED: $*"; exit 1; }

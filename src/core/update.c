@@ -27,12 +27,12 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
 #include <time.h>
 #include <unistd.h>
 #ifndef SB_APP_ID
-#define SB_APP_ID "io.github.betterstremio.origin"
+#define SB_APP_ID "io.github.rrishi0309.nuvionoir"
 #endif
 /* the id 3.0.0 and later ship under. A build under the old id (the 2.1.12 bridge) also accepts packages named with it,
    so existing installs move over; a build already under the new id behaves as it always did. */
 #ifndef SB_NEW_APP_ID
-#define SB_NEW_APP_ID "io.github.betterstremio.origin"
+#define SB_NEW_APP_ID "io.github.rrishi0309.nuvionoir"
 #endif
 #define SB_BRIDGE (strcmp(SB_APP_ID, SB_NEW_APP_ID) != 0)
 /* this build's own package kind among the release's files: <appid>_<x.y.z><PKG_KIND> */
@@ -40,14 +40,14 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
 #define PKG_KIND_LEN (sizeof PKG_KIND - 1)
 
 #define UPD_GH                                                                                                 \
-  "https://api.github.com/repos/betterstremio/origin/releases?per_page=5" /* one tag per version, one file per \
+  "https://api.github.com/repos/rrishi0309/nuvio-noir/releases?per_page=5" /* one tag per version, one file per \
                                                                              platform: PKG_KIND picks ours */
 /* the website's manifest (tools/webos-feed.sh, written by every release) is asked first: GitHub's API allows 60 calls
    an hour per address without an account, and a home's TV shares that with every other device there. It names only the
    webOS IPK; every other package has its own file in the same form (from 3.0.9: updates/<appid>/<kind>.json, e.g.
    windows_setup.exe.json). The release list is asked only when the website has nothing for this package. */
-#define UPD_MAN "https://betterstremio.github.io/webos/api/apps/" SB_APP_ID "/manifest.json"
-#define UPD_PKG "https://betterstremio.github.io/updates/" SB_APP_ID "/%s.json" /* %s: PKG_KIND without its "_" */
+#define UPD_MAN "https://rrishi0309.github.io/nuvio-noir/api/apps/" SB_APP_ID "/manifest.json"
+#define UPD_PKG "https://rrishi0309.github.io/nuvio-noir/updates/" SB_APP_ID "/%s.json" /* %s: PKG_KIND without its "_" */
 typedef struct {
   char ver[24], url[512], sha[72];
   char notes[5][256];
@@ -548,9 +548,9 @@ static void install_go(void);
    no sideloading app took it). why: what stopped the better way, "" for none */
 static void open_in_browser(const char *why) {
 #if SB_UPDATE_HANDOFF
-  const char *how = T("Downloading in your browser: install it the way you installed Origin");
+  const char *how = T("Downloading in your browser: install it the way you installed Nuvio Noir");
 #else
-  const char *how = T("Downloading in your browser: open it and drag Origin to Applications");
+  const char *how = T("Downloading in your browser: open it and drag Nuvio Noir to Applications");
 #endif
   U.state = UPD_AVAIL;
   fprintf(stderr, "[update] the package opens in the browser%s%s\n", why[0] ? ": " : "", why);

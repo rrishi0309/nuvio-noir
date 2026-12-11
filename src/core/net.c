@@ -47,12 +47,12 @@ static CURLMcode (*f_multi_perform)(CURLM *, int *);
 static CURLMcode (*f_multi_wait)(CURLM *, struct curl_waitfd *, unsigned int, int, int *);
 static CURLMsg *(*f_multi_info_read)(CURLM *, int *);
 static char caPath[1024];
-/* "StremioOrigin/1.0.0 (webOS; native)": the running version, the platform it runs on */
+/* "NuvioNoir/1.0.0 (webOS; native)": the running version, the platform it runs on */
 static const char *ua(void) {
   static char u[96];
   if (!u[0]) {
     const char *d = plat_device_name();
-    snprintf(u, sizeof u, "StremioOrigin/%s (%s; native)", update_current(),
+    snprintf(u, sizeof u, "NuvioNoir/%s (%s; native)", update_current(),
              strstr(d, "webOS")     ? "webOS"
              : strstr(d, "Android") ? "Android TV"
                                     : "Mac");

@@ -195,7 +195,7 @@ static void flash_root(char *o, size_t n) {
   snprintf(o, n, "%s/engine", e ? e : store_data_dir());
 }
 #ifndef SB_APP_ID
-#define SB_APP_ID "io.github.betterstremio.origin"
+#define SB_APP_ID "io.github.rrishi0309.nuvionoir"
 #endif
 static void usb_root(char *o, size_t n, const char *mnt) {
   snprintf(o, n, "%s/%s-engine", mnt, SB_APP_ID);

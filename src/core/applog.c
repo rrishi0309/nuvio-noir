@@ -28,7 +28,7 @@
 #include <sys/socket.h>
 #endif
 #ifndef SB_APP_ID
-#define SB_APP_ID "io.github.betterstremio.origin"
+#define SB_APP_ID "io.github.rrishi0309.nuvionoir"
 #endif
 
 #define APPLOG_MAX (400 * 1024)

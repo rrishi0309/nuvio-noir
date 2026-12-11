@@ -4,7 +4,7 @@
 import gzip, hashlib, io, json, os, shutil, sys, tarfile, tempfile, time
 
 ROOT, BIN, O, OUT = sys.argv[1:5]
-ID = os.environ.get('APPID') or 'io.github.betterstremio.origin'
+ID = os.environ.get('APPID') or 'io.github.rrishi0309.nuvionoir'
 OLD = os.listdir(O + '/data/usr/palm/applications')[0]   # the official package's id: another APPID renames it while staging
 S = tempfile.mkdtemp(prefix='ipkstage-', dir=os.path.expanduser('~'))
 try:
@@ -31,9 +31,12 @@ try:
     shutil.copytree(ROOT + '/third_party/licenses', A + '/licenses')
     for f in ('icon.png', 'largeIcon.png'):
         shutil.copy(f'{ROOT}/packaging/webos/{f}', f'{A}/{f}')
-    info = open(ROOT + '/packaging/webos/appinfo.json', encoding='utf-8').read()
-    info = info.replace('"id": "io.github.betterstremio.origin"', '"id": "%s"' % ID)
-    open(A + '/appinfo.json', 'w', encoding='utf-8', newline='\n').write(info.replace('"version": "0.0.0"', '"version": "%s"' % VER))
+    with open(ROOT + '/packaging/webos/appinfo.json', encoding='utf-8') as f:
+        info = json.load(f)
+    info.update(id=ID, version=VER)
+    with open(A + '/appinfo.json', 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(info, f, indent=2)
+        f.write('\n')
     shutil.copy(BIN, A + '/stremioorigin')
 
     # the P2P engine: ENGINE, else this checkout's own build (tools/build-engine.sh webos), else the official 1.0.0 one

@@ -15,7 +15,7 @@ cp -r "$ROOT/assets" "$S/assets"
 cp -r "$ROOT/third_party/licenses" "$S/licenses"; rm -rf "$S/licenses/dovi"; cp "$WB/deps/bin/LICENSES.chromium.html.gz" "$S/licenses/"
 cp "$ROOT/LICENSE" "$S/licenses/Origin-GPL-3.0.txt"
 cp "$ROOT/docs/privacy.md" "$S/PRIVACY.md"   # what the setup's Privacy page sums up, in full
-printf '{\n  "id": "%s",\n  "version": "%s",\n  "title": "Origin"\n}\n' "$APPID" "$V" > "$S/appinfo.json"
+printf '{\n  "id": "%s",\n  "version": "%s",\n  "title": "Nuvio Noir"\n}\n' "$APPID" "$V" > "$S/appinfo.json"
 SETUP="$OUT/${APPID}_${V}_windows_setup.exe"; ZIP="$OUT/${APPID}_${V}_windows_portable.zip"
 makensis -V2 -DVERSION="$V" -DSRC="$S" -DICON="$BUILD_ROOT/windows/build/origin.ico" -DOUT="$SETUP" "$ROOT/packaging/windows/installer.nsi"
 (cd "$OUT" && sha256sum "$(basename "$SETUP")" > "$(basename "$SETUP").sha256")

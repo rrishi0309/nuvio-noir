@@ -2968,10 +2968,12 @@ static void preview_about(float x, float y, float w) {
                                          : T("Up to date");
   float sh = 16 + text_line_height(26), bh = text_line_height(46) + 4 + text_line_height(28) + 14 + sh, hd = about_hd(),
         ty = y + 28 + hd / 2 - bh / 2, tx = rtl ? ix - 30 : ix + AB_ICO + 30;
-  text_draw("Origin", tx, ty, 46, 800, WHITE_A(255), -0.8f, 0, al);
+  text_draw("Nuvio Noir", tx, ty, 46, 800, WHITE_A(255), -0.8f, 0, al);
   ty += text_line_height(46) + 4;
-  text_draw(T1("Version {v}", "v", update_current()[0] ? update_current() : "…"), tx, ty, 28, 500, WHITE_A(200), 0, 0,
-            al);
+  char vl[160];
+  snprintf(vl, sizeof vl, "%s  ·  Built by Rishi Ramesh",
+           T1("Version {v}", "v", update_current()[0] ? update_current() : "…"));
+  text_draw(vl, tx, ty, 28, 500, WHITE_A(200), 0, 0, al);
   ty += text_line_height(28) + 14;
   float sw = 40 + text_width(stt, 26, 700, 0), sx = rtl ? tx - sw : tx;
   gfx_rrect(sx, ty, sw, sh, sh / 2, av ? ACC : WHITE_A(24));

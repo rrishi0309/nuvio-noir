@@ -225,7 +225,7 @@ namespace StremioOrigin.Start
         }
 
         // ---- what the code says: a link that opens a new issue with the report already written ----
-        public const string IssuesUrl = "https://github.com/betterstremio/origin/issues/new";
+        public const string IssuesUrl = "https://github.com/rrishi0309/nuvio-noir/issues/new";
 
         // the code as the title, the lines as the text; shortened from the end until it fits maxBytes of link
         public static string ReportUrl(string code, IList<string> lines, int maxBytes)

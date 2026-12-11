@@ -295,7 +295,6 @@ static int vsyncOn
 #endif
 #include "core/net.h"
 #include "core/store.h"
-#include "core/migrate.h"
 #include "core/i18n.h"
 #include "core/stremio.h"
 #include "core/sync.h"
@@ -313,7 +312,7 @@ static int vsyncOn
 #include "stb_image_write.h"
 
 #ifndef SB_APP_ID
-#define SB_APP_ID "io.github.betterstremio.origin"
+#define SB_APP_ID "io.github.rrishi0309.nuvionoir"
 #endif
 #define APP_ID SB_APP_ID /* the package id: tools/build.sh APPID=... */
 
@@ -777,7 +776,6 @@ int main(int argc, char **argv) {
   }
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
-  migrate_run(plat_data_dir()); /* the first run of a new app id imports the old one's data; else one stat */
   store_init(plat_data_dir()); /* before the window: the drawing size is a setting */
   boot_mark("store");
 #if SB_SETUP_PREFS
@@ -813,7 +811,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[start] %d MB of RAM, drawing size %s\n", memMb, light ? "720p light" : "full");
 #endif
   }
-  SDL_Window *win = SDL_CreateWindow("Origin", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
+  SDL_Window *win = SDL_CreateWindow("Nuvio Noir", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
 #if SB_PREVIEW
   if (win && getenv("SB_SHOW")) {
     SDL_ShowWindow(win);

@@ -27,7 +27,7 @@ static struct {
   char out[16], where[48], err[512], why[200], url[600];
 } C;
 static SGlass glass;
-#define SB_ISSUES "https://github.com/betterstremio/origin/issues/new" /* where this build's issues go */
+#define SB_ISSUES "https://github.com/rrishi0309/nuvio-noir/issues/new" /* where this build's issues go */
 /* the platform, in the issue's text (the device's own name stays on the TV) */
 static const char *plat_label(void) {
 #if SB_WEBOS

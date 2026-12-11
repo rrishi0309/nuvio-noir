@@ -11,7 +11,7 @@ android {
     namespace 'tv.stremioorigin.app'
     compileSdk 35
     defaultConfig {
-        applicationId 'io.github.betterstremio.origin'   // 3.0.0 on (the Java package and namespace stay tv.stremioorigin.app)
+        applicationId 'io.github.rrishi0309.nuvionoir'   // the Java namespace stays tv.stremioorigin.app
         minSdk 24
         targetSdk 35
         versionName appVersion

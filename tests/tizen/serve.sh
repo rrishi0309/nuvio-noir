@@ -27,7 +27,7 @@ def write(path, payload):
     file.write_text(json.dumps(payload), encoding="utf-8")
 
 write("manifest.json", {
-    "id": "io.github.betterstremio.origin.qa", "version": "1.0.0",
+    "id": "io.github.rrishi0309.nuvionoir.qa", "version": "1.0.0",
     "name": "Origin TV test streams", "description": "Synthetic preview test media",
     "types": ["movie"], "resources": ["catalog", "meta", "stream"],
     "idPrefixes": [item_id],

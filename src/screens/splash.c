@@ -13,10 +13,7 @@
 #include <string.h>
 #include <math.h>
 
-/* The start screen, on Home's own page colour: the O of the name draws itself once round, like a loading ring, then
-   moves aside as "rigin" slides out from behind it. The word holds, still, until Home is complete; then the camera
-   flies through the O's hole and Home opens up inside it. No glow, no picture, no colour: the white of the app's
-   focus on the grey of its page. All of it is drawn: nothing to load. */
+/* The loading ring gives way to the name. The exit opens Home through the ring. */
 static int on, waitHome, gone, frames, calm;
 static double t0, cap, signedAt, firstDraw, lastDraw, worstGap, worstAt, animStart;
 static Timer1 out;
@@ -26,13 +23,10 @@ static float frozen = -1, frozenX = -1;
 #define EXIT 0.55f /* the flight through the O into Home; Home is live under it from its first frame */
 #define ZOOM 36.0f /* how far: the hole ends wider than the screen's diagonal */
 #define WORD_PX 168
-/* the O of Onest Bold, measured (em): a circle 0.712 across, stroke 0.14, its centre 0.354 above the baseline, its
-   left edge 0.036 past the pen, "rigin" starting at its advance 0.773 */
 #define O_R 0.356f
 #define O_IN 0.216f
 #define O_MID 0.354f
-#define O_LSB 0.036f
-#define O_ADV 0.773f
+#define WORDMARK "Nuvio Noir"
 void splash_start(int waitForHome, double signedInAt) {
   int justSignedIn = signedInAt > 0;
   signedAt = signedInAt;
@@ -134,40 +128,14 @@ static void arc_draw(float cx, float cy, float r0, float r1, float a0, float a1,
   }
 }
 
-/* the word: its O (centre ox, oy) drawn `draw` of the way round from the top, "rigin" shown `rev` of the way out from
-   behind it. Returns the word's width */
-static float word_draw(float ox, float oy, int px, float draw, float rev, uint32_t c) {
-  float R = O_R * px, Ri = O_IN * px, top = -1.5707963f;
-  float wr = text_width("rigin", px, 700, 0), x = ox - R + (O_ADV - O_LSB) * px;
-  if (rev > 0) {
-    const SbLine *l = text_line("rigin", px, 700, 0, 0);
-    if (l) {
-      float y = oy + O_MID * px - l->baseline;
-      gfx_clip_push(ox, y - px, wr + 3 * px, 3 * px);
-      gfx_opacity_push(rev);
-      text_draw("rigin", x - (1 - rev) * 0.55f * wr, y, px, 700, c, 0, 0, ALIGN_LEFT);
-      gfx_opacity_pop();
-      gfx_clip_pop();
-    }
-    if (rev < 1)
-      gfx_circle(ox, oy, R - 0.5f, BG | 0xff000000u);
-  } /* the letters come out from behind the O: its disc hides them until they pass its rim */
-  if (draw >= 1)
-    arc_draw(ox, oy, Ri, R, 0, 2 * 3.14159265f, c);
-  else if (draw > 0) {
-    float e = top + draw * 2 * 3.14159265f, m = (R + Ri) / 2, h = (R - Ri) / 2;
-    arc_draw(ox, oy, Ri, R, top, e, c);
-    gfx_circle(ox + m * cosf(top), oy + m * sinf(top), h, c);
-    gfx_circle(ox + m * cosf(e), oy + m * sinf(e), h, c);
-  } /* (round ends while it draws; they meet when it closes) */
-  return x + wr - (ox - R);
+float splash_wordmark_width(int px) {
+  return text_width(WORDMARK, px, 700, 0);
 }
 float splash_wordmark_draw(float x, float y, int px, uint32_t c) {
-  float R = O_R * px;
-  return word_draw(x + R, y + R, px, 1, 1, c);
-}
-float splash_wordmark_width(int px) {
-  return (O_ADV - O_LSB) * px + text_width("rigin", px, 700, 0);
+  const SbLine *l = text_line(WORDMARK, px, 700, 0, 0);
+  if (l)
+    text_draw(WORDMARK, x, y + (O_R + O_MID) * px - l->baseline, px, 700, c, 0, 0, ALIGN_LEFT);
+  return splash_wordmark_width(px);
 }
 
 /* the size of the word: the TV's, and on a phone or a tablet the largest that leaves a margin of an eighth of the
@@ -224,39 +192,31 @@ void splash_draw(void) {
   float t = frozen >= 0 ? frozen : animStart > 0 ? (float)(app_now() - animStart) : 0;
   int px = word_px();
   float R = O_R * px, Ri = O_IN * px, W = splash_wordmark_width(px), cy = SB_H / 2;
-  /* 1. the O draws itself round, at the centre of the screen (0 to 0.42 s) */
-  float draw = ease_apply(EASE_OUT, t / 0.42f);
-  /* 2. it moves to its place in the word and "rigin" slides out from behind it (0.3 to 0.78 s) */
-  float k = ease_apply(EASE_SNAP, (t - 0.30f) / 0.48f);
-  float ox = SB_W / 2 + k * (SB_W / 2 - W / 2 + R - SB_W / 2), oy = cy;
+  float cx = SB_W / 2;
   if (x <= 0) {
+    const float top = -1.5707963f;
+    float draw = ease_apply(EASE_OUT, t / 0.42f);
+    float reveal = ease_apply(EASE_IN_OUT, (t - 0.30f) / 0.48f);
     gfx_rect(0, 0, SB_W, SB_H, BG);
-    word_draw(ox, oy, px, draw, k, WHITE_A(255));
+    gfx_opacity_push(1 - reveal);
+    if (draw >= 1)
+      band_draw(cx, cy, Ri, R, WHITE_A(255));
+    else if (draw > 0) {
+      float end = top + draw * 2 * 3.14159265f, mid = (R + Ri) / 2, rad = (R - Ri) / 2;
+      arc_draw(cx, cy, Ri, R, top, end, WHITE_A(255));
+      gfx_circle(cx + mid * cosf(top), cy + mid * sinf(top), rad, WHITE_A(255));
+      gfx_circle(cx + mid * cosf(end), cy + mid * sinf(end), rad, WHITE_A(255));
+    }
+    gfx_opacity_pop();
+    splash_wordmark_draw(cx - W / 2, cy - R, px, col_alpha(WHITE_A(255), reveal));
     return;
   }
-  /* 3. the way out: the scale grows by the same factor each moment, which reads as flying, not as a picture being
-     enlarged; the O comes to the middle of the screen as we go. Around the ring stays dark, the ring itself darkens
-     into it, and the dark in the hole clears first, so Home is what we fly into */
-  float Z = powf(ZOOM, powf(x, 1.5f)), m = ease_apply(EASE_IN_OUT, x), fx = ox + (SB_W / 2 - ox) * m,
-        fy = oy + (SB_H / 2 - oy) * m, hole = 1 - ease_apply(EASE_OUT, x / 0.22f),
-        dim = ease_apply(EASE_IN_OUT, (x - 0.1f) / 0.45f);
+  float z = powf(ZOOM, powf(x, 1.5f)), hole = 1 - ease_apply(EASE_OUT, x / 0.22f),
+        ring = ease_apply(EASE_OUT, x / 0.12f) * (1 - ease_apply(EASE_IN_OUT, (x - 0.12f) / 0.43f));
   if (hole > 0)
-    band_draw(fx, fy, 0, Ri * Z, col_alpha(BG | 0xff000000u, hole));
-  band_draw(fx, fy, R * Z - 0.5f, 3000, BG | 0xff000000u);
-  band_draw(fx, fy, Ri * Z, R * Z, col_mix(WHITE_A(255), BG | 0xff000000u, dim));
-  {
-    float a = 1 - x / 0.16f;
-    if (a > 0) {
-      gfx_opacity_push(a);
-      gfx_scale_push(Z, Z, fx, fy);
-      gfx_offset_push(fx - ox, fy - oy);
-      const SbLine *l = text_line("rigin", px, 700, 0, 0);
-      if (l)
-        text_draw("rigin", ox - R + (O_ADV - O_LSB) * px, oy + O_MID * px - l->baseline, px, 700, WHITE_A(255), 0, 0,
-                  ALIGN_LEFT);
-      gfx_offset_pop();
-      gfx_scale_pop();
-      gfx_opacity_pop();
-    }
-  } /* (the rest of the word goes first, with the camera) */
+    band_draw(cx, cy, 0, Ri * z, col_alpha(BG | 0xff000000u, hole));
+  band_draw(cx, cy, R * z - 0.5f, 3000, BG | 0xff000000u);
+  band_draw(cx, cy, Ri * z, R * z, col_mix(BG | 0xff000000u, WHITE_A(255), ring));
+  if (x < 0.16f)
+    splash_wordmark_draw(cx - W / 2, cy - R, px, col_alpha(WHITE_A(255), 1 - x / 0.16f));
 }

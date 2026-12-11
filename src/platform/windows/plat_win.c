@@ -630,7 +630,7 @@ static int setup_key(wchar_t *k, int cap) {
     return MultiByteToWideChar(CP_UTF8, 0, t, -1, k, cap) > 0;
   if (getenv("SB_DATA"))
     return 0;
-  _snwprintf(k, cap, L"%ls", L"Software\\io.github.betterstremio.origin");
+  _snwprintf(k, cap, L"%ls", L"Software\\io.github.rrishi0309.nuvionoir");
   k[cap - 1] = 0;
   return 1;
 }
