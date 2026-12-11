@@ -35,7 +35,7 @@ shot) before it was fixed or rejected. The spec's decisions stand; nothing here 
 | S5 | **Fixed** | `439fe99` | The pill's focus tween lives in navpill's state and is ticked once a frame. |
 | S6 | **Fixed** | `24944b6` | Coming back to Home, the hero shows at once (`!b->fastBg`). The dwell counts from the last key other than OK (`app_trailer_idle`). |
 | S7 | **Fixed** | `24944b6` | Noir's lookup is skipped while the view is blocked or frames run late. |
-| S8 | **In B5** | — | The Reduce Motion gaps (the drawer fades in place, the highlight snaps, the backdrop cuts) and `M_TEXT` for Noir's hero fades are B5's work. |
+| S8 | **Fixed** | `ff25f2a` | Done in B5. Under Reduce Motion the drawer fades in place, the highlight snaps, the backdrop cuts and Home's scroll snaps. Noir's hero fades use `M_TEXT`. |
 | S9 | **Fixed** | `24944b6` | The key mask is 64-bit (the saved hex reads the same). Noir's placeholders use `C_SURF2` and a neutral light. Origin keeps its own. |
 | S10 | **Fixed** | `24944b6` | Two eased steps, square ends (the page under the card's corners is black). |
 | S11.1 | **Later** | — | Tracking on the hero's description: `desc_fit` measures without it, and changing that changes every layout's line breaks. It wants its own small change with before/after shots. |

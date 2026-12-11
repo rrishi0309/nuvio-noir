@@ -36,7 +36,7 @@ static void nr_tick(Board *b, float dt) {
   if (!NR.set || LS.snap || ui_reduce_motion()) { tween_set(&NR.y, to); NR.set = 1; } /* (Reduce Motion: the page moves at once, SPEC 1.5) */
   else if (base != NR.base) tween_to(&NR.y, to, held ? M_GLIDE_HELD : M_GLIDE, held ? EASE_OUT : EASE_ROW); /* a row down or up: one glide; a held key's steps quicker, each from where the last one is */
   else if (fabsf(NR.y.to - to) > 0.25f) { if (NR.y.on) tween_to(&NR.y, to, NR.y.dur / ANIM_SPEED - NR.y.t / ANIM_SPEED, NR.y.ease); else tween_set(&NR.y, to); } /* (a row above opening or closing: followed as it goes) */
-  NR.base = base; tween_tick(&NR.y, dt); if (b->kind == 0) nr_top10_tick(b);
+  NR.base = base; tween_tick(&NR.y, dt); if (b->kind == 0) { nr_top10_tick(b); nr_plan_tick(b); }
   /* dwell: resting DWELL_EXPAND on a poster, it grows (M_EXPAND); any key (the idle from 0), it folds back where it is */
   { int want = nr_grow_ok(b) && app_trailer_idle() >= DWELL_EXPAND && !LS.snap; /* (OK held for the card's menu: it stays grown under the trace) */
     if (want && NR.g.to < 0.5f) { Row *r = &b->rows[b->rowIdx]; NR.gr = b->rowIdx; NR.gc = r->col; snprintf(NR.gid, sizeof NR.gid, "%s", r->items.items[r->col].id); tween_to(&NR.g, 1, M_EXPAND, EASE_EMPH); }
@@ -99,6 +99,99 @@ static void nr_top10_fill(Board *b, Row *r) {
 /* the empty Top 10 rows filled once their list is in */
 static void nr_top10_tick(Board *b) { static unsigned seen; unsigned g = tmdb_top10_gen(); if (g == seen) return; seen = g;
   for (int i = 0; i < b->n; i++) if (b->rows[i].t10 && !b->rows[i].items.n) nr_top10_fill(b, &b->rows[i]); }
+/* ---- the row planner applied (SPEC 4.1-4.3; core/rowplan.h does the sums) ----
+   Kept per profile in rowplan.<profile>.json in the data folder: {"at": when made, "rows": [{"k": a row's key, "why": its
+   kind, "ids": its titles as thinned}], "drop": [the rows left out], "seen": [the last three sessions' titles shown],
+   "sess": [this session's]}. Home is made in the applied plan's order (PL.cur) at once; a newer plan (PL.next) waits for
+   the next Home entry or for Back taking the focus to the top, so a row never moves on screen. A plan is made when there
+   is none, at a Home entry when it is over 30 min old, and after Taste's picks or marks or the Top 10 change (a minute
+   apart at most), once Home's rows have answered (6 s at most). Pure sums over what Home holds: no network, under a
+   millisecond. The rows the person moved or hid keep their place (core/homeslots.h "m"); Continue Watching is first and
+   For you second unless moved. A session ends after 30 min away from Home */
+#define PL_OLD (30 * 60.0)
+static struct { cJSON *cur, *next, *seen, *sess; char pid[24]; unsigned tver, t10g; int want; double wantAt, made, lastHome; } PL;
+static int nr_smart(void) { return home_style() == LY_NOIR && strcmp(store_get("noirSmartRows", "true"), "false"); }
+static double pl_num(const cJSON *j, const char *k) { const cJSON *v = j ? cJSON_GetObjectItemCaseSensitive(j, k) : NULL; return cJSON_IsNumber(v) ? v->valuedouble : 0; }
+static const cJSON *pl_rows(const cJSON *p) { return p ? cJSON_GetObjectItemCaseSensitive(p, "rows") : NULL; }
+static int pl_index(const cJSON *p, const char *key) { int i = 0; const cJSON *e; cJSON_ArrayForEach(e, pl_rows(p)) { const cJSON *k = cJSON_GetObjectItemCaseSensitive(e, "k"); if (cJSON_IsString(k) && !strcmp(k->valuestring, key)) return i; i++; } return -1; }
+static int pl_dropped(const cJSON *p, const char *key) { const cJSON *e, *d = p ? cJSON_GetObjectItemCaseSensitive(p, "drop") : NULL; cJSON_ArrayForEach(e, d) if (cJSON_IsString(e) && !strcmp(e->valuestring, key)) return 1; return 0; }
+static void pl_path(char *out, size_t cap) { snprintf(out, cap, "%s/rowplan.%s.json", store_data_dir(), profiles_active()); }
+static void pl_save(void) { const cJSON *p = PL.next ? PL.next : PL.cur; if (!p) return; cJSON *j = cJSON_Duplicate(p, 1); if (!j) return;
+  cJSON_AddItemToObject(j, "seen", PL.seen ? cJSON_Duplicate(PL.seen, 1) : cJSON_CreateArray()); cJSON_AddItemToObject(j, "sess", PL.sess ? cJSON_Duplicate(PL.sess, 1) : cJSON_CreateArray());
+  char f[1200]; pl_path(f, sizeof f); store_write_json(f, j); cJSON_Delete(j); }
+/* the profile's plan read once (again after a switch): the last one made is the one Home starts with */
+static void pl_load(void) {
+  if (PL.pid[0] && !strcmp(PL.pid, profiles_active())) return; snprintf(PL.pid, sizeof PL.pid, "%s", profiles_active());
+  cJSON_Delete(PL.cur); cJSON_Delete(PL.next); cJSON_Delete(PL.seen); cJSON_Delete(PL.sess); PL.cur = PL.next = PL.seen = PL.sess = NULL; PL.want = 1; PL.wantAt = app_now(); PL.made = 0;
+  char f[1200]; pl_path(f, sizeof f); int bad = 0; cJSON *j = store_read_json(f, &bad); if (!cJSON_IsObject(j)) { cJSON_Delete(j); return; }
+  PL.seen = cJSON_DetachItemFromObjectCaseSensitive(j, "seen"); PL.sess = cJSON_DetachItemFromObjectCaseSensitive(j, "sess"); PL.cur = j;
+  if ((double)time(NULL) - pl_num(j, "at") < PL_OLD) PL.want = 0; /* (a recent one: kept until something changes) */
+  fprintf(stderr, "[rowplan] kept plan: %d rows\n", cJSON_GetArraySize(pl_rows(j))); }
+/* Home's rows in the order shown (board_home_slots): the fixed ones where the person's order has them, the others in
+   the applied plan's order, those it left out marked (a row it has never seen goes last, until the next plan) */
+static void nr_plan_slots(HomeSlot *s, int n) {
+  if (n <= 0 || !nr_smart()) return; pl_load(); if (!PL.cur) return; if (n > MAXROWS + 3) n = MAXROWS + 3;
+  int fixed[MAXROWS + 3], ord[MAXROWS + 3]; float rk[MAXROWS + 3]; static HomeSlot tmp[MAXROWS + 3];
+  for (int i = 0; i < n; i++) { int p = pl_index(PL.cur, s[i].key), t = rowplan_type_of(s[i].key);
+    fixed[i] = s[i].touched || s[i].hidden || t == RP_OTHER ? i : t == RP_CW ? 0 : t == RP_FORYOU ? 1 : -1; /* (Upcoming and Live TV: where they are, as today) */ rk[i] = p >= 0 ? (float)p : 1000.0f + (float)i; s[i].dropped = fixed[i] < 0 && pl_dropped(PL.cur, s[i].key); }
+  rowplan_merge(fixed, rk, n, ord); for (int i = 0; i < n; i++) tmp[i] = s[ord[i]]; memcpy(s, tmp, sizeof(HomeSlot) * (size_t)n); }
+/* a row's titles as they come (on_catalog, Taste's rows as made, a row's kept titles): its first RP_FIRST places cleared
+   of the titles the plan has in the rows above it (Continue Watching and Top 10 keep theirs) */
+static void nr_plan_filter(const char *key, ItemList *l) {
+  if (!l || l->n <= 0 || !key || !key[0] || !nr_smart() || !PL.cur) return; int t = rowplan_type_of(key); if (t == RP_CW || t == RP_TOP10) return;
+  int at = pl_index(PL.cur, key); if (at <= 0) return; int k = 0, kept = 0;
+  for (int i = 0; i < l->n; i++) { int dup = 0;
+    if (kept < RP_FIRST) { int q = 0; const cJSON *e; cJSON_ArrayForEach(e, pl_rows(PL.cur)) { if (q++ >= at || dup) break; const cJSON *id; cJSON_ArrayForEach(id, cJSON_GetObjectItemCaseSensitive(e, "ids")) if (cJSON_IsString(id) && !strncmp(id->valuestring, l->items[i].id, 23)) { dup = 1; break; } } }
+    if (dup) continue; if (k != i) l->items[k] = l->items[i]; k++; kept++; }
+  l->n = k; }
+/* this session's titles shown (each row's first ones, as far as they were on screen), and a session over: kept as one of the last three */
+static void pl_sess_add(Board *b) {
+  if (!PL.sess) PL.sess = cJSON_CreateArray(); int n = cJSON_GetArraySize(PL.sess);
+  for (int i = 0; i < b->n && n < 200; i++) { Row *r = &b->rows[i]; for (int c = 0; c < r->seenN && c < r->items.n && n < 200; c++) { const char *id = r->items.items[c].id; int has = 0; const cJSON *e; cJSON_ArrayForEach(e, PL.sess) if (cJSON_IsString(e) && !strcmp(e->valuestring, id)) { has = 1; break; }
+      if (!has) { cJSON_AddItemToArray(PL.sess, cJSON_CreateString(id)); n++; } } r->seenN = 0; } }
+static void pl_sess_roll(Board *b) { pl_sess_add(b); if (!cJSON_GetArraySize(PL.sess)) return; if (!PL.seen) PL.seen = cJSON_CreateArray();
+  cJSON_InsertItemInArray(PL.seen, 0, PL.sess); PL.sess = cJSON_CreateArray(); while (cJSON_GetArraySize(PL.seen) > 3) cJSON_DeleteItemFromArray(PL.seen, 3); fprintf(stderr, "[rowplan] a Home session ended\n"); }
+static float pl_fresh(const RpRow *p) { static char seen[600][24]; int ns = 0; const cJSON *s, *e; cJSON_ArrayForEach(s, PL.seen) cJSON_ArrayForEach(e, s) if (cJSON_IsString(e) && ns < 600) { snprintf(seen[ns], 24, "%s", e->valuestring); ns++; }
+  return rowplan_fresh(p, (const char (*)[24])seen, ns); }
+static double pl_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6; } /* (the plan's own cost, for its log line) */
+/* a plan from Home's rows as they are now (PL.next), saved */
+static void nr_plan_make(Board *b) {
+  static const char *const WHY[RP_NTYPES] = { "cw", "foryou", "top10", "because", "gem", "new", "catalog", "trakt", "other" };
+  static HomeSlot hs[MAXROWS + 3]; static CatalogDef defs[MAXROWS]; static RpRow rows[MAXROWS + 3]; int ord[MAXROWS + 3], nd = sb_home_defs(defs, MAXROWS - 1), n = 0; double t0 = pl_ms();
+  int ns = home_slots(hs, MAXROWS + 3, defs, nd, band_on(), (nr_top10_on() ? HS_F_TOP10 : 0) | HS_F_NOIR); /* (the person's own order: where the fixed rows stand) */
+  pl_sess_add(b);
+  for (int i = 0; i < ns; i++) { if (hs[i].hidden) continue; const Row *r = NULL; for (int q = 0; q < b->n && !r; q++) if (!strcmp(b->rows[q].key, hs[i].key)) r = &b->rows[q];
+    if (!r || (r->hasDef && !r->answered) || (r->t10 && !r->items.n)) continue; /* (not in yet: left out of this plan, shown where it comes) */
+    RpRow *p = &rows[n++]; memset(p, 0, sizeof *p); snprintf(p->key, sizeof p->key, "%s", hs[i].key); p->type = rowplan_type_of(p->key);
+    p->fixed = hs[i].touched || p->type == RP_OTHER ? i : p->type == RP_CW ? 0 : p->type == RP_FORYOU ? 1 : -1; p->keep = p->type == RP_CW || p->type == RP_TOP10 || p->type == RP_OTHER; p->E = 1; /* (E: counted from slice C5; Upcoming and Live TV where they are, as today) */
+    for (int c = 0; c < r->items.n && p->n < RP_ITEMS; c++) { RpItem *it = &p->it[p->n++]; snprintf(it->id, sizeof it->id, "%s", r->items.items[c].id); it->s = taste_score(it->id); }
+    p->F = pl_fresh(p); }
+  int m = rowplan_assemble(rows, n, ord, RP_ROWS_MAX);
+  cJSON *j = cJSON_CreateObject(); cJSON_AddNumberToObject(j, "at", (double)time(NULL)); cJSON *a = cJSON_AddArrayToObject(j, "rows"), *dr = cJSON_AddArrayToObject(j, "drop"); int smart = 0;
+  for (int q = 0; q < m; q++) { const RpRow *r = &rows[ord[q]]; cJSON *e = cJSON_CreateObject(); cJSON_AddStringToObject(e, "k", r->key); cJSON_AddStringToObject(e, "why", WHY[r->type >= 0 && r->type < RP_NTYPES ? r->type : RP_OTHER]);
+    cJSON *ids = cJSON_AddArrayToObject(e, "ids"); for (int c = 0; c < r->n; c++) cJSON_AddItemToArray(ids, cJSON_CreateString(r->it[c].id)); cJSON_AddItemToArray(a, e); smart += r->fixed < 0; }
+  for (int i = 0; i < n; i++) if (rows[i].place < 0) cJSON_AddItemToArray(dr, cJSON_CreateString(rows[i].key));
+  cJSON_Delete(PL.next); PL.next = j; PL.made = app_now(); pl_save();
+  fprintf(stderr, "[rowplan] made: %d rows (%d placed by score), %d left out, %.2f ms\n", m, smart, n - m, pl_ms() - t0); }
+static void nr_plan_tick(Board *b) {
+  if (b->kind != 0 || !nr_smart() || !b->built || ED.on || editAll) return; pl_load(); double now = app_now();
+  if (SCR == SCR_HOME) PL.lastHome = (double)time(NULL);
+  unsigned tv = taste_version(), tg = tmdb_top10_gen(); if (tv != PL.tver || tg != PL.t10g) { PL.tver = tv; PL.t10g = tg; if (!PL.want) { PL.want = 1; PL.wantAt = now; } }
+  if (!PL.want || (PL.made > 0 && now - PL.made < 60)) return;
+  int waiting = 0; for (int i = 0; i < b->n; i++) waiting += b->rows[i].hasDef && !b->rows[i].answered; if (waiting && now - PL.wantAt < 6) return; /* (Home's rows answered first, 6 s at most) */
+  PL.want = 0; nr_plan_make(b); }
+/* the newer plan applied: at a Home entry or with Back to the top (Home is made again in its order). 1 when it was */
+static int nr_plan_apply(Board *b) {
+  if (!PL.next || !nr_smart()) return 0; cJSON_Delete(PL.cur); PL.cur = PL.next; PL.next = NULL; if (!b->built) return 1;
+  board_home_relayout(); int seen = 0; for (int i = 0; i < b->n && seen < 2; i++) { Row *r = &b->rows[i]; if (r->hidden || !r->items.n) continue; seen++; /* the first two rows' pictures asked now, ahead of the rest (SPEC 4.3) */
+    int cw = (int)own_w(r), ch = (int)own_h(r); for (int c = 0; c < r->items.n && c < 6; c++) { int hold; const CardPrep *cp = row_prep(r, c, 1, &hold, NULL); if (cp && cp->pre[0]) img_get_shaped(cp->pre, cw, ch, card_rad(r), land(r) ? 1 : 0); } }
+  fprintf(stderr, "[rowplan] applied: %d rows\n", cJSON_GetArraySize(pl_rows(PL.cur))); return 1; }
+/* Home entered: a session after 30 min away ends; a plan over 30 min old is made again; a newer one applies now */
+static void nr_plan_enter(Board *b) {
+  if (b->kind != 0 || !nr_smart()) return; pl_load(); double wall = (double)time(NULL);
+  if (PL.lastHome > 0 && wall - PL.lastHome > PL_OLD) pl_sess_roll(b);
+  if (!PL.next && (!PL.cur || wall - pl_num(PL.cur, "at") > PL_OLD) && !PL.want) { PL.want = 1; PL.wantAt = app_now(); PL.made = 0; }
+  nr_plan_apply(b); }
 /* the numerals 1-10: 300 tall (Inter 800 at 412), black with a 3 px C_TEXT3 outline, baked once side by side into one
    target (the outline is 16 passes: never drawn per frame; one texture: a row's numerals one batch), once all ten lines
    are rasterised. Inter's digits are 140-250 wide at that height and the 10 420, against the 168 the row leaves (the 128
@@ -137,6 +230,7 @@ static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA)
   if (!ovNoTitle) text_draw(T(r->title), rtl ? SB_W - NX_GUTTER : NX_GUTTER, y, title_px(r), T_ROW.weight, C_TEXT1, T_ROW.track, SB_W - 2 * NX_GUTTER, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   float cy = y + cards_dy(r), step = step_of(r), off = r->off.v, cw = card_w(r), ch = card_h(r), x0 = row_x0(r), cr = badge(r) ? cw / 2 : RAD_CARD * RK(r);
   int i0, i1; strip_span(off, step, cw, x0, SB_W, r->items.n, &i0, &i1);
+  if (b->kind == 0 && y < SB_H && y + row_h(r) > 0 && i1 + 1 > r->seenN) r->seenN = (short)(i1 + 1); /* (shown this session: the planner's freshness) */
   prep_check(r); card_noir(1);
   if (r->ngone) { float gk = (float)((app_now() - r->goneAt) / 0.38); if (gk >= 1) { r->ngone = 0; free(r->gone); r->gone = NULL; } else { gk = ease_apply(EASE_CSS_EASEOUT, gk); float s = 0.86f + 0.14f * (1 - gk); /* the ones taken out: fading and shrinking where they stood */
     for (int g = 0; g < r->ngone; g++) { float gx = x0 + r->goneIdx[g] * step - r->goneOff; if (rtl) gx = SB_W - gx - cw; if (gx > SB_W || gx + cw < 0) continue;
@@ -196,4 +290,4 @@ static void nr_hero_draw(Board *b, float a, float ry) {
 static int nr_back(Board *b) {
   if (topNav.active) return 0; /* (the pill: the exit question, core/app.c) */
   int n = first_visible_row(b, 0, 1); if (n < 0) return 0; Row *t = &b->rows[n]; if (b->rowIdx == n && t->col <= 0) return 0;
-  b->rowIdx = n; t->col = 0; slide_row(t); hero_soon(b, hs_ms(b)); return 1; }
+  b->rowIdx = n; t->col = 0; slide_row(t); hero_soon(b, hs_ms(b)); nr_plan_apply(b); /* (at the top: a newer row plan may apply, SPEC 4.3) */ return 1; }

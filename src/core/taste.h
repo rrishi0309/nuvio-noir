@@ -63,9 +63,19 @@ int  taste_moods_more(int *out, int max);                         /* More's pane
 const char *taste_moment_name(int mood);                          /* in the app's language */
 const char *taste_moment_icon(int mood);
 int  taste_row(ItemList *out, int max);                           /* the row for the moment: how many (itemlist_clear) */
+int  taste_row_own(ItemList *out, int max);                       /* the same, For you's own picks only (Noir, where Because, gems and new are rows) */
 int  taste_ready(void);                                           /* 0 nothing yet (the first build on its way), 1 picks, 2 cold start */
 void taste_row_shown(const Item *it, int place);                  /* resting (shown on 5 days over 14 and never opened: sleeps 90 days) and the fallback's count */
 void taste_row_opened(const char *id);                            /* a pick opened from the row */
+
+/* Nuvio Noir's rows (core/rowplan.c places them): Taste's own lists as rows, each in its order, the titles that may
+   never show left out (Not for me, watched, in the library, resting); s gets each one's score for this profile, 0..1 (a
+   list's best 1). For you here is the build's own list; Home's For you row is taste_row's */
+enum { TL_FORYOU, TL_BECAUSE1, TL_BECAUSE2, TL_GEMS, TL_NEW, TL_N };
+int   taste_list(int list, ItemList *out, float *s, int max);     /* how many (itemlist_clear) */
+const char *taste_because(int k);                                 /* the title Because list k (0, 1) is about, "" none */
+float taste_score(const char *id);                                /* a pick's best score for this profile, 0..1; -1 not a pick */
+int   taste_pick_facts(const char *id, float *vote, char *rel, size_t cap); /* its TMDB rating and release date ("2026-11-14"); 0 not a pick */
 
 /* More like this: the graph walked from one title (its collection first, then what several paths reach), adjusted by
    the marks; the answer on a later frame */

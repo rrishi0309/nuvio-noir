@@ -33,6 +33,8 @@
 #include <time.h>
 #include "core/hit.h"
 #include "core/taste.h"
+#include "core/rowplan.h"
+#include "core/profiles.h"
 #include "screens/tasteoffer.h"
 #include "screens/player.h"
 #include "screens/lib.h"
@@ -65,7 +67,7 @@ typedef struct { char title[96]; ItemList items; int col, wide, lcat, label, hid
   CardPrep *cp; unsigned char *cpSt; int ncp; unsigned cpGen, cpLg; int pf[3][2]; unsigned char pfWait[3];
   /* a catalog that pages: where its next page starts (the items its addon sent so far), one page asked at a time */
   CatalogDef def; int hasDef, skipAt, skipAlt, more, paging; double pageAt; int retries; double retryAt;
-  unsigned char shape, answered, cpLand, home, ukSet, dim, t10, t10rank[16]; Tween uk, fc; } Row; /* (t10: Noir's Top 10 Films 1 or Series 2, t10rank its cards' places in TMDB's list) */ /* (dim: hidden by the person, made and shown dimmed only while Arrange rows is open) */ /* shape: a layout's own (SH_*); answered: its catalog has answered; cpLand: its cards prepared with landscape art; home: one of Home's rows (its layout applies); uk: Unfold's opening (0 compact, 1 the stage); fc: the column its unit is at, as drawn (gliding from card to card) */ /* skipAlt: the offset to try instead when the first next page brought nothing new (an addon that pages only by its page size) */
+  unsigned char shape, answered, cpLand, home, ukSet, dim, t10, t10rank[16], planOut; short seenN; Tween uk, fc; } Row; /* (t10: Noir's Top 10 Films 1 or Series 2, t10rank its cards' places in TMDB's list; planOut: Noir's row planner left it out, made but never shown; seenN: its first cards shown this session) */ /* (dim: hidden by the person, made and shown dimmed only while Arrange rows is open) */ /* shape: a layout's own (SH_*); answered: its catalog has answered; cpLand: its cards prepared with landscape art; home: one of Home's rows (its layout applies); uk: Unfold's opening (0 compact, 1 the stage); fc: the column its unit is at, as drawn (gliding from card to card) */ /* skipAlt: the offset to try instead when the first next page brought nothing new (an addon that pages only by its page size) */
 #define NFEAT 12 /* (For you's picks, or the trending titles when there are none yet) */
 /* what the hero shows: put in while it is invisible, all together */
 typedef struct { char id[SB_ID], type[24], name[256], metaName[256], metaLine[96], desc[1024], logo[512], genres[96]; int wait; unsigned sig; } HeroView; /* (genres: Noir's facts show two) */
@@ -122,6 +124,7 @@ static int style_shown(void);
 static void nr_tick(Board *b, float dt); static void nr_draw(Board *b, float A); static float nr_row_top(Board *b, int i); static int nr_back(Board *b);
 static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA); static void nr_hero_draw(Board *b, float a, float ry);
 static int nr_top10_on(void); static void nr_top10_fill(Board *b, Row *r); static void nr_top10_tick(Board *b); /* Noir's Top 10 rows: offered, filled (board_noir.inc) */
+static int nr_smart(void); static void nr_plan_tick(Board *b); static void nr_plan_slots(HomeSlot *s, int n); static void nr_plan_filter(const char *key, ItemList *l); static void nr_plan_enter(Board *b); static int nr_plan_apply(Board *b); /* Noir's row planner applied (board_noir.inc) */
 static int LY(const Row *r) { return r->home ? style_shown() : 0; } /* (the layout drawn: it changes while the page has dipped out) */
 /* a row drawn with 16:9 cards: Continue Watching and Upcoming (wide), and a catalog whose addon gives landscape art
    (posterShape "landscape", #116: lcat), except in Cinema, whose catalogs are 16:9 already in their own way */
@@ -244,7 +247,8 @@ static float rows_top(const Board *b) { if (b->kind != 0) return ROWS_TOP; float
 static int band_on(void) { live_refresh(0); return live_catalogs() > 0; } /* (the live catalogs known first: the live row holds them, never rows of their own) */ /* (the live row holds the live catalogs: they are not rows of their own) */
 /* every row Home can have, in the person's order: Continue Watching, Upcoming, Live TV, then each catalog; one not in
    the saved order (an addon installed since) goes just after the row it follows by default */
-int board_home_slots(HomeSlot *out, int max) { static CatalogDef defs[MAXROWS]; int nd = sb_home_defs(defs, MAXROWS - 1); return home_slots(out, max, defs, nd, band_on(), nr_top10_on()); } /* (the rule: core/homeslots.c, the same on every face) */
+int board_home_slots(HomeSlot *out, int max) { static CatalogDef defs[MAXROWS]; int nd = sb_home_defs(defs, MAXROWS - 1), noir = home_style() == LY_NOIR;
+  int n = home_slots(out, max, defs, nd, band_on(), (nr_top10_on() ? HS_F_TOP10 : 0) | (noir ? HS_F_NOIR : 0)); if (noir) nr_plan_slots(out, n); return n; } /* (the rule: core/homeslots.c, the same on every face; Noir's smart order over it: board_noir.inc) */
 static Row *row_add(Board *b, const char *title, int wide, int label) {
   if (b->n >= MAXROWS) return NULL; Row *r = &b->rows[b->n++]; row_clear(r); memset(r, 0, sizeof *r); prep_free(r);
   snprintf(r->title, sizeof r->title, "%s", title); r->k = b->kind == 0 ? home_cardk(home_ka()) : 1; r->wide = wide; r->label = label; r->hidden = 1; r->closing = 0; r->hk = 1; r->popCol = -1; r->home = b->kind == 0; tween_set(&r->off, 0); tween_set(&r->a, 1); return r;
@@ -280,12 +284,13 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
   (void)cached; uintptr_t t = (uintptr_t)ud; Board *b = &boards[(t >> 31) & 1]; int row = t & 127; unsigned gen = (t >> 7) & 0xffffff;
   if ((b->gen & 0xffffff) != gen || row >= b->n) { itemlist_free(l); return; }
   int got = l->n; if (b->kind == 1) year_keep(l); /* (Discover's decade) */ taste_hide_list(l); /* (Not for me: out of every row) */
+  if (b->kind == 0 && row < b->n) nr_plan_filter(b->rows[row].key, l); /* (Noir: the titles of the rows above out of its first places) */
   { Row *r0 = &b->rows[row]; if (!got && l->total < 0 && r0->hasDef && r0->retries < 3) { static const double W[3] = { 8, 20, 45 }; r0->retryAt = app_now() + W[r0->retries]; r0->retries++; itemlist_free(l); /* no answer (an addon still making the list, busy, a blip): asked again in 8, 20 and 45 s before the row is left out */
       fprintf(stderr, "[home] %s: no answer, asked again in %.0f s\n", r0->title, W[r0->retries - 1]); return; } }
   Row *r = &b->rows[row]; row_clear(r); r->items = *l; free(l); r->locAt = 0; r->answered = 1;
   row_lcat(r);
   r->skipAt = got; r->skipAlt = r->items.total > got ? r->items.total : 0; r->more = r->hasDef && r->def.skip && r->items.n > 0; r->paging = 0; /* the next page from where the row stopped (16 kept of 100: asked from 100, titles 17-100 never showed), from the page's end if the addon only pages by its size */
-  r->hidden = r->items.n == 0; if (r->col >= r->items.n) r->col = r->items.n ? r->items.n - 1 : 0;
+  r->hidden = r->items.n == 0 || r->planOut; if (r->col >= r->items.n) r->col = r->items.n ? r->items.n - 1 : 0;
   if (r->hidden && b->rowIdx == row) { int v = first_visible_row(b, row + 1, 1); if (v < 0) v = first_visible_row(b, row - 1, -1); if (v >= 0) b->rowIdx = v; } /* (the focused row came back empty, a list asked again in place: the focus never left on a hidden row) */
   if (cur() == b) { slide_row(r); b->heroPending = b->heroPending || (b->rowIdx == row); if (b->rowIdx == row && !b->heroPending) { b->heroAt = app_now(); b->heroPending = 1; } }
 }
@@ -450,17 +455,22 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
   int all = editAll; /* (every row, the hidden ones too) */
   for (int si = 0; si < ns; si++) { if (slots[si].hidden && !all) continue;
     if (slots[si].kind == 4) { int n0 = b->n; ItemList fy; memset(&fy, 0, sizeof fy); /* For you (core/taste.h): the picks for the moment, as a row */
-      if (taste_row(&fy, 20) > 0) { Row *r = row_add(b, "For you", 0, 0); if (r) { r->items = fy; r->hidden = 0; } else itemlist_clear(&fy); } else { itemlist_clear(&fy); if (all) { Row *e = row_add(b, "For you", 0, 0); if (e) e->hidden = 0; } }
+      if ((home_style() == LY_NOIR ? taste_row_own(&fy, 20) : taste_row(&fy, 20)) > 0 && (nr_plan_filter(slots[si].key, &fy), fy.n > 0)) { Row *r = row_add(b, "For you", 0, 0); if (r) { r->items = fy; r->hidden = 0; } else itemlist_clear(&fy); } else { itemlist_clear(&fy); if (all) { Row *e = row_add(b, "For you", 0, 0); if (e) e->hidden = 0; } }
       if (b->n > n0) { Row *e = &b->rows[b->n - 1]; snprintf(e->key, sizeof e->key, "%s", slots[si].key); e->dim = slots[si].hidden != 0; } continue; }
     if (slots[si].kind == HS_TOP_FILMS || slots[si].kind == HS_TOP_SERIES) { Row *r = row_add(b, slots[si].title, 0, 0); if (!r) break; /* Noir's Top 10 (board_noir.inc): filled now if the list is known, else when it comes */
-      r->t10 = slots[si].kind == HS_TOP_SERIES ? 2 : 1; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0; nr_top10_fill(b, r); if (all && !r->items.n) r->hidden = 0; continue; }
+      r->t10 = slots[si].kind == HS_TOP_SERIES ? 2 : 1; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0; r->planOut = slots[si].dropped && !all; nr_top10_fill(b, r); if (all && !r->items.n) r->hidden = 0; if (r->planOut) r->hidden = 1; continue; }
+    if (slots[si].kind >= HS_BECAUSE1 && slots[si].kind <= HS_NEW) { int L = slots[si].kind - HS_BECAUSE1 + TL_BECAUSE1; char t[160]; /* Noir's rows from Taste's lists (core/taste.h taste_list): Because you watched X, Hidden gems, New for you */
+      if (L <= TL_BECAUSE2) { const char *nm = taste_because(L - TL_BECAUSE1); snprintf(t, sizeof t, "%s", nm[0] ? T1("Because you watched {name}", "name", nm) : T("Because you watched")); } else snprintf(t, sizeof t, "%s", T(slots[si].title));
+      Row *r = row_add(b, t, 0, 0); if (!r) break; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0; r->planOut = slots[si].dropped && !all;
+      ItemList l; if (taste_list(L, &l, NULL, 40) > 0) { nr_plan_filter(r->key, &l); r->items = l; r->answered = 1; } else itemlist_clear(&l);
+      r->hidden = (!r->items.n && !all) || r->planOut; continue; }
     if (slots[si].kind < 3) { int n0 = b->n; board_special_row(b, kp, nk, slots[si].kind);
       if (b->n == n0 && all) { Row *e = row_add(b, slots[si].title, slots[si].kind < 2, 0); if (e) { e->round = slots[si].kind == 2; e->hidden = 0; } } /* (editing: an empty one still has its place to move) */
       if (b->n > n0) { Row *e = &b->rows[b->n - 1]; snprintf(e->key, sizeof e->key, "%s", slots[si].key); e->dim = slots[si].hidden != 0; } continue; }
     int d = slots[si].d; if (d < 0 || d >= nd) continue;
-    Row *r = row_add(b, defs[d].title, 0, 0); if (!r) break; int ri = (int)(r - b->rows); r->def = defs[d]; r->hasDef = 1; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0;
+    Row *r = row_add(b, defs[d].title, 0, 0); if (!r) break; int ri = (int)(r - b->rows); r->def = defs[d]; r->hasDef = 1; snprintf(r->key, sizeof r->key, "%s", slots[si].key); r->dim = slots[si].hidden != 0; r->planOut = slots[si].dropped && !all;
     int k = -1; for (int j = 0; j < nk && k < 0; j++) if (same_row(&kp[j], r->title, &r->def, 1)) k = j;
-    if (k >= 0) { r->col = kp[k].col; if (kp[k].items.n) { r->answered = 1; r->items = kp[k].items; memset(&kp[k].items, 0, sizeof kp[k].items); row_lcat(r); r->skipAt = kp[k].skipAt; r->more = kp[k].more; r->hidden = 0; continue; } } /* (what it had, kept: not asked again) */
+    if (k >= 0) { r->col = kp[k].col; if (kp[k].items.n) { r->answered = 1; r->items = kp[k].items; memset(&kp[k].items, 0, sizeof kp[k].items); nr_plan_filter(r->key, &r->items); row_lcat(r); r->skipAt = kp[k].skipAt; r->more = kp[k].more; r->hidden = r->planOut || !r->items.n; if (r->col >= r->items.n) r->col = r->items.n ? r->items.n - 1 : 0; continue; } } /* (what it had, kept: not asked again) */
     sb_catalog(&defs[d], on_catalog, tok(b, ri)); }
   if (keep) for (int i = 0; i < b->n; i++) { Row *r = &b->rows[i]; if (r->hasDef || r->closing || r->filt || r->grid) continue; int found = 0;
     for (int j = 0; j < nk && !found; j++) if (same_row(&kp[j], r->title, &r->def, 0)) found = 1;
@@ -898,6 +908,11 @@ static void hero_kick(Board *b) {
   else if (r->shape == SH_TOP && c < 10) { snprintf(t + l, sizeof t - l, "  \xc2\xb7  #%d", c + 1); l = strlen(t); }
   else if (r->t10 && c < 16) { int rk = r->t10rank[c] ? r->t10rank[c] : c + 1; /* Noir's Top 10 (SPEC 4.5): "TOP 10 · #2 IN FILMS TODAY" */
     snprintf(t, sizeof t, "%s  \xc2\xb7  #%d %s", T("Top 10"), rk, r->t10 == 2 ? T("in series today") : T("in films today")); l = strlen(t); }
+  else if (r->home && style_shown() == LY_NOIR) { float vote = 0; char rel[12] = ""; int pk = taste_pick_facts(b->hero.id, &vote, rel, sizeof rel); /* Noir's why line from Taste (SPEC 4.5) */
+    if (!strcmp(r->key, "fy")) { TasteMoment M; taste_moment(&M); if (M.chosen > TMD_FORYOU && M.chosen < TMD_MORE) { snprintf(t + l, sizeof t - l, "  \xc2\xb7  %s", taste_moment_name(M.chosen)); l = strlen(t); } } /* "FOR YOU · THRILLING" */
+    else if (!strcmp(r->key, "gem")) { snprintf(t, sizeof t, "%s", T("Hidden gem")); l = strlen(t); if (pk && vote > 0) { snprintf(t + l, sizeof t - l, "  \xc2\xb7  %.1f %s", vote, T("on TMDB")); l = strlen(t); } } /* "HIDDEN GEM · 7.8 ON TMDB" */
+    else if (!strcmp(r->key, "new") && pk && strlen(rel) >= 7) { static const char *const MON[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" }; int mo = atoi(rel + 5);
+      snprintf(t, sizeof t, "%s", T("New")); l = strlen(t); if (mo >= 1 && mo <= 12) { snprintf(t + l, sizeof t - l, "  \xc2\xb7  %s %.4s", T(MON[mo - 1]), rel); l = strlen(t); } } } /* "NEW · NOVEMBER 2026" */
   text_upper(t, sizeof t); snprintf(b->kick, sizeof b->kick, "%s", t); }
 static const char *hero_key(const Board *b) { static char k[80]; snprintf(k, sizeof k, "logo:%s", b->view.id); return k; } /* (the title shown: the next one waits for its fade) */
 static void hero_put(Board *b) {
@@ -1244,6 +1259,7 @@ static void hero_draw(Board *b) {
 
 /* ---- the screen ---- */
 static void board_enter_k(Board *b) {
+  if (b->kind == 0) nr_plan_enter(b); /* (Noir: a newer row plan applies on the way in, SPEC 4.3) */
   int adCh = b->built && b->adSig != sb_addons_sig(); if (adCh && b->kind == 1) b->nfeat = 0; /* (made with other addons on: another profile's, or one switched since: its rows asked again, nothing kept) */
   int fresh = !b->built || adCh || (b->kind == 0 && b->libVer != lib_version()), keep = b->n > 0 && !adCh;
   if (fresh) { keepItems = b->built && keep && !adCh; b->built = 1; b->libVer = lib_version(); b->adSig = sb_addons_sig(); load_catalog_rows(b, b->kind == 1, keep); keepItems = 0; int rc = 0; for (int i = 0; i < b->n; i++) rc += b->rows[i].hasDef; fprintf(stderr, "[board] %s made: %d catalog rows (addons %08x%s)\n", b->kind ? "Discover" : "Home", rc, b->adSig, adCh ? ", changed" : ""); } /* (built before: only the library moved) */
@@ -2302,11 +2318,11 @@ static const char *const CAT_KEY[NCATS] = { "homeStyle", "accent", "trailerPlace
 static const char *const LAY_NAME[NLAY] = { "Classic", "Cinema", "Unfold", "Noir" }; /* (LY_CLASSIC, LY_CINEMA, LY_UNFOLD, LY_NOIR) */
 static const char *const LAY_VAL[NLAY] = { "0", "1", "3", "4" }; /* (homeStyle's numbers: 2 was Billboard's) */
 static int lastCat = C_LAYOUT; /* yellow opens on the category used last (Layout the first time: yellow was Edit Home) */
-/* the card's switches (an IK_SWITCH's act): Trailers' "On Home", and Noir's own (SPEC 3.7): kickers, the Top 10 rows,
+/* the card's switches (an IK_SWITCH's act): Trailers' "On Home", and Noir's own (SPEC 3.7): the row planner's order, kickers, the Top 10 rows,
    Reduce Motion (Layout, while Noir is the layout kept) and its previews' sound (Trailers). "true" / "false" each */
-enum { SW_TRAILERS, SW_WHY, SW_TOP10, SW_RM, SW_SOUND, SW_N };
-static const char *const SW_KEY[SW_N] = { "bgTrailer", "noirWhy", "noirTop10", "reduceMotion", "noirSound" };
-static const char *const SW_DEF[SW_N] = { "true", "true", "true", "false", "false" };
+enum { SW_TRAILERS, SW_SMART, SW_WHY, SW_TOP10, SW_RM, SW_SOUND, SW_N };
+static const char *const SW_KEY[SW_N] = { "bgTrailer", "noirSmartRows", "noirWhy", "noirTop10", "reduceMotion", "noirSound" };
+static const char *const SW_DEF[SW_N] = { "true", "true", "true", "true", "false", "false" };
 static Tween swK[SW_N]; static int stFitAll; /* (each knob's place; studio_fit_check: every row any layout can show) */
 static int sw_on(int i) { return strcmp(store_get(SW_KEY[i], SW_DEF[i]), "false") != 0; }
 static void sw_tick(float dt) { for (int i = 0; i < SW_N; i++) { tween_to(&swK[i], sw_on(i), 0.16f, EASE_SNAP); tween_tick(&swK[i], dt); } }
@@ -2373,7 +2389,7 @@ static void st_layout(SLay *L, int cat, int confirm) {
     y += 80.0f * ((n - 2 + 4) / 5) - 20 + 18; L->nameY = y; y += 32; L->h = y + 26; return;
   case C_LAYOUT: for (int i = 0; i < NLAY; i++) y += si_row(L, IK_OPT, 0, y, LAY_NAME[i], LAY_VAL[i]) + 12;
     y += si_row(L, IK_STEP, 0, y, "Size", NULL) + 12;
-    if (stFitAll || !strcmp(st_kept(C_LAYOUT), "4")) { y += si_row(L, IK_SWITCH, SW_WHY, y, "Show why", NULL) + 12; y += si_row(L, IK_SWITCH, SW_TOP10, y, "Top 10 rows", NULL) + 12; y += si_row(L, IK_SWITCH, SW_RM, y, "Reduce motion", NULL) + 12; } /* (Noir kept: its own switches) */
+    if (stFitAll || !strcmp(st_kept(C_LAYOUT), "4")) { y += si_row(L, IK_SWITCH, SW_SMART, y, "Smart row order", NULL) + 12; y += si_row(L, IK_SWITCH, SW_WHY, y, "Show why", NULL) + 12; y += si_row(L, IK_SWITCH, SW_TOP10, y, "Top 10 rows", NULL) + 12; y += si_row(L, IK_SWITCH, SW_RM, y, "Reduce motion", NULL) + 12; } /* (Noir kept: its own switches) */
     y += si_row(L, IK_ACT, A_RESET, y, "Reset Home", NULL) + 12; break;
   case C_ROWS: y += si_row(L, IK_ACT, A_ARRANGE, y, "Arrange rows", NULL) + 12; if (home_rows_only()) y += si_row(L, IK_ACT, A_RESET, y, "Reset Home", NULL) + 12; break;
   case C_TRAILERS: { int off = !strcmp(store_get("bgTrailer", settings_look_default("bgTrailer")), "false");
@@ -2490,9 +2506,9 @@ static void arr_load(void) { /* the slots again (a row moved or hidden): each on
   for (int i = 0; i < ED.nsl && i < MAXROWS + 3; i++) { int f = -1; if (ED.arr) for (int j = 0; j < on && f < 0; j++) if (!strcmp(ok[j], ED.sl[i].key)) f = j;
     if (f >= 0) { ED.dT[i] = ot[f]; ED.hidAt[i] = oh[f]; } else { tween_set(&ED.dT[i], ED.sl[i].hidden ? 1 : 0); ED.hidAt[i] = -10; } } }
 static int arr_slot(const char *key) { for (int i = 0; i < ED.nsl; i++) if (!strcmp(ED.sl[i].key, key)) return i; return -1; }
-static void arr_save(void) { /* homeLayout: the keys in order, the hidden ones */
-  cJSON *o = cJSON_CreateObject(), *ord = cJSON_AddArrayToObject(o, "o"), *hid = cJSON_AddArrayToObject(o, "h");
-  for (int i = 0; i < ED.nsl; i++) { if (!ED.sl[i].key[0]) continue; cJSON_AddItemToArray(ord, cJSON_CreateString(ED.sl[i].key)); if (ED.sl[i].hidden) cJSON_AddItemToArray(hid, cJSON_CreateString(ED.sl[i].key)); }
+static void arr_save(const char *touched) { /* homeLayout: the keys in order, the hidden ones, and those the person moved or hid ("m": Noir's planner leaves them where they were put) */
+  cJSON *o = cJSON_CreateObject(), *ord = cJSON_AddArrayToObject(o, "o"), *hid = cJSON_AddArrayToObject(o, "h"), *mv = cJSON_AddArrayToObject(o, "m");
+  for (int i = 0; i < ED.nsl; i++) { if (!ED.sl[i].key[0]) continue; cJSON_AddItemToArray(ord, cJSON_CreateString(ED.sl[i].key)); if (ED.sl[i].hidden) cJSON_AddItemToArray(hid, cJSON_CreateString(ED.sl[i].key)); if (ED.sl[i].touched || (touched && !strcmp(touched, ED.sl[i].key))) cJSON_AddItemToArray(mv, cJSON_CreateString(ED.sl[i].key)); }
   char *t = cJSON_PrintUnformatted(o); cJSON_Delete(o); if (t) { store_set("homeLayout", t); free(t); } }
 /* Home's rows made again from the order as it is now, the selection on the row of that key (it does not move on screen:
    the layouts' pages are put, not glided) */
@@ -2516,7 +2532,7 @@ static void arr_leave(Board *b) { ed_unpick(0); ED.arr = 0; ED.eye = 0; editAll 
 static void arr_move(Board *b, int dir) { int n = first_visible_row(b, b->rowIdx + dir, dir), i = ED.ai, j = n >= 0 ? arr_slot(b->rows[n].key) : -1;
   if (n < 0 || i < 0 || j < 0 || i >= ED.nsl) { nudge_start(&b->nudge, dir > 0 ? K_DOWN : K_UP); return; }
   float hC = ov_rh(&b->rows[b->rowIdx]) + OV_GAP, hP = ov_rh(&b->rows[n]) + OV_GAP; char pk[80]; snprintf(pk, sizeof pk, "%s", b->rows[n].key);
-  HomeSlot t = ED.sl[i]; if (j > i) memmove(&ED.sl[i], &ED.sl[i + 1], sizeof t * (size_t)(j - i)); else memmove(&ED.sl[j + 1], &ED.sl[j], sizeof t * (size_t)(i - j)); ED.sl[j] = t; ED.ai = j; arr_save();
+  HomeSlot t = ED.sl[i]; if (j > i) memmove(&ED.sl[i], &ED.sl[i + 1], sizeof t * (size_t)(j - i)); else memmove(&ED.sl[j + 1], &ED.sl[j], sizeof t * (size_t)(i - j)); ED.sl[j] = t; ED.ai = j; arr_save(t.key);
   { int q = ed_i(pk); if (q >= 0) { tween_set(&ED.yT[q], hC * dir); tween_to(&ED.yT[q], 0, 0.26f, EASE_CSS_EASE); } q = ed_i(t.key); if (q >= 0) { tween_set(&ED.yT[q], -hP * dir); tween_to(&ED.yT[q], 0, 0.26f, EASE_CSS_EASE); } } /* (both glide from where they stood: the one passed round the carried one) */
   arr_reflow(b, t.key); app_edit_kick(dir, 0.6f); sound_play(SND_FOCUS); }
 static int arr_key(Board *b, int k) {
@@ -2529,7 +2545,7 @@ static int arr_key(Board *b, int k) {
     else nudge_start(&b->nudge, k);
     return 1; }
   if (k == K_UP || k == K_DOWN) { int d = k == K_DOWN ? 1 : -1, n = first_visible_row(b, b->rowIdx + d, d); if (n >= 0) { uf_carry(b, b->rowIdx, n); b->rowIdx = n; arr_sync(b); hero_soon(b, hs_ms(b)); sound_play(SND_FOCUS); } else nudge_start(&b->nudge, k); } /* (from row to row, as on Home) */
-  else if (k == (app_rtl() ? K_LEFT : K_RIGHT)) { HomeSlot *sl = &ED.sl[ED.ai]; char key[80]; snprintf(key, sizeof key, "%s", sl->key); sl->hidden = !sl->hidden; int hid = sl->hidden; if (ED.ai < MAXROWS + 3) ED.hidAt[ED.ai] = app_now(); arr_save(); arr_reflow(b, key); app_edit_kick(hid ? -1 : 1, 0.75f); sound_play(SND_TOGGLE); } /* (Right: hidden or shown at once, where it stands) */
+  else if (k == (app_rtl() ? K_LEFT : K_RIGHT)) { HomeSlot *sl = &ED.sl[ED.ai]; char key[80]; snprintf(key, sizeof key, "%s", sl->key); sl->hidden = !sl->hidden; int hid = sl->hidden; if (ED.ai < MAXROWS + 3) ED.hidAt[ED.ai] = app_now(); arr_save(key); arr_reflow(b, key); app_edit_kick(hid ? -1 : 1, 0.75f); sound_play(SND_TOGGLE); } /* (Right: hidden or shown at once, where it stands) */
   else if (k == K_OK) { ed_pick(); sound_play(SND_HOLD); }
   else if (k == K_BACK) { arr_leave(b); sound_play(SND_TAB); }
   return 1; }
@@ -2559,7 +2575,7 @@ static void st_leave_quiet(void) { if (!ED.on) return; extern float topnav_editk
 static void st_close(Board *b) { st_finish(b, 0); }
 static void st_reset_all(Board *b) { store_preview_clear(); store_set("homeLayout", "");
   if (!home_rows_only()) { static const char *const K[] = { "accent", "clockFormat", "spoilers", "ssDelay", "bgTrailer", "trailerPlace", "bgTrailerVol" }; store_set("homeScale", "100"); store_set("homeStyle", "0"); for (size_t i = 0; i < sizeof K / sizeof K[0]; i++) store_set(K[i], settings_look_default(K[i]));
-    for (int i = SW_WHY; i < SW_N; i++) if (i != SW_RM) store_set(SW_KEY[i], SW_DEF[i]); } /* (Noir's Home switches too; Reduce Motion stays: it is the person's, not Home's) */
+    for (int i = SW_SMART; i < SW_N; i++) if (i != SW_RM) store_set(SW_KEY[i], SW_DEF[i]); } /* (Noir's Home switches too; Reduce Motion stays: it is the person's, not Home's) */
   board_home_relayout(); int n = first_visible_row(b, 0, 1); if (b->rowIdx >= b->n || b->rows[b->rowIdx].shelved) b->rowIdx = n >= 0 ? n : 0; app_edit_kick(-1, 1); fprintf(stderr, "[home] studio: reset\n"); }
 static void st_scale(Board *b, int k) { int v = atoi(store_get("homeScale", "100")), mx = scale_max(); if (v < 40 || v > 130) v = 100; if (v > mx) v = mx; v += (k == K_RIGHT ? 10 : -10); if (v < 40 || v > mx) { nudge_start(&b->nudge, k); return; } char t[8]; snprintf(t, sizeof t, "%d", v); store_set("homeScale", t); board_home_rescale(); app_edit_kick(k == K_RIGHT ? 1 : -1, 1); sound_play(SND_TOGGLE); }
 static void st_volume(Board *b, int k) { const char *v[10]; int n = settings_choices("bgTrailerVol", v, NULL, 10), ci = 0; const char *cur = store_get("bgTrailerVol", settings_look_default("bgTrailerVol")); for (int i = 0; i < n; i++) if (!strcmp(v[i], cur)) ci = i;
@@ -2584,7 +2600,7 @@ static int edit_key(Board *b, int k) {
     if (t->kind == IK_OPT || t->kind == IK_SW || t->kind == IK_TILE) st_commit(b, t);
     else if (t->kind == IK_SWITCH) { int on = sw_on(t->act); store_set(SW_KEY[t->act], on ? "false" : "true"); sound_play(SND_TOGGLE);
       if (t->act == SW_TRAILERS) { btr_key(0); app_edit_kick(on ? -1 : 1, 0.7f); } /* (off: any preview stops) */
-      else if (t->act == SW_TOP10) board_home_relayout(); /* (its two rows come or go) */
+      else if (t->act == SW_TOP10 || t->act == SW_SMART) board_home_relayout(); /* (the Top 10 rows come or go; the rows take the person's own order, or the plan's) */
       fprintf(stderr, "[home] studio: switch %d %s\n", t->act, on ? "off" : "on"); }
     else if (t->kind == IK_ACT) {
       if (t->act == A_ARRANGE) arr_enter(b);
