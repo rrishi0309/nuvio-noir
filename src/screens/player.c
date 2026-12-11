@@ -13,6 +13,7 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/diag.h"
+#include "core/fmtfacts.h"
 #include "core/trackorder.h"
 #include "core/net.h"
 #include "core/prefetch.h"
@@ -154,74 +155,6 @@ static const char *res_of_video(int w, int h) {
   if (w >= 1150 || h >= 650)
     return "720p";
   return "SD";
-}
-static void hdr_of(const char *label, char *out, size_t cap) {
-  char s[640];
-  lower(label, s, sizeof s);
-  for (char *c = s; *c; c++)
-    if (*c == '.' || *c == '_')
-      *c = ' ';
-  int dv = has_word(s, "dv") || has_word(s, "dovi") || strstr(s, "dolby vision");
-  out[0] = 0;
-  if (dv)
-    snprintf(out, cap, "DV");
-  const char *h = strstr(s, "hdr10+") || strstr(s, "hdr10 plus") || has_word(s, "hdr10p") ? "HDR10+"
-                  : has_word(s, "hdr10")                                                  ? "HDR10"
-                  : (has_word(s, "hdr") && !dv)                                           ? "HDR"
-                  : has_word(s, "hlg")                                                    ? "HLG"
-                                                                                          : "";
-  if (*h) {
-    size_t l = strlen(out);
-    snprintf(out + l, cap - l, "%s%s", l ? " · " : "", h);
-  }
-}
-static void audio_of(const char *label, char *out, size_t cap) {
-  char s[640];
-  lower(label, s, sizeof s);
-  for (char *c = s; *c; c++)
-    if (*c == '.' || *c == '_')
-      *c = ' ';
-  const char *au = "";
-  if (strstr(s, "truehd"))
-    au = "TrueHD";
-  else if (strstr(s, "dts-x") || strstr(s, "dts x") || strstr(s, "dtsx"))
-    au = "DTS:X";
-  else if (strstr(s, "dts-hd ma") || strstr(s, "dts-hd-ma") || strstr(s, "dts hd ma") || strstr(s, "dts-ma") ||
-           strstr(s, "dtshd ma"))
-    au = "DTS-HD MA";
-  else if (strstr(s, "dts-hd") || strstr(s, "dts hd") || strstr(s, "dtshd"))
-    au = "DTS-HD";
-  else if (has_word(s, "dts"))
-    au = "DTS";
-  else if (has_word(s, "ddp") || strstr(s, "dd+") || strstr(s, "e-ac-3") || strstr(s, "e-ac3") || strstr(s, "eac3") ||
-           strstr(s, "dolby digital plus"))
-    au = "EAC3";
-  else if (has_word(s, "dd") || strstr(s, "ac-3") || has_word(s, "ac3") || strstr(s, "dolby digital"))
-    au = "AC3";
-  else if (has_word(s, "aac") || strstr(s, "aac2"))
-    au = "AAC";
-  else if (has_word(s, "opus"))
-    au = "Opus";
-  else if (has_word(s, "flac"))
-    au = "FLAC";
-  else if (has_word(s, "mp3"))
-    au = "MP3";
-  char ch[8] = "";
-  for (const char *p = s; *p; p++)
-    if (p[0] >= '1' && p[0] <= '9' && (p[1] == '.' || p[1] == ' ') && (p[2] == '0' || p[2] == '1') &&
-        !isdigit((unsigned char)p[3]) && (p == s || (!isdigit((unsigned char)p[-1]) && p[-1] != '.'))) {
-      snprintf(ch, sizeof ch, "%c.%c", p[0], p[2]);
-      break;
-    }
-  int atmos = strstr(s, "atmos") != NULL;
-  if (*au && atmos)
-    snprintf(out, cap, "%s Atmos%s%s", au, ch[0] ? " " : "", ch);
-  else if (!*au && atmos)
-    snprintf(out, cap, "Atmos");
-  else if (*au)
-    snprintf(out, cap, "%s%s%s", au, ch[0] ? " " : "", ch);
-  else
-    out[0] = 0;
 }
 static void fmt_time(double s, char *out, size_t cap) {
   int t = s < 0 ? 0 : (int)s, h = t / 3600, m = (t % 3600) / 60, x = t % 60;
@@ -592,7 +525,7 @@ static struct {
   int marked;
   char aspect[8];
   const char *res;
-  char infoKey[256], health[192];
+  char infoKey[1300], health[192], healthFormat[96];
   double healthAt;
   int healthStats;
   int pausedShown;
@@ -7033,28 +6966,6 @@ int player_health_stats(void) {
   return P.open && !P.closing && P.healthStats;
 }
 
-static void health_update(void) {
-  if (now_() < P.healthAt)
-    return;
-  P.healthAt = now_() + 0.5;
-  const char *picture = T("Picture mode unreported"), *audio = T("Atmos unreported");
-  char hdr[32];
-  if (video_hdr(hdr, sizeof hdr))
-    picture = strcasestr(hdr, "dolby") ? T("Dolby Vision active") : T("Dolby Vision inactive");
-#if SB_WEBOS
-  VidDolbyReport v;
-  video_dolby_report(&v);
-  int declared = v.hasResult && !strcmp(v.declared, "ATMOS");
-  SoundImmersive reported = sound_immersive(v.audioImmersive);
-  if (reported == SOUND_IMMERSIVE_ATMOS)
-    audio = T("TV reports Atmos");
-  else if (declared)
-    audio = v.result == 0 ? T("Atmos declared") : T("Atmos declaration attempted");
-  else if (reported == SOUND_IMMERSIVE_NONE)
-    audio = T("TV reports no Atmos");
-#endif
-  snprintf(P.health, sizeof P.health, "%s · %s", picture, audio);
-}
 static void draw_osd(void);
 static void draw_tray(void);
 static float tdp(void);
@@ -7864,32 +7775,56 @@ static void chips_in(void) {
     P.chip[i].xAt = 0;
   }
 }
+static void health_update(void) {
+  if (now_() < P.healthAt)
+    return;
+  P.healthAt = now_() + 0.5;
+  const char *picture = T("Picture mode unreported"), *audio = T("Atmos unreported"), *range = "";
+  char hdr[32];
+  if (video_hdr(hdr, sizeof hdr) && *hdr && strcasecmp(hdr, "unknown")) {
+    int dv = strcasestr(hdr, "dolby") != NULL || !strcasecmp(hdr, "DV");
+    picture = T(dv ? "Dolby Vision active" : "Dolby Vision inactive");
+    range = dv ? "Dolby Vision" : !strcasecmp(hdr, "none") ? "" : hdr;
+  }
+#if SB_WEBOS
+  VidDolbyReport v;
+  video_dolby_report(&v);
+  int declared = v.hasResult && !strcmp(v.declared, "ATMOS");
+  SoundImmersive reported = sound_immersive(v.audioImmersive);
+  if (reported == SOUND_IMMERSIVE_ATMOS)
+    audio = T("TV reports Atmos");
+  else if (declared)
+    audio = v.result == 0 ? T("Atmos declared") : T("Atmos declaration attempted");
+  else if (reported == SOUND_IMMERSIVE_NONE)
+    audio = T("TV reports no Atmos");
+  else if (v.hasResult && !strcmp(v.declared, "none"))
+    audio = T("Atmos not declared");
+#endif
+  snprintf(P.health, sizeof P.health, "%s · %s", picture, audio);
+  VidTrack track = audio_playing_report();
+  FmtChip format;
+  fmtfacts_track(track.codec, track.channels, -1, 0, &format);
+  const char *codec = format.state == FMT_EXACT ? format.text : "";
+  char words[sizeof P.healthFormat];
+  snprintf(words, sizeof words, "%.27s%s%.60s", range, *range && *codec ? " · " : "", codec);
+  if (strcmp(words, P.healthFormat)) {
+    snprintf(P.healthFormat, sizeof P.healthFormat, "%s", words);
+    P.infoKey[0] = 0;
+  }
+}
 static void info_update(void) {
   if (P.isTrailer) {
     P.nchip = 0;
     return;
   }
-  char key[256];
-  snprintf(key, sizeof key, "%s|%d|%d%s|%s|%s|%d", P.res ? P.res : "", P.curAud, P.pick.list, P.pick.addon, P.curSub,
-           P.sizeTxt, P.nEmb);
+  health_update();
+  char key[sizeof P.infoKey];
+  snprintf(key, sizeof key, "%.12s|%d|%d%.63s|%.1099s|%.48s|%d", P.res ? P.res : "", P.curAud, P.pick.list,
+           P.pick.addon, P.curSub, P.sizeTxt, P.nEmb);
   if (!strcmp(key, P.infoKey))
     return;
   int first = !P.infoKey[0];
   snprintf(P.infoKey, sizeof P.infoKey, "%s", key);
-  char hdr[32], au[48];
-  hdr_of(P.sname, hdr, sizeof hdr);
-  audio_of(P.sname, au, sizeof au);
-  char codec[48];
-  snprintf(codec, sizeof codec, "%s", au);
-  char *sp = strrchr(codec, ' '), chs[8] = "";
-  if (sp && sp[1] >= '0' && sp[1] <= '9' && sp[2] == '.') {
-    snprintf(chs, sizeof chs, "%s", sp + 1);
-    *sp = 0;
-  }
-  char fmt[96];
-  snprintf(fmt, sizeof fmt, "%s%s%s%s", !strncmp(hdr, "DV", 2) ? "Dolby Vision" : hdr,
-           !strncmp(hdr, "DV", 2) ? hdr + 2 : "", hdr[0] && codec[0] ? " · " : "",
-           codec); /* the page's "  ·  " collapses to one space each side */
   char aud[96] = "";
   {
     AudioTracks tracks;
@@ -7906,10 +7841,6 @@ static void info_update(void) {
           snprintf(aud, sizeof aud, "%s", *ln ? ln : tracks.native[i].name);
         }
     }
-  }
-  if (chs[0]) {
-    size_t l = strlen(aud);
-    snprintf(aud + l, sizeof aud - l, "%s%s", l ? " " : "", chs);
   }
   char sub[140] = "";
   if (!strncmp(P.curSub, "emb:", 4)) {
@@ -7942,8 +7873,8 @@ static void info_update(void) {
     nw[n].bold = 1;
     nw[n++].sep = 0;
   }
-  if (fmt[0]) {
-    nw[n].t = fmt;
+  if (P.healthFormat[0]) {
+    nw[n].t = P.healthFormat;
     nw[n].icon = NULL;
     nw[n].bold = 0;
     nw[n++].sep = 0;
@@ -9450,10 +9381,9 @@ static void draw_osd(void) {
              128);
     } /* a quiet line just under the clock's glass, in line with the time */
     if (P.live && !P.isTrailer && !P.healthStats && !nerds_on()) {
-      health_update();
       static TMemo healthWidth;
       float width = fminf(700, tm_width(&healthWidth, P.health, 22, 600, 0) + 38);
-      float x = W - 64 - fsR - width, y = 140;
+      float x = W - 64 - fsR - width, y = 166;
       lglass_shell(x, y, width, 42, 21, RGBA(10, 12, 22, 150), 1);
       text_draw(P.health, x + 19, y + (42 - text_line_height(22)) / 2, 22, 600, WHITE_A(230), 0,
                 width - 38, ALIGN_LEFT);

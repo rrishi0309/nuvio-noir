@@ -948,6 +948,7 @@ static void layout(void) {
   float y = 0;
   int lastQuality = -2;
   FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
+  in.title = S.title;
   const char *sound = T("Sound output unknown");
 #if SB_WEBOS
   const SoundPath *path = best_sound_path();

@@ -281,7 +281,19 @@ int main(void) {
   assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &sharp);
   in.pass = SOUND_PASS_TRUEHD;
   assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &trhd);
+  in.keepDv7 = 1;
+  chip(facts("DV 7 TrueHD Atmos", "fixture.mkv").range, FMT_FALLBACK, "DV 7 > HDR10");
+  in.keepDv7 = 0;
   in.pass = 0;
+  TvCaps withoutAv1 = c6;
+  withoutAv1.av1 = 0;
+  in.caps = &withoutAv1;
+  Stream unsupported = { .name = "2160p AV1 HDR10 AAC", .url = "http://fixture.invalid/av1.mp4" };
+  Stream usable = { .name = "1080p AAC", .url = "http://fixture.invalid/usable.mp4" };
+  const Stream *mixed[] = { &unsupported, &usable };
+  assert(fmtfacts_pick(mixed, 2, &in, NULL, 1) == &usable);
+  assert(!fmtfacts_pick(mixed, 1, &in, NULL, 1));
+  in.caps = &c6;
   strip_tests();
   puts("Format facts passed");
 }

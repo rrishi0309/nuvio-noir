@@ -448,9 +448,10 @@ static void detail_warm_tick(void) {
   }
   if (!*vid)
     return;
-  if (!detailWarm.started && now >= detailWarm.at && !streams_open()) {
+  if (!detailWarm.started && now >= detailWarm.at) {
     detailWarm.started = 1;
-    sb_streams_warm(D.p.it.type, vid);
+    if (!streams_open())
+      sb_streams_warm(D.p.it.type, vid);
     player_warm_skips(D.p.it.type, ID(), vid);
   }
   unsigned v = sb_streams_warm_version(), l = audiolang_version();

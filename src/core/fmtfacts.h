@@ -14,8 +14,10 @@ typedef struct {
   unsigned pass; /* best_audio_passthrough(), or sound_path_caps() */
   int dtsMode, dtsUnavailable; /* DTS override and whether the device has ruled out native DTS */
   int nativeDvMkv; /* best_native_dv_mkv(), when the firmware release is known */
+  int keepDv7, forceDvRestream; /* Dolby Vision routing settings */
   int (*learned)(const char *what); /* best_learned() or supplied answers, -1 unknown */
   double durMin, mbps; /* 0 means unknown */
+  const char *title; /* optional title to trim from the release label */
   const char *audioLang; /* best_set_langs()'s audio setting, defaults to English */
   FmtRoute route;
   int noAtmos; /* the selected sound path cannot be expected to carry Atmos */

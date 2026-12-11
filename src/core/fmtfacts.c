@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef SB_BEST_PURE
+#include "core/store.h"
 #include "platform/plat.h"
 
 FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
@@ -14,6 +15,10 @@ FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
                        .nativeDvMkv = best_native_dv_mkv(plat_device_name()), .durMin = durMin,
                        .mbps = best_net_mbps(), .audioLang = audioLang, .immersive = -1 };
 #if SB_WEBOS
+  const char *route = store_get("dvRoute", "auto");
+  in.keepDv7 = !strcmp(route, "direct") || (!strcmp(route, "auto") &&
+               (best_dv_prefer() || !strcmp(store_get("dv7Convert", "true"), "false")));
+  in.forceDvRestream = strcmp(route, "auto") && strcmp(route, "direct");
   const SoundPath *path = best_sound_path();
   in.noAtmos = path->out == SOUND_OUT_ARC ||
                (path->out == SOUND_OUT_EARC && path->digital == SOUND_DIGITAL_PCM);
@@ -86,8 +91,11 @@ static FmtRoute route_of(const Stream *s, const FmtFactsInput *in, const char *l
     return FMT_ROUTE_AUTO;
   if (extension(s->url, ".m3u8", 1))
     return FMT_ROUTE_DIRECT;
-  if (converting || !strcmp(profile, "7"))
+  if (converting || (!strcmp(profile, "7") && !in->keepDv7) ||
+      (!strcmp(profile, "5") && in->forceDvRestream))
     return FMT_ROUTE_LOCAL;
+  if (!strcmp(profile, "7"))
+    return FMT_ROUTE_DIRECT;
   int mkv = extension(s->filename, ".mkv", 0) || extension(s->url, ".mkv", 1) || word_at(label, "mkv");
   if (dv && mkv) {
     if (in->nativeDvMkv && (*profile == '5' || *profile == '8'))
@@ -147,7 +155,9 @@ static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const c
         chip(c, FMT_FALLBACK, "DV 7", "8.1");
       else
         chip(c, seen == 1 ? FMT_EXACT : FMT_UNKNOWN, seen == 1 || p7 ? name : "DV", NULL);
-    } else if (in->caps && in->caps->dv && route == FMT_ROUTE_DIRECT && *prof && !p7)
+    } else if (p7 && in->caps && in->caps->hdr && route == FMT_ROUTE_DIRECT)
+      chip(c, FMT_FALLBACK, "DV 7", "HDR10");
+    else if (in->caps && in->caps->dv && route == FMT_ROUTE_DIRECT && *prof && !p7)
       chip(c, FMT_EXACT, name, NULL);
     else if (base && in->caps && !in->caps->dv && in->caps->hdr)
       chip(c, FMT_FALLBACK, "DV", "HDR10");
@@ -289,7 +299,7 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   if (in->audioLang)
     snprintf(langs.pri, sizeof langs.pri, "%s", in->audioLang);
   StreamTags tags;
-  best_stream_tags(s, &langs, NULL, &tags);
+  best_stream_tags(s, &langs, in->title, &tags);
   const char *prof = !strncmp(hdr, "DV", 2) ? dv_profile(label) : "";
   best_audio_of(label, audio, sizeof audio);
   if (!audio[0] && word_at(label, "LPCM"))
@@ -307,6 +317,8 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   FmtRoute route = in->route == FMT_ROUTE_AUTO
                        ? route_of(s, in, label, !strncmp(hdr, "DV", 2), prof, convert && !namedCompanion)
                        : in->route;
+  if (!in->observed && !strcmp(prof, "7") && codec == SOUND_TRUEHD && receiver)
+    route = FMT_ROUTE_DIRECT;
   const char *res = best_res_of(label);
   chip(&out->res, *res ? FMT_EXACT : FMT_UNKNOWN, res, NULL);
   if (*res && in->caps && in->caps->maxRes) {
@@ -336,7 +348,9 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   const TvCaps anyPanel = { .maxRes = 2160, .hdr = 1, .dv = 1, .av1 = 1, .dts = 1, .truehd = 1 };
   BestRate rate;
   int eligible = best_rate(s, in->caps ? in->caps : &anyPanel, in->mbps, in->durMin, &rate);
-  out->out |= hi10 || (av1 && in->caps && !in->caps->av1) || (!out->needsDownload && !eligible);
+  int dv5WithoutDv = !strcmp(prof, "5") && in->caps && !in->caps->dv;
+  out->out |= hi10 || dv5WithoutDv || (av1 && in->caps && !in->caps->av1) ||
+              (!out->needsDownload && !eligible) || (eligible && rate.mute && out->audio.state == FMT_UNKNOWN);
   snprintf(out->release, sizeof out->release, "%s", tags.release);
   snprintf(out->addon, sizeof out->addon, "%s", s->addon);
   if (tags.sizeMB >= 1024)
@@ -397,27 +411,30 @@ const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInpu
                            int preferDvAtmos) {
   if (n <= 0)
     return NULL;
-  BestRate rate;
-  const Stream *best = best_pick_l(list, n, in->durMin, in->caps, in->mbps, &rate, langs);
-  if (!best || !preferDvAtmos)
-    return best;
-  const Stream **preferred = malloc((size_t)n * sizeof *preferred);
-  if (!preferred)
-    return best;
-  int count = 0, fits = best_rate_fits(&rate);
+  const Stream **eligible = calloc((size_t)n * 2, sizeof *eligible);
+  if (!eligible)
+    return NULL;
+  const Stream **preferred = eligible + n;
+  int count = 0, nDolby = 0;
   for (int i = 0; i < n; i++) {
     const Stream *s = list[i];
     if (!s || !s->url[0])
       continue;
     FmtFacts f;
     fmtfacts(s, in, &f);
-    if (!f.out && !f.needsDownload && f.dvHere && f.atmosHere &&
-        (!fits || (best_rate(s, in->caps, in->mbps, in->durMin, &rate) && best_rate_fits(&rate))))
-      preferred[count++] = s;
+    if (f.out || f.needsDownload)
+      continue;
+    eligible[count++] = s;
+    if (preferDvAtmos && f.dvHere && f.atmosHere)
+      preferred[nDolby++] = s;
   }
-  const Stream *dolby = best_pick_l(preferred, count, in->durMin, in->caps, in->mbps, NULL, langs);
-  free(preferred);
-  return dolby ? dolby : best;
+  BestRate baseRate, dolbyRate;
+  const Stream *best = best_pick_l(eligible, count, in->durMin, in->caps, in->mbps, &baseRate, langs);
+  const Stream *dolby = best_pick_l(preferred, nDolby, in->durMin, in->caps, in->mbps, &dolbyRate, langs);
+  if (dolby && (!best || !best_rate_fits(&baseRate) || best_rate_fits(&dolbyRate)))
+    best = dolby;
+  free(eligible);
+  return best;
 }
 
 /* ---- the player (SPEC 5.5): the TV's reports first, then the app's decisions; the label alone is unknown ---- */
