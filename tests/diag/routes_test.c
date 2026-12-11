@@ -15,6 +15,7 @@
 static const char *dataDir;
 static time_t jump;
 static unsigned randomCalls;
+static int randomFails;
 
 const char *plat_data_dir(void) { return dataDir; }
 const char *plat_device_name(void) { return "test"; }
@@ -22,6 +23,8 @@ const char *update_current(void) { return "test"; }
 Uint32 SDL_GetTicks(void) { return 0; }
 int httpd_diag_start(void) { return 1; }
 int plat_random(void *out, int n) {
+  if (randomFails)
+    return 0;
   memset(out, (int)++randomCalls, (size_t)n);
   return 1;
 }
@@ -161,7 +164,11 @@ static void routes(void) {
   assert(access(file, F_OK) != 0);
   jump = 0;
   assert(diag_set(8) && diag_token(wrong) && strcmp(key, wrong));
-  assert(diag_set(0) && !diag_token(wrong));
+  randomFails = 1;
+  assert(!diag_set(2) && !diag_token(wrong));
+  assert(access(file, F_OK) != 0);
+  randomFails = 0;
+  assert(diag_set(0));
   request(LOOPBACK, "GET", key, "status.json", NULL, 404);
   assert(diag_set(2));
   /* Exercise the rotation header, leaving a still-enabled session for the next process. */

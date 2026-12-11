@@ -27,6 +27,12 @@ unsigned net_account(const char *url, const char *headers, const char *body, int
   return ++count;
 }
 
+static int random_ok = 1;
+int plat_random(void *buffer, int n) {
+  assert(n == 20);
+  memset(buffer, 0xa5, (size_t)n);
+  return random_ok;
+}
 void lib_invalidate(void) {}
 void recs_account_changed(void) {}
 const char *plat_device_name(void) { return "fixture"; }
@@ -130,6 +136,7 @@ static void abandoned_login(int exchanging) {
   unsigned start = count;
   nv_qr_start(done, &ok);
   reply(start, 200, "{\"access_token\":\"anon\"}");
+  assert(strstr(requests[start + 1].body, "\"p_device_nonce\":\"a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5\""));
   reply(start + 1, 200, "{\"device_code\":\"dc\",\"user_code\":\"user\",\"verification_uri_complete\":\"https://account.invalid\"}");
   assert(ok == 1);
   unsigned poll = count;
@@ -148,9 +155,19 @@ static void abandoned_login(int exchanging) {
   assert(count == after && !nv_signed_in() && ok == -1);
 }
 
+static void qr_random_failure(void) {
+  int ok = -1;
+  unsigned before = count;
+  random_ok = 0;
+  nv_qr_start(done, &ok);
+  random_ok = 1;
+  assert(ok == 0 && count == before && !*nv_qr_code() && !*nv_qr_link());
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
+  assert(!setenv("SB_NV_KEY", "k", 1));
   unsetenv("SB_NV_URL2");
   store_init(argv[1]);
   logout(1, "4102444800"); /* Settings sign-out with a selected profile */
@@ -160,5 +177,6 @@ int main(int argc, char **argv) {
   profile_locks();
   abandoned_login(0);
   abandoned_login(1);
+  qr_random_failure();
   puts("account session and profile tests passed");
 }

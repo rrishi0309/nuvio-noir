@@ -431,14 +431,13 @@ const char *nv_qr_link(void) {
 double nv_qr_poll_s(void) {
   return qrPoll;
 }
-static void make_nonce(void) {
-  static const char A[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-  unsigned s = (unsigned)time(NULL) ^ SDL_GetTicks() * 2654435761u;
-  for (int i = 0; i < 40; i++) {
-    s = s * 1103515245u + 12345u;
-    qrNonce[i] = A[(s >> 16) % 36];
-  }
-  qrNonce[40] = 0;
+static int make_nonce(void) {
+  unsigned char random[20];
+  if (!plat_random(random, sizeof random))
+    return 0;
+  for (size_t i = 0; i < sizeof random; i++)
+    snprintf(qrNonce + 2 * i, 3, "%02x", random[i]);
+  return 1;
 }
 static void on_qr_session(int st, const cJSON *j, void *ud) {
   Box *x = ud;
@@ -464,7 +463,6 @@ static void on_qr_session(int st, const cJSON *j, void *ud) {
   free(x);
 }
 static void start_session(Box *x) {
-  make_nonce();
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "p_device_nonce", qrNonce);
   cJSON_AddStringToObject(p, "p_redirect_base_url", nvLinkBase);
@@ -494,15 +492,18 @@ static void on_anon(int st, const cJSON *j, void *ud) {
 }
 void nv_qr_start(NvDoneCb cb, void *ud) {
   nv_login_cancel();
+  if (!nv_configured()) {
+    cb(0, "This build has no Nuvio settings", ud);
+    return;
+  }
+  if (!make_nonce()) {
+    cb(0, "Couldn\xe2\x80\x99t create a secure code. Try again.", ud);
+    return;
+  }
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
   x->attempt = loginGen;
-  if (!nv_configured()) {
-    cb(0, "This build has no Nuvio settings", ud);
-    free(x);
-    return;
-  }
   cJSON *b = cJSON_CreateObject();
   cJSON *d = cJSON_AddObjectToObject(b, "data");
   cJSON_AddStringToObject(d, "tv_client", "webos");

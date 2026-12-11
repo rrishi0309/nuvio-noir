@@ -147,7 +147,7 @@ static void start_qr(void) {
     net_account("https://link.stremio.com/api/create", NULL, NULL, 20000, on_create, (void *)loginAttempt);
 }
 static void set_service(int v) { /* only the chosen service is asked: a Stremio user never reaches Nuvio's server */
-  if (v == L.svc || (v && !nv_configured()) || L.done || L.loadingProfiles || L.adding)
+  if ((v == L.svc && (L.qrOk || !L.stat[0])) || (v && !nv_configured()) || L.done || L.loadingProfiles || L.adding)
     return;
   cancel_attempt();
   L.svc = v;
