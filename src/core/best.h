@@ -66,6 +66,7 @@ typedef struct {
                place: the addon's place in the account's addon order (0 when the caller has none) */
 /* 0 = the stream is left out (a cam, an uncached debrid file, a thin swarm, above the panel) */
 int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out);
+int best_rate_fits(const BestRate *r); /* the same bandwidth headroom used by the picker */
 StreamCache best_stream_cache_label(const char *name, const char *description);
 /* the pick among n streams: the panel's own resolution first, then lower ones, each only among streams the line
    carries, and in each the ones whose sound plays here before the DTS / TrueHD-only ones; NULL when nothing is left. c

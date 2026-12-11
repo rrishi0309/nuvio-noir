@@ -557,7 +557,7 @@ static struct {
     int dv, copyA, dvTried, dvSeen; /* dv: the Dolby Vision profile sent through the local stream (7 or 5), else 0 */
     int dvOut; /* the profile the local stream signals (0 none) */
     int fmp4, joc; /* CMAF route, and JOC from the copied audio packets */
-    char copiedCodec[16];
+    char copiedCodec[16], dvInfo[104];
     double dvAt;
     int fellBack; /* the sound couldn't be converted: the original stream plays the TV's own way, no conversion again */
     int prevPick; /* the file track the TV was playing before one picked in Audio was converted, plus one */
@@ -2410,7 +2410,8 @@ static int audio_file_default(const AudioTracks *a) {
     }
   }
   /* The original selection decides the language. Prefer playable Atmos within that language. */
-  int hi = -1, selected = pick;
+  int hi = -2, selected = pick;
+  int preferCompanion = aud_convert_needed(a->file[pick].codec);
   unsigned pass = best_audio_passthrough();
   const char *lang = a->file[pick].lang;
   for (int i = 0; i < a->nFile; i++) {
@@ -2418,7 +2419,9 @@ static int audio_file_default(const AudioTracks *a) {
       continue;
     int j = a->map[i], codec = sound_codec(a->file[i].codec);
     int atmos = (j >= 0 && a->native[j].atmos) || aud_atmos_named(a->file[i].name);
-    int quality = aud_convert_needed(a->file[i].codec) ? 0 : sound_atmos_priority(codec, atmos, pass, 0);
+    int quality = aud_convert_needed(a->file[i].codec) ? -1 : 4 * sound_atmos_priority(codec, atmos, pass, 0);
+    if (quality >= 0 && preferCompanion)
+      quality += codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3;
     if (quality > hi || (quality == hi && i == pick)) {
       hi = quality;
       selected = i;
@@ -2428,6 +2431,28 @@ static int audio_file_default(const AudioTracks *a) {
 }
 static int audio_native_current(void) {
   return P.curAud >= 0 ? P.curAud : video_audio_current();
+}
+static VidTrack audio_playing_report(void) {
+  VidTrack report = { 0 };
+#if SB_WEBOS
+  int have = video_audio_report(&report);
+  int idx = have ? report.idx : audio_native_current();
+#else
+  int idx = audio_native_current();
+#endif
+  if (!report.codec[0] || !report.channels) {
+    VidTrack tracks[AUDIO_MAX];
+    int n = video_audio_tracks(tracks, AUDIO_MAX);
+    for (int i = 0; i < n; i++)
+      if (tracks[i].idx == idx) {
+        if (!report.codec[0])
+          snprintf(report.codec, sizeof report.codec, "%s", tracks[i].codec);
+        if (!report.channels)
+          report.channels = tracks[i].channels;
+        break;
+      }
+  }
+  return report;
 }
 static int audio_file_current(const AudioTracks *a) {
   if (P.dts.conv)
@@ -2531,6 +2556,40 @@ static const char *dv_route_label(int route) {
     return "TS";
   }
 }
+static void dv_report_tick(void) {
+  if (P.isTrailer || !P.live || P.dts.conv == 1)
+    return;
+  int p = mkv_dovi(mkv, NULL);
+  if (p <= 0) {
+    char hdr[32] = "";
+    if (!video_hdr(hdr, sizeof hdr) || !strcasestr(hdr, "dolby"))
+      return;
+  }
+  int compat = p == 8 ? mkv_dovi_compat(mkv) : 0;
+  char profile[20];
+  if (p == 7 && P.dts.conv == 2 && P.dts.dvOut == 8)
+    snprintf(profile, sizeof profile, "7 → 8.1");
+  else if (p == 8 && (compat == 1 || compat == 4))
+    snprintf(profile, sizeof profile, "8.%d", compat);
+  else if (p > 0)
+    snprintf(profile, sizeof profile, "%d", p);
+  else
+    snprintf(profile, sizeof profile, "?");
+  const char *route = P.dts.conv == 2 ? dv_route_label(P.dts.fmp4) : "Direct";
+  VidTrack audio = audio_playing_report();
+  const char *codec = audio.codec;
+  if (P.dts.conv == 2)
+    codec = P.dts.copyA ? P.dts.copiedCodec : "AC3";
+  if (sound_codec(codec) == SOUND_EAC3)
+    codec = "EAC3";
+  char line[sizeof P.dts.dvInfo];
+  snprintf(line, sizeof line, "%s · DV %s · %s · Immersive %s", route, profile, *codec ? codec : "unreported",
+           *audio.immersive ? audio.immersive : "unreported");
+  if (strcmp(P.dts.dvInfo, line)) {
+    snprintf(P.dts.dvInfo, sizeof P.dts.dvInfo, "%s", line);
+    fprintf(stderr, "[dv] %s\n", line);
+  }
+}
 static const char *dv_lesson(int profile) {
   return profile == 5 ? "dv5Hls" : "dv81Hls";
 }
@@ -2565,6 +2624,7 @@ static void audio_reload_at(double at) {
   P.didResume = 0;
   P.loadAt = 0; /* (this load carries no place: try_resume jumps to P.startAt) */
   P.curAud = -1;
+  P.dts.dvInfo[0] = 0;
   P.infoKey[0] = 0;
 }
 static void audio_open_conversion(void) {
@@ -7809,6 +7869,7 @@ void player_tick(float dt) {
       mkv_set_pos(mkv, t, b > t ? b - t : -1);
     size_from_reader();
     dts_tick();
+    dv_report_tick();
     vs = video_state();
     if (!P.isTrailer && (!P.embKnown || !P.mkvTracksOk || mkv_state(mkv) == MKV_FALLBACK))
       load_emb_tracks(); /* until the file's list settles (the TV's own list may come late) */
@@ -11633,15 +11694,15 @@ int player_nerd_lines(char (*out)[120], int max) {
              hdr[0] && strcmp(hdr, "none") ? " · " : "", hdr[0] && strcmp(hdr, "none") ? hdr : "");
   }
   if (n < max) {
-    VidTrack a[16];
-    int na = video_audio_tracks(a, 16);
-    const VidTrack *c = P.curAud >= 0 && P.curAud < na ? &a[P.curAud] : NULL;
+    VidTrack a = audio_playing_report();
     char ch[16] = "";
-    if (c && c->channels > 0)
-      snprintf(ch, sizeof ch, " · %d ch", c->channels);
-    snprintf(out[n++], 120, "audio  %s%s%s", c && c->codec[0] ? c->codec : "not reported yet", ch,
-             P.dts.conv ? " · converted to AC3 here" : "");
+    if (a.channels > 0)
+      snprintf(ch, sizeof ch, " · %d ch", a.channels);
+    snprintf(out[n++], 120, "audio  %s%s%s", a.codec[0] ? a.codec : "not reported yet", ch,
+             P.dts.conv == 2 && !P.dts.copyA ? " · converted to AC3 here" : "");
   }
+  if (n < max && P.dts.dvInfo[0])
+    snprintf(out[n++], 120, "dolby  %s", P.dts.dvInfo);
   if (n < max)
     snprintf(out[n++], 120, "buffer  %.0f s ahead  ·  %s", buf > 0 ? buf : 0,
              P.isP2p   ? "P2P"

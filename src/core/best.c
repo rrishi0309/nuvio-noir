@@ -252,7 +252,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
   const char *au = "";
   if (strstr(s, "truehd"))
     au = "TrueHD";
-  else if (dts_then(s, "x", 1))
+  else if (dts_then(s, "x", 1) || has_word(s, "dts:x"))
     au = "DTS:X";
   else if (dts_hd_ma(s) || dts_then(s, "ma", 1))
     au = "DTS-HD MA";
@@ -1002,11 +1002,11 @@ int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, Best
    was switched on (before any test, 100 Mbps; 40 for a flagged swarm) */
 #define FIT_DIRECT 2.5
 #define FIT_GUESS 1.3
-static int fits_line(const BestRate *r) {
+int best_rate_fits(const BestRate *r) {
   return r->need * (is_p2p(r->s) || !r->sized ? FIT_GUESS : FIT_DIRECT) <= r->cap;
 }
-/* Picture mode: a stream the line should carry (fits_line) first; then the preferences (pref_cmp: an unticked source
-   type last, a P2P stream first when P2P is preferred), the highest resolution (never above the panel's or the
+/* Picture mode: a stream the line should carry (best_rate_fits) first; then the preferences (pref_cmp: an unticked
+   source type last, a P2P stream first when P2P is preferred), the highest resolution (never above the panel's or the
    ceiling set), sound that plays here, and the score. When neither fits, the same preferences, resolution and sound,
    then the lighter one (the lower average bitrate), then the score. Ties keep the addon order. */
 /* the preferences' place in the ranking, right after "fits the line": a source type the user unticked loses (1 the
@@ -1025,8 +1025,8 @@ static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, 
 static int better_rate(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
-  int fits = fits_line(candidate);
-  int bestFits = fits_line(best);
+  int fits = best_rate_fits(candidate);
+  int bestFits = best_rate_fits(best);
   if (fits != bestFits)
     return fits;
   int pd = pref_cmp(candidate, best, ord, 1);
@@ -1160,8 +1160,8 @@ static int cmp_criterion(int k, const BestRate *a, const BestRate *b, const Best
 static int better_ord(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
-  int fits = fits_line(candidate);
-  int bestFits = fits_line(best);
+  int fits = best_rate_fits(candidate);
+  int bestFits = best_rate_fits(best);
   int langFirst = ord->n > 0 && ord->c[0] == BEST_C_LANG;
   if (!langFirst && fits != bestFits)
     return fits;
@@ -1391,7 +1391,7 @@ int best_langs_eq(const BestLangs *a, const BestLangs *b) {
   return !strcmp(a->pri, b->pri) && !strcmp(a->fb, b->fb) && !strcmp(a->subs, b->subs);
 }
 /* What an early pick has to be (see decide). Each test is the pick's own: the first tier of best_pick (res == the
-   panel's), its "fits the line" rule (fits_line, here with a measured line), its mute / stand-in flags and its
+   panel's), its "fits the line" rule (best_rate_fits, here with a measured line), its mute / stand-in flags and its
    language tier 0. P2P is left out: a debrid stream scores +40 where a swarm reaches +10, so a slow debrid addon would
    probably have a better one. So are YouTube entries (not an http(s) address), debrid files still being prepared, and
    a stream whose size is not named (its need is only a guess from the resolution). Subtitles are not asked for: they
@@ -1405,7 +1405,7 @@ static int ideal_ord(const BestRate *r, const TvCaps *c, double mbps, const Best
     return 0;
   if (r->s->cache == STREAM_CACHE_PENDING || !r->sized)
     return 0;
-  if (r->mute || r->weak || !fits_line(r))
+  if (r->mute || r->weak || !best_rate_fits(r))
     return 0;
   return !langs || !langs->pri[0] || best_lang_tier(r->s, langs) == 0;
 }

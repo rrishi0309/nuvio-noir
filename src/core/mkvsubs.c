@@ -215,7 +215,7 @@ typedef struct {
   int num, type, n, kind; /* kind 0 = not text, 1 SubRip-like text, 2 ASS */
   char codec[32], lang[16], bcp[24], name[128];
   int def, forced, sdh, encrypted, channels;
-  int dvProfile, dvEl; /* Dolby Vision (its BlockAdditionMapping): the profile (0 none), an enhancement layer */
+  int dvProfile, dvEl, dvCompat; /* Dolby Vision from BlockAdditionMapping */
   unsigned char *priv;
   long privLen;
   int compAlgo;
@@ -404,7 +404,7 @@ typedef struct {
   Track *t;
   void *x;
   int which;
-  long long pos;
+  long long pos, len;
 } Ctx;
 static uint32_t ass_color(const char *s) { /* "&H00FFFFFF" (AABBGGRR) -> 0xRRGGBB | 0xff000000; 0 when unparsable */
   while (*s == '&' || *s == 'H' || *s == 'h')
@@ -480,8 +480,10 @@ static int each_addmap(void *c_, unsigned id, long d, long long sz, long at) {
     return 0;
   if (id == ID_BLOCKADDTYPE)
     c->which = (int)read_uint(c->b, d, sz);
-  else if (id == ID_BLOCKADDEXTRA && sz >= 4)
+  else if (id == ID_BLOCKADDEXTRA && sz >= 4) {
     c->pos = d;
+    c->len = sz;
+  }
   return 0;
 }
 static int each_track(void *c_, unsigned id, long d, long long sz, long at) {
@@ -500,6 +502,7 @@ static int each_track(void *c_, unsigned id, long d, long long sz, long at) {
       cu8 *r = c->b + k.pos;
       t->dvProfile = r[2] >> 1;
       t->dvEl = (r[3] >> 1) & 1;
+      t->dvCompat = k.len >= 5 ? r[4] >> 4 : 0;
     }
   } break;
   case ID_AUDIO:
@@ -2896,6 +2899,20 @@ int mkv_dovi(MkvSession *s, int *el) {
   }
   unlock(s);
   return p;
+}
+int mkv_dovi_compat(MkvSession *s) {
+  if (!s)
+    return 0;
+  lock(s);
+  int compat = 0;
+  if (s->listed)
+    for (int k = 0; k < s->info.ntr; k++)
+      if (s->info.tr[k].type == 1) {
+        compat = s->info.tr[k].dvCompat;
+        break;
+      }
+  unlock(s);
+  return compat;
 }
 int mkv_video_codec(MkvSession *s, char *out, int cap) {
   if (!s || cap <= 0)
