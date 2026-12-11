@@ -30,9 +30,22 @@
 #define COL_MAX (2 * 1024 * 1024) /* an export (the size of the largest seen is 185 KB) */
 #define MAX_REQ 4096 /* a request line and its headers; anything longer is not one of ours */
 #define MAX_CONN 8
+#define MAX_PENDING 24
+#define MAX_UPLOAD 2
+#ifndef HTTPD_READ_SECONDS
+#define HTTPD_READ_SECONDS 3.0
+#endif
+
+typedef struct {
+  int fd, uploading;
+  double deadline;
+  size_t got, bodyAt, methodEnd, targetEnd;
+  long contentLength;
+  char bytes[MAX_REQ + 1];
+} HttpRequest;
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static int alive, nconn;
+static int alive, nconn, nupload;
 typedef enum { PHONE_SEARCH, PHONE_TMDB, PHONE_TRAKT, PHONE_COLLECTIONS, PHONE_LOGS, PHONE_REPORT, PHONE_COUNT } Phone;
 #define PHONE_TOKEN_LEN 32
 static struct {
@@ -404,7 +417,20 @@ static int too_deep(const char *s) {
   }
   return 0;
 }
-static void col_set(int fd, const char *got, size_t have, long want, const char *token) {
+static int wait_socket(int fd, short events, double deadline) {
+  for (;;) {
+    double ms = 1000 * (deadline - mono());
+    if (ms <= 0)
+      return 0;
+    struct pollfd p = { fd, events, 0 };
+    int ready = poll(&p, 1, (int)ms + 1);
+    if (ready > 0)
+      return (p.revents & events) && mono() < deadline;
+    if (!ready || errno != EINTR)
+      return 0;
+  }
+}
+static void col_set(int fd, const char *got, size_t have, long want, const char *token, double deadline) {
   if (want <= 0 || want > COL_MAX) {
     reply(fd, want > 0 ? 413 : 400, NULL, NULL, 0);
     return;
@@ -416,9 +442,9 @@ static void col_set(int fd, const char *got, size_t have, long want, const char 
   }
   size_t n = have > (size_t)want ? (size_t)want : have;
   memcpy(t, got, n);
-  while (n < (size_t)want) {
-    ssize_t r = recv(fd, t + n, (size_t)want - n, 0);
-    if (r < 0 && errno == EINTR)
+  while (n < (size_t)want && wait_socket(fd, POLLIN, deadline)) {
+    ssize_t r = recv(fd, t + n, (size_t)want - n, MSG_DONTWAIT);
+    if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
       continue;
     if (r <= 0)
       break;
@@ -426,7 +452,7 @@ static void col_set(int fd, const char *got, size_t have, long want, const char 
   }
   t[n] = 0;
   ColSet s;
-  int ok = n == (size_t)want && !too_deep(t) && col_parse_text(t, &s) > 0;
+  int ok = n == (size_t)want && !memchr(t, 0, n) && !too_deep(t) && col_parse_text(t, &s) > 0;
   if (ok)
     col_free(&s);
   if (!ok) {
@@ -455,17 +481,18 @@ char *httpd_take_collections(void) {
 }
 
 /* ---- requests ------------------------------------------------------------------------------------ */
-static void sendall(int fd, const char *p, size_t n) {
-  while (n) {
-    ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
+static int sendall(int fd, const char *p, size_t n, double deadline) {
+  while (n && wait_socket(fd, POLLOUT, deadline)) {
+    ssize_t w = send(fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (w <= 0) {
-      if (w < 0 && errno == EINTR)
+      if (w < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
         continue;
-      return;
+      return 0;
     }
     p += w;
     n -= (size_t)w;
   }
+  return n == 0;
 }
 static void reply(int fd, int code, const char *extra, const char *body, size_t blen) {
   const char *st = code == 200   ? "OK"
@@ -477,9 +504,9 @@ static void reply(int fd, int code, const char *extra, const char *body, size_t 
   char h[1024];
   int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\n%s%sContent-Length: %zu\r\nConnection: close\r\n\r\n", code, st,
                    code == 404 ? "" : "Cache-Control: no-store\r\n", extra ? extra : "", body ? blen : 0);
-  sendall(fd, h, (size_t)n);
-  if (body && blen)
-    sendall(fd, body, blen);
+  double deadline = mono() + 2;
+  if (n > 0 && n < (int)sizeof h && sendall(fd, h, (size_t)n, deadline) && body && blen)
+    sendall(fd, body, blen, deadline);
 }
 static int hexv(int c) {
   return c >= '0' && c <= '9'   ? c - '0'
@@ -538,26 +565,90 @@ static void clean_text(const char *in, char *out, size_t cap) {
   }
   out[o] = 0;
 }
-static void handle(int fd) {
-  char req[MAX_REQ + 1];
-  size_t got = 0;
-  while (got < MAX_REQ) {
-    ssize_t r = recv(fd, req + got, MAX_REQ - got, 0);
-    if (r <= 0)
-      break;
-    got += (size_t)r;
-    req[got] = 0;
-    if (strstr(req, "\r\n\r\n") || strstr(req, "\n\n"))
-      break;
+static int header_token(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+         (c && strchr("!#$%&'*+-.^_`|~", c));
+}
+static int parse_headers(HttpRequest *request, const char *end) {
+  const char *start = request->bytes, *line = strstr(start, "\r\n");
+  const char *methodEnd = strchr(start, ' ');
+  if (!line || !methodEnd || methodEnd == start || methodEnd >= line)
+    return 0;
+  for (const char *p = start; p < methodEnd; p++)
+    if (!header_token((unsigned char)*p))
+      return 0;
+  const char *target = methodEnd + 1, *targetEnd = strchr(target, ' ');
+  if (target[0] != '/' || !targetEnd || line - targetEnd != 9 ||
+      (memcmp(targetEnd + 1, "HTTP/1.1", 8) && memcmp(targetEnd + 1, "HTTP/1.0", 8)))
+    return 0;
+  for (const unsigned char *p = (const unsigned char *)target; p < (const unsigned char *)targetEnd; p++)
+    if (*p <= 0x20 || *p == 0x7f)
+      return 0;
+  request->methodEnd = (size_t)(methodEnd - start);
+  request->targetEnd = (size_t)(targetEnd - start);
+  request->bodyAt = (size_t)(end - start) + 4;
+
+  int hasLength = 0;
+  for (const char *p = line + 2; p < end;) {
+    const char *eol = strstr(p, "\r\n"), *colon = strchr(p, ':');
+    if (!eol || !colon || p == colon || colon >= eol)
+      return 0;
+    for (const char *name = p; name < colon; name++)
+      if (!header_token((unsigned char)*name))
+        return 0;
+    for (const unsigned char *v = (const unsigned char *)colon + 1; v < (const unsigned char *)eol; v++)
+      if ((*v < ' ' && *v != '\t') || *v == 0x7f)
+        return 0;
+    size_t nameLen = (size_t)(colon - p);
+    if (nameLen == 17 && !strncasecmp(p, "Transfer-Encoding", nameLen))
+      return 0;
+    if (nameLen == 14 && !strncasecmp(p, "Content-Length", nameLen)) {
+      if (hasLength++)
+        return 0;
+      const char *v = colon + 1;
+      while (*v == ' ' || *v == '\t')
+        v++;
+      const char *digit = v;
+      for (; v < eol && *v >= '0' && *v <= '9'; v++)
+        if (request->contentLength <= COL_MAX)
+          request->contentLength = request->contentLength * 10 + *v - '0';
+      if (v == digit)
+        return 0;
+      while (*v == ' ' || *v == '\t')
+        v++;
+      if (v != eol)
+        return 0;
+    }
+    p = eol + 2;
   }
-  req[got] = 0;
+  request->uploading = request->contentLength > 0 && !strncmp(start, "POST ", 5);
+  return 1;
+}
+
+/* The listener owns incomplete headers. Only validated requests are handed to workers. */
+static int read_headers(HttpRequest *request) {
+  if (mono() >= request->deadline)
+    return -1;
+  char *bytes = request->bytes;
+  ssize_t n = recv(request->fd, bytes + request->got, MAX_REQ - request->got, MSG_DONTWAIT);
+  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+    return 0;
+  if (n <= 0)
+    return -1;
+  request->got += (size_t)n;
+  bytes[request->got] = 0;
+  const char *end = strstr(bytes, "\r\n\r\n");
+  if (end)
+    return parse_headers(request, end) ? 1 : -1;
+  return request->got == MAX_REQ || memchr(bytes, 0, request->got) ? -1 : 0;
+}
+static void handle(HttpRequest *request) {
+  int fd = request->fd;
+  char *req = request->bytes;
   int post = !strncmp(req, "POST ", 5);
-  char *he = strstr(req, "\r\n\r\n"), *cl = strcasestr(req, "\ncontent-length:");
-  size_t bodyAt = he ? (size_t)(he - req) + 4 : got;
-  long want = cl && (!he || cl < he) ? atol(cl + 16) : 0;
-  char *sp1 = strchr(req, ' '), *sp2 = sp1 ? strchr(sp1 + 1, ' ') : NULL;
+  char *sp1 = req + request->methodEnd, *sp2 = req + request->targetEnd;
 #if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
-  if (sp2 && !strncmp(sp1 + 1, "/d/", 3)) {
+  if (!strncmp(sp1 + 1, "/d/", 3)) {
     *sp1 = *sp2 = 0;
     char *target = sp1 + 1, *query = strchr(target, '?');
     if (query)
@@ -578,7 +669,7 @@ static void handle(int fd) {
     return;
   }
 #endif
-  if (!sp1 || !sp2 || (strncmp(req, "GET ", 4) && !post)) {
+  if (strncmp(req, "GET ", 4) && !post) {
     reply(fd, 404, NULL, NULL, 0);
     return;
   }
@@ -586,12 +677,11 @@ static void handle(int fd) {
   char *target = sp1 + 1, *q = strchr(target, '?');
   if (q)
     *q++ = 0;
-  const char *token = target + 3;
-  if (strncmp(target, "/t/", 3) || strlen(token) < PHONE_TOKEN_LEN) {
+  if (strncmp(target, "/t/", 3) || strlen(target) < 3 + PHONE_TOKEN_LEN) {
     reply(fd, 404, NULL, NULL, 0);
     return;
   }
-  const char *rest = token + PHONE_TOKEN_LEN;
+  const char *token = target + 3, *rest = token + PHONE_TOKEN_LEN;
   int purpose = phone_route(rest, post);
   pthread_mutex_lock(&mu);
   if (purpose < 0 || !phone_valid(purpose, token)) {
@@ -625,7 +715,8 @@ static void handle(int fd) {
   }
   pthread_mutex_unlock(&mu);
   if (!strcmp(rest, "/collections/set")) {
-    col_set(fd, req + bodyAt, got - bodyAt, want, token);
+    col_set(fd, req + request->bodyAt, request->got - request->bodyAt, request->contentLength, token,
+            request->deadline);
     return;
   }
   if (!strcmp(rest, "/collections/clear")) {
@@ -687,23 +778,47 @@ static void handle(int fd) {
   free(b.p);
 }
 static void *conn_main(void *arg) {
-  int fd = (int)(size_t)arg;
-  handle(fd);
-  shutdown(fd, SHUT_WR);
-  close(fd);
+  HttpRequest *request = arg;
+  handle(request);
+  shutdown(request->fd, SHUT_WR);
+  close(request->fd);
   pthread_mutex_lock(&mu);
   nconn--;
+  nupload -= request->uploading;
   pthread_mutex_unlock(&mu);
+  free(request);
   return NULL;
 }
-static void sock_opts(int fd) {
-  struct timeval tv = { 5, 0 };
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv); /* a phone that stops talking frees its thread */
-#ifdef SO_NOSIGPIPE
-  int one = 1;
-  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-#endif
+static int start_request(HttpRequest *request) {
+  pthread_mutex_lock(&mu);
+  int busy = nconn >= MAX_CONN || (request->uploading && nupload >= MAX_UPLOAD);
+  if (!busy) {
+    nconn++;
+    nupload += request->uploading;
+  }
+  pthread_mutex_unlock(&mu);
+  if (busy)
+    return 0;
+  pthread_t t;
+  pthread_attr_t at;
+  pthread_attr_init(&at);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&at, 128 * 1024);
+  int ok = !pthread_create(&t, &at, conn_main, request);
+  pthread_attr_destroy(&at);
+  if (!ok) {
+    pthread_mutex_lock(&mu);
+    nconn--;
+    nupload -= request->uploading;
+    pthread_mutex_unlock(&mu);
+  }
+  return ok;
+}
+static void drop_request(HttpRequest *request) {
+  if (request) {
+    close(request->fd);
+    free(request);
+  }
 }
 static int listen_on(void) {
   int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -721,7 +836,7 @@ static int listen_on(void) {
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* the preview: this machine only (an open port made macOS ask for network
                                                  access at every new build) */
 #endif
-  if (bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, 8)) {
+  if (bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, MAX_PENDING)) {
     close(fd);
     return -1;
   }
@@ -729,6 +844,7 @@ static int listen_on(void) {
 }
 static void *srv_main(void *arg) {
   int lfd = (int)(size_t)arg;
+  HttpRequest *pending[MAX_PENDING] = { 0 };
   for (;;) {
     pthread_mutex_lock(&mu);
     double now = mono();
@@ -744,40 +860,60 @@ static void *srv_main(void *arg) {
 #endif
     ) {
       close(lfd);
+      for (int i = 0; i < MAX_PENDING; i++)
+        drop_request(pending[i]);
       alive = 0;
       pthread_mutex_unlock(&mu);
       return NULL;
     } /* closed before it says so: a new start can bind again */
     pthread_mutex_unlock(&mu);
-    struct pollfd p = { lfd, POLLIN, 0 }; /* woken every half second to see whether it should go */
-    if (poll(&p, 1, 500) <= 0 || !(p.revents & POLLIN))
+    struct pollfd fds[1 + MAX_PENDING] = { { lfd, POLLIN, 0 } };
+    int any = 0;
+    for (int i = 0; i < MAX_PENDING; i++) {
+      fds[i + 1] = (struct pollfd){ pending[i] ? pending[i]->fd : -1, POLLIN, 0 };
+      any |= pending[i] != NULL;
+    }
+    if (poll(fds, 1 + MAX_PENDING, any ? 75 : 500) < 0)
       continue;
-    int c = accept(lfd, NULL, NULL);
-    if (c < 0)
+    double nowRead = mono();
+    int slot = -1, oldest = -1;
+    for (int i = 0; i < MAX_PENDING; i++) {
+      HttpRequest *r = pending[i];
+      if (r) {
+        int ready = nowRead >= r->deadline ? -1 : fds[i + 1].revents ? read_headers(r) : 0;
+        if (ready) {
+          if (ready < 0 || !start_request(r))
+            drop_request(r);
+          pending[i] = NULL;
+        } else if (oldest < 0 || r->deadline < pending[oldest]->deadline) {
+          oldest = i;
+        }
+      }
+      if (!pending[i] && slot < 0)
+        slot = i;
+    }
+    if (!(fds[0].revents & POLLIN))
       continue;
-    fcntl(c, F_SETFD, FD_CLOEXEC);
-    sock_opts(c);
-    pthread_mutex_lock(&mu);
-    int busy = nconn >= MAX_CONN;
-    if (!busy)
-      nconn++;
-    pthread_mutex_unlock(&mu);
-    if (busy) {
-      close(c);
+    int fd = accept(lfd, NULL, NULL);
+    if (fd < 0)
+      continue;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    HttpRequest *r = calloc(1, sizeof *r);
+    if (!r) {
+      close(fd);
       continue;
     }
-    pthread_t t;
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&at, 128 * 1024);
-    if (pthread_create(&t, &at, conn_main, (void *)(size_t)c)) {
-      close(c);
-      pthread_mutex_lock(&mu);
-      nconn--;
-      pthread_mutex_unlock(&mu);
+    r->fd = fd;
+    r->deadline = mono() + HTTPD_READ_SECONDS;
+    if (slot < 0) {
+      slot = oldest;
+      drop_request(pending[slot]);
     }
-    pthread_attr_destroy(&at);
+    pending[slot] = r;
   }
 }
 
