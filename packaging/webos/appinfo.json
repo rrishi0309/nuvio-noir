@@ -7,8 +7,9 @@
   "title": "Nuvio Noir",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
-  "bgColor": "#121214",
+  "bgColor": "#07080d",
   "iconColor": "#0d0f17",
+  "splashBackground": "assets/splash/webos-splash.png",
   "resolution": "1920x1080",
   "requiredPermissions": ["all", "settings.query", "systemconfig.query", "application.launcher", "physicaldevice.query"],
   "nativeLifeCycleInterfaceVersion": 2
