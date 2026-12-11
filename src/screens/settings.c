@@ -274,6 +274,11 @@ static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "
 static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
 }; /* DTS sound: found out by playing, always converted, or left to the TV */
+#if SB_WEBOS
+static const Opt SOUNDM[] = {
+  { "auto", "Auto" }, { "speakers", "TV speakers or LG FlexConnect" }, { "receiver", "eARC receiver" }
+};
+#endif
 static const Opt DVPM[] = {
   { "auto", "Auto" }, { "hdr10", "Prefer HDR10" }
 }; /* Dolby Vision: its streams first on a TV that has it, or the HDR10 ones */
@@ -365,7 +370,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
    different category do not conflict here */
 static Setting playBase[13], playS[13];
 static Setting subsS[15];
-static Setting audS[3];
+static Setting audS[4];
 static Setting lookS[7];
 static Setting langS[2];
 static Setting keyS[5];
@@ -1317,6 +1322,10 @@ static void build(void) {
         HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
 #endif
   int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
+#if SB_WEBOS
+  set_s(&audS[naud++], "soundSystem", "Sound system", "Use the TV’s sound settings or choose how it sends audio",
+        SOUNDM, sizeof SOUNDM / sizeof *SOUNDM, "auto");
+#endif
   if (SB_HAS_DTS)
     set_s(&audS[naud++], "dtsMode", "DTS sound",
           "Auto converts DTS when this TV can’t play it. Convert always tries, and plays the original sound if that "

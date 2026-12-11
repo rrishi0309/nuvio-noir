@@ -5,6 +5,7 @@
    source, size (with the running time: its bitrate), seeds. Debrid files are taken at the best quality the
    TV and the line carry, P2P streams need live peers. The scoring is the web app's, number for number. */
 #include "core/best.h"
+#include "core/soundpath.h"
 #include "core/i18n.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1670,6 +1671,102 @@ static struct {
   double mbps;
 } mail;
 
+#if SB_WEBOS
+static SoundPath soundPath;
+static struct {
+  SoundPath reply;
+  unsigned gen, replyGen, key;
+  int ready, busy, answered;
+  unsigned long sub;
+  Uint32 subscribedAt, probedAt;
+} sound;
+static const char *const soundKeys[] = {
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"digitalSoundOutput\",\"eArcSupport\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"soundOutputDigital\",\"eArcSupport\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"digitalSoundOutput\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\",\"soundOutputDigital\"],\"subscribe\":true}",
+  "{\"category\":\"sound\",\"keys\":[\"soundOutput\"],\"subscribe\":true}"
+};
+static int sound_mode(void) {
+  const char *mode = store_get("soundSystem", "auto");
+  return !strcmp(mode, "receiver") ? SOUND_RECEIVER : !strcmp(mode, "speakers") ? SOUND_SPEAKERS : SOUND_AUTO;
+}
+static void on_sound(const char *payload, void *ud) {
+  int changed = sound_path_notification(&soundPath, payload);
+  sound.answered = changed >= 0;
+  if (changed > 0) {
+    sound.gen++;
+    sound.probedAt = 0;
+  }
+}
+static void *sound_worker(void *arg) {
+  char *r = plat_luna_call("luna://com.webos.service.arccontroller/getARCState", "{}", 1500);
+  SoundPath p = { 0 };
+  sound_path_receiver(&p, r);
+  free(r);
+  pthread_mutex_lock(&mailMu);
+  sound.reply = p;
+  sound.replyGen = (unsigned)(uintptr_t)arg;
+  sound.ready = 1;
+  pthread_mutex_unlock(&mailMu);
+  return NULL;
+}
+static void sound_tick(void) {
+  Uint32 now = SDL_GetTicks();
+  if (!sound.answered && sound.key < sizeof soundKeys / sizeof *soundKeys &&
+      (!sound.subscribedAt || now - sound.subscribedAt >= 3000)) {
+    if (sound.sub)
+      plat_luna_cancel(sound.sub);
+    sound.subscribedAt = now ? now : 1;
+    sound.sub = plat_luna_subscribe("luna://com.webos.settingsservice/getSystemSettings", soundKeys[sound.key++],
+                                   on_sound, NULL);
+  }
+  if (sound.busy) {
+    pthread_mutex_lock(&mailMu);
+    int ready = sound.ready;
+    unsigned gen = sound.replyGen;
+    SoundPath p = sound.reply;
+    sound.ready = 0;
+    pthread_mutex_unlock(&mailMu);
+    if (!ready)
+      return;
+    sound.busy = 0;
+    if (gen == sound.gen && p.link != SOUND_LINK_UNKNOWN) {
+      soundPath.link = p.link;
+      soundPath.formatsKnown = p.formatsKnown;
+      soundPath.formats = p.formats;
+    }
+  }
+  if (soundPath.out < SOUND_OUT_ARC ||
+      (sound.probedAt && now - sound.probedAt < (soundPath.link == SOUND_LINK_INACTIVE ? 3000u : 10000u)))
+    return;
+  pthread_t t;
+  sound.probedAt = now ? now : 1;
+  if (!pthread_create(&t, NULL, sound_worker, (void *)(uintptr_t)sound.gen)) {
+    sound.busy = 1;
+    pthread_detach(t);
+  }
+}
+#endif
+unsigned best_audio_passthrough(void) {
+#if SB_WEBOS
+  return sound_path_caps(&soundPath, sound_mode());
+#else
+  return 0;
+#endif
+}
+int best_tv_decodes_audio(void) {
+#if SB_WEBOS
+  int mode = sound_mode();
+  if (mode == SOUND_SPEAKERS || soundPath.out == SOUND_OUT_LOCAL || soundPath.digital == SOUND_DIGITAL_PCM ||
+      soundPath.link == SOUND_LINK_INACTIVE)
+    return 1;
+  if (mode == SOUND_RECEIVER || (soundPath.out >= SOUND_OUT_ARC && soundPath.digital == SOUND_DIGITAL_PASS))
+    return 0;
+#endif
+  return !best_audio_passthrough();
+}
+
 /* ---- what the TV can show and decode ---------------------------------------------------------------- */
 static TvCaps caps;
 static int capsKnown = -1, capsAsking, capsTrusted; /* trusted: kept or handed over, not a guess for this run */
@@ -2433,6 +2530,9 @@ void best_tick(void) {
   if (frame == app_frame() && frame)
     return;
   frame = app_frame(); /* safe to call from more than one place */
+#if SB_WEBOS
+  sound_tick();
+#endif
   int cr = 0, csure = 0, ccfg = -1, sr = 0, sok = 0;
   TvCaps c;
   double mb = 0;
