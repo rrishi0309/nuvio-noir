@@ -3,6 +3,7 @@
    prompts, the next-up card, subtitles. */
 #ifndef SB_PLAYER_H
 #define SB_PLAYER_H
+void player_warm_skips(const char *type, const char *id, const char *vid);
 #include "core/stremio.h"
 #include "core/trailer.h"
 void player_init(void);

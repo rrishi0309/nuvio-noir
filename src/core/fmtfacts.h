@@ -40,6 +40,7 @@ const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInpu
 
 #ifndef SB_BEST_PURE
 FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang);
+void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const BestLangs *langs, char *out, size_t cap);
 #endif
 
 /* The player's strip and Info sheet (SPEC 5.5): what the TV reported and what the app decided, the stream's label only

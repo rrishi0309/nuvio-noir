@@ -17,6 +17,8 @@
 #include "core/stprof.h"
 #include "core/nuvio_home.h"
 #include "core/best.h"
+#include "core/fmtfacts.h"
+#include "core/prefetch.h"
 #include "core/reltime.h"
 #include "core/upnext.h"
 #include <stdio.h>
@@ -3219,6 +3221,7 @@ typedef struct {
   int idx;
   char name[96];
   unsigned long long addonKey;
+  cJSON *warm;
 } StreamPart;
 static unsigned long long stream_addon_key(const cJSON *addon) {
   const char *url = js_str(addon, "transportUrl", "");
@@ -3410,6 +3413,134 @@ static void on_own_streams(int st, const unsigned char *b, size_t n, void *ud) {
     streams_answer(p, p->req->own);
   stream_part_done(p);
 }
+/* Only the current title/episode is retained. Retry failed or expired reads through the normal request path. */
+static struct {
+  unsigned version;
+  unsigned long long user;
+  char type[16], vid[80];
+  struct {
+    unsigned long long urlKey;
+    char addon[96];
+    double at;
+    cJSON *items;
+  } group[PREFETCH_STREAMS];
+} warmStreams;
+
+void sb_streams_warm_clear(void) {
+  for (int i = 0; i < PREFETCH_STREAMS; i++)
+    cJSON_Delete(warmStreams.group[i].items);
+  unsigned next = warmStreams.version + 1;
+  memset(&warmStreams, 0, sizeof warmStreams);
+  warmStreams.version = next;
+}
+unsigned sb_streams_warm_version(void) {
+  return warmStreams.version;
+}
+static int warm_matches(const char *type, const char *vid) {
+  return !strcmp(type, warmStreams.type) && !strcmp(vid, warmStreams.vid) &&
+         warmStreams.user == str_hash(sb_user_id());
+}
+static int warm_fresh(int i) {
+  return warmStreams.group[i].items && app_now() - warmStreams.group[i].at < 75;
+}
+static void on_warm_stream(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if (st != 200 || warmStreams.user != str_hash(sb_user_id()))
+    return;
+  int i = (int)(uintptr_t)ud;
+  cJSON *root = net_json(body);
+  warmStreams.group[i].items = cJSON_Duplicate(js_arr(root, "streams"), 1);
+  warmStreams.group[i].at = app_now();
+  warmStreams.version++;
+  net_json_free(root);
+}
+void sb_streams_warm(const char *type, const char *vid) {
+  copy_str(warmStreams.type, sizeof warmStreams.type, type);
+  copy_str(warmStreams.vid, sizeof warmStreams.vid, vid);
+  warmStreams.user = str_hash(sb_user_id());
+  if (video_streams(type, vid))
+    return;
+  const cJSON *ad, *addons = sb_addons();
+  int n = 0;
+  cJSON_ArrayForEach(ad, addons) {
+    if (n == PREFETCH_STREAMS)
+      break;
+    if (!addon_serves(ad, "stream", type, vid) || addon_dead(addon_name(ad)) ||
+        !js_bool(js_obj(js_obj(ad, "manifest"), "behaviorHints"), "streamLookupOnly", 1))
+      continue;
+    char base[ADDON_URL_MAX], url[ADDON_URL_MAX + 512];
+    addon_base(ad, base, sizeof base);
+    addon_url(url, sizeof url, base, "stream", type, vid, NULL);
+    if (!prefetch_get(url, 512 * 1024, on_warm_stream, (void *)(uintptr_t)n))
+      break;
+    warmStreams.group[n].urlKey = str_hash(url);
+    copy_str(warmStreams.group[n].addon, sizeof warmStreams.group[n].addon, addon_name(ad));
+    n++;
+  }
+}
+static cJSON *warm_answer(const char *type, const char *vid, const char *url) {
+  if (warm_matches(type, vid)) {
+    unsigned long long key = str_hash(url);
+    for (int i = 0; i < PREFETCH_STREAMS; i++)
+      if (warmStreams.group[i].urlKey == key && warm_fresh(i))
+        return cJSON_Duplicate(warmStreams.group[i].items, 1);
+  }
+  return NULL;
+}
+static void on_warm_cached(int st, const unsigned char *b, size_t n, void *ud) {
+  (void)st;
+  (void)b;
+  (void)n;
+  StreamPart *p = ud;
+  if (!p->req->cancelled)
+    streams_answer(p, p->warm);
+  cJSON_Delete(p->warm);
+  stream_part_done(p);
+}
+void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const BestLangs *langs, char *out,
+                           size_t cap) {
+  if (!cap)
+    return;
+  out[0] = 0;
+  if (!warm_matches(type, vid))
+    return;
+  const cJSON *own = video_streams(type, vid);
+  const Stream *picks[PREFETCH_STREAMS];
+  Stream best[PREFETCH_STREAMS];
+  FmtFactsInput in = fmtfacts_setup(durMin, langs->pri);
+  const int prefer = !best_dv_prefer();
+  int n = 0;
+  Stream *items = calloc(40, sizeof *items);
+  if (!items)
+    return;
+  for (int i = 0; i < (own ? 1 : PREFETCH_STREAMS); i++) {
+    const cJSON *arr = own ? own : warm_fresh(i) ? warmStreams.group[i].items : NULL;
+    const cJSON *entry;
+    const Stream *list[40];
+    int count = 0;
+    cJSON_ArrayForEach(entry, arr) {
+      if (count == 40)
+        break;
+      if (stream_parse(&items[count], entry, warmStreams.group[i].addon) && !best_stream_hidden(&items[count])) {
+        list[count] = &items[count];
+        count++;
+      }
+    }
+    const Stream *pick = fmtfacts_pick(list, count, &in, langs, prefer);
+    if (pick) {
+      best[n] = *pick;
+      picks[n] = &best[n];
+      n++;
+    }
+  }
+  free(items);
+  const Stream *pick = fmtfacts_pick(picks, n, &in, langs, prefer);
+  if (pick) {
+    FmtFacts f;
+    fmtfacts(pick, &in, &f);
+    fmtfacts_badges(&f, out, cap);
+  }
+}
 unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud) {
   return sb_streams_ex(type, vid, part, done, NULL, ud);
 }
@@ -3513,10 +3644,10 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
       addon_base(ad, base, sizeof base);
       addon_url(url, sizeof url, base, "stream", type, vid, NULL);
       r->pending++;
-      unsigned id = r->bg ? net_get_bg(url, 5000, on_streams, p)
-                          : net_get_timeout(url, 45000, on_streams,
-                                            p); /* slow debrid addons can take 20-30 s: the phone and PC apps wait as
-                                                   long (a preview: 5 s, it would be too late anyway) */
+      p->warm = !r->bg && only < 0 ? warm_answer(type, vid, url) : NULL;
+      unsigned id = p->warm ? net_file("", on_warm_cached, p)
+                    : r->bg ? net_get_bg(url, 5000, on_streams, p)
+                            : net_get_timeout(url, 45000, on_streams, p);
       r->ids[r->nids++] = id;
     }
   r->count = r->pending;

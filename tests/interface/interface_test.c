@@ -1,4 +1,5 @@
 #include "core/trackorder.h"
+#include "core/prefetch.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,7 +20,48 @@ static void tracks(void) {
   assert(!track_subtitle_flags("unforced nonSDH"));
 }
 
+static double now;
+static unsigned issued, cancelled, replies;
+static struct {
+  NetCb cb;
+  void *ud;
+} fake[PREFETCH_REQUESTS + 1];
+
+double app_now(void) { return now; }
+unsigned net_get_bg_max(const char *url, int timeout, size_t maxBody, NetCb cb, void *ud) {
+  assert(!strcmp(url, "fixture") && timeout == 5000 && maxBody == 256);
+  assert(issued < sizeof fake / sizeof *fake);
+  fake[issued].cb = cb;
+  fake[issued].ud = ud;
+  return ++issued;
+}
+void net_cancel(unsigned id) {
+  assert(id > 0 && id <= issued);
+  cancelled++;
+}
+static void callback(int st, const unsigned char *b, size_t n, void *ud) {
+  assert(st == 200 && !b && !n && !ud);
+  replies++;
+}
+static void warming(void) {
+  for (int i = 0; i < PREFETCH_REQUESTS; i++)
+    assert(prefetch_get("fixture", 256, callback, NULL));
+  fake[0].cb(200, NULL, 0, fake[0].ud);
+  assert(replies == 1 && !prefetch_get("fixture", 256, callback, NULL));
+  prefetch_cancel();
+  assert(cancelled == PREFETCH_REQUESTS - 1);
+  now = 11.99;
+  assert(!prefetch_get("fixture", 256, callback, NULL));
+  now = 12;
+  assert(prefetch_get("fixture", 256, callback, NULL));
+  for (int i = 1; i < PREFETCH_REQUESTS; i++)
+    fake[i].cb(200, NULL, 0, fake[i].ud);
+  assert(replies == 1);
+  fake[PREFETCH_REQUESTS].cb(200, NULL, 0, fake[PREFETCH_REQUESTS].ud);
+  assert(replies == 2);
+}
 int main(void) {
   tracks();
-  puts("Track ordering passed");
+  warming();
+  puts("Track ordering and prefetch passed");
 }

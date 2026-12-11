@@ -15,6 +15,7 @@
 #include "core/diag.h"
 #include "core/trackorder.h"
 #include "core/net.h"
+#include "core/prefetch.h"
 #include "core/store.h"
 #include "core/subs.h"
 #include "core/video.h"
@@ -3950,6 +3951,104 @@ static void sk_tick(void) {
   if (!P.sk.sent && ((P.sk.quickAt && n >= P.sk.quickAt) || n >= P.sk.endAt))
     sk_finish();
 }
+typedef struct {
+  char url[440];
+  int kind;
+} SkipQuery;
+static int skip_queries(const char *type, const char *id, const char *vid, SkipQuery queries[3], int *isEp, int *se,
+                        int *en) {
+  char u[440];
+  int n = 0;
+  int ne = 0;
+  const char *c = vid;
+  while ((c = strchr(c, ':'))) {
+    ne++;
+    c++;
+  }
+  if (!strncmp(vid, "kitsu:", 6)) {
+    const char *a = vid + 6;
+    const char *b = strchr(a, ':');
+    *en = b ? atoi(b + 1) : 1;
+    char kid[32];
+    snprintf(kid, sizeof kid, "%.*s", b ? (int)(b - a) : (int)strlen(a), a);
+    if (atoi(kid) > 0) {
+      snprintf(u, sizeof u,
+               "https://kitsu.io/api/edge/anime/%d/mappings?filter%%5BexternalSite%%5D=myanimelist%%2Fanime",
+               atoi(kid));
+      queries[n].kind = SK_KITSU;
+    snprintf(queries[n++].url, sizeof queries[0].url, "%s", u);
+    }
+  }
+  const char *imdb = !strncmp(id, "tt", 2) ? id : !strncmp(vid, "tt", 2) ? vid : NULL;
+  if (imdb) {
+    char im[24];
+    int k = 2;
+    while (k < 22 && isdigit((unsigned char)imdb[k]))
+      k++;
+    snprintf(im, sizeof im, "%.*s", k, imdb);
+    *isEp = !strcmp(type, "series") && ne >= 2;
+    if (*isEp) {
+      const char *l = strrchr(vid, ':'), *pp = l - 1;
+      while (pp > vid && *pp != ':')
+        pp--;
+      *se = atoi(pp + 1);
+      *en = atoi(l + 1);
+    }
+    if (*isEp)
+      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s&season=%d&episode=%d", im, *se,
+               *en);
+    else
+      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s", im);
+    queries[n].kind = SK_TIDB;
+    snprintf(queries[n++].url, sizeof queries[0].url, "%s", u);
+    if (*isEp)
+      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&season=%d&episode=%d", im, *se, *en);
+    else
+      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&is_movie=true", im);
+    queries[n].kind = SK_IDB;
+    snprintf(queries[n++].url, sizeof queries[0].url, "%s", u);
+  }
+  return n;
+}
+
+static SkipQuery warmSkip[4];
+static int warmSkipEp;
+static void on_warm_skip(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  int i = (int)(uintptr_t)ud;
+  if (st != 200 || !body)
+    return;
+  cJSON *j = net_json(body);
+  const cJSON *err = cJSON_GetObjectItemCaseSensitive(j, "error");
+  int real = cJSON_IsObject(j) && !err &&
+             (cJSON_GetObjectItemCaseSensitive(j, "imdb_id") || cJSON_GetObjectItemCaseSensitive(j, "tmdb_id") ||
+              cJSON_GetObjectItemCaseSensitive(j, "found") || (warmSkip[i].kind == SK_KITSU && js_arr(j, "data")));
+  if (real)
+    sk_keep(warmSkip[i].url, (const char *)body);
+  if (real && warmSkip[i].kind == SK_KITSU) {
+    const cJSON *m = cJSON_GetArrayItem(js_arr(j, "data"), 0);
+    const char *mal = js_str(js_obj(m, "attributes"), "externalId", "");
+    if (*mal && strspn(mal, "0123456789") == strlen(mal) && strlen(mal) < 24) {
+      snprintf(warmSkip[3].url, sizeof warmSkip[3].url,
+               "https://api.aniskip.com/v2/skip-times/%s/%d?types=op&types=ed&types=recap&types=mixed-op&types=mixed-ed&episodeLength=0",
+               mal, warmSkipEp);
+      warmSkip[3].kind = SK_ANI;
+      if (!sk_cached(warmSkip[3].url))
+        prefetch_get(warmSkip[3].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)3);
+    }
+  }
+  net_json_free(j);
+}
+void player_warm_skips(const char *type, const char *id, const char *vid) {
+  if (getenv("SB_PLAY_SKIPS"))
+    return;
+  int episode = 0, season = 0;
+  warmSkipEp = 0;
+  int n = skip_queries(type, id, vid, warmSkip, &episode, &season, &warmSkipEp);
+  for (int i = 0; i < n; i++)
+    if (!sk_cached(warmSkip[i].url))
+      prefetch_get(warmSkip[i].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)i);
+}
 static void load_skips(void) {
   if (P.isTrailer || P.skipsAsked || !P.id[0])
     return;
@@ -3982,54 +4081,10 @@ static void load_skips(void) {
     P.sk.pending++;
     player_chapters_hook(P.url, P.isP2p);
   }
-  char u[440];
-  const char *vid = P.vid;
-  int ne = 0;
-  const char *c = vid;
-  while ((c = strchr(c, ':'))) {
-    ne++;
-    c++;
-  }
-  if (!strncmp(vid, "kitsu:", 6)) {
-    const char *a = vid + 6;
-    const char *b = strchr(a, ':');
-    P.sk.en = b ? atoi(b + 1) : 1;
-    char kid[32];
-    snprintf(kid, sizeof kid, "%.*s", b ? (int)(b - a) : (int)strlen(a), a);
-    if (atoi(kid) > 0) {
-      snprintf(u, sizeof u,
-               "https://kitsu.io/api/edge/anime/%d/mappings?filter%%5BexternalSite%%5D=myanimelist%%2Fanime",
-               atoi(kid));
-      sk_job(u, SK_KITSU);
-    }
-  }
-  const char *imdb = !strncmp(P.id, "tt", 2) ? P.id : !strncmp(vid, "tt", 2) ? vid : NULL;
-  if (imdb) {
-    char im[24];
-    int k = 2;
-    while (k < 22 && isdigit((unsigned char)imdb[k]))
-      k++;
-    snprintf(im, sizeof im, "%.*s", k, imdb);
-    P.sk.isEp = !strcmp(P.type, "series") && ne >= 2;
-    if (P.sk.isEp) {
-      const char *l = strrchr(vid, ':'), *pp = l - 1;
-      while (pp > vid && *pp != ':')
-        pp--;
-      P.sk.se = atoi(pp + 1);
-      P.sk.en = atoi(l + 1);
-    }
-    if (P.sk.isEp)
-      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s&season=%d&episode=%d", im, P.sk.se,
-               P.sk.en);
-    else
-      snprintf(u, sizeof u, "https://api.theintrodb.org/v3/media?imdb_id=%s", im);
-    sk_job(u, SK_TIDB);
-    if (P.sk.isEp)
-      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&season=%d&episode=%d", im, P.sk.se, P.sk.en);
-    else
-      snprintf(u, sizeof u, "https://api.introdb.app/segments?imdb_id=%s&is_movie=true", im);
-    sk_job(u, SK_IDB);
-  }
+  SkipQuery queries[3];
+  int n = skip_queries(P.type, P.id, P.vid, queries, &P.sk.isEp, &P.sk.se, &P.sk.en);
+  for (int i = 0; i < n; i++)
+    sk_job(queries[i].url, queries[i].kind);
   if (P.sk.tok)
     sk_done();
 }

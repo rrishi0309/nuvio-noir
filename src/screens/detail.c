@@ -15,6 +15,8 @@
 #include "core/json.h"
 #include "core/audiolang.h"
 #include "core/best.h"
+#include "core/fmtfacts.h"
+#include "core/prefetch.h"
 #include "core/tmdb.h"
 #include "core/trailer.h"
 #include "ui/shared.h"
@@ -416,6 +418,50 @@ static int play_target(char *vid, size_t cap) {
     return 0;
   snprintf(vid, cap, "%s", v);
   return 1;
+}
+static struct {
+  char vid[80], badges[220];
+  double at;
+  unsigned version, langVer;
+  int started;
+} detailWarm;
+
+static void detail_warm_clear(void) {
+  prefetch_cancel();
+  sb_streams_warm_clear();
+  memset(&detailWarm, 0, sizeof detailWarm);
+}
+static void detail_warm_tick(void) {
+  if (!D.meta || player_open() || !strcmp(D.p.it.type, "tv"))
+    return;
+  char vid[80];
+  int ok = play_target(vid, sizeof vid);
+  if (ok && is_series() && D.eps && D.epIdx < D.neps && unreleased(D.eps[D.epIdx]))
+    ok = 0;
+  if (!ok)
+    vid[0] = 0;
+  double now = app_now();
+  if (strcmp(vid, detailWarm.vid)) {
+    detail_warm_clear();
+    snprintf(detailWarm.vid, sizeof detailWarm.vid, "%s", vid);
+    detailWarm.at = now + 0.3;
+  }
+  if (!*vid)
+    return;
+  if (!detailWarm.started && now >= detailWarm.at && !streams_open()) {
+    detailWarm.started = 1;
+    sb_streams_warm(D.p.it.type, vid);
+    player_warm_skips(D.p.it.type, ID(), vid);
+  }
+  unsigned v = sb_streams_warm_version(), l = audiolang_version();
+  if (detailWarm.started && (v != detailWarm.version || l != detailWarm.langVer)) {
+    detailWarm.version = v;
+    detailWarm.langVer = l;
+    BestLangs langs;
+    audiolang_langs(D.p.it.type, ID(), &langs);
+    sb_streams_warm_badges(D.p.it.type, vid, best_dur(D.meta, D.p.it.type), &langs, detailWarm.badges,
+                          sizeof detailWarm.badges);
+  }
 }
 static float hold_w(void) {
   static float w;
@@ -1378,6 +1424,7 @@ static void rating_ahead(const Rating *r, void *ud) {
   (void)ud;
 } /* (kept by the rating module for when the film starts) */
 static void enter(const void *pp) {
+  detail_warm_clear();
   if (pp)
     D.p = *(const DetailParams *)pp;
   if (!strncmp(D.p.it.id, "tt", 2)) {
@@ -1468,6 +1515,7 @@ static void enter(const void *pp) {
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
 }
 static void leave(void) {
+  detail_warm_clear();
   streams_close(1);
   faces_cancel();
 }
@@ -1734,6 +1782,7 @@ static int key_in(int k) {
   return 1;
 }
 static void tick(float dt) {
+  detail_warm_tick();
   if (D.meta && !strcmp(D.p.it.type, "tv") && time(NULL) >= D.liveFactsAt)
     facts_build();
   if (D.meta && (rsLib != lib_version() || rsEp != D.epIdx || rsW != SB_W || rsGen != i18n_gen()))
@@ -2362,6 +2411,8 @@ static void draw(void) {
   y += text_line_height(27);
   char vid[80];
   const char *formats = play_target(vid, sizeof vid) ? streams_title_badges(D.p.it.type, vid) : "";
+  if (!*formats && !strcmp(vid, detailWarm.vid))
+    formats = detailWarm.badges;
   if (*formats) {
     y += 10;
     text_draw(formats, lx, y, 24, 600, WHITE_A(230), 0, W * 0.68f, al);
