@@ -30,7 +30,7 @@ typedef struct {
   char size[24], bitrate[24], service[24], release[256], addon[96], why[128];
   char labelRange[32], labelAudio[32]; /* formats named by the addon */
   int out, needsDownload, instant;
-  int dvHere, atmosHere;
+  int dvHere, atmosHere, observed;
 } FmtFacts;
 
 /* Keep the observations with the stream/selected track. Reset with AUTO, -1, NULL, NULL.

@@ -54,9 +54,10 @@ int best_stream_hidden(const Stream *s) {
   (void)s;
   return 0;
 }
-StreamCache best_stream_cache_label(const char *name, const char *description) {
-  (void)name;
-  (void)description;
+StreamCache best_stream_cache(const Stream *s, char *service, size_t cap) {
+  (void)s;
+  (void)service;
+  (void)cap;
   return STREAM_CACHE_UNKNOWN;
 }
 const char *T(const char *text) {

@@ -81,6 +81,10 @@ static void addon_formats(void) {
   assert(!strcmp(badge, "DV · HDR10+ · DD+ Atmos 5.1 · 4K"));
   assert(f.instant && !strcmp(f.service, "TB+") && !f.needsDownload);
   fmtfacts_badges(&f, badge, sizeof badge);
+  assert(!strcmp(badge, "DV · HDR10+? · DD+ Atmos 5.1? · 4K"));
+  FmtFacts observed = f;
+  observed.observed = 1;
+  fmtfacts_badges(&observed, badge, sizeof badge);
   assert(!strcmp(badge, "4K"));
   setup.noAtmos = 1;
   fmtfacts(&web, &setup, &f);
@@ -330,7 +334,7 @@ int main(void) {
   in.noConverter = 0;
   f = facts("DV Opus", "example.mkv");
   fmtfacts_badges(&f, badges, sizeof badges);
-  assert(!*badges);
+  assert(!strcmp(badges, "DV?"));
   Stream sharp = { .name = "2160p HDR10 AAC", .url = "http://fixture.invalid/4k" };
   Stream dolby = { .name = "1080p DV 8.1 EAC3 JOC", .url = "http://fixture.invalid/dolby.mp4" };
   Stream trhd = { .name = "1080p DV 8.1 TrueHD Atmos", .url = "http://fixture.invalid/truehd.mp4" };

@@ -263,7 +263,7 @@ void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, con
   in->observed = route != FMT_ROUTE_AUTO || immersive >= 0 || range || audio;
 }
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
-  *out = (FmtFacts){ 0 };
+  *out = (FmtFacts){ .observed = in->observed };
   char label[2048], hdr[32], audio[32];
   best_stream_info(s, label, sizeof label);
   best_hdr_of(label, hdr, sizeof hdr);
@@ -358,7 +358,13 @@ static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
   size_t used = 0;
   for (size_t i = 0; i < sizeof chips / sizeof *chips; i++) {
     const FmtChip *c = chips[i];
-    int named = source && (f->out || c->state == FMT_UNKNOWN);
+    /* The recommendation and the warm title strip describe a release.
+       Keep unverified picture and sound claims visible with a question
+       mark. A decoder observation always takes precedence. */
+    int claim = !source && !f->observed && c->state == FMT_UNKNOWN &&
+                ((i == 0 && (!strncmp(labels[i], "DV", 2) || !strncmp(labels[i], "HDR10", 5))) ||
+                 (i == 1 && !strncmp(labels[i], "DD+", 3)));
+    int named = claim || (source && (f->out || c->state == FMT_UNKNOWN));
     const char *word = named ? labels[i] : c->text;
     if (!*word || (c->state == FMT_UNKNOWN && !named) || (!source && !strcmp(word, "HDR")))
       continue;
@@ -373,7 +379,7 @@ static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
                    (int)((!source && from && from < arrow ? from : arrow) - word),
                    word, arrow + 3);
     } else
-      n = snprintf(out + used, cap - used, "%s%s", sep, word);
+      n = snprintf(out + used, cap - used, "%s%s%s", sep, word, claim ? "?" : "");
     if (n < 0 || (size_t)n >= cap - used) {
       out[used] = 0;
       break;
