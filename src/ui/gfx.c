@@ -1174,10 +1174,18 @@ void gfx_tex_recycle(GLuint t, int w, int h, int ch, int linear) {
   npool++;
   poolBytes += b;
 }
+void gfx_pool_trim(long bytes) {
+  while (npool && poolBytes > bytes) {
+    int oldest = 0;
+    for (int i = 1; i < npool; i++)
+      if (pool[i].at < pool[oldest].at)
+        oldest = i;
+    pool_drop(oldest);
+  }
+}
 void gfx_pool_clear(void) {
-  while (npool)
-    pool_drop(npool - 1);
-} /* (the memory guard) */
+  gfx_pool_trim(0);
+}
 static void pool_age(void) {
   for (int i = 0; i < npool; i++)
     if (frameCounter - pool[i].at > 600) {
