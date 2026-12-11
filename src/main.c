@@ -1489,8 +1489,10 @@ int main(int argc, char **argv) {
         if (shareAt == -2)
           shareAt = getenv("SB_SHARE_AT") ? atoi(getenv("SB_SHARE_AT"))
                                           : -1; /* development: Share logs at that frame */
-        if (shareAt >= 0 && frame == shareAt)
+        if (shareAt >= 0 && frame == shareAt) {
+          httpd_logs_revoke();
           applog_share_start();
+        }
         if (shareAt >= 0 && frame > shareAt && !said) {
           int st = applog_share_state();
           if (st != 0) {

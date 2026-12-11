@@ -50,6 +50,7 @@ static void tick(float dt) {
   }
   if (!C.started && app_now() - C.at >= 0.6) {
     C.started = 1;
+    httpd_logs_revoke();
     applog_share_start();
   } /* the latest lines reach the kept log first */
   if (C.started && !C.state) {
