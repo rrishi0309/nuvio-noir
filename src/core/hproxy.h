@@ -29,4 +29,5 @@ void hls_conv_stop(void);
 /* how the conversion kept pace since its start: segments made, their length, the time making them and the part of it
    spent waiting for the source's bytes (seconds) */
 void hls_conv_pace(int *made, double *len, double *wall, double *reading);
+int hls_conv_playlist_idle(void); /* the player fetched a playlist but asked for no media segment */
 #endif

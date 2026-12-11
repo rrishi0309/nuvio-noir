@@ -1236,8 +1236,9 @@ static void dts_conv_tick(void) {
 static void dts_conv_failed(const char *why) { /* the converted stream didn't play: today's reason, and HEVC from HLS is not tried again here */
   fprintf(stderr, "[dts] the converted stream didn't play (%s)\n", why);
   { int mk; double ln, wl, rd; hls_conv_pace(&mk, &ln, &wl, &rd); crashrep_ctx("conv", "failed: %s (%d piece(s) of %.0f s made in %.0f s, %.0f s waiting for the source)", why, mk, ln, wl, rd); crashrep_film_end(); }
-  if (P.dts.fmp4 && dv_auto() && best_learned("dvFmp4") != 1) { int mk; double ln, wl, rdd; hls_conv_pace(&mk, &ln, &wl, &rdd); /* (as below: only a converter that kept ahead teaches a "no") */
-    if (mk >= 2 && wl < ln * 0.8 && rdd < wl * 0.6) best_learn("dvFmp4", 0); }
+  if (P.dts.fmp4 && dv_auto() && best_learned("dvFmp4") != 1) { int mk; double ln, wl, rdd; hls_conv_pace(&mk, &ln, &wl, &rdd);
+    if (hls_conv_playlist_idle()) { fprintf(stderr, "[dv] the TV fetched the fMP4 playlist but asked for no segments\n"); best_learn("dvFmp4", 0); }
+    else if (mk >= 2 && wl < ln * 0.8 && rdd < wl * 0.6) best_learn("dvFmp4", 0); }
   if (dv_retry_ts(why)) return;
   if (P.dts.copyA) { audio_back_to_file(); return; }
   video_unload(); /* first: the TV let go of the stream, so what it still asks of it (gone once the run stops) is not taken for this attempt's error */
@@ -2772,8 +2773,8 @@ static void dv_report_tick(void) {
   int expect = (P.dts.joc && P.dts.jocOrd == ord) || dv_named_joc(ord);
   if (!expect || p <= 0 || (P.dts.conv && !P.dts.copyA)) return;
   if (P.dts.fmp4 && t.atmos && !strcmp(store_get("dvAtmosFailed", ""), "true")) store_set("dvAtmosFailed", "false");
-  if (t.atmos || P.dts.dvNotice) return;
-  if (P.dts.conv && t.immersive[0] && (P.dts.fmp4 || dv_route() == DV_AUTO)) store_set("dvAtmosFailed", "true");
+  if (t.atmos || !t.immersive[0] || P.dts.dvNotice) return;
+  if (P.dts.conv && (P.dts.fmp4 || dv_route() == DV_AUTO)) store_set("dvAtmosFailed", "true");
   P.dts.dvNotice = 1;
   if (P.dts.conv) {
     P.dts.dvOffer = 1; refresh_tray(3);
