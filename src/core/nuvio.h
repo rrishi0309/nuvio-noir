@@ -43,6 +43,7 @@ typedef struct {
 int nv_profile_get(int i, NvProfile *out);
 int nv_profile_current(void); /* 0 when none chosen yet */
 const char *nv_profile_name(void);
+int nv_profile_pin_wait(int index); /* whole seconds remaining before another attempt */
 void nv_profile_verify_pin(int index, const char *pin, NvDoneCb cb, void *ud);
 void nv_profile_select(int index); /* another profile: its data swapped in from this device's kept copy, no download */
 int nv_profile_kept(int index); /* this device already holds that profile's copy */

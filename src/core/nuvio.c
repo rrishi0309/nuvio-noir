@@ -7,6 +7,7 @@
 #include "core/app.h"
 #include "core/sync.h"
 #include <limits.h>
+#include <math.h>
 #include "core/stremio.h"
 #include "core/nuvio_merge.h"
 #include "core/nuvio_home.h"
@@ -83,7 +84,7 @@ static int lost;
 static unsigned authGen = 1, loginGen = 1;
 static int syncGen = 1; /* moves with the profile */
 static unsigned locksGeneration;
-static cJSON *verifiedPins;
+static cJSON *verifiedPins, *pinDeadlines;
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
 static void finish(NvReq *r, int st, const cJSON *j) {
@@ -210,6 +211,8 @@ static void invalidate_auth(void) {
   authGen++;
   cJSON_Delete(verifiedPins);
   verifiedPins = NULL;
+  cJSON_Delete(pinDeadlines);
+  pinDeadlines = NULL;
   refreshing = 0;
   NvReq *cancelled[64];
   int n = nWaiting;
@@ -882,11 +885,35 @@ const char *nv_profile_name(void) {
       snprintf(nm, sizeof nm, "%s", p.name);
   return nm;
 }
+static double pin_clock(void) {
+  return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+}
+int nv_profile_pin_wait(int index) {
+  char key[16];
+  snprintf(key, sizeof key, "%d", index);
+  double remaining = ceil(js_num(pinDeadlines, key, 0) - pin_clock());
+  return remaining > 0 ? (int)remaining : 0;
+}
 static void on_pin(int st, const cJSON *j, void *ud) {
   PinCheck *x = ud;
-  int ok = st == 200 && (cJSON_IsTrue(j) || (cJSON_IsArray(j) && cJSON_IsTrue(cJSON_GetArrayItem(j, 0))) ||
-                         js_bool(cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j, "valid", 0) ||
-                         js_bool(cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j, "verify_profile_pin", 0));
+  const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
+  const cJSON *unlocked = cJSON_GetObjectItemCaseSensitive(row, "unlocked");
+  double retry = js_num(row, "retry_after_seconds", 0);
+  if ((st == 200 || st == 429) && retry > 0) {
+    char key[16];
+    snprintf(key, sizeof key, "%d", x->index);
+    if (!pinDeadlines)
+      pinDeadlines = cJSON_CreateObject();
+    double deadline = pin_clock() + fmin(retry, INT_MAX);
+    if (deadline > js_num(pinDeadlines, key, 0)) {
+      cJSON_DeleteItemFromObjectCaseSensitive(pinDeadlines, key);
+      cJSON_AddNumberToObject(pinDeadlines, key, deadline);
+    }
+  }
+  int wait = nv_profile_pin_wait(x->index);
+  int ok = st == 200 && !wait &&
+           (unlocked ? cJSON_IsTrue(unlocked) :
+                       cJSON_IsTrue(row) || js_bool(row, "valid", 0) || js_bool(row, "verify_profile_pin", 0));
   if (ok) {
     char key[16];
     snprintf(key, sizeof key, "%d", x->index);
@@ -894,10 +921,15 @@ static void on_pin(int st, const cJSON *j, void *ud) {
       verifiedPins = cJSON_CreateObject();
     ok = js_bool(verifiedPins, key, 0) || cJSON_AddBoolToObject(verifiedPins, key, 1) != NULL;
   }
-  x->cb(ok, ok ? NULL : st == 200 ? "Wrong PIN" : "Couldn\xe2\x80\x99t check the PIN", x->ud);
+  const char *err = wait ? "Try again later" : st == 200 ? "Wrong PIN" : "Couldn’t check the PIN";
+  x->cb(ok, ok ? NULL : err, x->ud);
   free(x);
 }
 void nv_profile_verify_pin(int index, const char *pin, NvDoneCb cb, void *ud) {
+  if (nv_profile_pin_wait(index)) {
+    cb(0, "Try again later", ud);
+    return;
+  }
   PinCheck *x = calloc(1, sizeof *x);
   if (!x) {
     cb(0, "Couldn\xe2\x80\x99t check the PIN", ud);

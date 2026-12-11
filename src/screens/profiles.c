@@ -184,7 +184,7 @@ static void choose(int i) {
   P.err[0] = 0;
 }
 static void pad_press(int k) {
-  if (P.busy)
+  if (P.busy || (!prof_local() && nv_profile_pin_wait(P.pinFor.index)))
     return;
   size_t n = strlen(P.pin);
   P.err[0] = 0;
@@ -494,7 +494,12 @@ static void draw(void) {
     float DS = 26 * K, DG = 22 * K, dw = n ? n * DS + (n - 1) * DG : 0;
     for (size_t i = 0; i < n; i++)
       gfx_rrect(SB_W / 2 - dw / 2 + i * (DS + DG), y0 - 66 * K, DS, DS, DS / 2, WHITE_A(P.busy ? 110 : 240));
-    if (P.err[0] || (P.busy && n)) {
+    int wait = prof_local() ? 0 : nv_profile_pin_wait(P.pinFor.index);
+    if (wait) {
+      char message[96];
+      snprintf(message, sizeof message, T("Try again in %d seconds"), wait);
+      text_draw(message, SB_W / 2, y0 - 66 * K, (int)(26 * K), 500, WHITE_A(220), 0, SB_W - 32, ALIGN_CENTER);
+    } else if (P.err[0] || (P.busy && n)) {
       float st = (float)(app_now() - P.shakeAt), sx = st < 0.3f ? 14 * sinf(st * 63) * (1 - st / 0.3f) : 0;
       text_draw(P.err[0] ? P.err : T("Checkingâ¦"), SB_W / 2 + sx, y0 - (30 + 36) * K + (P.err[0] ? 0 : 44 * K),
                 (int)(26 * K), 500, P.err[0] ? RGB(0xff, 0x9a, 0x9a) : WHITE_A(170), 0, SB_W - 32, ALIGN_CENTER);

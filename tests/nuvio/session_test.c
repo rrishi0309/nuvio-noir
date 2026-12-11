@@ -39,7 +39,8 @@ const char *plat_device_name(void) { return "fixture"; }
 void plat_thread_background(int nice) { (void)nice; }
 #include <SDL2/SDL.h>
 Uint64 SDL_GetPerformanceFrequency(void) { return 1000; }
-Uint64 SDL_GetPerformanceCounter(void) { return 0; }
+static Uint64 ticks;
+Uint64 SDL_GetPerformanceCounter(void) { return ticks; }
 Uint32 SDL_GetTicks(void) { return 0; }
 
 
@@ -154,6 +155,44 @@ static void profile_locks(void) {
   nv_logout();
 }
 
+static void pin_replies(void) {
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", "4102444800");
+  static const struct { int status, ok; const char *json; } cases[] = {
+    { 200, 1, "[{\"unlocked\":true,\"retry_after_seconds\":0}]" },
+    { 200, 0, "[{\"unlocked\":false,\"retry_after_seconds\":0}]" },
+    { 200, 0, "[{\"unlocked\":\"true\",\"valid\":true}]" },
+    { 200, 0, "[]" },
+    { 200, 0, "invalid" },
+    { 200, 1, "[true]" },
+    { 200, 1, "{\"valid\":true}" },
+    { 200, 1, "[{\"verify_profile_pin\":true}]" },
+    { 500, 0, "[{\"unlocked\":true}]" },
+    { 200, 0, "[{\"unlocked\":true,\"retry_after_seconds\":5}]" },
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    int ok = -1;
+    unsigned req = count;
+    nv_profile_verify_pin(1, "1234", done, &ok);
+    assert(count == req + 1);
+    reply(req, cases[i].status, cases[i].json);
+    assert(ok == cases[i].ok);
+  }
+  assert(nv_profile_pin_wait(1) == 5 && nv_profile_pin_wait(2) == 0);
+  unsigned req = count;
+  int ok = -1;
+  ticks = 4999;
+  nv_profile_verify_pin(1, "1234", done, &ok);
+  assert(ok == 0 && count == req && nv_profile_pin_wait(1) == 1);
+  ticks = 5000;
+  nv_profile_verify_pin(1, "1234", done, &ok);
+  assert(count == req + 1 && nv_profile_pin_wait(1) == 0);
+  reply(req, 429, "{\"retry_after_seconds\":7}");
+  assert(ok == 0 && nv_profile_pin_wait(1) == 7);
+  nv_logout();
+}
+
 static void abandoned_login(int exchanging) {
   int ok = -1;
   unsigned start = count;
@@ -198,6 +237,7 @@ int main(int argc, char **argv) {
   late_refresh(0);
   late_refresh(1);
   profile_locks();
+  pin_replies();
   abandoned_login(0);
   abandoned_login(1);
   qr_random_failure();
