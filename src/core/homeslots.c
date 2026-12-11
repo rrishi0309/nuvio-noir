@@ -11,9 +11,10 @@ static const char *now_key(const char *k, const HomeSlot *out, int n, const Cata
   if (strncmp(k, "c:a", 3)) return k;
   for (int i = 0; i < n; i++) if (out[i].kind == 3 && defs[out[i].d].okey[0] && !strcmp(k + 2, defs[out[i].d].okey)) return out[i].key;
   return k; }
-int home_slots(HomeSlot *out, int max, const CatalogDef *defs, int nd, int band) {
-  static const char *const SK[4] = { "cw", "up", "fy", "live" }, *const ST[4] = { "Continue Watching", "Upcoming episodes", "For you", "Live TV" }; static const int KD[4] = { 0, 1, 4, 2 }; int n = 0;
-  for (int i = 0; i < 4 && n < max; i++) { if (KD[i] == 2 && !band) continue; if (KD[i] == 4 && !SB_TASTE_ROW) continue; HomeSlot *h = &out[n++]; memset(h, 0, sizeof *h); snprintf(h->key, sizeof h->key, "%s", SK[i]); snprintf(h->title, sizeof h->title, "%s", ST[i]); h->kind = KD[i]; h->d = -1; }
+int home_slots(HomeSlot *out, int max, const CatalogDef *defs, int nd, int band, int top10) {
+  static const char *const SK[6] = { "cw", "up", "fy", "t10m", "t10s", "live" }, *const ST[6] = { "Continue Watching", "Upcoming episodes", "For you", "Top 10 Films Today", "Top 10 Series Today", "Live TV" };
+  static const int KD[6] = { 0, 1, 4, HS_TOP_FILMS, HS_TOP_SERIES, 2 }; int n = 0;
+  for (int i = 0; i < 6 && n < max; i++) { if (KD[i] == 2 && !band) continue; if (KD[i] == 4 && !SB_TASTE_ROW) continue; if ((KD[i] == HS_TOP_FILMS || KD[i] == HS_TOP_SERIES) && !top10) continue; HomeSlot *h = &out[n++]; memset(h, 0, sizeof *h); snprintf(h->key, sizeof h->key, "%s", SK[i]); snprintf(h->title, sizeof h->title, "%s", ST[i]); h->kind = KD[i]; h->d = -1; }
   for (int d = 0; d < nd && n < max; d++) { if (band && live_type(defs[d].type)) continue; HomeSlot *h = &out[n++]; memset(h, 0, sizeof *h);
     snprintf(h->key, sizeof h->key, "c:%.76s", defs[d].key[0] ? defs[d].key : defs[d].url); snprintf(h->title, sizeof h->title, "%s", defs[d].title); h->kind = 3; h->d = d; }
   cJSON *lay = cJSON_Parse(store_get("homeLayout", "")); cJSON *o = cJSON_GetObjectItemCaseSensitive(lay, "o"), *hd = cJSON_GetObjectItemCaseSensitive(lay, "h"), *e; int moved = 0;

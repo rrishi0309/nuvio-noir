@@ -36,7 +36,7 @@ static void nr_tick(Board *b, float dt) {
   if (!NR.set || LS.snap) { tween_set(&NR.y, to); NR.set = 1; }
   else if (base != NR.base) tween_to(&NR.y, to, held ? M_GLIDE_HELD : M_GLIDE, held ? EASE_OUT : EASE_ROW); /* a row down or up: one glide; a held key's steps quicker, each from where the last one is */
   else if (fabsf(NR.y.to - to) > 0.25f) { if (NR.y.on) tween_to(&NR.y, to, NR.y.dur / ANIM_SPEED - NR.y.t / ANIM_SPEED, NR.y.ease); else tween_set(&NR.y, to); } /* (a row above opening or closing: followed as it goes) */
-  NR.base = base; tween_tick(&NR.y, dt);
+  NR.base = base; tween_tick(&NR.y, dt); if (b->kind == 0) nr_top10_tick(b);
   /* dwell: resting DWELL_EXPAND on a poster, it grows (M_EXPAND); any key (the idle from 0), it folds back where it is */
   { int want = nr_grow_ok(b) && app_trailer_idle() >= DWELL_EXPAND && !LS.snap; /* (OK held for the card's menu: it stays grown under the trace) */
     if (want && NR.g.to < 0.5f) { Row *r = &b->rows[b->rowIdx]; NR.gr = b->rowIdx; NR.gc = r->col; snprintf(NR.gid, sizeof NR.gid, "%s", r->items.items[r->col].id); tween_to(&NR.g, 1, M_EXPAND, EASE_EMPH); }
@@ -78,9 +78,56 @@ static int nr_trailer_rect(Board *b, float *x, float *y, float *w, float *h) {
   *w = GW * s; *h = ch * s; *x = gx + GW / 2 - *w / 2; *y = top + ch / 2 - *h / 2; return 1; }
 /* a row: its title at the gutter, its cards from 46 under it, left-anchored; the focused card drawn last (its lift over
    its neighbours), noirkit's ring round it */
-/* a card whose leading edge (x, before mirroring) has gone past the gutter fades out over a step: the 104 px spine the
-   hero, the titles and the focus share stays clean, never a cut sliver at the screen's edge (as Unfold's uf_edge) */
-static float nr_edge(float x, float step) { return x >= NX_GUTTER - 0.5f ? 1 : 1 - sstep(0.05f, 0.85f, (NX_GUTTER - x) / step); }
+/* a card whose leading edge (x, before mirroring; a Top 10's numeral) has gone past the gutter fades out over a step: the
+   104 px spine the hero, the titles and the focus share stays clean, never a cut sliver at the screen's edge (as Unfold's
+   uf_edge) */
+static float nr_edge(const Row *r, float x, float step) { if (r->t10) x -= NR_T10_LEAD * RK(r); return x >= NX_GUTTER - 0.5f ? 1 : 1 - sstep(0.05f, 0.85f, (NX_GUTTER - x) / step); }
+
+/* ---- Top 10 Films and Series Today (SPEC 3.1, 4.1): TMDB's trending titles of the day (core/tmdb.h tmdb_top10), each
+   poster with its place's numeral under its left 40 px. A Not-for-me title is left out; the others keep their true
+   numbers. A row fills when its list comes; a list that changes later shows on the next Home entry (what is on screen
+   never moves). Never deduplicated against the other rows ---- */
+static int nr_top10_on(void) { return home_style() == LY_NOIR && atoi(store_get("noirTop10", "1")) && tmdb_top10_offered(); }
+static void nr_top10_fill(Board *b, Row *r) {
+  (void)b; if (!r->t10) return; int tv = r->t10 == 2, k = 0; TmdbTop t[10]; int n = tmdb_top10(tv, t, 10); Item *its = calloc(10, sizeof(Item)); if (!its) return;
+  for (int i = 0; i < n && k < 10; i++) { if (taste_hidden(t[i].imdb)) continue; Item *it = &its[k]; snprintf(it->id, sizeof it->id, "%s", t[i].imdb); snprintf(it->type, sizeof it->type, "%s", tv ? "series" : "movie");
+    snprintf(it->name, sizeof it->name, "%s", t[i].name); snprintf(it->poster, sizeof it->poster, "%s", t[i].poster); snprintf(it->background, sizeof it->background, "%s", t[i].bg);
+    snprintf(it->description, sizeof it->description, "%s", t[i].desc); if (t[i].year) snprintf(it->metaLine, sizeof it->metaLine, "%d", t[i].year); r->t10rank[k++] = (unsigned char)t[i].rank; }
+  if (!k) { free(its); return; }
+  row_clear(r); r->items.items = its; r->items.n = r->items.total = k; r->answered = 1; r->hidden = 0; r->locAt = 0; if (r->col >= k) r->col = k - 1;
+  if (cur() == b) slide_row(r); }
+/* the empty Top 10 rows filled once their list is in */
+static void nr_top10_tick(Board *b) { static unsigned seen; unsigned g = tmdb_top10_gen(); if (g == seen) return; seen = g;
+  for (int i = 0; i < b->n; i++) if (b->rows[i].t10 && !b->rows[i].items.n) nr_top10_fill(b, &b->rows[i]); }
+/* the numerals 1-10: 300 tall (Inter 800 at 412), black with a 3 px C_TEXT3 outline, baked once side by side into one
+   target (the outline is 16 passes: never drawn per frame; one texture: a row's numerals one batch), once all ten lines
+   are rasterised. Inter's digits are 140-250 wide at that height and the 10 420, against the 168 the row leaves (the 128
+   before the poster and the 40 under it): they are drawn condensed, 1-9 by one factor (the 4 fits), the 10 tighter */
+#define NUM_PX 412
+#define NUM_H 305.0f  /* a digit's height at NUM_PX (Inter's round ones overshoot its 300) */
+#define NUM_PAD 6.0f
+#define NUM_ROOM 160.0f
+static struct { GfxTarget t; float x[10], w[10], h, W; int st; } NUM; /* x, w: each numeral's cell in the strip (layout units); W its width */
+static int nr_num_ready(void) {
+  if (NUM.st) return NUM.st > 0; const SbLine *L[10]; char s[10][4]; int miss = 0;
+  for (int i = 0; i < 10; i++) { snprintf(s[i], sizeof s[i], "%d", i + 1); L[i] = text_line(s[i], NUM_PX, 800, i == 9 ? -28 : 0, 0); miss += !L[i]; } if (miss) return 0; /* (a line not rasterised yet: the next frame) */
+  float wide = text_width("4", NUM_PX, 800, 0), sx[10], ss = gfx_scale(), X = 0;
+  for (int i = 0; i < 10; i++) { sx[i] = fminf(1, NUM_ROOM / (i == 9 ? L[i]->width : wide)); NUM.x[i] = X; NUM.w[i] = L[i]->width * sx[i] + 2 * NUM_PAD; X += NUM.w[i] + 2; }
+  if (!gfx_target_create(&NUM.t, (int)ceilf(X * ss), (int)ceilf((NUM_H + 2 * NUM_PAD) * ss))) { NUM.st = -1; return 0; }
+  NUM.W = NUM.t.w / ss; NUM.h = NUM.t.h / ss; float k = SB_W / NUM.W; gfx_target_begin(&NUM.t, 0); text_flags_on(0); /* (the target's whole width is the layout's: drawn at the screen's own pixels) */
+  for (int i = 0; i < 10; i++) { float ty = NUM_PAD - (L[i]->baseline - NUM_H), tr = i == 9 ? -28 : 0, x = NUM_PAD / sx[i]; gfx_scale_push(k * sx[i], k, 0, 0); gfx_offset_push(NUM.x[i] / sx[i], 0); /* (condensed by sx, from its cell's start) */
+    for (int a = 0; a < 16; a++) { float an = a * 3.14159265f / 8; text_draw(s[i], x + 3 * cosf(an) / sx[i], ty + 3 * sinf(an), NUM_PX, 800, C_TEXT3, tr, 0, ALIGN_LEFT); }
+    text_draw(s[i], x, ty, NUM_PX, 800, RGB(0, 0, 0), tr, 0, ALIGN_LEFT); gfx_offset_pop(); gfx_scale_pop(); }
+  text_flags_on(1); gfx_target_end(); NUM.st = 1; return 1; }
+/* a Top 10 card's numeral, its digits' foot on the poster's and its last 40 px under it (right to left: mirrored) */
+static void nr_numeral(const Row *r, int i, float x, float cy, float cw, float ch, float a) {
+  int rank = i < 16 && r->t10rank[i] ? r->t10rank[i] : i + 1; if (a <= 0.003f || rank < 1 || rank > 10 || !nr_num_ready()) return; float k = RK(r), w = NUM.w[rank - 1] * k, h = NUM.h * k;
+  float nx = app_rtl() ? x + cw - (40 + NUM_PAD) * k : x + 40 * k - w + NUM_PAD * k, u0 = NUM.x[rank - 1] / NUM.W, u1 = (NUM.x[rank - 1] + NUM.w[rank - 1]) / NUM.W;
+  gfx_image(NUM.t.tex, nx, cy + ch - h + NUM_PAD * k, w, h, 0, WHITE_A((int)(255 * a)), u0, 1, u1, 0); }
+/* "Resume" on a Top 10 poster that is in Continue Watching too */
+static void nr_t10_tag(Board *b, const Row *r, int i, float x, float cy, float cw) {
+  const char *id = r->items.items[i].id; int in = 0; for (int q = 0; q < b->n && !in; q++) { const Row *c = &b->rows[q]; if (strcmp(c->key, "cw")) continue; for (int j = 0; j < c->items.n && !in; j++) in = !strcmp(c->items.items[j].id, id); }
+  if (!in) return; float k = RK(r), h = 32 * k, w = nk_chip_w(T("Resume"), h); nk_chip(app_rtl() ? x + cw - 12 * k - w : x + 12 * k, cy + 12 * k, h, T("Resume"), INK_NEUTRAL, NK_EXACT, 1); }
 static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   int rtl = app_rtl(), active = focusOn(b) && ri == b->rowIdx;
   float d = 0.04f + (ri < 3 ? ri : 3) * 0.06f, rx = app_revealing() ? 30 * (1 - ease_apply(EASE_WEB, app_reveal_x(d, 0.5f))) : 0, ra = ease_apply(EASE_CSS_EASE, app_reveal_x(d, 0.4f)) * rowA; /* (first launch: each row rises in, as Origin's) */
@@ -96,24 +143,25 @@ static void nr_row_draw(Board *b, Row *r, int ri, float y, int near, float rowA)
       gfx_opacity_push(1 - gk); gfx_scale_push(s, s, gx + cw / 2, cy + ch / 2); card_at(r, &r->gone[g], NULL, gx, cy, cw, ch, 0, 0, 1); gfx_scale_pop(); gfx_opacity_pop(); } } }
   float g = NR.g.v, dx = 0; int gi = -1; /* a poster grown (or folding back): the cards after it make way */
   if (ri == NR.gr && g > 0.001f && NR.gc >= 0 && NR.gc < r->items.n && !strcmp(r->items.items[NR.gc].id, NR.gid)) { gi = NR.gc; dx = (NX_DWELL_W * RK(r) - cw) * g; }
+  if (r->t10) for (int i = i0; i <= i1 + 1 && i < r->items.n; i++) { float x = x0 + i * step - off, ea = nr_edge(r, x, step); if (rtl) x = SB_W - x - cw; float mfa; x = move_x(r, i, x, step, &mfa); if (gi >= 0 && i > gi) x += rtl ? -dx : dx; nr_numeral(r, i, x, cy, cw, ch, ea * mfa); } /* (the numerals first: each poster over its own) */
   for (int i = i0; i <= i1; i++) {
-    float x = x0 + i * step - off, ea = nr_edge(x, step); if (rtl) x = SB_W - x - cw; float mfa; x = move_x(r, i, x, step, &mfa); if (gi >= 0 && i > gi) x += rtl ? -dx : dx;
+    float x = x0 + i * step - off, ea = nr_edge(r, x, step); if (rtl) x = SB_W - x - cw; float mfa; x = move_x(r, i, x, step, &mfa); if (gi >= 0 && i > gi) x += rtl ? -dx : dx;
     int load = near && i >= r->col - 2 && i < r->col + 9, fo = (active && i == r->col) || i == gi;
     if (!fo && ea <= 0.003f) continue; /* (gone past the gutter: neither drawn nor pointed at) */
     if (i == gi) hit_add(rtl ? x - dx : x, cy, cw + dx, ch, card_focus, NULL, ri, i); else hit_add(x, cy, cw, ch, card_focus, NULL, ri, i);
     if (fo) continue;
     mfa *= ea; if (mfa < 1) gfx_opacity_push(mfa);
     int hold; const CardPrep *cp = row_prep(r, i, load, &hold, NULL); unsigned long long k = nk_key(r, i);
-    nk_focus_begin(k, 0, x, cy, cw, ch, cr); card_at(r, &r->items.items[i], cp, x, cy, cw, ch, !hold && (load || near), 0, 0); nk_focus_end(k, x, cy, cw, ch, cr, 1); /* (the one the focus just left settles back) */
+    nk_focus_begin(k, 0, x, cy, cw, ch, cr); card_at(r, &r->items.items[i], cp, x, cy, cw, ch, !hold && (load || near), 0, 0); if (r->t10) nr_t10_tag(b, r, i, x, cy, cw); nk_focus_end(k, x, cy, cw, ch, cr, 1); /* (the one the focus just left settles back) */
     if (mfa < 1) gfx_opacity_pop(); }
   if (near) { row_prefetch(r, 0, i1 + 1, i1 + 6); row_prefetch(r, 1, i0 - 2, i0 - 1); }
   int focusRow = (active || (b->kind == 0 && ED.on && ri == b->rowIdx)) && r->col < r->items.n;
-  if (gi >= 0 && !(focusRow && r->col == gi)) { float x = x0 + gi * step - off, ea = nr_edge(x, step); if (rtl) x = SB_W - x - cw; /* (the focus moved on: it folds back under it) */
+  if (gi >= 0 && !(focusRow && r->col == gi)) { float x = x0 + gi * step - off, ea = nr_edge(r, x, step); if (rtl) x = SB_W - x - cw; /* (the focus moved on: it folds back under it) */
     if (ea > 0.003f) { if (ea < 1) gfx_opacity_push(ea); nr_grown(b, r, gi, move_x(r, gi, x, step, NULL), cy, cw, ch, cr, g, 0); if (ea < 1) gfx_opacity_pop(); } }
   if (focusRow) { float x = x0 + r->col * step - off; if (rtl) x = SB_W - x - cw; x = move_x(r, r->col, x, step, NULL); if (gi >= 0 && r->col > gi) x += rtl ? -dx : dx;
     int hold, rest = !active || ED.rest.v > 0.003f; const CardPrep *cp = row_prep(r, r->col, 1, &hold, NULL); unsigned long long k = nk_key(r, r->col); float hp = active ? app_hold_progress() : 0; /* (the studio open, or closing: Home's focus resting, its quiet ring) */
     if (r->col == gi) { nr_grown(b, r, gi, x, cy, cw, ch, cr, g, !rest); if (rtl) x -= dx; cw += dx; } /* (the trace and rings below go round it as it stands) */
-    else { nk_focus_begin(k, !rest, x, cy, cw, ch, cr); card_at(r, &r->items.items[r->col], cp, x, cy, cw, ch, 1, 1, 0); nk_focus_end(k, x, cy, cw, ch, cr, 1); }
+    else { nk_focus_begin(k, !rest, x, cy, cw, ch, cr); card_at(r, &r->items.items[r->col], cp, x, cy, cw, ch, 1, 1, 0); if (r->t10) nr_t10_tag(b, r, r->col, x, cy, cw); nk_focus_end(k, x, cy, cw, ch, cr, 1); }
     if (rest) st_rest_ring(x, cy, cw, ch, cr, 1);
     if (hp > 0) hold_trace_draw(x, cy, cw, ch, cr, ease_apply(EASE_IN_OUT, hp)); }
   card_noir(0);
