@@ -8,6 +8,7 @@
 #include "screens/player.h"
 #include "screens/board.h"
 #include "screens/streams.h"
+#include "screens/source_label.h"
 #include "core/app.h"
 #include "core/keys.h"
 #include "core/i18n.h"
@@ -53,6 +54,11 @@
 #include "ui/nerds.h"
 #include <math.h>
 #include <SDL2/SDL.h>
+typedef struct {
+  SourceLabel label;
+  float height;
+} SourceLayout;
+
 #define EMB_MAX 64 /* subtitle tracks listed from the file: a streaming-service pack carries 30 or more */
 
 #ifndef SB_WINDOWED
@@ -451,7 +457,7 @@ static struct {
     struct {
       StreamAddon addon;
       Stream *items;
-      float *h;
+      SourceLayout *rows;
       int n, st, open;
       unsigned tok;
       Mo fa, bh, ia;
@@ -4873,7 +4879,7 @@ static int src_tray(void) {
 static void srcs_free(void) {
   for (int i = 0; i < P.srcs.ng; i++) {
     free(P.srcs.g[i].items);
-    free(P.srcs.g[i].h);
+    free(P.srcs.g[i].rows);
   }
   memset(&P.srcs, 0, sizeof P.srcs);
   free(SR.r);
@@ -4936,12 +4942,12 @@ static void on_src_part(StreamGroup *g, int gi, void *ud) {
   /* "Sources in these languages only": the tray lists no other audio language (the stream playing stays) */
   g->n = best_hide_filter(g->items, g->n, k == src_playing_group() && P.st.url[0] ? src_match : NULL);
   free(P.srcs.g[k].items);
-  free(P.srcs.g[k].h);
+  free(P.srcs.g[k].rows);
   P.srcs.g[k].items = g->items;
   P.srcs.g[k].n = g->n;
-  P.srcs.g[k].h =
-      calloc(g->n ? g->n : 1, sizeof(float)); /* the list is ours now; its rows measured once, as they come */
-  if (!P.srcs.g[k].h) {
+  P.srcs.g[k].rows =
+      calloc(g->n ? g->n : 1, sizeof(SourceLayout)); /* the list is ours now; its rows measured once, as they come */
+  if (!P.srcs.g[k].rows) {
     free(g->items);
     P.srcs.g[k].items = NULL;
     P.srcs.g[k].n = 0;
@@ -4963,10 +4969,10 @@ static void on_src_done(int total, void *ud) {
       Stream *items = realloc(g->items, (g->n + 1) * sizeof *items);
       if (items) {
         g->items = items;
-        float *heights = realloc(g->h, (g->n + 1) * sizeof *heights);
-        if (heights) {
-          g->h = heights;
-          g->h[g->n] = 0;
+        SourceLayout *rows = realloc(g->rows, (g->n + 1) * sizeof *rows);
+        if (rows) {
+          g->rows = rows;
+          g->rows[g->n] = (SourceLayout){ 0 };
           g->items[g->n++] = P.st;
         }
       }
@@ -5035,18 +5041,18 @@ static void srcs_begin(const char *vid) {
   free(addons);
   P.srcs.ng = n;
 }
-/* a stream row's height: its name (up to 3 lines) and its words (up to 6), each cut with an ellipsis past that */
-#define SN_PX 27 /* a stream's name: 27 px on 34 */
+/* Same three lines as the title sheet, measured only when results arrive. */
+#define SN_PX 27
 #define SN_LH 34.0f
-#define SD_PX 24 /* its words: 24 px on 33, at most SD_MAX lines */
+#define SD_PX 24
 #define SD_LH 33.0f
-#define SD_MAX 6
 #define SRC_CACHE_ICO 24.0f
-static float src_row_h(const Stream *s) {
+static void src_measure(SourceLayout *row, const Stream *s, const FmtFactsInput *in) {
+  source_label(&row->label, s, in);
   float cacheW = stream_cache_icon(s) ? SRC_CACHE_ICO + 10 : 0;
-  int nl = text_wrap_count(s->name[0] ? s->name : s->addon, SRC_RW - 44 - 150 - cacheW, 3, SN_PX, 700, 0),
-      dl = s->title[0] ? text_wrap_count(s->title, SRC_RW - 44, SD_MAX, SD_PX, 400, 0) : 0;
-  return 18 + (nl ? nl : 1) * SN_LH + (dl ? 8 + dl * SD_LH : 0) + 18;
+  int nl = text_wrap_count(row->label.name, SRC_RW - 44 - 150 - cacheW, 2, SN_PX, 700, 0);
+  int lines = !!row->label.badges[0] + !!row->label.caption[0];
+  row->height = 36 + (nl ? nl : 1) * SN_LH + (lines ? 8 + lines * SD_LH : 0);
 }
 static SRow *sr_add(int k, int g, int i) {
   if (SR.n >= SR.cap) {
@@ -5115,6 +5121,8 @@ static void src_rows(void) {
   }
   if (!P.srcs.ng)
     sr_add(0, -1, 0);
+  FmtFactsInput in = fmtfacts_setup(best_dur(P.meta, P.type), P.langPri);
+  in.title = P.name;
   /* where each row ends up; a folding list's rows stay under their header (they take no room) */
   float y = 0, body = 0;
   int bg = -1;
@@ -5139,10 +5147,10 @@ static void src_rows(void) {
     if (r->k == 5 && i)
       y += 14;
     if (r->k == 3) {
-      float *h = &P.srcs.g[r->g].h[r->i];
-      if (*h <= 0)
-        *h = src_row_h(&P.srcs.g[r->g].items[r->i]);
-      r->h = *h;
+      SourceLayout *row = &P.srcs.g[r->g].rows[r->i];
+      if (row->height <= 0)
+        src_measure(row, &P.srcs.g[r->g].items[r->i], &in);
+      r->h = row->height;
     } else
       r->h = r->k == 5 ? 60 : r->k == 1 ? 18 + SN_LH + 8 + SD_LH + 18 : 60;
     if (r->k == 5) {
@@ -10014,7 +10022,7 @@ static void draw_card(TItem *it, float x, float y, float w, float h, int f) {
     text_draw(it->lb, tx, y + h / 2 - L1 / 2, 27, 700, WHITE_A(255), 0, right - tx - 4, ALIGN_LEFT);
 }
 /* the sources: an addon's header (its name, how many, or the spinner while it is asked; plus / minus folds it), its
-   rows as tall as their words need (up to 3 lines of name, 8 of words, then an ellipsis), the lit plate gliding under
+   rows with a release, format line and source, the lit plate gliding under
    the focus; an addon whose header comes into view is asked then */
 static void src_spin(float cx, float cy) {
   gfx_ring(cx - 11, cy - 11, 22, 22, 11, 3, WHITE_A(51));
@@ -10148,13 +10156,16 @@ static void draw_srcs(float ix, float top, float W) {
     float cacheW = cache ? SRC_CACHE_ICO + 10 : 0;
     if (cache)
       icon_draw(cache, 22, y + 18 + (SN_LH - SRC_CACHE_ICO) / 2, SRC_CACHE_ICO, WHITE_A(255));
-    int nl = text_draw_wrapped(st->name[0] ? st->name : st->addon, 22 + cacheW, y + 18 + (SN_LH - LN) / 2,
-                               RW - 44 - 150 - cacheW, 3, SN_PX, 700, WHITE_A(255), 0, ALIGN_LEFT, SN_LH);
-    if (nl < 1)
-      nl = 1;
-    if (st->title[0])
-      text_draw_wrapped(st->title, 22, y + 18 + nl * SN_LH + 8 + (SD_LH - LD) / 2, RW - 44, SD_MAX, SD_PX, 400,
-                        WHITE_A(199), 0, ALIGN_LEFT, SD_LH);
+    const SourceLabel *row = &P.srcs.g[r->g].rows[r->i].label;
+    int nl = text_draw_wrapped(row->name, 22 + cacheW, y + 18 + (SN_LH - LN) / 2,
+                               RW - 44 - 150 - cacheW, 2, SN_PX, 700, WHITE_A(255), 0, ALIGN_LEFT, SN_LH);
+    float ty = y + 18 + (nl ? nl : 1) * SN_LH + 8 + (SD_LH - LD) / 2;
+    if (row->badges[0]) {
+      text_draw(row->badges, 22, ty, SD_PX, 600, ACC3, 0, RW - 44, ALIGN_LEFT);
+      ty += SD_LH;
+    }
+    if (row->caption[0])
+      text_draw(row->caption, 22, ty, SD_PX, 400, WHITE_A(199), 0, RW - 44, ALIGN_LEFT);
     if (on) {
       float nw;
       const char *now = playing_tag(&nw);

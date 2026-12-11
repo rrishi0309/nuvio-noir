@@ -4,6 +4,7 @@
 #define SB_WINDOWED 0 /* target.h: 1 on a desktop window */
 #endif
 #include "screens/streams.h"
+#include "screens/source_label.h"
 #include <SDL2/SDL.h>
 #include "screens/sheet.h"
 #include "core/app.h"
@@ -29,8 +30,8 @@
 
 #define MAXG (ADDONS_MAX + 1) /* "Last used", then one group per addon */
 #define MAXITEMS 151
-#define SW 960.0f /* the sheet */
-#define PADX 52.0f
+#define SW 1008.0f /* the sheet */
+#define PADX 80.0f
 #define LW (SW - 2 * PADX) /* its content */
 #define CHIPS_Y 240.0f
 #define CLIP_Y 316.0f
@@ -95,7 +96,7 @@ static struct {
   QT ulX, ulW;
   int ulOn;
   Tween phA, msgA, spA; /* the waiting rows, the "none" words and the spinner fade in and out (never pop) */
-  /* the best pick: where the focus came to rest (its hint after 3 s), OK held on it, its details panel */
+  /* the best pick: where the focus came to rest (its header hint), OK held on it, its details panel */
   double restAt;
   int restKey;
   int holding, swelled;
@@ -109,8 +110,7 @@ static struct {
   SGlass pglass;
   /* measured once, not per frame: each row's header line (in layout), the chips' words and widths (chipsLaid), the
    * total */
-  char nm[MAXITEMS][600];
-  char badges[MAXITEMS][220], caption[MAXITEMS][160];
+  SourceLabel rows[MAXITEMS];
   int total, chipsLaid;
   char chLbl[MAXG + 1][120], chCnt[MAXG + 1][12];
   float chW[MAXG + 1];
@@ -910,27 +910,13 @@ static int key(int k) {
     streams_close(0);
   return 1;
 }
-/* The condensed list keeps the original spelling and description in the row's details. */
-static void row_name(int i, const FmtFacts *f, char *out, size_t cap) {
-  const Stream *s = S.items[i];
-  if (S.kind[i] == R_BEST)
-    snprintf(out, cap, "%s", T("Best for this TV"));
-  else if (S.kind[i] == R_RESUME)
-    snprintf(out, cap, "%s", s->name);
-  else if (f->release[0])
-    snprintf(out, cap, "%s", f->release);
-  else if (s->name[0])
-    snprintf(out, cap, "%.*s", (int)strcspn(s->name, "\r\n"), s->name);
-  else
-    snprintf(out, cap, "%s", s->addon);
-}
 static const char *row_desc(int i) {
   const Stream *s = S.items[i];
-  if (S.kind[i] == R_BEST)
-    return S.badges[i][0] ? "" : T("Top-ranked playable source");
+  if (S.kind[i] == R_BEST && !S.rows[i].caption[0] && !S.rows[i].badges[0])
+    return T("Top-ranked playable source");
   if (!s->url[0] && s->ext[0])
     return T("Open on another device");
-  return S.caption[i];
+  return S.rows[i].caption;
 }
 #define NM_PX 27
 #define NM_LH 35.0f /* 27px at 1.3 */
@@ -972,19 +958,20 @@ static void layout(void) {
       y += head_h();
     }
     lastQuality = S.quality[i];
-    char *nm = S.nm[i];
-    FmtFacts f;
-    fmtfacts(S.items[i], &in, &f);
-    fmtfacts_badges(&f, S.badges[i], sizeof S.badges[i]);
-    row_name(i, &f, nm, sizeof S.nm[i]);
-    snprintf(S.caption[i], sizeof S.caption[i], "%s%s%s", f.addon, *f.addon && *f.size ? " · " : "", f.size);
+    SourceLabel *row = &S.rows[i];
+    source_label(row, S.items[i], &in);
+    if (S.kind[i] == R_BEST)
+      snprintf(row->name, sizeof row->name, "%s", T("Best for this TV"));
+    else if (S.kind[i] == R_RESUME)
+      snprintf(row->name, sizeof row->name, "%s", T("Resume"));
+    const char *nm = row->name;
     const char *ds = row_desc(i);
     int ico = S.kind[i] != R_PLAIN;
     float cacheW = stream_cache_icon(S.items[i]) ? CACHE_ICO + 12 : 0;
     int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 600, 0.2f),
         dl = ds[0] ? text_wrap_count(ds, LW - 48, DS_MAX, DS_PX, 400, 0) : 0;
     S.itemY[i] = y;
-    S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + (S.badges[i][0] ? DS_LH : 0) + 20;
+    S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + (S.rows[i].badges[0] ? DS_LH : 0) + 20;
     y += S.itemH[i] + 8;
   }
 }
@@ -994,8 +981,8 @@ const char *streams_title_badges(const char *type, const char *vid) {
   layout();
   for (int i = 0; i < S.n; i++)
     if (S.kind[i] == R_BEST || S.kind[i] == R_RESUME)
-      return S.badges[i];
-  return S.n == 1 ? S.badges[0] : "";
+      return S.rows[i].badges;
+  return S.n == 1 ? S.rows[0].badges : "";
 }
 static void tick(float dt) {
   tween_tick(&S.x, dt > 0.034f ? 0.034f : dt);
@@ -1287,6 +1274,21 @@ static void draw(void) {
     spinner(rtl ? lx - hw - 14 - 10 : lx + hw + 14 + 10, y + 15 + 1);
     gfx_opacity_pop();
   }
+  /* Fixed header slot, independent of the selected release, cache icon
+     and any horizontal motion of the row. Keep long translations bounded. */
+  if (S.zone == 0 && S.n && !S.holding && !S.info) {
+    float ha = clampf((float)((app_now() - S.restAt - 0.65) / 0.18), 0, 1);
+    float room = LW - hw - 80;
+    if (ha > 0 && room > 120) {
+      float kx = rtl ? x0 : x0 + LW;
+      const char *hint = T(SB_WINDOWED ? "Right-click for details" : "Hold for details");
+      float labelW = fminf(room - 50, text_width(hint, 22, 600, 0));
+      float ox = rtl ? kx + labelW + 10 : kx - labelW - 48;
+      key_hint(ox, y + 15, K_OK, NULL, col_alpha(WHITE_A(210), ha), 0);
+      text_draw(hint, rtl ? kx + labelW : kx - labelW, y + (30 - text_line_height(22)) / 2,
+                22, 600, col_alpha(WHITE_A(210), ha), 0, labelW, al);
+    }
+  }
   y += 30 + 6;
   text_draw(S.title, lx, y + (44 - text_line_height(36)) / 2, 36, 700, WHITE_A(255), -0.4f, LW, al);
   y += 44;
@@ -1395,7 +1397,7 @@ a name line and two lines of words in the waiting look), fading down the list */
     int f = S.zone == 0 && i == S.idx;
     float nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0;
     hit_add(x0, iy, LW, ih, item_focus, item_act, i, S.rev);
-    const char *nm = S.nm[i];
+    const char *nm = S.rows[i].name;
     const char *ds = row_desc(i);
     const char *cache = stream_cache_icon(S.items[i]);
     float cacheW = cache ? CACHE_ICO + 12 : 0;
@@ -1403,7 +1405,7 @@ a name line and two lines of words in the waiting look), fading down the list */
     float tx = rtl ? lx - 24 + nx : x0 + 24 + nx, ty = iy + 18 + ny;
     uint32_t nc = f ? ACC_FG : ACC3;
     if (cache)
-      icon_draw(cache, rtl ? x0 + 24 + nx : lx - 24 - CACHE_ICO + nx, ty + (NM_LH - CACHE_ICO) / 2, CACHE_ICO, nc);
+      icon_draw(cache, rtl ? x0 + 24 + nx : x0 + LW - 24 - CACHE_ICO + nx, ty + (NM_LH - CACHE_ICO) / 2, CACHE_ICO, nc);
     if (ico) {
       icon_draw("play", rtl ? tx - ICO : tx, ty + (NM_LH - ICO) / 2 + 1, ICO, nc);
       tx += rtl ? -(ICO + 10) : ICO + 10;
@@ -1411,8 +1413,8 @@ a name line and two lines of words in the waiting look), fading down the list */
     int nl = text_draw_wrapped(nm, tx, ty + (NM_LH - text_line_height(NM_PX)) / 2,
                                LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 600, nc, 0.2f, al, NM_LH);
     ty += nl * NM_LH + 8;
-    if (S.badges[i][0]) {
-      text_draw(S.badges[i], rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? ACC_FG : WHITE_A(232), 0,
+    if (S.rows[i].badges[0]) {
+      text_draw(S.rows[i].badges, rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? ACC_FG : WHITE_A(232), 0,
                 LW - 48, al);
       ty += DS_LH;
     }
@@ -1420,14 +1422,6 @@ a name line and two lines of words in the waiting look), fading down the list */
       text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48,
                         DS_MAX, DS_PX, 400, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);
     if (f) {
-      float ha = (float)((now - S.restAt - 3) / 0.4);
-      ha = ha < 0 ? 0 : ha > 1 ? 1 : ha; /* resting on it 3 s: how to see all of it, faint */
-      if (S.holding || S.info)
-        ha = 0;
-      if (ha > 0)
-        key_hint(rtl ? x0 + 24 + nx : x0 + LW - 24 + nx, iy + 18 + ny + NM_LH / 2, K_OK,
-                 T(SB_WINDOWED ? "Right-click for details" : "Hold for details"), col_alpha(ACC_FG, 0.8f * ha),
-                 !rtl); /* the remote's OK, then what holding it does */
       float hk = S.holding ? app_hold_k(S.holdAt) : 0;
       if (hk > 0)
         hold_trace_draw(x0 + nx, iy + ny, LW, ih, 18, ease_apply(EASE_IN_OUT, hk));
