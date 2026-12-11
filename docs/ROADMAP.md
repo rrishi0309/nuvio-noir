@@ -54,18 +54,33 @@ Two places in Origin's code:
       JOC complexity in `CHANNELS` (for example, `16/JOC`). Audio samples are copied.
 - [x] Retry MPEG-TS after an fMP4 packaging or playback failure. An unusable copied TS
       track falls back to the original file.
-- [x] Read the TV's `immersive` flag for the selected track. When the TV does not report
-      expected Atmos, the player gives a notice and offers the other route in Audio.
-- [x] **When Dolby Vision and Atmos can't both play** offers Auto, Prefer Atmos, and
-      Prefer Dolby Vision. Auto tries fMP4 first. After the TV explicitly reports a
-      non-Atmos flag on a copied JOC track, Auto prefers direct playback for JOC titles
-      with an HDR10 base on the TV-decodes path.
-- [x] **Settings › About › Dolby Vision route**, under **Stats for nerds**, can force Direct
-      file, Re-stream (TS), or Re-stream (fMP4). The player strip and app log show the route,
-      DV profile, audio codec and TV immersive flag.
-- [ ] On the C6 with FlexConnect, compare all three routes with the same DD+ Atmos track
-      in DV 8.1, DV 7 and DV 5 MKV. Use DV 5 MP4 as a direct-play control. Record the TV's
-      picture mode and immersive flag. Check startup and a seek on the winning route.
+- [x] Read the TV's `immersive` flag for the selected track. When the TV explicitly reports
+      something other than Atmos on a copied DD+ Atmos track, ask once which format to keep.
+      The answer is saved under **Settings › Audio › When Dolby Vision and Atmos can’t both play**.
+      With no answer, Auto keeps trying the usual fMP4, TS, then original-file order as allowed
+      by the TV's playback history. An empty flag appears as `Immersive unreported`.
+- [x] The developer route setting includes three extra fMP4 choices for the C6 test. The player
+      strip and `[dv]` log show the actual route, Dolby Vision profile, audio codec and immersive flag.
+
+#### One session on the C6 with FlexConnect
+
+Start with a Dolby Vision 8.1 MKV with a DD+ Atmos track. Use that same file and track each time.
+Go to **Settings › About › Dolby Vision route**, below **Stats for nerds**. Reopen the file after
+each change. If the choice screen appears, Back dismisses it and leaves the preference as it was.
+
+1. Try **Re-stream (fMP4)**. Record whether it starts and what route the strip shows. If it falls
+   back, save the `[dv] … failed (…)` log line.
+2. Use the TV's own Dolby Vision badge to confirm the picture mode. The profile in the strip
+   describes the file. Check for `Immersive ATMOS` in the strip and Atmos on the Sound Suite.
+   Record both even if the strip says `unreported`.
+3. Try **Direct file** with the same track as a sound check. Then try **Re-stream (TS)** as the baseline.
+4. If the first fMP4 run misses Dolby Vision or Atmos, try these in order and record the same details.
+   1. **Re-stream (fMP4, dvh1)**
+   2. **Re-stream (fMP4, muxed audio)**
+   3. **Re-stream (fMP4, 8.1 signalling)** for a Dolby Vision 8.1 picture
+5. On the best route, seek forward and back. Check lip sync, subtitle timing against Direct file,
+   and resume position. Repeat with Dolby Vision 7 and 5 MKVs. Use a Dolby Vision 5 MP4 as a direct-play
+   picture check. The 8.1 signalling option also works with profile 7 when converted to 8.1.
 
 ### Every format, handled
 
