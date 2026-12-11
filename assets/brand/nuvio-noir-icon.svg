@@ -1,62 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 160 160">
-  <title>Nuvio Noir · Refraction</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 160 160">
+  <title>Nuvio Noir</title>
   <defs>
-    <radialGradient id="tile" cx=".38" cy=".31" r=".76">
-      <stop stop-color="#1e2752"/>
-      <stop offset=".62" stop-color="#11152b"/>
-      <stop offset="1" stop-color="#0d0f17"/>
+    <radialGradient id="tile" cx=".3" cy=".19" r=".94">
+      <stop stop-color="#23214a"/>
+      <stop offset="1" stop-color="#0c0d17"/>
     </radialGradient>
-    <linearGradient id="panel" x1="0" y1="0" x2=".86" y2="1">
-      <stop stop-color="#7794fc" stop-opacity=".35"/>
-      <stop offset=".46" stop-color="#6a83ec" stop-opacity="0"/>
-      <stop offset="1" stop-color="#6980eb" stop-opacity=".23"/>
+    <linearGradient id="mark" x1="0" y1="0" x2=".94" y2="1">
+      <stop stop-color="#d9e6ff"/>
+      <stop offset=".43" stop-color="#9b9dff"/>
+      <stop offset="1" stop-color="#6658ec"/>
     </linearGradient>
-    <radialGradient id="bounce" cx=".66" cy=".76" r=".48">
-      <stop stop-color="#4578fd" stop-opacity=".42"/>
-      <stop offset="1" stop-color="#4578fd" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="depth" x1="34" y1="37" x2="101" y2="137" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#849ffb"/>
-      <stop offset=".48" stop-color="#304fb6"/>
-      <stop offset="1" stop-color="#7292ff"/>
-    </linearGradient>
-    <linearGradient id="glass" x1="45" y1="28" x2="103" y2="123" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#edf4ff"/>
-      <stop offset=".29" stop-color="#b6cbff"/>
-      <stop offset=".57" stop-color="#739aff"/>
-      <stop offset="1" stop-color="#4a72fb"/>
-    </linearGradient>
-    <linearGradient id="leg" x1="41" y1="51" x2="37" y2="120" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#547af3"/>
-      <stop offset="1" stop-color="#deeaff"/>
-    </linearGradient>
-    <linearGradient id="light" x1="113" y1="36" x2="110" y2="110" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#e3efff"/>
-      <stop offset=".55" stop-color="#9ab6ff"/>
-      <stop offset="1" stop-color="#5d7df5"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="49" y1="23" x2="77" y2="125" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#f4f8ff"/>
-      <stop offset=".55" stop-color="#ccdbff" stop-opacity=".21"/>
-      <stop offset="1" stop-color="#cad9ff" stop-opacity=".74"/>
-    </linearGradient>
-    <path id="shape"
-      d="M31 122C25 123 22 119 23 113L36 43C38 35 43 30 51 28L58 26C65 24 71 27 75 34L101 77L107 46C109 39 113 35 120 33L129 30C136 28 140 32 138 39L125 114C124 122 118 127 111 129L102 132C94 134 88 131 84 124L57 79L51 109C49 116 45 119 39 121Z"/>
   </defs>
   <g id="background">
     <g id="surface">
       <rect width="160" height="160" fill="url(#tile)"/>
-      <rect width="160" height="160" fill="url(#bounce)"/>
     </g>
-    <rect x="3.5" y="3.5" width="153" height="153" rx="32" fill="none" stroke="url(#panel)"/>
   </g>
-  <g id="mark">
-    <use xlink:href="#shape" transform="translate(1 4)" fill="url(#depth)"/>
-    <use xlink:href="#shape" fill="url(#glass)"/>
-    <path fill="url(#leg)"
-      d="M36 43C38 35 43 30 51 28L54 27C47 30 46 37 47 44L57 79L51 109C49 116 45 119 39 121L31 122C25 123 22 119 23 113Z"/>
-    <path fill="url(#light)"
-      d="M107 46C109 39 113 35 120 33L129 30C136 28 140 32 138 39L125 114C124 122 118 127 111 129L106 131C115 127 117 121 114 111L101 77Z"/>
-    <use xlink:href="#shape" fill="none" stroke="url(#rim)" stroke-width="1.2" stroke-linejoin="round"/>
-  </g>
+  <path fill="url(#mark)" fill-rule="evenodd" d="M30 121V42Q30 34 38 34H50Q55 34 60 38L105 92V42Q105 34 113 34H122Q130 34 130 42V118Q130 126 122 126H111Q106 126 102 121L55 72V118Q55 126 47 126H38Q30 126 30 121Z M75 69Q75 66 78 68L92 78Q95 80 92 82L78 92Q75 94 75 91Z"/>
 </svg>
