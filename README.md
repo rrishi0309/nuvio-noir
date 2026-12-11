@@ -24,23 +24,14 @@ style with Netflix-style browsing and recommendations.
 
 ## Building
 
-```bash
-tools/build.sh mac --run     # Mac preview (UI only, plays through AVFoundation)
-tools/package.sh             # LG webOS .ipk (ARMv7)
-```
-
-Toolchain, SDK and private keys live outside the repo in `~/origin-build` (see
-`tools/build.sh`).
-
-**Never commit keys or personal data.** TMDB/Trakt keys, debrid tokens, account
-sessions and your TV's address belong in `~/origin-build/keys.env` or your shell
-environment, never in this repository.
+The Mac preview and LG webOS ARMv7 package use tools installed outside the repo
+in `~/origin-build`. [Build and release instructions](docs/BUILDING.md)
 
 ## Install on the TV
 
-Developer Mode or the Homebrew Channel, the same way as Stremio Origin
-([docs/install.md](docs/install.md)). The app ID is `io.github.rrishi0309.nuvionoir`,
-so it installs beside Stremio Origin rather than replacing it.
+Install through Developer Mode or the Homebrew Channel. The app ID is
+`io.github.rrishi0309.nuvionoir` and supports side-by-side installation with
+Stremio Origin. [TV installation instructions](docs/BUILDING.md#install-on-an-lg-tv)
 
 ## Credits
 
