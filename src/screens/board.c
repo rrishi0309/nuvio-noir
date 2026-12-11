@@ -300,7 +300,7 @@ static int row_n(const Row *r) {
   return r->recsIdx >= 0 ? r->nrec : r->items.n;
 } /* (a For You row far away has no items loaded: its count is known all the same) */
 static int see_all(const Row *r) {
-  return r->hasDef && r->def.skip && r->items.n > 0 && !r->more;
+  return r->hasDef && r->items.n > 0 && !r->more;
 }
 static int col_last(const Row *r) {
   return r->ntiles ? r->ntiles - 1 : r->items.n - 1 + see_all(r);
@@ -3113,6 +3113,11 @@ static void board_tick(float dt) {
   Board *b = cur();
   if (!b)
     return;
+  if (!b->kind || (b->kind == 1 && (b->dtype == 1 || b->dtype == 2))) {
+    int pg = !b->kind ? RECS_PG_HOME : b->dtype == 1 ? RECS_PG_SHOWS : RECS_PG_MOVIES;
+    int row = b->rowIdx >= 0 && b->rowIdx < b->n ? b->rows[b->rowIdx].recsIdx : -1;
+    recs_view(pg, row);
+  }
   if (b->kind == 1 && b->dtype == 4)
     ani_tick(b);
   /* A failed or empty leading feed must not leave Home with invisible

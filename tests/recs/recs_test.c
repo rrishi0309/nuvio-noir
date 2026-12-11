@@ -2055,7 +2055,21 @@ static void t_picks(void) {
   }
 }
 
+static void shelf_plan(void) {
+  RecRowDef d[32] = { { .family = RF_CHART }, { .family = RF_BYW }, { .family = RF_PERSONAL } };
+  int n = recs_shelf_plan(d, 3, 32, 'm', NULL);
+  CHECK(n == 5 && d[0].family == RF_PERSONAL && d[1].family == RF_BYW && d[2].family == RF_GEMS &&
+        d[3].family == RF_ACCLAIM && d[4].family == RF_CHART, "discovery shelves survive a sparse history");
+  CHECK(strstr(d[2].path, "vote_count.lte=1500") && strstr(d[3].path, "vote_count.gte=3000"),
+        "hidden gems and top rated use separate vote windows");
+  memset(d, 0, sizeof d);
+  d[21].family = RF_GEMS;
+  strcpy(d[21].path, "/discover/tv?with_original_language=ko");
+  n = recs_shelf_plan(d, 24, 32, 't', NULL);
+  CHECK(n == 16 && d[0].family == RF_GEMS && strstr(d[0].path, "language=ko"), "prioritize a language shelf");
+}
 int main(int argc, char **argv) {
+  shelf_plan();
   if (argc > 2 && !strcmp(argv[1], "--real"))
     return real(argv[2]);
   if (argc > 2 && !strcmp(argv[1], "--home"))

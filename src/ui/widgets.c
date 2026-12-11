@@ -1,4 +1,5 @@
 #include "core/fillstat.h"
+#include "core/catalog_score.h"
 #include "ui/widgets.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
@@ -678,6 +679,19 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
      shadow, the marks in the accent's own contrast colour */
   int watched = !wide && lib_item_watched(it), inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
   float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
+  if (!wide && shown > 0 && w >= 188 && strcmp(store_get("posterRatings", "true"), "false") &&
+      !strstr(it->poster, "rpdb.") && !strstr(it->poster, "ratingposterdb")) {
+    char labelScore[20];
+    if (poster_score(it->metaLine, labelScore, sizeof labelScore)) {
+      float sw = text_width(labelScore, 21, 650, 0) + 24;
+      if (w >= sw + 32 + (watched + inLib) * 50) {
+        float sx = rtl ? x + w - sw - 12 : x + 12;
+        gfx_rrect(sx, by, sw, 38, 12, RGBA(8, 11, 17, 218));
+        text_draw(labelScore, sx + sw / 2, by + (38 - text_line_height(21)) / 2, 21, 650, WHITE_A(247), 0,
+                  sw - 14, ALIGN_CENTER);
+      }
+    }
+  }
   if (inLib) {
     float sx =
         watched ? (rtl ? bx + 42 + 8 : bx - 8 - 42)

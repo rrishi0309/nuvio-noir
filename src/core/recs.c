@@ -4,6 +4,7 @@
 #include "core/recs.h"
 #include "core/recs_core.h"
 #include "core/app.h"
+#include "screens/player.h"
 #include "core/i18n.h"
 #include "core/net.h"
 #include "core/store.h"
@@ -311,7 +312,7 @@ typedef struct Msg {
   size_t len;
   void *p;
 } Msg;
-enum { MG_NOP, MG_LOAD, MG_RUN, MG_RESP, MG_SAVE, MG_MIG, MG_DROP };
+enum { MG_NOP, MG_LOAD, MG_RUN, MG_RESP, MG_SAVE, MG_MIG, MG_DROP, MG_VISIBLE };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static Msg *inH, *inT;
@@ -571,6 +572,7 @@ typedef struct {
   unsigned imdb, title, poster, backdrop, overview;
   char date[12];
   unsigned char kind, dig, flags, rank;
+  unsigned char vote10, reserved[3];
 } PCard; /* kind 0 movie, 1 series */
 typedef struct {
   unsigned title;
@@ -732,7 +734,7 @@ static Page *page_load(int pg, unsigned sig, long maxAge) {
   Page *p = NULL;
   int mem = plat_mem_total_mb();
   int rowLimit = pg != RECS_PG_HOME && mem > 0 && mem <= 1200 ? 20 : RECS_PAGE_MAX;
-  if (fread(&h, sizeof h, 1, f) != 1 || h.magic != PG_MAGIC || (h.ver & ~PG_SHAKY) != 1 || h.sig != sig || h.nrows < 0 ||
+  if (fread(&h, sizeof h, 1, f) != 1 || h.magic != PG_MAGIC || (h.ver & ~PG_SHAKY) != 2 || h.sig != sig || h.nrows < 0 ||
       h.nrows > rowLimit || h.ncards < 0 || h.ncards > PG_CARDS || h.nbill < 0 || h.nbill > h.ncards || h.blobLen < 2 ||
       h.blobLen > (8u << 20) || h.at > (long long)time(NULL) + 86400 || (long long)time(NULL) - h.at > maxAge)
     goto out;
@@ -811,7 +813,7 @@ static unsigned blob_add(Blob *B, const char *s) {
   B->n += (unsigned)l;
   return o;
 }
-/* the compact page from the builder: rows that kept >= SHOWN_MIN known cards, no card without an id answer (NOID) */
+/* The compact page also retains unresolved rows. Only playable titles can enter the visible grid. */
 static Page *page_make(const PB *b, unsigned sig) {
   int *emit = malloc(sizeof(int) * (size_t)(b->nc + 1));
   int N = 0, R = 0;
@@ -863,6 +865,8 @@ static Page *page_make(const PB *b, unsigned sig) {
       h = (h + 1) & (kn - 1);
     }
     t->tmdb = c->tmdb;
+    if (c->votes > 0 && c->vote > 0 && c->vote <= 10)
+      t->vote10 = (unsigned char)(c->vote * 10 + 0.5f);
     t->kind = c->kind == 't';
     t->imdb = s->imdb;
     t->dig = s->dig;
@@ -904,7 +908,7 @@ static Page *page_make(const PB *b, unsigned sig) {
   if (!pg)
     goto out;
   pg->h.magic = PG_MAGIC;
-  pg->h.ver = 1;
+  pg->h.ver = 2;
   pg->h.sig = sig;
   pg->h.nrows = R;
   pg->h.ncards = N;
@@ -938,8 +942,10 @@ static void inflate(Item *it, const Page *p, const PCard *c) {
   else
     snprintf(it->background, sizeof it->background, IMG_P "%s", p->blob + c->poster); /* (no backdrop on TMDB) */
   snprintf(it->description, sizeof it->description, "%s", p->blob + c->overview);
-  if (strlen(c->date) >= 4)
-    snprintf(it->metaLine, sizeof it->metaLine, "%.4s", c->date); /* (epName stays empty on a card) */
+  if (c->vote10)
+    snprintf(it->metaLine, sizeof it->metaLine, "%.4s   TMDB %u.%u", c->date, c->vote10 / 10u, c->vote10 % 10u);
+  else if (strlen(c->date) >= 4)
+    snprintf(it->metaLine, sizeof it->metaLine, "%.4s", c->date);
 }
 static Page *pg_lock(int pg) {
   pthread_mutex_lock(&mu);
@@ -1044,7 +1050,12 @@ int recs_row_info_k(int pg, int i, char *t, size_t cap, int *rank, int *count) {
       k += vis(&p->cards[r->first + q]);
     snprintf(t, cap, "%s", p->blob + r->title);
     *rank = r->rank;
-    *count = k;
+    int known = 0;
+    for (int q = 0; q < r->n; q++) {
+      const PCard *c = &p->cards[r->first + q];
+      known += c->imdb || (c->flags & CF_NOID);
+    }
+    *count = known >= SHOWN_MIN || known == r->n ? k : 0;
     ok = 1;
   }
   pg_unlock();
@@ -1214,7 +1225,7 @@ typedef struct {
   unsigned gen, sig;
   long today;
   char region[8], explicitL[48], regionL[48], audio[4], secondL[4];
-  int hideCinema, lowMem, noAnime, nseeds, ndis, *dis;
+  int hideCinema, lowMem, noAnime, nseeds, ndis, *dis, tab;
   GSeed seeds[RECS_MAX_SEEDS];
 } RunCfg;
 static struct {
@@ -1484,15 +1495,16 @@ static int ext_fetch(unsigned G, int low) {
   free(ep);
   return ok;
 }
-/* what the first wave must ask: the billboard, and for every row the first SHOWN_MIN cards that did not come back
- * without an id */
+/* Keep the full page and row order. Only the first two rows need playable
+   IDs before the first paint. The next row is resolved on focus. */
+#define FIRST_ROWS 2
 static void pb_wave(void) {
   const PB *b = rs.pb;
   rs.nneed = 0;
   for (int i = 0; i < b->nbill; i++)
     if (!b->c[i].imdb && !(b->c[i].flags & CF_NOID))
       need_add(b->c[i].c->kind, b->c[i].c->tmdb);
-  for (int r = 0; r < b->nr; r++) {
+  for (int r = 0; r < b->nr && r < FIRST_ROWS; r++) {
     int taken = 0;
     for (int q = 0; q < b->r[r].n && taken < SHOWN_MIN; q++) {
       const BCard *c = &b->c[b->r[r].first + q];
@@ -1504,13 +1516,6 @@ static void pb_wave(void) {
     }
   }
 }
-static int pb_known(const PB *b, const BRow *r) {
-  int k = 0;
-  for (int q = 0; q < r->n; q++)
-    k += b->c[r->first + q].imdb != 0;
-  return k;
-}
-
 /* ---- phase 2: the Shows (pg 1) and Movies (pg 2) pages, built after Home's page is out. Everything Home's run made
    (seeds, taste, languages, exclusions, Home's rows) is read, not changed; the lists are this page's own (same cache
    and lane, 3 at a time). W only. ---- */
@@ -1635,6 +1640,7 @@ static int kind_page(const KIn *K, int pg) {
                      .regionName = recs_region_name(c->region) };
     i18n_lock();
     nd = recs_rows_build_kind(&cx, kind, hd, nh, defs, maxDefs);
+    nd = recs_shelf_plan(defs, nd, maxDefs, kind, tr_cb);
     i18n_unlock();
   }
   rs.defs = defs;
@@ -1749,11 +1755,7 @@ static int kind_page(const KIn *K, int pg) {
       goto out;
   }
   {
-    int k = 0, bk = 0;
-    for (int r = 0; r < pb->nr; r++)
-      if (pb_known(pb, &pb->r[r]) >= SHOWN_MIN)
-        pb->r[k++] = pb->r[r];
-    pb->nr = k;
+    int bk = 0;
     for (int i = 0; i < pb->nbill; i++)
       bk += pb->c[i].imdb != 0;
     if (!pb->nr && !bk) {
@@ -1917,6 +1919,7 @@ static int run(RunCfg *c) {
                      .tr = tr_cb };
     i18n_lock();
     nd = recs_rows_build(&cx, rs.defs, RECS_PAGE_IN);
+    nd = recs_shelf_plan(rs.defs, nd, RECS_PAGE_IN, 'm', tr_cb);
     i18n_unlock();
   }
   /* 4. every def with a path, 3 at a time (M), the disk cache first */
@@ -2024,8 +2027,7 @@ static int run(RunCfg *c) {
       }
     }
   }
-  /* 7. IMDb ids, pass 1: the billboard and the first 8 cards of every row; a title with none is replaced by the next
-   * card; a row that cannot reach 8 is dropped */
+  /* 7. Resolve enough IDs for the first viewport. */
   for (int wave = 0; wave < 4; wave++) {
     pb_wave();
     if (!rs.nneed)
@@ -2035,11 +2037,7 @@ static int run(RunCfg *c) {
   }
   {
     PB *b = rs.pb;
-    int k = 0, bk = 0;
-    for (int r = 0; r < b->nr; r++)
-      if (pb_known(b, &b->r[r]) >= SHOWN_MIN)
-        b->r[k++] = b->r[r];
-    b->nr = k;
+    int bk = 0;
     for (int i = 0; i < b->nbill; i++)
       bk += b->c[i].imdb != 0;
     if (!b->nr && !bk) {
@@ -2069,36 +2067,16 @@ static int run(RunCfg *c) {
     page_save_pg(0);
   if (dumpOn())
     page_dump(0);
-  /* phase 2: the Shows and Movies pages (own lists, same 3-at-a-time lane, mostly cached) */
-  {
+  /* No work for unopened tabs and no unconditional second sweep of all IDs. */
+  if (c->tab && gen_now() == G) {
     KIn ki = { c, D, nx, taste, L, nl, ex, nex, picks, nb, &P, rs.pb, c->sig };
-    for (int pg = 1; pg <= 2 && gen_now() == G; pg++)
-      kind_page(&ki, pg);
-    if (gen_now() != G)
-      goto out;
+    kind_page(&ki, c->tab);
   }
-  /* 8. pass 2, quietly and without a version bump: the rest of the ids, 2 at a time and only while nobody is pressing
-   * keys */
-  rs.pageMode = 1;
-  rs.nneed = 0;
-  __atomic_store_n(&wquiet, 1, __ATOMIC_RELEASE);
-  pthread_mutex_lock(&mu);
-  for (int pg = 0; pg < NPG; pg++)
-    for (int k = 0; pgs[pg] && k < pgs[pg]->h.ncards; k++) {
-      const PCard *pc = &pgs[pg]->cards[k];
-      if (!pc->imdb && !(pc->flags & CF_NOID) && rs.nneed < PG_CARDS)
-        need_add(pc->kind ? 't' : 'm', pc->tmdb);
-    }
-  pthread_mutex_unlock(&mu);
-  if (rs.nneed)
-    ext_fetch(G, 1);
   pthread_mutex_lock(&mu);
   for (int pg = 0; pg < NPG; pg++)
     for (int k = 0; pgs[pg] && k < pgs[pg]->h.ncards; k++)
       missing += pgs[pg]->cards[k].imdb == 0 && !(pgs[pg]->cards[k].flags & CF_NOID);
   pthread_mutex_unlock(&mu);
-  page_save_cur();
-  id_save();
   why = "";
 out:
   if (st.netfail >= 6)
@@ -2194,6 +2172,54 @@ static void do_mig(Mig *g) {
   free(g->r);
   free(g);
 }
+/* Worker only. Ask in focus order, never expose an unresolved card and
+   never turn a single pause into a sweep of the whole library. */
+static void visible_ids(unsigned generation, int pg, int focus) {
+  if (generation != gen_now())
+    return;
+  memset(&st, 0, sizeof st);
+  rs.need = calloc(2 * RECS_PAGE_CARDS, sizeof *rs.need);
+  if (!rs.need)
+    return;
+  rs.pageMode = 1;
+  id_load();
+  pthread_mutex_lock(&mu);
+  Page *p = pgs[pg];
+  for (int i = focus; p && i < p->h.nrows && i <= focus + 1; ++i) {
+    const PRow *r = &p->rows[i];
+    int take = i == focus ? RECS_PAGE_CARDS : SHOWN_MIN + 2;
+    for (int q = 0; q < r->n && take; ++q) {
+      PCard *c = &p->cards[r->first + q];
+      if (c->flags & (CF_NOID | CF_HIDE))
+        continue;
+      --take;
+      if (!c->imdb)
+        need_add(c->kind ? 't' : 'm', c->tmdb);
+    }
+  }
+  pthread_mutex_unlock(&mu);
+  int n = 0;
+  for (int i = 0; i < rs.nneed; ++i) {
+    const IdRec *id = id_find(rs.need[i].key);
+    if (id)
+      ids_apply(rs.need[i].key, id->num, id->dig, 0);
+    else
+      rs.need[n++] = rs.need[i];
+  }
+  int changed = rs.nneed > 0;
+  rs.nneed = n;
+  if (n)
+    ext_fetch(generation, 1);
+  if (changed && gen_now() == generation) {
+    ver_bump();
+    page_save_pg(pg);
+    id_save();
+  }
+  id_free();
+  free(rs.need);
+  memset(&rs, 0, sizeof rs);
+}
+static int resolving;
 static void *worker_main(void *a) {
   plat_thread_background(10);
   (void)a;
@@ -2217,6 +2243,10 @@ static void *worker_main(void *a) {
       ver_bump();
       break;
     }
+    case MG_VISIBLE:
+      visible_ids(m->gen, m->status, m->tag);
+      __atomic_store_n(&resolving, 0, __ATOMIC_RELEASE);
+      break;
     case MG_RUN: {
       RunCfg *c = m->p;
       int ok = c->gen == gen_now() ? run(c) : 0;
@@ -2275,6 +2305,8 @@ static void on_resp(int status, const unsigned char *body, size_t len, void *ud)
   free(c);
 }
 static void pump_wants(void) {
+  if (player_open())
+    return;
   while (inflight < INFLIGHT) {
     int idle = app_idle() >= 0.5f;
     Want *w = NULL;
@@ -2329,6 +2361,8 @@ static void gather_begin(void) {
   gLib = lib_version();
   gSer = store_serial();
 }
+static int activeTab, whichRow = -1, lastTab = -1, lastRow = -1;
+static double tabNext[NPG_SAVED];
 static void run_post(void) {
   qsort(gAll, (size_t)gN, sizeof gAll[0], cmp_seed);
   RunCfg *c = calloc(1, sizeof *c);
@@ -2336,6 +2370,8 @@ static void run_post(void) {
     return;
   c->gen = gen_now();
   c->sig = curSig;
+  c->tab = activeTab;
+  lastTab = lastRow = -1;
   c->today = today_days();
   snprintf(c->region, sizeof c->region, "%.7s", recs_region());
   chosen_langs(c->explicitL, sizeof c->explicitL);
@@ -2349,7 +2385,7 @@ static void run_post(void) {
     int mb = plat_mem_total_mb();
     c->lowMem = mb > 0 && mb <= 1200;
   }
-  c->nseeds = gN < RECS_MAX_SEEDS ? gN : RECS_MAX_SEEDS;
+  c->nseeds = gN < 6 ? gN : 6; /* strongest history first, at most six find + detail pairs */
   memcpy(c->seeds, gAll, sizeof(GSeed) * (size_t)c->nseeds);
   const cJSON *dm = store_node("recsDismissed"), *d;
   int n = cJSON_IsArray(dm) ? cJSON_GetArraySize(dm) : 0, skip = n > 600 ? n - 600 : 0;
@@ -2548,7 +2584,10 @@ void recs_status(char *out, size_t cap) {
 static unsigned sigSer;
 static char sigNow[200];
 void recs_account_changed(void) {
-  if (phase == 2)
+  activeTab = 0;
+  whichRow = lastRow = lastTab = -1;
+  memset(tabNext, 0, sizeof tabNext);
+  if (phase == 2 || __atomic_load_n(&resolving, __ATOMIC_ACQUIRE))
     cancel_run();
   phase = 0;
   force = 0;
@@ -2561,6 +2600,39 @@ void recs_account_changed(void) {
   page_file_set(); /* the new profile's own page is read in the next tick: not a change of settings */
   if (workerOn)
     msg_post_type(MG_DROP, NULL);
+}
+/* Main thread. Changes of focus collapse into one request during idle.
+   A saved page may contain later rows with no IDs yet. */
+void recs_view(int pg, int row) {
+  if (pg < 0 || pg >= NPG_SAVED)
+    return;
+  activeTab = pg;
+  whichRow = row;
+  if (!workerOn || loaded < 2 || phase || !shown || app_idle() < 0.45f || player_open() ||
+      __atomic_load_n(&wbusy, __ATOMIC_ACQUIRE) || __atomic_load_n(&resolving, __ATOMIC_ACQUIRE))
+    return;
+  if (pg && app_now() >= tabNext[pg]) {
+    pthread_mutex_lock(&mu);
+    int stale = page_stale(pg);
+    pthread_mutex_unlock(&mu);
+    tabNext[pg] = app_now() + 300;
+    if (stale) {
+      startAt = app_now();
+      force = 1;
+      return;
+    }
+  }
+  if (whichRow < 0 || (lastTab == pg && lastRow == whichRow))
+    return;
+  Msg *m = calloc(1, sizeof *m);
+  if (!m)
+    return;
+  lastTab = m->status = pg;
+  lastRow = m->tag = whichRow;
+  m->type = MG_VISIBLE;
+  m->gen = gen_now();
+  __atomic_store_n(&resolving, 1, __ATOMIC_RELEASE);
+  msg_post(m);
 }
 void recs_tick(void) {
   {
@@ -2610,10 +2682,10 @@ void recs_tick(void) {
     }
   }
   if (!on) {
-    if (phase == 2)
+    if (phase == 2 || (__atomic_load_n(&resolving, __ATOMIC_ACQUIRE) && lastRow >= 0))
       cancel_run();
-    else
-      phase = 0;
+    phase = 0;
+    lastRow = -1;
     return;
   }
   if (!loaded) {
@@ -2655,12 +2727,12 @@ void recs_tick(void) {
       phase = 0;
   }
   if (phase == 0) {
+    if (player_open() || __atomic_load_n(&resolving, __ATOMIC_ACQUIRE))
+      return;
     if (now < startAt || !app_splash_done || app_idle() < 0.5f || loaded < 2 || migState != 2)
       return;
     pthread_mutex_lock(&mu);
-    int fresh = 1;
-    for (int pg = 0; pg < NPG_SAVED; pg++)
-      fresh &= !page_stale(pg); /* (a shaky page is not fresh: see page_publish) */
+    int fresh = !page_stale(0) && (!activeTab || !page_stale(activeTab));
     pthread_mutex_unlock(&mu);
     if (!force && fresh) {
       startAt = now + 600;

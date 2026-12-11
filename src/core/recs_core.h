@@ -296,6 +296,8 @@ int recs_rows_build(const RecRowCtx *cx, RecRowDef *out, int max);
      moods of the kind, decades, people (films only: TMDB's discover/tv has no cast filter).
    The board adds "Watch again" and "My List" from the local library. */
 int recs_rows_build_kind(const RecRowCtx *cx, char kind, const RecRowDef *home, int nHome, RecRowDef *out, int max);
+/* Put the named discovery shelves first and bound speculative list reads. */
+int recs_shelf_plan(RecRowDef *rows, int n, int capacity, char kind, const char *(*tr)(const char *));
 /* how many of cx's seeds are of this kind, usable for Because-you-watched (weight > 0, >= 8 recs+similar) */
 int recs_kind_seeds(const RecRowCtx *cx, char kind);
 /* the hand-written mood table, for tests and tools: count, and row i built for this context (0 if not buildable).

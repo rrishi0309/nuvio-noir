@@ -79,6 +79,7 @@ static void idle_timer(void) {
 }
 
 #include "core/recent.h"
+#include "core/catalog_score.h"
 static void history(void) {
   Recent h = {0};
   recent_commit(&h, "  ");
@@ -97,6 +98,10 @@ static void history(void) {
 }
 int main(void) {
   history();
+  char label[24];
+  assert(poster_score("2026   123 min   IMDb 8.3", label, sizeof label) && !strcmp(label, "IMDb 8.3"));
+  assert(poster_score("TMDB 7.86", label, sizeof label) && !strcmp(label, "TMDB 7.9"));
+  assert(!poster_score("PG-13", label, sizeof label) && !poster_score("IMDb 77%", label, sizeof label));
   tracks();
   warming();
   idle_timer();
