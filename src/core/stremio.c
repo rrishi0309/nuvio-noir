@@ -225,6 +225,8 @@ void sb_forget_local(void) {
   store_remove("addons");
   store_remove("lib");
   store_remove("cwDismissed");
+  store_remove("searchHistory");
+  store_remove("searchHistoryOff");
   store_remove("recsDismissed"); /* (the account's "Not interested", as the Nuvio sign-out and the swap treat it) */
   store_remove("recsDismissedTT");
   store_remove("streams");

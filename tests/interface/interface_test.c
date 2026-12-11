@@ -78,7 +78,25 @@ static void idle_timer(void) {
   assert(!oled_idle(&idle, 1000, 283, 0, 0).shade);
 }
 
+#include "core/recent.h"
+static void history(void) {
+  Recent h = {0};
+  recent_commit(&h, "  ");
+  assert(!h.n);
+  for (int i = 0; i < 10; ++i) {
+    char s[] = "Film 0";
+    s[5] += i;
+    recent_commit(&h, s);
+  }
+  recent_commit(&h, " film 4 ");
+  assert(h.n == 8 && !strcmp(h.q[0], "film 4") && !strcmp(h.q[7], "Film 2"));
+  recent_remove(&h, 0);
+  assert(h.n == 7 && !strcmp(h.q[0], "Film 9"));
+  recent_commit(&h, "夕暮れ");
+  assert(!strcmp(h.q[0], "夕暮れ"));
+}
 int main(void) {
+  history();
   tracks();
   warming();
   idle_timer();

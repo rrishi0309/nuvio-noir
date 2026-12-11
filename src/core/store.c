@@ -194,7 +194,10 @@ static cJSON *find(const char *k) {
     i = (i + 1) & (ixCap - 1);
   return v;
 }
-static unsigned serial = 1;
+static unsigned serial = 1, scopeSerial = 1;
+unsigned store_scope_serial(void) {
+  return scopeSerial;
+}
 unsigned store_serial(void) {
   return serial;
 }
@@ -606,6 +609,7 @@ static void scope_wait(void) {
   pthread_mutex_unlock(&scopeMu);
 } /* (A, B and straight back to A: A's file is complete before it is read) */
 void store_scope_swap(const char *from, const char *to, const char *const *keys, int n) {
+  scopeSerial++;
   char d[1100];
   snprintf(d, sizeof d, "%s/acct", dir);
   mkdir(d, 0755);
@@ -651,6 +655,7 @@ void store_scope_swap(const char *from, const char *to, const char *const *keys,
   touch();
 }
 void store_scope_forget(const char *prefix) {
+  scopeSerial++;
   scope_wait();
   char d[1100];
   snprintf(d, sizeof d, "%s/acct", dir);
