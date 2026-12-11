@@ -578,8 +578,11 @@ static void merge_prog(Cx *c) {
     if (!b || prog_t(row) > prog_t(b))
       map_put(&newest, id, (void *)row);
     const char *serverKey = js_str(row, "progress_key", "");
-    if (*serverKey)
-      map_put(&server, serverKey, (void *)row);
+    if (*serverKey) {
+      const cJSON *prior = map_get(&server, serverKey);
+      if (!prior || prog_conflict_t(row) > prog_conflict_t(prior))
+        map_put(&server, serverKey, (void *)row);
+    }
     char key[260];
     prog_identity(row, key, sizeof key);
     b = map_get(&logical, key);

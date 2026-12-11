@@ -12,7 +12,7 @@ case "$(uname -s)" in
 esac
 python3 "$ROOT/tools/sbkeys.py" /dev/null "$O/sbkeys.h" || exit 1
 gcc $F -ffunction-sections -fdata-sections -I"$O" $(sdl2-config --cflags) "$HERE/session_test.c" \
-  "$ROOT/src/core/nuvio.c" "$ROOT/src/core/store.c" "$ROOT/third_party/cjson/cJSON.c" \
+  "$ROOT/src/core/nuvio.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/store.c" "$ROOT/third_party/cjson/cJSON.c" \
   $STRIP -lm -lpthread -o "$O/session" || exit 1
 # leak checking exists on Linux only (macOS AddressSanitizer aborts when asked for it)
 LEAKS=0; [ "$(uname -s)" = Linux ] && LEAKS=1

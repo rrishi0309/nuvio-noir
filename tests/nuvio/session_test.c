@@ -1,6 +1,7 @@
 /* Drive the production account code against an in-memory transport. */
 #include "core/net.h"
 #include "core/nuvio.h"
+#include "core/nuvio_merge.h"
 #include "core/store.h"
 #include "cJSON.h"
 #include <assert.h>
@@ -34,6 +35,8 @@ int plat_random(void *buffer, int n) {
   return random_ok;
 }
 void lib_invalidate(void) {}
+unsigned lib_version(void) { return 0; }
+cJSON *lib_all(void) { return store_branch("lib", 0); }
 void recs_account_changed(void) {}
 const char *plat_device_name(void) { return "fixture"; }
 void plat_thread_background(int nice) { (void)nice; }
@@ -226,6 +229,48 @@ static void qr_random_failure(void) {
   assert(ok == 0 && count == before && !*nv_qr_code() && !*nv_qr_link());
 }
 
+static void full_progress_snapshot(void) {
+  store_set("nvAccess", "tv-session");
+  store_set("nvRefresh", "tv-refresh");
+  store_set("nvExp", "4102444800");
+  store_set("nvOwner", "test");
+  store_set("nvProfile", "1");
+  unsigned req = count;
+  nv_pull_profiles(NULL, NULL);
+  reply(req, 200, "[]");
+  reply(req + 1, 200, "[{\"profile_index\":1}]");
+  assert(nv_profile_can_open(1));
+  store_set_node("nvSyncState", cJSON_Parse("{\"cursor\":[0,0,0]}"));
+  cJSON *full = cJSON_CreateArray();
+  for (int i = 0; i < NM_PROGRESS_PULL_LIMIT; i++) {
+    char id[24];
+    snprintf(id, sizeof id, "row%d", i);
+    cJSON *row = cJSON_CreateObject();
+    cJSON_AddStringToObject(row, "content_id", id);
+    cJSON_AddStringToObject(row, "progress_key", id);
+    cJSON_AddItemToArray(full, row);
+  }
+  char *rows = cJSON_PrintUnformatted(full);
+  assert(rows);
+  cJSON_Delete(full);
+
+  req = count;
+  nv_sync_library(NULL, NULL);
+  assert(strstr(requests[req].url, "sync_pull_library"));
+  reply(req++, 200, "[]");
+  assert(strstr(requests[req].url, "sync_pull_watch_progress") && strstr(requests[req].body, "\"p_limit\":200}"));
+  reply(req++, 200, rows);
+  assert(strstr(requests[req].url, "limit=200&offset=0") && strstr(requests[req].body, "\"p_limit\":2001}"));
+  reply(req++, 200, rows);
+  assert(strstr(requests[req].url, "limit=200&offset=200"));
+  reply(req++, 200, "[]");
+  assert(strstr(requests[req].url, "sync_pull_watched_items"));
+  reply(req++, 503, "[]"); /* stop the fixture after proving the bounded follow-up read */
+  assert(req == count);
+  free(rows);
+  nv_logout();
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   assert(!setenv("SB_NV_URL", "https://account.invalid", 1));
@@ -241,5 +286,6 @@ int main(int argc, char **argv) {
   abandoned_login(0);
   abandoned_login(1);
   qr_random_failure();
+  full_progress_snapshot();
   puts("account session and profile tests passed");
 }
