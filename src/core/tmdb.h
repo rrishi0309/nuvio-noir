@@ -56,6 +56,7 @@ int tmdb_wanted(const char *id); /* the UI is not English, there is a key, and i
 /* the title in the app's language: NULL while unknown (then it is asked for), when TMDB has nothing for it
    or when lookups are off. light = 1 for rows (no episodes); 0 for a title page (a series' episodes too). */
 const TmdbLoc *tmdb_loc(const char *type, const char *id, int light);
+const TmdbLoc *tmdb_peek(const char *id); /* in-memory translation for speculative art; never queues a lookup */
 int tmdb_state(const char *type, const char *id, int light); /* TMDB_OFF / PENDING / READY / NONE; asks too */
 void tmdb_first(const char *type, const char *id, int light); /* the focused title goes ahead of the queue */
 
