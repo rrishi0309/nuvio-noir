@@ -4,17 +4,32 @@
     {
       "icon": "wn_new",
       "title": "Nuvio Noir",
-      "text": "A new base from Better Stremio / Origin, built for LG webOS."
+      "text": "Better Stremio's look, rebuilt for the LG C6. A new icon, and a quiet interface with no clicks."
+    },
+    {
+      "icon": "wn_people",
+      "title": "Nuvio first",
+      "text": "Sign in with your Nuvio account from your phone or a QR code. Stremio sign-in is still there."
+    },
+    {
+      "icon": "wn_av",
+      "title": "Dolby Vision + Atmos",
+      "text": "The TV is told when a track is DD+ Atmos, and Dolby Vision with Atmos ranks first. Settings › Audio › Sound system."
+    },
+    {
+      "icon": "g_sync",
+      "title": "Safer sync",
+      "text": "The TV sends only what you changed on it, so your phone's library, progress and watched marks stay put."
     },
     {
       "icon": "g_phone",
-      "title": "Local logs",
-      "text": "Share logs opens a temporary page on your home Wi-Fi."
+      "title": "Logs stay on your TV",
+      "text": "Share logs opens a temporary page on your home Wi-Fi. Nothing is uploaded."
     },
     {
       "icon": "info",
       "title": "This TV",
-      "text": "See your display, sound and system information in Settings › About."
+      "text": "Your display, sound and system support, in Settings › About."
     }
   ]
 }
