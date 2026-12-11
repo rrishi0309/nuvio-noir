@@ -8,8 +8,8 @@ seed
 python3 -I "$ROOT/tests/nuvio/fake_nuvio.py" $PORT "$LOG" & SRV=$!; trap 'kill $SRV 2>/dev/null' EXIT; sleep 0.6
 ctl() { python3 -I -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:$PORT/ctl?'+sys.argv[1]).read()" "$1"; }
 run() { # name script exit-frame
-  : > "$LOG.part"; local n0=$(wc -l < "$LOG")
-  ( cd "$ROOT" && env HOME="$H" SB_ASSETS=assets SB_NV_URL=http://127.0.0.1:$PORT SB_NV_URL2=http://127.0.0.1:$PORT SB_NV_KEY=k SB_SCRIPT="$2" SB_SHOT="$O/$1.png" SB_SHOT_FRAME="$3" SB_SHOT_EXIT=1 SB_ALARM=240 LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 \
+  : > "$LOG.part"; local n0=$(wc -l < "$LOG") nv_url="${4-http://localhost:$PORT}"
+  ( cd "$ROOT" && env HOME="$H" SB_ASSETS=assets SB_NV_URL="$nv_url" SB_NV_URL2="$nv_url" SB_NV_KEY=k SB_SCRIPT="$2" SB_SHOT="$O/$1.png" SB_SHOT_FRAME="$3" SB_SHOT_EXIT=1 SB_ALARM=240 LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 \
     xvfb-run -a -s "-screen 0 1920x1080x24" "$BIN" > "$O/$1.log" 2>&1; rc=$?; [ $rc = 0 ] || { echo "FAIL $1: exit $rc"; } )
   tail -n +$((n0 + 1)) "$LOG" > "$LOG.part"
   grep -E 'AddressSanitizer|SUMMARY' "$O/$1.log" | cut -c1-200 | head -5
@@ -27,10 +27,10 @@ print(('ok   ' if ok else 'FAIL ')+what+('' if ok else '   [profile %s, acct %s,
 sys.exit(0 if ok else 1)
 PY
 }
-# 1. a Stremio user: the sign-in as it always was; Nuvio's server is not called
-run stremio "" 300; check "Stremio sign-in never calls Nuvio" "len(log)==0 and not s.get('acctKind')"
-# 2. Nuvio tab, code approved by the phone, profiles, Right + OK = Kids (their addons and library come down)
-run signin "100:up,130:right,620:right,660:ok" 1300
+# 1. an unconfigured Nuvio account service leaves Stremio available.
+run stremio "" 300 ""; check "Stremio sign-in never calls Nuvio" "len(log)==0 and not s.get('acctKind')"
+# 2. Nuvio is selected at startup, code approved by the phone, profiles, Right + OK = Kids (their addons and library come down)
+run signin "620:right,660:ok" 1300
 check "signed in as Kids" "s.get('nvProfile')=='2' and s.get('acctKind')=='nuvio'"
 check "Kids' library and watched came down" "'tt0317219' in shown and lib.get('tt0114709',{}).get('state',{}).get('timesWatched')==1"
 check "Kids' addons" "nadd==1"
@@ -80,7 +80,7 @@ fresh() { rm -rf "$D"; mkdir -p "$D"; seed; }
 PUSHED="[r['b'] for r in log if r['k']=='sync_push_profiles']"
 # the name "Ab" on the QWERTY keyboard (Shift starts on): down twice to A, OK; down to Z, right 4 to B, OK; down to the last row, right twice to Done, OK
 TYPE="750:down,780:down,810:ok,840:down,870:right,900:right,930:right,960:right,990:ok,1020:down,1050:right,1080:right,1110:ok"
-fresh; ctl "list=1"; run oneprof "100:up,130:right" 800; if grep -q '\[profiles\] open, mode 1' "$O/oneprof.log"; then echo "ok   one profile: the picker still shows on the first sign-in"; else echo "FAIL one profile went straight in"; FAILS=$((FAILS + 1)); fi
+fresh; ctl "list=1"; run oneprof "" 800; if grep -q '\[profiles\] open, mode 1' "$O/oneprof.log"; then echo "ok   one profile: the picker still shows on the first sign-in"; else echo "FAIL one profile went straight in"; FAILS=$((FAILS + 1)); fi
 fresh; ctl "list=3"; run addp "100:up,130:right,620:right,650:right,680:right,710:ok,$TYPE" 1500
 check "add: pushed once, the whole list plus the new one" "(lambda P: len(P)==1 and [x['profile_index'] for x in P[0]['p_profiles']]==[1,2,3,4] and P[0]['p_client_max_profiles']==6)($PUSHED)"
 check "add: the rows that were there keep every field" "(lambda p: p['avatar_id']=='av1' and p['profile_background_id']=='bg1' and p['profile_background_url']=='https://example.test/b.png' and p['uses_primary_plugins'] is True and p['name']=='Sam')($PUSHED[0]['p_profiles'][0])"

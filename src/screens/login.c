@@ -30,7 +30,7 @@
 #include "screens/phone.h"
 
 static struct {
-  int zone; /* 0 email, 1 password, 2 button, 3 the service (Stremio | Nuvio) */
+  int zone; /* 0 email, 1 password, 2 button, 3 the service (Nuvio | Stremio) */
   int svc, polling, loadingProfiles,
       adding; /* svc: 0 Stremio, 1 Nuvio; adding: the other account waits, Back returns to it */
   int editing; /* OK on a field: typing goes in */
@@ -302,6 +302,8 @@ static void enter(const void *p) {
     nv_signed();
     return;
   } /* signed in, no profile chosen yet */
+  if (!L.adding && !L.started)
+    L.svc = nv_configured();
   L.zone = 0;
   L.editing = 0;
   L.t0 = app_now();
@@ -466,9 +468,9 @@ static int key(int k) {
 #endif
   if (L.zone == 3) {
     if (k == K_LEFT)
-      set_service(0);
-    else if (k == K_RIGHT)
       set_service(1);
+    else if (k == K_RIGHT)
+      set_service(0);
     else if (k == K_OK)
       set_service(!L.svc);
     else if (k == K_DOWN)
@@ -691,14 +693,15 @@ static void draw_phone(void) {
               ALIGN_CENTER);
     return;
   }
-  if (nv_configured() && !L.adding) { /* which account: Stremio | Nuvio */
+  if (nv_configured() && !L.adding) { /* which account: Nuvio | Stremio */
     float sw = W, hw = sw / 2;
     gfx_rrect(x, y, sw, 40, 20, WHITE_A(20));
-    gfx_rrect(x + 3 + L.svc * hw, y + 3, hw - 6, 34, 17, WHITE_A(255));
+    gfx_rrect(x + 3 + (1 - L.svc) * hw, y + 3, hw - 6, 34, 17, WHITE_A(255));
     for (int i = 0; i < 2; i++) {
-      text_draw(i ? "Nuvio" : "Stremio", x + hw * i + hw / 2, y + 20 - text_line_height(PH_TX_BODY) / 2.0f, PH_TX_BODY,
-                700, L.svc == i ? RGB(18, 18, 20) : PH_TXT, 0, 0, ALIGN_CENTER);
-      hit_act(x + hw * i, y, hw, 40, ph_svc, i, 0);
+      int svc = 1 - i;
+      text_draw(svc ? "Nuvio" : "Stremio", x + hw * i + hw / 2, y + 20 - text_line_height(PH_TX_BODY) / 2.0f, PH_TX_BODY,
+                700, L.svc == svc ? RGB(18, 18, 20) : PH_TXT, 0, 0, ALIGN_CENTER);
+      hit_act(x + hw * i, y, hw, 40, ph_svc, svc, 0);
     }
     y += 58;
   }
@@ -800,8 +803,8 @@ static void draw(void) {
     float k1 = L.revealed ? ease_apply(EASE_OUT, inX * 0.79f / 0.7f > 1 ? 1 : inX * 0.79f / 0.7f) : 0,
           k2 = L.revealed ? ease_apply(EASE_OUT, (inX * 0.79f - 0.09f) / 0.7f < 0 ? 0 : (inX * 0.79f - 0.09f) / 0.7f)
                           : 0;
-    if (nv_configured() && L.osk.a.v < 0.01f) { /* which account: Stremio | Nuvio */
-      static const char *const N[2] = { "Stremio", "Nuvio" };
+    if (nv_configured() && L.osk.a.v < 0.01f) { /* which account: Nuvio | Stremio */
+      static const char *const N[2] = { "Nuvio", "Stremio" };
       float sw = 220, sh = 72, sx = SB_W / 2 - sw, sy = by - 112;
       int foc = L.zone == 3;
       gfx_opacity_push(k1 < 0.004f ? 0.004f : k1);
@@ -809,12 +812,12 @@ static void draw(void) {
       lpill(sx + nx, sy + ny, 2 * sw, sh, sh / 2, 0, 7);
       for (int i = 0; i < 2; i++) {
         float x = sx + i * sw;
-        int sel = L.svc == i;
+        int sel = L.svc == 1 - i;
         if (sel)
           gfx_rrect(x + 6 + nx, sy + 6 + ny, sw - 12, sh - 12, (sh - 12) / 2, foc ? WHITE_A(255) : WHITE_A(40));
         text_draw(N[i], x + sw / 2 + nx, sy + sh / 2 - text_line_height(30) / 2 + ny, 30, 700,
                   sel && foc ? INK : sel ? WHITE_A(255) : WHITE_A(150), 0, 0, ALIGN_CENTER);
-        hit_add(x, sy, sw, sh, NULL, sw_act, i, 0);
+        hit_add(x, sy, sw, sh, NULL, sw_act, 1 - i, 0);
       }
       gfx_opacity_pop();
     }
