@@ -28,4 +28,23 @@ typedef struct {
    range is the TV's HDR name, audio the converter output (e.g. "AC3 5.1"); strings live through fmtfacts(). */
 void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio);
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out);
+
+/* The player's strip and Info sheet (SPEC 5.5): what the TV reported and what the app decided, the stream's label only
+   as unknown. The route, the TV's immersive flag and range and the converter's output come from
+   fmtfacts_set_playback(); the rest from FmtNow. */
+typedef enum { FMT_INK_PLAIN, FMT_INK_DV, FMT_INK_HDR, FMT_INK_ATMOS, FMT_INK_AUDIO } FmtInk;
+typedef struct { FmtChip chip; FmtInk ink; } FmtNowChip;
+typedef struct {
+  const char *codec; int channels;   /* the playing track as the TV lists it ("EAC3", "ec-3", "A_TRUEHD"), "" unknown */
+  int atmosNamed;                    /* that track is named Atmos / JOC in the file (the TV's flag decides) */
+  const char *convertedFrom;         /* the file's track the app converts ("TrueHD Atmos"), NULL: the label's */
+  int toReceiver;                    /* best_audio_output(): 1 passed on untouched, 0 the TV decodes, -1 unknown */
+  int width, height; double fps;     /* the picture as the TV reports it, 0 unknown */
+  double bytes, seconds;             /* the file's size and length, 0 unknown */
+  int dvFile, dvSent;                /* Dolby Vision as the app read the file (5, 7, 8; 81 for 8.1) and sends it (0 none) */
+} FmtNow;
+typedef struct { FmtNowChip picture, sound, frame; char rate[24], dvNote[64]; } FmtNowFacts;
+void fmtfacts_now(const Stream *s, const FmtFactsInput *in, const FmtNow *now, FmtNowFacts *out);
+/* one audio track as the TV lists it, in the chips' words: Atmos exact only on the TV's own flag (the audio tray) */
+FmtInk fmtfacts_track(const char *codec, int channels, int immersive, int atmosNamed, FmtChip *out);
 #endif
