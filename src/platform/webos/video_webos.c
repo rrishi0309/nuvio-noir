@@ -99,7 +99,7 @@ static struct {
   int clockSeen; /* #81: a position report came for this session (kept when buffering clears lastCT) */
   char err[160];
   double pos, dur, bufEnd, fps;
-  int w, h, rate;
+  int w, h;
   long bits;
   char hdr[24], scan[24], codec[32];
   VidTrack aud[64];
@@ -272,13 +272,14 @@ static void acb_callback(long h, long task, long event, long appState, long play
   fprintf(stderr, "[video] acb event=%ld app=%ld play=%ld reply=%d\n", event, appState, playState, reply);
 }
 static void video_data_json(char *vd, size_t n, const char *mid) {
-  int w, h, rate;
+  int w, h;
+  double rate;
   long bits;
   char hdr[24], scan[24];
   pthread_mutex_lock(&mu);
   w = S.w ? S.w : 1920;
   h = S.h ? S.h : 1080;
-  rate = S.rate ? S.rate : 24;
+  rate = S.fps > 0 ? S.fps : 24;
   bits = S.bits;
   snprintf(hdr, sizeof hdr, "%s", S.hdr[0] ? S.hdr : "none");
   snprintf(scan, sizeof scan, "%s", S.scan);
@@ -288,7 +289,7 @@ static void video_data_json(char *vd, size_t n, const char *mid) {
   snprintf(
       vd, n,
       "{\"content\":\"movie\",\"context\":\"%s\",\"video\":{\"adaptive\":false,\"bitRate\":%ld,\"data3D\":{\"currentPattern\":\"2d\",\"originalPattern\":\"2d\",\"typeLR\":\"LR\"},"
-      "\"frameRate\":%d.0,\"hdrType\":\"%s\",\"height\":%d,\"width\":%d,"
+      "\"frameRate\":%.3f,\"hdrType\":\"%s\",\"height\":%d,\"width\":%d,"
       "\"mediaSei\":{\"displayPrimariesX0\":0,\"displayPrimariesX1\":0,\"displayPrimariesX2\":0,\"displayPrimariesY0\":0,\"displayPrimariesY1\":0,\"displayPrimariesY2\":0,\"maxContentLightLevel\":0,\"maxDisplayMasteringLuminance\":0,\"maxPicAverageLightLevel\":0,\"minDisplayMasteringLuminance\":0,\"whitePointX\":0,\"whitePointY\":0},"
       "\"mediaVui\":{\"colorPrimaries\":2,\"matrixCoeffs\":2,\"transferCharacteristics\":2,\"videoFullRangeFlag\":false},"
       "\"hfr\":false,\"path\":\"network\",\"pixelAspectRatio\":{\"height\":1,\"width\":1},\"rotation\":\"0\",\"scanType\":\"%s\",\"specificRendering\":\"none\"}}",
@@ -746,6 +747,37 @@ static void parse_tracks(const char *p) {
   }
   fprintf(stderr, "[video] tracks: audio %d, subtitles %d\n", S.naud, S.ntxt);
 }
+/* Only videoInfo describes the playing picture. Updates can omit unchanged fields. */
+static void parse_video_info(const char *payload) {
+  cJSON *j = cJSON_Parse(payload);
+  const cJSON *info = cJSON_GetObjectItemCaseSensitive(j, "videoInfo");
+  if (cJSON_IsObject(info)) {
+    const char *codec = js_str(info, "codec", js_str(info, "codecName", js_str(info, "videoCodec", "")));
+    if (*codec)
+      snprintf(S.codec, sizeof S.codec, "%s", codec);
+    double w = js_num(info, "width", 0), h = js_num(info, "height", 0);
+    double fps = js_num(info, "frameRate", 0), bits = js_num(info, "bitRate", 0);
+    if (w >= 1 && w <= INT_MAX)
+      S.w = (int)w;
+    if (h >= 1 && h <= INT_MAX)
+      S.h = (int)h;
+    if (fps > 0 && fps <= 1000)
+      S.fps = fps;
+    if (bits >= 1 && bits < (double)LONG_MAX)
+      S.bits = (long)bits;
+    const char *scan = js_str(info, "scanType", NULL);
+    if (scan)
+      snprintf(S.scan, sizeof S.scan, "%s", scan);
+    const char *hdr = js_str(info, "hdrType", NULL);
+    if (hdr && strcmp(S.hdr, hdr)) {
+      snprintf(S.hdr, sizeof S.hdr, "%s", hdr);
+      fprintf(stderr, "[video] hdrType=\"%s\" at %.1f s\n", S.hdr, since_load_locked());
+    }
+    if (S.dolby.firstDolbyAt < 0 && (strcasestr(S.hdr, "dolby") || !strcasecmp(S.hdr, "DV")))
+      S.dolby.firstDolbyAt = since_load_locked();
+  }
+  cJSON_Delete(j);
+}
 static void parse_audio_info(const char *payload) {
   cJSON *j = cJSON_Parse(payload);
   const cJSON *a = cJSON_GetObjectItemCaseSensitive(j, "audioInfo");
@@ -812,36 +844,8 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     parse_tracks(p);
   if (strstr(p, "\"audioInfo\""))
     parse_audio_info(p);
-  if (strstr(p, "videoInfo")) {
-    cJSON *j = cJSON_Parse(p);
-    const cJSON *info = cJSON_GetObjectItemCaseSensitive(j, "videoInfo");
-    const char *codec = js_str(info, "codec", js_str(info, "codecName", js_str(info, "videoCodec", "")));
-    if (codec && *codec)
-      snprintf(S.codec, sizeof S.codec, "%s", codec);
-    cJSON_Delete(j);
-    double v;
-    if ((v = num_of(p, "\"width\":")) > 0)
-      S.w = (int)v;
-    if ((v = num_of(p, "\"height\":")) > 0)
-      S.h = (int)v;
-    if ((v = num_of(p, "\"frameRate\":")) > 0) {
-      S.rate = (int)v;
-      S.fps = v;
-    }
-    if ((v = num_of(p, "\"bitRate\":")) > 0)
-      S.bits = (long)v;
-    if (strstr(p, "\"hdrType\"")) {
-      char hdr[sizeof S.hdr];
-      str_in(p, NULL, "\"hdrType\":\"", hdr, sizeof hdr);
-      if (strcmp(S.hdr, hdr)) {
-        snprintf(S.hdr, sizeof S.hdr, "%s", hdr);
-        fprintf(stderr, "[video] hdrType=\"%s\" at %.1f s\n", S.hdr, since_load_locked());
-      }
-    }
-    if (S.dolby.firstDolbyAt < 0 && strcasestr(S.hdr, "dolby"))
-      S.dolby.firstDolbyAt = since_load_locked();
-    str_in(p, NULL, "\"scanType\":\"", S.scan, sizeof S.scan);
-  }
+  if (strstr(p, "videoInfo"))
+    parse_video_info(p);
   if (strstr(p, "loadCompleted")) {
     S.loaded = 1;
     if (acb)

@@ -55,6 +55,36 @@ int main(void) {
   assert(sends == 2);
   video_dolby_report(&report);
   assert(!report.hasResult && !strcmp(report.declared, "omitted"));
-  puts("webOS audio declarations passed");
+  /* A source label can disagree with the selected picture. Match a spaced
+     videoInfo payload, then a partial update and the TV's delayed audioInfo. */
+  S.dolby.firstDolbyAt = -1;
+  clock_ms = 1100;
+  parse_video_info("{\"sourceInfo\":{\"width\":720,\"hdrType\":\"HDR10\"},"
+                   "\"videoInfo\": {\"width\":3840,\"height\":2160,\"frameRate\":23.976,"
+                   "\"hdrType\" : \"DolbyVision\", \"codecName\":\"HEVC\"}}");
+  parse_video_info("{\"videoInfo\":{\"bitRate\":16000000}}");
+  assert(S.w == 3840 && S.h == 2160 && S.fps == 23.976 && !strcmp(S.codec, "HEVC"));
+  assert(!strcmp(S.hdr, "DolbyVision") && S.dolby.firstDolbyAt == 1.1);
+  char data[2048];
+  video_data_json(data, sizeof data, "fixture");
+  cJSON *root = cJSON_Parse(data);
+  const cJSON *video = cJSON_GetObjectItemCaseSensitive(root, "video");
+  assert(js_num(video, "frameRate", 0) == 23.976);
+  assert(!strcmp(js_str(video, "hdrType", ""), "DolbyVision"));
+  cJSON_Delete(root);
+  VidTrack current;
+  parse_audio_info("{\"audioInfo\":{\"track\":2,\"immersive\":\"none\"}}");
+  assert(video_audio_report(&current) && !current.atmos);
+  clock_ms = 2400;
+  parse_audio_info("{\"audioInfo\":{\"track\":2}}");
+  assert(video_audio_report(&current) && !current.immersive[0]);
+  clock_ms = 3400;
+  parse_audio_info("{\"audioInfo\":{\"track\":2,\"immersive\":\"ATMOS\"}}");
+  assert(video_audio_report(&current) && current.atmos);
+  S.curAud = 3;
+  assert(!video_audio_report(&current) && !current.immersive[0]);
+  parse_video_info("{\"videoInfo\":{\"hdrType\":\"none\"}}");
+  assert(!strcmp(S.hdr, "none") && S.dolby.firstDolbyAt == 1.1);
+  puts("webOS video and audio reports passed");
   return 0;
 }

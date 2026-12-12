@@ -72,6 +72,8 @@ typedef struct {
   FmtNowChip picture, sound, frame;
   char rate[24], dvNote[64];
 } FmtNowFacts;
+/* Normalize the TV's current hdrType. An empty result means no report yet. */
+const char *fmtfacts_tv_range(const char *hdr);
 void fmtfacts_now(const Stream *s, const FmtFactsInput *in, const FmtNow *now, FmtNowFacts *out);
 /* one audio track as the TV lists it, in the chips' words: Atmos exact only on the TV's own flag (the audio tray) */
 FmtInk fmtfacts_track(const char *codec, int channels, int immersive, int atmosNamed, FmtChip *out);

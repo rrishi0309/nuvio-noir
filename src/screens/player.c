@@ -2584,6 +2584,13 @@ static VidTrack audio_playing_report(void) {
         break;
       }
   }
+  if (P.dts.conv == 2 && !P.dts.copyA) {
+    snprintf(report.codec, sizeof report.codec, "AC3");
+    if (P.dts.outCh > 0)
+      report.channels = P.dts.outCh;
+    snprintf(report.immersive, sizeof report.immersive, "none");
+    report.atmos = 0;
+  }
   return report;
 }
 static int audio_file_current(const AudioTracks *a) {
@@ -2748,10 +2755,12 @@ static void dv_report_tick(void) {
   if (P.isTrailer || !P.live || P.dts.conv == 1)
     return;
   int p = mkv_dovi(mkv, NULL);
-  if (p <= 0) {
-    char hdr[32] = "";
-    if (!video_hdr(hdr, sizeof hdr) || !strcasestr(hdr, "dolby"))
-      return;
+  char hdr[32] = "";
+  video_hdr(hdr, sizeof hdr);
+  const char *range = fmtfacts_tv_range(hdr);
+  if (p <= 0 && strcmp(range, "Dolby Vision")) {
+    P.dts.dvInfo[0] = 0;
+    return;
   }
   char profile[20];
   dv_profile(profile, p);
@@ -2763,7 +2772,11 @@ static void dv_report_tick(void) {
   if (sound_codec(codec) == SOUND_EAC3)
     codec = "EAC3";
   char line[sizeof P.dts.dvInfo];
-  snprintf(line, sizeof line, "%s · DV %s · %s · Immersive %s", route, profile, *codec ? codec : "unreported",
+  char source[48] = "";
+  if (p > 0)
+    snprintf(source, sizeof source, "DV profile %s · ", profile);
+  snprintf(line, sizeof line, "%s · %sTV %s · %s · Immersive %s", route, source,
+           *range ? range : "unreported", *codec ? codec : "unreported",
            *audio.immersive ? audio.immersive : "unreported");
   if (strcmp(P.dts.dvInfo, line)) {
     snprintf(P.dts.dvInfo, sizeof P.dts.dvInfo, "%s", line);
@@ -7918,14 +7931,15 @@ static void close_player(int goNext, int goSim) {
             "[dv] summary route=%s routeSetting=%s AtmosDeclaration=%s declared=%s evidence=\"%s\" rc=%s "
             "sourceInfo.immersive=\"%s\" at=%s audioInfo.immersive=\"%s\" at=%s JOC=%s namedAtmos=%s "
             "soundOutput=\"%s\" digitalSoundOutput=\"%s\" eArcSupport=\"%s\" path=\"%s\" "
-            "release=\"%s\" mkvDolbyVision=%s hdrType=\"%s\" firstDV=%s "
+            "release=\"%s\" mkvDolbyVision=%s hdrType=\"%s\" firstDV=%s picture=%dx%d fps=%.3f "
             "playlists=%u inits=%u video=%u audio=%u cuts=%u packFailure=\"%s\" lessons={%s %s}\n",
             P.dts.conv == 2 ? dv_route_label(P.dts.fmp4) : "Direct", store_get("dvRoute", "auto"),
             store_get("atmosDeclaration", "auto"), v.declared, v.evidence, rc, dv_value(v.sourceImmersive),
             dv_observed_at(v.sourceAt, so), dv_value(v.audioImmersive), dv_observed_at(v.audioAt, au), joc,
             dv_named_audio(), dv_value(sound->rawOutput), dv_value(sound->rawDigital), dv_value(sound->rawEarc),
             dv_sound_path(), dev, best_native_dv_mkv(dev) ? "yes" : "no", dv_value(v.hdr),
-            dv_observed_at(v.firstDolbyAt, hdr), proxy.playlists, proxy.inits, proxy.video, proxy.audio, proxy.cuts,
+            dv_observed_at(v.firstDolbyAt, hdr), video_width(), video_height(), video_fps(),
+            proxy.playlists, proxy.inits, proxy.video, proxy.audio, proxy.cuts,
             proxy.packError[0] ? "yes" : "no", picture, audio);
   }
 #endif
@@ -8009,30 +8023,21 @@ static void health_update(void) {
   if (now_() < P.healthAt)
     return;
   P.healthAt = now_() + 0.5;
-  const char *picture = T("Picture mode unknown"), *audio = T("Atmos not confirmed"), *range = "";
-  char hdr[32];
-  if (video_hdr(hdr, sizeof hdr) && *hdr && strcasecmp(hdr, "unknown")) {
-    int dv = strcasestr(hdr, "dolby") != NULL || !strcasecmp(hdr, "DV");
-    picture = T(dv ? "Dolby Vision active" : "Dolby Vision inactive");
-    range = dv ? "Dolby Vision" : !strcasecmp(hdr, "none") ? "" : hdr;
-  }
+  char hdr[32] = "";
+  video_hdr(hdr, sizeof hdr);
+  const char *range = fmtfacts_tv_range(hdr);
   VidTrack track = audio_playing_report();
   SoundImmersive reported = sound_immersive(track.immersive);
-  if (reported == SOUND_IMMERSIVE_ATMOS)
-    audio = T("TV reports Atmos");
-  else if (reported == SOUND_IMMERSIVE_NONE)
+  /* Early audioInfo may change from none to absent to ATMOS as decoding starts.
+     Source labels and declarations cannot confirm the selected track. */
+  const char *audio = T("Atmos not confirmed");
+  if (P.dts.conv == 2 && !P.dts.copyA)
+    audio = T("Dolby Digital (converted)");
+  else if (reported == SOUND_IMMERSIVE_ATMOS)
+    audio = "Dolby Atmos";
+  else if (reported == SOUND_IMMERSIVE_NONE && P.liveT0 && now_() - P.liveT0 >= 5)
     audio = T("TV reports no Atmos");
-#if SB_WEBOS
-  else {
-    VidDolbyReport v;
-    video_dolby_report(&v);
-    if (v.hasResult && !strcmp(v.declared, "ATMOS"))
-      audio = v.result == 0 ? T("Atmos declared") : T("Atmos declaration attempted");
-    else if (v.hasResult && !strcmp(v.declared, "none"))
-      audio = T("Atmos not declared");
-  }
-#endif
-  snprintf(P.health, sizeof P.health, "%s · %s", picture, audio);
+  snprintf(P.health, sizeof P.health, "%s · %s", *range ? range : T("Picture mode unknown"), audio);
   FmtChip format;
   fmtfacts_track(track.codec, track.channels, reported == SOUND_IMMERSIVE_ATMOS ? 1 : -1, 0, &format);
   const char *codec = format.state == FMT_EXACT ? format.text :
@@ -9498,6 +9503,13 @@ static void mac_title(float a) {
     txt_sh(line3, x, y + 4, 20, 500, WHITE_A(160), 0, 900, ALIGN_LEFT, 128);
   gfx_opacity_pop();
 }
+static void draw_health(const char *line, float right, float y) {
+  static TMemo healthWidth;
+  float width = fminf(700, tm_width(&healthWidth, line, 22, 600, 0) + 38);
+  float x = right - width;
+  lglass_shell(x, y, width, 42, 21, RGBA(10, 12, 22, 150), 1);
+  text_draw(line, x + 19, y + (42 - text_line_height(22)) / 2, 22, 600, WHITE_A(230), 0, width - 38, ALIGN_LEFT);
+}
 static void draw_osd(void) {
   {
     float t = (float)now_();
@@ -9608,6 +9620,18 @@ static void draw_osd(void) {
                ALIGN_LEFT);
     gfx_opacity_pop();
   }
+  /* Show the current formats briefly at startup, including late Atmos detection. */
+#if SB_WEBOS
+  if (P.liveT0 && !P.isTrailer && P.topR.v <= .001f && !P.healthStats && !nerds_on() &&
+      P.tray.openA.v <= .001f && !P.prompt.k && P.healthFormat[0]) {
+    double elapsed = now_() - P.liveT0;
+    if (elapsed > 3 && elapsed < 8) {
+      gfx_opacity_push((float)fmin(1, fmin(elapsed - 3, 8 - elapsed) * 4));
+      draw_health(P.healthFormat, W - 64, 52);
+      gfx_opacity_pop();
+    }
+  }
+#endif
   /* top right: the clock, the pages' own (a new minute: only its changed digits crossfade), and when it ends */
   if (!form_touch() && P.topR.v > 0.001f) {
     gfx_opacity_push(P.topR.v);
@@ -9636,12 +9660,7 @@ static void draw_osd(void) {
              128);
     } /* a quiet line just under the clock's glass, in line with the time */
     if (P.live && !P.isTrailer && !P.healthStats && !nerds_on() && P.tray.openA.v <= .001f) {
-      static TMemo healthWidth;
-      float width = fminf(700, tm_width(&healthWidth, P.health, 22, 600, 0) + 38);
-      float x = W - 64 - fsR - width, y = 166;
-      lglass_shell(x, y, width, 42, 21, RGBA(10, 12, 22, 150), 1);
-      text_draw(P.health, x + 19, y + (42 - text_line_height(22)) / 2, 22, 600, WHITE_A(230), 0,
-                width - 38, ALIGN_LEFT);
+      draw_health(P.health, W - 64 - fsR, 166);
     }
     gfx_offset_pop();
     gfx_opacity_pop();
@@ -12411,8 +12430,6 @@ void player_diag(cJSON *status) {
 #if SB_WEBOS
   VidDolbyReport v;
   video_dolby_report(&v);
-  SoundImmersive actual = sound_immersive(v.audioImmersive);
-  immersive = actual == SOUND_IMMERSIVE_ATMOS ? "Atmos" : actual == SOUND_IMMERSIVE_NONE ? "None" : "";
   declaration = v.declared;
   evidence = v.evidence;
   video_codec(codec, sizeof codec);
@@ -12429,6 +12446,8 @@ void player_diag(cJSON *status) {
     dv_profile(profile, dv);
 
   VidTrack a = audio_playing_report();
+  SoundImmersive actual = sound_immersive(a.immersive);
+  immersive = actual == SOUND_IMMERSIVE_ATMOS ? "Atmos" : actual == SOUND_IMMERSIVE_NONE ? "None" : "";
   AudioTracks tracks;
   audio_read(&tracks);
   int index = converted ? P.dts.convOrd : audio_native_current();
@@ -12506,9 +12525,10 @@ int player_nerd_lines(char (*out)[120], int max) {
     video_hdr(hdr, sizeof hdr);
     double fps = video_fps();
     if (fps > 0)
-      snprintf(fp, sizeof fp, " @ %.3g fps", fps);
-    snprintf(out[n++], 120, "video  %dx%d%s%s%s", video_width(), video_height(), fp,
-             hdr[0] && strcmp(hdr, "none") ? " · " : "", hdr[0] && strcmp(hdr, "none") ? hdr : "");
+      snprintf(fp, sizeof fp, " @ %.5g fps", fps);
+    const char *range = fmtfacts_tv_range(hdr);
+    snprintf(out[n++], 120, "video  %dx%d%s · %s", video_width(), video_height(), fp,
+             *range ? range : "range unreported");
   }
   if (n < max) {
     VidTrack a = audio_playing_report();

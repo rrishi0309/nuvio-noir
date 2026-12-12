@@ -174,6 +174,14 @@ static void strip_tests(void) {
   chip(playing("HDR10+", &now).picture.chip, FMT_FALLBACK, "HDR10+ > HDR10");
   fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, -1, "none", NULL);
   chip(playing("1080p", &now).picture.chip, FMT_EXACT, "SDR");
+  chip(playing("DV HDR10", &now).picture.chip, FMT_FALLBACK, "DV > SDR");
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, -1, "unknown", NULL);
+  chip(playing("DV", &now).picture.chip, FMT_UNKNOWN, "DV ?");
+  assert(!strcmp(fmtfacts_tv_range("DV"), "Dolby Vision"));
+  assert(!strcmp(fmtfacts_tv_range("Dolby_Vision"), "Dolby Vision"));
+  assert(!strcmp(fmtfacts_tv_range("HDR10+"), "HDR10+"));
+  assert(!strcmp(fmtfacts_tv_range("HLG"), "HLG"));
+  assert(!*fmtfacts_tv_range(NULL));
   /* converted here: what the TV gets, from the converter, after the arrow */
   fmtfacts_set_playback(&in, FMT_ROUTE_LOCAL, -1, "HDR10", "AC3 5.1");
   now.convertedFrom = "TrueHD Atmos";

@@ -115,16 +115,26 @@ static int atmos_lesson(const FmtFactsInput *in, const char *profile) {
     return lesson(in, profile5 ? "dv5TsAtmos" : "dv81TsAtmos");
   return -1;
 }
+const char *fmtfacts_tv_range(const char *hdr) {
+  if (!hdr || !*hdr || !strcasecmp(hdr, "unknown"))
+    return "";
+  if (!strcasecmp(hdr, "none") || !strcasecmp(hdr, "SDR"))
+    return "SDR";
+  if (!strcasecmp(hdr, "DV") || !strcasecmp(hdr, "DolbyVision") || !strcasecmp(hdr, "Dolby Vision") ||
+      !strcasecmp(hdr, "Dolby_Vision"))
+    return "Dolby Vision";
+  if (!strncasecmp(hdr, "HDR10", 5) && !strchr(hdr, '+'))
+    return "HDR10";
+  return hdr;
+}
 static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const char *prof, FmtRoute route) {
   int dv = !strncmp(hdr, "DV", 2), p7 = !strcmp(prof, "7");
   const char *base = strstr(hdr, "HDR10");
   char name[16];
   snprintf(name, sizeof name, "DV%s%s", *prof ? " " : "", prof);
-  const char *played = in->playedRange;
-  if (played && !strcasecmp(played, "none"))
-    played = "SDR";
-  int reportedDv = played && (strcasestr(played, "dolby") || !strcasecmp(played, "DV"));
-  if (played && *played) {
+  const char *played = fmtfacts_tv_range(in->playedRange);
+  int reportedDv = !strcmp(played, "Dolby Vision");
+  if (*played) {
     if (reportedDv && p7 && route == FMT_ROUTE_LOCAL)
       chip(c, FMT_FALLBACK, "DV 7", "8.1");
     else if (reportedDv)
@@ -512,14 +522,10 @@ void fmtfacts_now(const Stream *s, const FmtFactsInput *in, const FmtNow *now, F
   const char *hdr = fmt.hdr, *audio = fmt.audio;
   /* picture: "Dolby Vision" only when the TV says it; a DV file it shows otherwise is a fallback; the label alone a "?"
    */
-  const char *r = in->observed ? in->playedRange : NULL;
+  const char *pl = fmtfacts_tv_range(in->observed ? in->playedRange : NULL);
   FmtNowChip *p = &out->picture;
-  if (r && *r) {
-    int tvDv = strcasestr(r, "dolby") || !strcasecmp(r, "DV");
-    const char *pl = !strcasecmp(r, "none") || !strcasecmp(r, "SDR")  ? "SDR"
-                     : !strncasecmp(r, "HDR10", 5) && !strchr(r, '+') ? "HDR10"
-                                                                      : r;
-    if (tvDv)
+  if (*pl) {
+    if (!strcmp(pl, "Dolby Vision"))
       chip(&p->chip, FMT_EXACT, "Dolby Vision", NULL), p->ink = FMT_INK_DV;
     else if (!strncmp(hdr, "DV", 2))
       chip(&p->chip, FMT_FALLBACK, "DV", pl), p->ink = FMT_INK_DV;
