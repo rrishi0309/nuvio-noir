@@ -52,6 +52,22 @@ The Streams sheet reserves 80 units on each side of a 1,008-unit surface. A sepa
 
 On webOS the picture budget is capped at 96 MiB. Smaller budgets stay smaller. Recent complete metadata responses share an 8 MiB, 128-entry memory cache with a five-minute lifetime. These limits are independent of the decoder, glyph atlas, GL driver and other app memory.
 
+### Browsing, search and discovery
+
+Show a small provider-labelled score on each poster when a rating is already available. Expanded cards move that information to the line beneath the image. The artwork can fill the frame without hiding the title. The Blue shortcut and its pointer target open the selected addon shelf. The grid reserves a line beneath each of six posters for the caption. Its dark filter panel gives the current row a white background. Required provider choices stay in place and pagination tracks raw results independently of the sorted view.
+
+With a personal TMDB key, Discover joins the top bar. Apply changes the query and saves the movie or series filters for this profile. Back cancels the draft. Reset clears the draft for the current media type. Popularity, rating, votes and year are service-wide sorts. Runtime bounds go into the query. Sorting by runtime needs durations on loaded titles. A Discover tile can render before it has an IMDb ID. Resolve that mapping when opened.
+
+The recommendation plan puts Top rated, Hidden gems and eligible Because you watched shelves near the front. Limit each plan to 16 candidates and the history sample to six strong seeds. Fetch playable IDs for the billboard and first two rows, then fill the focused row and start the next after the remote rests. On webOS, leave Shows, Movies and Catalogue cold until opened. This trades a possible delay on the first tab switch for fewer speculative requests. A full translated series page may still request multiple seasons.
+
+Search keeps up to eight explicit choices in local profile storage. The empty query shows an individual remove control, Clear all and an option to stop saving history. Search terms do not become a shared account setting.
+
+### Frame and artwork limits
+
+The idle probe requests a blocking swap interval without a simultaneous software wait. Require at least 40 of 60 intervals to agree with the median rate. Reject mixed or implausible runs and revisit a slow sample after video. The app still follows 25/50 fps material on a 60 Hz base. Swap intervals indicate timing at the application boundary. Supported EGL display timestamps give independent evidence of presentation.
+
+Use existing card art first. A sharp hero upgrade must remain wanted as focus settles. The soft texture budget halves under moderate pressure and falls to at most 12 MiB during playback or 4 MiB under critical pressure. Pending pixels pause speculative work at 12 MiB and resume it below 6 MiB. Visible requests retain priority.
+
 ## Offline screen comparison
 
 Each pair uses the same fictional fixture and remote sequence. The older binary is from `c9c46448`. The clock and seek position can vary slightly. The desktop video stub leaves the movie plane black and simulates the format and track reports. The older stub does not accept the immersive audio override. Neither image measures a physical display or speaker output.
@@ -68,6 +84,15 @@ Each pair uses the same fictional fixture and remote sequence. The older binary 
 | Profiles | [![Earlier profile chooser](before/profiles.png)](before/profiles.png) | [![Opaque profile chooser](profiles.png)](profiles.png) |
 
 The new [audio](audio.png) and [subtitle](subtitles.png) pickers use the same surface. Only embedded tracks are supplied. The online subtitle column has no live provider in this fixture.
+
+| Additional native captures | What to check |
+| --- | --- |
+| [Discover](discover.png) · [Movie filters](filters.png) · [Addon filters](catalog.png) | Score origins, provider options, captions, focus contrast and loaded-title scope |
+| [Recent searches](recent.png) · [Empty list](empty-list.png) | Remove, clear and disable controls, and a useful empty state |
+| [No results](empty-results.png) · [Offline](offline.png) | Distinguish an empty page from a failed request with Retry |
+| [Sign in](login.png) · [Missing artwork](fallback.png) | Final bundled backdrops with legible foreground text |
+
+The sign-in code encodes only the words “Offline preview only”. Discover uses a local fixture with a dummy value. Its empty and unavailable variants return an empty page and an HTTP 503 response respectively.
 
 ### Reproduce on macOS
 
