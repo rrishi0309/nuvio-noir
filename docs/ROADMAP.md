@@ -19,6 +19,12 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
   - Playback format reports and a shortcut to diagnostics.
   - Per-profile library sync status and retry.
   - Configurable OLED idle dim.
+- **0.4.0** (from the first C6 session):
+  - Debrid only enforced everywhere, including resume and next episode.
+  - Cross-addon dedupe, cached-first ranking and Dolby badges read from full addon listings.
+  - Addon read retry, TMDB request sharing, Play joining the in-flight lookup, and artwork memory limits.
+  - Native TMDB Discover, catalog filters and sorting, poster ratings, recommendation shelves and recent searches.
+  - TheIntroDB v4, the modern interface pass and the cinematic splash.
 
 ## Then: the C6 session (needs the owner)
 1. Run the session in [DOLBY.md](DOLBY.md):
@@ -27,8 +33,10 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
    - seeking and sync.
 2. Tune Auto from the results. Decide whether ATMOS must be declared, or whether the TV finds JOC by itself.
 3. Measure frame timing and memory on Home and in the player.
+4. Check 0.4.0 on the TV: sustained 60 Hz, Play latency, TMDB request counts, memory and FlexConnect output.
 
-## 0.4.0
+## 0.5.0
+- Show TMDB's approved logo beside the About acknowledgment.
 - Read the panel's real HDR mode and the FlexConnect readback, and compare them with the badge (if an app may read them).
 - Clear foreign Dolby Vision Level 5 offsets in the profile 7 conversion (dovi_tool's crop API).
 - Read `tv.model.edidType` as a DTS hint; actual playback still wins.
