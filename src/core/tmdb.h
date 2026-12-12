@@ -34,6 +34,7 @@ enum { TMDB_OFF = 0, TMDB_PENDING, TMDB_READY, TMDB_NONE };
 
 void tmdb_init(void); /* after store_init and i18n_init; otherwise done on first use */
 int tmdb_has_key(void);
+int tmdb_has_user_key(void); /* a key set in Settings or supplied by the owner’s account */
 int tmdb_builtin(void); /* this build carries the app's own key: nobody needs to add one */
 void tmdb_key_clear(void); /* "Remove the TMDB key" */
 /* a key from the clipboard (fromNuvio 0) or from the Nuvio account (1), checked with TMDB on a thread, then kept and
@@ -56,6 +57,7 @@ int tmdb_wanted(const char *id); /* the UI is not English, there is a key, and i
 /* the title in the app's language: NULL while unknown (then it is asked for), when TMDB has nothing for it
    or when lookups are off. light = 1 for rows (no episodes); 0 for a title page (a series' episodes too). */
 const TmdbLoc *tmdb_loc(const char *type, const char *id, int light);
+const TmdbLoc *tmdb_peek(const char *id); /* in-memory translation for speculative art; never queues a lookup */
 int tmdb_state(const char *type, const char *id, int light); /* TMDB_OFF / PENDING / READY / NONE; asks too */
 void tmdb_first(const char *type, const char *id, int light); /* the focused title goes ahead of the queue */
 

@@ -23,7 +23,7 @@ int video_audio_unsupported(void) {
 
 static void atmos_source_evidence(void) {
   MkvAudio tracks[] = { { .codec = "A_EAC3", .lang = "eng" }, { .codec = "A_EAC3", .lang = "spa" } };
-  static const char *const names[] = { "DDP5.1 Atmos", "DD+ Atmos", "DDPA5.1", "EAC3 JOC", "ᴬᵀᴹᴼˢ", "Atmos" };
+  static const char *const names[] = { "DDP5.1 Atmos", "DD+ Atmos", "DDPA5.1", "EAC3 JOC", "DD+ ᴬᵀᴹᴼˢ" };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     snprintf(P.st.filename, sizeof P.st.filename, "Release.%s.mkv", names[i]);
     assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_LABEL);
@@ -101,7 +101,30 @@ static void fallback_tracks(void) {
   assert(audio_native_playable(&a) == 6);
 }
 
+static void skip_v4(void) {
+  SkipQuery q[3];
+  int ep = 0, s = 0, e = 0;
+  assert(skip_queries("series", "tt1234567", "tt1234567:0:7", q, &ep, &s, &e) == 2);
+  assert(ep && !s && e == 7 && q[0].kind == SK_TIDB && q[1].kind == SK_IDB);
+  assert(strstr(q[0].url, "/v4/media?imdb_id=tt1234567&season=0&episode=7"));
+  assert(!skip_queries("series", "tt1234567", "tt1234567:2:x", q, &ep, &s, &e));
+  assert(skip_queries("movie", "tt1234567", "tt1234567", q, &ep, &s, &e) == 2);
+  assert(!ep && !strstr(q[0].url, "season"));
+  cJSON *j = cJSON_Parse("{\"tvdb_id\":17,\"season\":0,\"episode\":7,\"duration_ms\":1425000,"
+                         "\"intro\":[{\"start_ms\":null,\"end_ms\":40500}]}");
+  assert(sk_v4_matches(j, 1, 0, 7, 1425) && !sk_v4_matches(j, 0, 0, 0, 0));
+  assert(!sk_v4_matches(j, 1, 0, 6, 0) && !sk_v4_matches(j, 1, 0, 7, 960));
+  cJSON *intro = cJSON_GetArrayItem(cJSON_GetObjectItem(j, "intro"), 0);
+  assert(sk_ms(intro, "start_ms", 0) == 0 && sk_ms(intro, "end_ms", -1) == 40.5);
+  cJSON_Delete(j);
+  j = cJSON_Parse("{\"tvdb_id\":17}");
+  assert(sk_v4_matches(j, 0, 0, 0, 0) && !sk_v4_matches(j, 1, 0, 7, 0));
+  cJSON_Delete(j);
+  warmSkipGen = 11;
+  assert(warm_skip_slot(45) == 1 && warm_skip_slot(41) < 0);
+}
 int main(void) {
+  skip_v4();
   atmos_source_evidence();
   dolby_tv_readings();
   AudioTracks a = { .nFile = 2,

@@ -1,6 +1,7 @@
 #include "core/fillstat.h"
 #include "platform/plat.h"
 #include "ui/img.h"
+#include "ui/img_policy.h"
 #include "ui/jpegscale.h"
 #include <SDL2/SDL.h>
 #include "ui/gfx.h"
@@ -181,7 +182,7 @@ typedef struct Img {
   int fit;
   float radius; /* the picture's own address; fit -1 = as it is, else the shape (img_get_shaped) */
   float focal; /* fit 3: where the subject is, across the picture's 16:9 middle (0..1; -1 not known) */
-  int state; /* 0 queued, 1 loading, 2 ready, 3 failed */
+  _Atomic int state; /* 0 queued, 1 loading, 2 ready, 3 failed */
   unsigned char *px;
   int pw, ph, pch; /* decoded pixels waiting for upload */
   int fmt; /* what px holds: 0 RGBA, 1 ETC RGB blocks, 2 ETC2 RGBA (EAC) blocks (encoded on the device, ui/etc.c) */
@@ -190,6 +191,7 @@ typedef struct Img {
   int encTried; /* queued for the background encoder (once; cleared when the queue drops it) */
   unsigned char *eb; /* its encoded blocks, waiting for the main thread to swap the texture */
   int ef;
+  long ebytes;
   float cornerPx; /* an ETC picture without corners of its own: the radius (texture pixels) the shader rounds it with */
   float ec;
   struct Img *enext;
@@ -202,6 +204,7 @@ typedef struct Img {
   int pin; /* never evicted (title art: small, wanted at once) */
   int inPri; /* asked to go ahead (img_ahead_shaped): class 2 in the queue, like pinned art */
   unsigned seq; /* the order it was queued in (on-screen pictures load in it: draw order) */
+  int upgrade; /* requested exclusively as optional focused art */
   int pfOnly; /* only a look-ahead has asked for it so far (not on screen) */
   int saveLater; /* its small copy is written once the decode slot is free */
   int gone; /* the host said it does not exist (404/410): not asked again */
@@ -255,17 +258,20 @@ static long pic_bytes(const Img *im) {
   return im->fmt ? (long)etc_size(im->pw, im->ph, im->fmt == 2) : (long)im->pw * im->ph * im->pch;
 }
 static Img *urg; /* the one picture the screen waits on (the backdrop): taken before the list (not counted in qn) */
-static void q_push(Img *im, int pri) {
+static void q_push(Img *im) {
   im->seq = ++qSeq;
-  if (pri)
-    im->inPri = 1;
   pend[qn++] = im;
 } /* under mu; room checked by the caller */
+enum { Q_LOOKAHEAD = 1, Q_PRIORITY, Q_UPGRADE, Q_VISIBLE, Q_URGENT };
 static int q_class(const Img *im) {
-  return im->urgent ? 4 : (!im->pfOnly && frameNo - im->lastUse <= 2) ? 3 : (im->pin || im->inPri) ? 2 : 1;
+  if (im->urgent)
+    return Q_URGENT;
+  if (!im->pfOnly && frameNo - im->lastUse <= 2)
+    return im->upgrade ? Q_UPGRADE : Q_VISIBLE;
+  return (im->pin || im->inPri) ? Q_PRIORITY : Q_LOOKAHEAD;
 }
 static int q_before(const Img *a, int ca, const Img *b) {
-  return ca == 3 ? a->seq < b->seq : a->seq > b->seq;
+  return ca == Q_VISIBLE ? a->seq < b->seq : a->seq > b->seq;
 } /* (same class: on screen, the first asked; else the newest) */
 static Img *q_pop(void) { /* under mu, qn > 0 */
   int best = -1, bc = -1;
@@ -283,11 +289,13 @@ static Img *q_pop(void) { /* under mu, qn > 0 */
 }
 static Img *busy[8]; /* what each worker is loading now (under mu) */
 static double mono_s(void);
-/* decoded pictures waiting for upload: a list without a limit (a full array dropped them, and a dropped picture held
-   its pixels and never showed: a backdrop waiting for one never changed again) */
+/* Decoded pictures waiting for upload. Backpressure pauses speculative starts while visible requests progress. */
 static Img *doneHead;
 static int dn;
-static long dnBytes, dnPeak; /* pixels decoded and waiting for upload (a worker pause above a cap was tried: no effect on the memory peaks, dropped) */
+static long dnBytes, dnPeak, activeBytes, encodedBytes;
+static int constrained, backlog;
+static long usedBytes, budgetBytes = SB_IMG_BUDGET_MB * IMG_MIB;
+static long normalBudget = SB_IMG_BUDGET_MB * IMG_MIB;
 static void done_push(Img *im) {
   if (im->inDone)
     return;
@@ -296,8 +304,9 @@ static void done_push(Img *im) {
   im->dnext = doneHead;
   doneHead = im;
   dn++;
-  im->pbytes = pic_bytes(im);
+  im->pbytes = im->px ? pic_bytes(im) : 0;
   dnBytes += im->pbytes;
+  backlog = img_policy_backlog(backlog, dnBytes + activeBytes);
   if (dnBytes > dnPeak)
     dnPeak = dnBytes;
 } /* under mu; never twice (it would point to itself and the list never end) */
@@ -307,20 +316,20 @@ static Img *done_pop(void) { /* the order of the loading: a backdrop, what is on
   int returning = 0;
   for (Img **q = &doneHead; *q; q = &(*q)->dnext) {
     int c = q_class(*q);
-    int back = c == 3 && (*q)->shown;
+    int back = c == Q_VISIBLE && (*q)->shown;
     if (c > bc || (c == bc && (back > returning || (back == returning && q_before(*q, c, *pp))))) {
       bc = c;
       returning = back;
       pp = q;
     }
   }
-  if (*pp && bc == 3 && !returning) { /* new art fills in order; a returning texture can go up as soon as it is ready */
+  if (*pp && bc == Q_VISIBLE && !returning) { /* new art fills in order; a returning texture can go up as soon as it is ready */
     const Img *im = *pp;
     int ahead = 0;
     for (int i = 0; i < qn && !ahead; i++)
-      ahead = q_class(pend[i]) == 3 && pend[i]->seq < im->seq;
+      ahead = q_class(pend[i]) == Q_VISIBLE && pend[i]->seq < im->seq;
     for (int i = 0; i < 8 && !ahead; i++)
-      ahead = busy[i] && busy[i] != im && q_class(busy[i]) == 3 && busy[i]->seq < im->seq;
+      ahead = busy[i] && busy[i] != im && q_class(busy[i]) == Q_VISIBLE && busy[i]->seq < im->seq;
     if (ahead && mono_s() - im->readyAt < 0.3)
       return NULL; /* (never longer: a slow one does not hold the rest) */
   }
@@ -334,7 +343,6 @@ static Img *done_pop(void) { /* the order of the loading: a backdrop, what is on
   }
   return im;
 }
-static long usedBytes, budgetBytes = SB_IMG_BUDGET_MB * 1024L * 1024;
 static char cacheDir[1024];
 #define WORKERS_MAX                                                                                                   \
   8 /* mostly waiting on the network; the decoding itself is limited (dec_enter). 6 under 1200 MB, each one in flight \
@@ -450,6 +458,7 @@ static void dec_leave(void) {
   pthread_mutex_unlock(&decMu);
 }
 static void load_(Img *im);
+static int stale_job(const Img *im);
 static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, const char *key);
 static double mono_s(void) {
   struct timespec t;
@@ -564,13 +573,13 @@ static int loader_busy(void) { /* under mu: something on screen is loading or wa
   if (urg)
     return 1;
   for (int i = 0; i < qn; i++)
-    if (q_class(pend[i]) >= 3)
+    if (q_class(pend[i]) >= Q_UPGRADE)
       return 1;
   for (int i = 0; i < 8; i++)
-    if (busy[i] && q_class(busy[i]) >= 3)
+    if (busy[i] && q_class(busy[i]) >= Q_UPGRADE)
       return 1;
   for (const Img *d = doneHead; d; d = d->dnext)
-    if (q_class(d) >= 3)
+    if (q_class(d) >= Q_UPGRADE)
       return 1;
   return 0;
 }
@@ -620,7 +629,9 @@ static void enc_run(Img *im) {
     fprintf(stderr, "[etc] %dx%d fmt%d %.1f ms\n", w, h, fmt, ms);
   etc_write(im, fmt, w, h, b, corner);
   pthread_mutex_lock(&mu); /* still shown (as RGBA)? then the main thread swaps it; else the disk copy is all that is kept */
-  if (im->tex && !im->texFmt && !im->eb) {
+  if (!constrained && im->tex && !im->texFmt && !im->eb) {
+    im->ebytes = (long)sz;
+    encodedBytes += im->ebytes;
     im->eb = b;
     im->ef = fmt;
     im->ec = corner;
@@ -637,9 +648,9 @@ static void *encoder(void *a) {
   plat_thread_batch();
   for (;;) {
     pthread_mutex_lock(&mu);
-    while (!ejn)
+    while (!ejn || constrained)
       pthread_cond_wait(&ecv, &mu);
-    if (loader_busy()) {
+    if (backlog || encodedBytes >= IMG_PENDING_LOW || loader_busy()) {
       pthread_mutex_unlock(&mu);
       usleep(60000);
       continue;
@@ -688,7 +699,7 @@ static void load_(Img *im) {
     }
   }
   if (!data || len < 64) {
-    fprintf(stderr, "[img] failed %s\n", im->src);
+    fprintf(stderr, "[img] artwork load failed\n");
     free(data);
     im->fails++;
     im->failAt = mono_s();
@@ -696,7 +707,13 @@ static void load_(Img *im) {
     return;
   }
   dec_enter();
-  decode_part(im, data, len, fromNet, key);
+  pthread_mutex_lock(&mu);
+  int stale = stale_job(im);
+  pthread_mutex_unlock(&mu);
+  if (stale)
+    free(data);
+  else
+    decode_part(im, data, len, fromNet, key);
   dec_leave();
   if (im->saveLater) { /* the small copy's encoding (tens of ms on the TV) no longer holds a decode slot */
     im->saveLater = 0;
@@ -758,7 +775,7 @@ static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, c
                                     saved small below; a full original each would push the cards out of a TV's cache) */
   free(data);
   if (!px) {
-    fprintf(stderr, "[img] undecodable %s\n", im->src);
+    fprintf(stderr, "[img] undecodable artwork\n");
     im->fails++;
     im->failAt = mono_s();
     im->state = 3;
@@ -842,6 +859,34 @@ static int near_focus(const Img *im) {
   unsigned fa = __atomic_load_n(&focusAt, __ATOMIC_RELAXED);
   return fr >= 0 && frameNo - fa < 4 && im->row >= 0 && abs(im->row - fr) <= 3;
 }
+/* Called with mu held before a job starts, when it finishes and before uploading it. */
+static int stale_job(const Img *im) {
+  if (im->pin || im->wantPal)
+    return 0;
+  return (im->upgrade && constrained) ||
+         img_policy_stale(im->upgrade, frameNo - im->lastUse, im->pfOnly, near_focus(im), constrained || backlog);
+}
+static void skip_job(Img *im, int cause) {
+  if (im->shown) {
+    im->lost = cause;
+    phEv[cause]++;
+  }
+  free(im->px);
+  im->px = NULL;
+  im->state = 2;
+  im->wantTex = 0;
+  im->urgent = 0;
+}
+static int can_load(void) {
+  if (urg)
+    return 1;
+  if (!backlog)
+    return qn > 0;
+  for (int i = 0; i < qn; i++)
+    if (q_class(pend[i]) >= Q_VISIBLE)
+      return 1;
+  return 0;
+}
 static void *worker(void *a) {
   plat_thread_background(10);
   plat_thread_batch();
@@ -849,7 +894,7 @@ static void *worker(void *a) {
   net_keep_this_thread();
   for (;;) {
     pthread_mutex_lock(&mu);
-    while (!qn && !urg)
+    while (!can_load())
       pthread_cond_wait(&cv, &mu);
     Img *im;
     if (urg) {
@@ -862,13 +907,8 @@ static void *worker(void *a) {
       continue;
     } /* queued twice (urgent and in a queue): another worker has it already */
     /* asked for, then nobody asked again for 1.5 s (scrolled past): not loaded now; the next ask queues it again */
-    if (!im->pin && !im->wantPal && frameNo - im->lastUse > 90 && !near_focus(im)) {
-      if (im->shown) {
-        im->lost = 3;
-        phEv[3]++;
-      }
-      im->state = 2;
-      im->wantTex = 0;
+    if (stale_job(im)) {
+      skip_job(im, 3);
       pthread_mutex_unlock(&mu);
       continue;
     }
@@ -882,7 +922,10 @@ static void *worker(void *a) {
       busy[wid] = NULL;
     if (im->state != 3)
       im->state = 2;
-    done_push(im);
+    if (im->state != 3 && (stale_job(im) || !im->px))
+      skip_job(im, 4);
+    else
+      done_push(im);
     pthread_mutex_unlock(&mu);
   }
   return NULL;
@@ -922,7 +965,29 @@ void img_set_draw_scale_up(float sc) {
   drawScale = sc > 1 ? (sc > 3 ? 3 : sc) : sc > 0 ? sc : 1.0f;
 }
 void img_set_budget_mb(int mb) {
-  budgetBytes = (long)mb * 1024 * 1024;
+  normalBudget = budgetBytes = (long)mb * IMG_MIB;
+}
+int img_pressure_level(int availableMb, int rssMb, int totalMb) {
+  return img_policy_pressure(availableMb, rssMb, totalMb);
+}
+void img_set_pressure(int level, int film) {
+  int next = film || level;
+  budgetBytes = img_policy_budget(normalBudget, level, film);
+  if (constrained != next) {
+    pthread_mutex_lock(&mu);
+    constrained = next;
+    while (constrained && edone) {
+      Img *im = edone;
+      edone = im->enext;
+      free(im->eb);
+      im->eb = NULL;
+    }
+    if (constrained)
+      encodedBytes = 0;
+    pthread_cond_broadcast(&cv);
+    pthread_cond_signal(&ecv);
+    pthread_mutex_unlock(&mu);
+  }
 }
 int img_budget_mb(void) {
   return (int)(budgetBytes / (1024 * 1024));
@@ -930,20 +995,28 @@ int img_budget_mb(void) {
 void img_queue_stats(int *queued, int *waiting) {
   pthread_mutex_lock(&mu);
   *queued = qn + (urg != NULL);
-  *waiting = dn;
+  for (int i = 0; i < 8; i++)
+    *queued += busy[i] != NULL;
+  *waiting = dn + (upCur != NULL);
   pthread_mutex_unlock(&mu);
 }
 void img_stats(char *o, size_t cap) {
   unsigned n = __atomic_load_n(&etcN, __ATOMIC_RELAXED);
   long us = __atomic_load_n(&etcUs, __ATOMIC_RELAXED);
-  snprintf(o, cap, "evicted %u · shown again %u (faded %u) · etc %u pictures, avg %.1f ms", stEvict, stReturn, stRetFade, n,
-           n ? us / 1000.0 / n : 0.0);
+  pthread_mutex_lock(&mu);
+  long pendingKiB = (dnBytes + activeBytes + encodedBytes) / 1024;
+  int paused = backlog || constrained;
+  pthread_mutex_unlock(&mu);
+  snprintf(o, cap, "evicted %u · shown again %u (faded %u) · etc %u pictures, avg %.1f ms · pending %ld KiB (prefetch %s)",
+           stEvict, stReturn, stRetFade, n, n ? us / 1000.0 / n : 0.0, pendingKiB, paused ? "paused" : "ready");
 }
 int img_used_mb(void) {
   return (int)(usedBytes / 1048576);
 }
 void img_frame(void) {
+  pthread_mutex_lock(&mu);
   frameNo++;
+  pthread_mutex_unlock(&mu);
   if (frUp) {
     long kb = frUp / 1024;
     phUpHist[kb / 16 > 128 ? 128 : kb / 16]++;
@@ -977,45 +1050,51 @@ void img_phase_get(ImgPhase *o) {
 }
 
 /* a full queue leaves the picture waiting (state 5), asked again on its next request, never failed for good */
-static void enqueue_at(Img *im, int front) {
-  pthread_mutex_lock(&mu);
+static void enqueue_locked(Img *im) {
   im->askAt = mono_s();
   if (qn < 1024) {
-    q_push(im, front);
+    q_push(im);
     im->state = 0;
     pthread_cond_signal(&cv);
   } else
     im->state = 5;
-  pthread_mutex_unlock(&mu);
-}
-static void enqueue(Img *im) {
-  enqueue_at(im, 0);
 }
 static int pfMode; /* the caller is looking ahead (img_prefetch_mode): what it asks for is not on screen */
 void img_prefetch_mode(int on) {
   pfMode = on;
 }
-static Img *request_as(const char *key, const char *src, int w, int h, int fit, float radius) {
+static Img *request_as(const char *key, const char *src, int w, int h, int fit, float radius, int upgrade) {
   unsigned hs = fnv(key);
   Img *im = find(key, hs);
+  if ((pfMode || upgrade) && (!im || !im->tex) && !img_has_room())
+    return NULL;
   if (im) {
-    im->lastUse = frameNo;
-    im->row = ctxRow;
-    if (!pfMode)
+    pthread_mutex_lock(&mu);
+    if (upgrade && (im->pfOnly || frameNo - im->lastUse > 2))
+      im->upgrade = 1;
+    if (!pfMode || im->pfOnly) {
+      im->lastUse = frameNo;
+      im->row = ctxRow;
+    }
+    if (!pfMode) {
       im->pfOnly = 0;
+      if (!upgrade)
+        im->upgrade = 0;
+    }
+    if (im->state == 0)
+      pthread_cond_signal(&cv);
     if (im->state == 5)
-      enqueue(im);
+      enqueue_locked(im);
     if (im->state == 3 && !im->gone && im->fails > 0 && im->fails < 6 && mono_s() - im->failAt > 1.5 * (1 << (im->fails - 1))) {
-      fprintf(stderr, "[img] again (%d) %s\n", im->fails, im->src);
-      enqueue(im);
+      fprintf(stderr, "[img] retry %d\n", im->fails);
+      enqueue_locked(im);
     } /* failed (a network blip): asked for again, it tries again after 1.5, 3, 6, 12, 24 s */
     if (!im->wantTex) {
       im->wantTex = 1;
-      if (im->state == 2 && !im->tex && !im->px) {
-        im->state = 0;
-        enqueue(im);
-      }
+      if (im->state == 2 && !im->tex && !im->px)
+        enqueue_locked(im);
     } /* it was loaded for its colours only: now load it to draw */
+    pthread_mutex_unlock(&mu);
     return im;
   }
   if (drawScale != 1) {
@@ -1036,13 +1115,16 @@ static Img *request_as(const char *key, const char *src, int w, int h, int fit, 
   im->row = ctxRow;
   im->wantTex = 1;
   im->pfOnly = pfMode;
+  im->upgrade = upgrade;
   im->next = table[hs % BUCKETS];
   table[hs % BUCKETS] = im;
-  enqueue(im);
+  pthread_mutex_lock(&mu);
+  enqueue_locked(im);
+  pthread_mutex_unlock(&mu);
   return im;
 }
 static Img *request(const char *url, int w, int h) {
-  return request_as(url, url, w, h, -1, 0);
+  return request_as(url, url, w, h, -1, 0, 0);
 }
 /* cache keys are built for every label / picture in every frame: printf's float formatting was a tenth of the
    drawing thread's time on the TV */
@@ -1080,12 +1162,18 @@ static const char *shaped_key(char *b, size_t cap, const char *url, int w, int h
   q[n] = 0;
   return b;
 }
-GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit) {
+static GLuint get_shaped(const char *url, int w, int h, float radius, int fit, int upgrade) {
   if (!url || !*url || w <= 0 || h <= 0)
     return 0;
   char k[2300];
-  Img *im = request_as(shaped_key(k, sizeof k, url, w, h, radius, fit), url, w, h, fit, radius);
-  return im->tex;
+  Img *im = request_as(shaped_key(k, sizeof k, url, w, h, radius, fit), url, w, h, fit, radius, upgrade);
+  return im ? im->tex : 0;
+}
+GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit) {
+  return get_shaped(url, w, h, radius, fit, 0);
+}
+GLuint img_get_upgrade_shaped(const char *url, int w, int h, float radius, int fit) {
+  return get_shaped(url, w, h, radius, fit, 1);
 }
 /* a picture that comes back in one step: it was shown before, or its small copy (and a crop's subject place) is on
    disk, a few ms of decode. A "no" is remembered for a second (a stat per card per frame otherwise) */
@@ -1175,6 +1263,8 @@ GLuint img_get(const char *url, int w, int h, float *aspect) {
   if (!url || !*url)
     return 0;
   Img *im = request(url, w, h);
+  if (!im)
+    return 0;
   if (aspect)
     *aspect = im->aspect > 0 ? im->aspect : (float)w / h;
   return im->tex;
@@ -1183,20 +1273,35 @@ GLuint img_get_sized(const char *url, int w, int h, float *aspect) {
   if (!url || !*url)
     return 0;
   char k[2300];
-  Img *im = request_as(shaped_key(k, sizeof k, url, w, h, 0, -1), url, w, h, -1, 0);
+  Img *im = request_as(shaped_key(k, sizeof k, url, w, h, 0, -1), url, w, h, -1, 0, 0);
+  if (!im)
+    return 0;
   if (aspect)
     *aspect = im->aspect > 0 ? im->aspect : (float)w / h;
   return im->tex;
 } /* a picture at a size of its own (img_get keeps one size per address: the first asked) */
 int img_idle(void) {
-  return qn == 0 && !urg;
+  pthread_mutex_lock(&mu);
+  int idle = !qn && !urg && !backlog && !constrained;
+  pthread_mutex_unlock(&mu);
+  return idle;
 } /* nothing waits to load: room for what only makes things nicer (a sharp card, its logo) */
 int img_has_room(void) {
-  return usedBytes < budgetBytes / 100 * 85;
+  long pool;
+  gfx_mem(NULL, NULL, &pool);
+  pthread_mutex_lock(&mu);
+  int room = !constrained && !backlog &&
+             usedBytes + pool + dnBytes + 2 * activeBytes + encodedBytes < budgetBytes / 100 * 85;
+  pthread_mutex_unlock(&mu);
+  return room;
 } /* (divided first: times 85 overflows a 32-bit long, and the answer was always no) */
 void img_prefetch(const char *url, int w, int h) {
-  if (url && *url && img_has_room())
+  if (url && *url) {
+    int save = pfMode;
+    pfMode = 1;
     request(url, w, h);
+    pfMode = save;
+  }
 } /* looking ahead only while there is room: it never pushes out what is on screen */
 /* the address a plain picture on the screen was loaded from (the player shows the very logo the page showed) */
 const char *img_src_of(GLuint tex) {
@@ -1211,20 +1316,22 @@ const char *img_src_of(GLuint tex) {
 /* the picture the screen is waiting on (the backdrop of the focused title): out of the stacks into the slot taken
    next, so a fast scroll's posters, asked after it, never hold it back; the one it replaces goes back on top */
 static void urgent_move(Img *im) {
-  if (im->tex)
-    return;
-  im->urgent = 1;
-  if (im->state != 0 || im == urg)
+  if (!im || im->tex)
     return;
   pthread_mutex_lock(&mu);
-  for (int i = qn - 1; i >= 0; i--)
-    if (pend[i] == im) {
-      pend[i] = pend[--qn];
-      if (urg)
-        pend[qn++] = urg; /* the one it replaces goes back to the list */
-      urg = im;
-      break;
-    } /* (a picture already taken by a worker is not in the list: nothing to do) */
+  im->urgent = 1;
+  if (im->state == 0 && im != urg)
+    for (int i = qn - 1; i >= 0; i--)
+      if (pend[i] == im) {
+        pend[i] = pend[--qn];
+        if (urg) {
+          urg->urgent = 0;
+          pend[qn++] = urg;
+        }
+        urg = im;
+        break;
+      }
+  pthread_cond_signal(&cv);
   pthread_mutex_unlock(&mu);
 }
 void img_urgent(const char *url, int w, int h) {
@@ -1235,7 +1342,7 @@ void img_urgent_shaped(const char *url, int w, int h, float radius, int fit) {
   if (!url || !*url || w <= 0 || h <= 0)
     return;
   char k[2300];
-  urgent_move(request_as(shaped_key(k, sizeof k, url, w, h, radius, fit), url, w, h, fit, radius));
+  urgent_move(request_as(shaped_key(k, sizeof k, url, w, h, radius, fit), url, w, h, fit, radius, 0));
 }
 /* the cards about to reach the open box: out of the plain stack into the first one (once; the last asked goes first),
    and asked every frame, so a scroll never leaves them behind. Not kept like title art: they age out as usual */
@@ -1243,19 +1350,22 @@ void img_ahead_shaped(const char *url, int w, int h, float radius, int fit) {
   if (!url || !*url || w <= 0 || h <= 0)
     return;
   char k[2300];
-  Img *im = request_as(shaped_key(k, sizeof k, url, w, h, radius, fit), url, w, h, fit, radius);
-  if (im->state == 0)
-    im->inPri = 1; /* (class 2 in the queue: after what is on screen, before the plain look-ahead) */
+  Img *im = request_as(shaped_key(k, sizeof k, url, w, h, radius, fit), url, w, h, fit, radius, 0);
+  if (im) {
+    pthread_mutex_lock(&mu);
+    if (im->state == 0)
+      im->inPri = 1; /* after what is on screen, before the plain look-ahead */
+    pthread_mutex_unlock(&mu);
+  }
 }
 /* title art: decoded before the posters waiting in the queue, and kept */
 void img_prefetch_pri(const char *url, int w, int h) {
   if (!url || !*url)
     return;
-  Img *im = find(url, fnv(url));
+  Img *im = request(url, w, h);
   if (!im)
-    im = request(url, w, h);
-  else
-    im->lastUse = frameNo;
+    return;
+  pthread_mutex_lock(&mu);
   if (im->state == 0)
     im->inPri = 1;
   /* the last 32 kept (a logo at its drawn size is ~360 KB: about 12 MB of the picture budget at most) */
@@ -1268,6 +1378,7 @@ void img_prefetch_pri(const char *url, int w, int h) {
     pn = (pn + 1) % 32;
     im->pin = 1;
   }
+  pthread_mutex_unlock(&mu);
 }
 /* the colours of a picture: 1 when known (out filled), 0 while it loads, -1 when it cannot be loaded */
 int img_palette(const char *url, int w, int h, int alpha, Palette *out) {
@@ -1276,6 +1387,8 @@ int img_palette(const char *url, int w, int h, int alpha, Palette *out) {
   Img *im = find(url, fnv(url));
   if (!im) {
     im = request(url, w, h);
+    if (!im)
+      return 0;
     im->wantTex = 0;
   } /* only its colours: decoded, never uploaded */
   if (im->state == 3)
@@ -1291,7 +1404,7 @@ int img_palette(const char *url, int w, int h, int alpha, Palette *out) {
         !im->px) { /* already decoded without it: load again for the colours (not while its pixels wait to go up) */
       pthread_mutex_lock(&mu);
       if (qn < 1024) {
-        q_push(im, 0);
+        q_push(im);
         pthread_cond_signal(&cv);
       }
       pthread_mutex_unlock(&mu);
@@ -1326,7 +1439,7 @@ static void up_log(const char *what, long bytes, Uint64 t0) {
 static void up_done(Img *im) {
   im->tex = im->upTex;
   im->upTex = 0;
-  int compress = etc_eligible(im); /* a focused landscape card can be urgent and still compress after upload */
+  int compress = !constrained && etc_eligible(im);
   im->urgent = 0; /* urgency belongs to this upload, not the next visit to the title */
   /* a picture shown before, or one that came from its small copy within 100 ms of the ask, appears at once: a fade
      over the grey placeholder made every return look like a reload */
@@ -1350,7 +1463,9 @@ static void up_done(Img *im) {
     phPeak = usedBytes;
   free(im->px);
   im->px = NULL;
+  pthread_mutex_lock(&mu);
   im->lastUse = frameNo;
+  pthread_mutex_unlock(&mu);
   if (compress) /* (shown as RGBA: compressed in the background, swapped in when ready) */
     enc_queue(im);
 }
@@ -1386,8 +1501,10 @@ static void enc_apply(void) {
     edone = im->enext;
   int ok = im && im->tex && !im->texFmt && im->state == 2 && !im->px && !im->inDone && !im->upTex;
   unsigned char *b = im ? im->eb : NULL;
-  if (im)
+  if (im) {
+    encodedBytes -= im->ebytes;
     im->eb = NULL;
+  }
   pthread_mutex_unlock(&mu);
   if (!im)
     return;
@@ -1405,27 +1522,38 @@ static void enc_apply(void) {
   im->texFmt = im->ef;
   frUp += nb;
 }
+static void refresh_backlog(void) {
+  pthread_mutex_lock(&mu);
+  activeBytes = upCur ? upCur->pbytes : 0;
+  int next = img_policy_backlog(backlog, dnBytes + activeBytes);
+  if (backlog && !next)
+    pthread_cond_broadcast(&cv);
+  backlog = next;
+  pthread_mutex_unlock(&mu);
+}
 static void pump_loads(void);
 void img_pump(void) {
   pump_loads();
+  refresh_backlog();
   enc_apply();
 }
 static void pump_loads(void) {
   long sent = 0;
   Uint64 t0 = SDL_GetPerformanceCounter();
   if (upCur) {
-    if (!upCur->wantTex) {
-      if (upCur->shown) {
-        upCur->lost = 4;
-        phEv[4]++;
-      }
-      gfx_tex_recycle(upCur->upTex, upCur->pw, upCur->ph, upCur->pch, 1);
-      upCur->upTex = 0;
-      free(upCur->px);
-      upCur->px = NULL;
-      upCur->state = 0;
+    pthread_mutex_lock(&mu);
+    int stale = !upCur->wantTex || stale_job(upCur);
+    Img *drop = stale ? upCur : NULL;
+    GLuint tex = drop ? drop->upTex : 0;
+    if (drop) {
+      drop->upTex = 0;
+      skip_job(drop, 4);
       upCur = NULL;
-    } else {
+    }
+    pthread_mutex_unlock(&mu);
+    if (tex)
+      gfx_tex_free(tex);
+    if (upCur) {
       sent += up_band(upCur, upCur->urgent ? UP_URGENT : UP_BUDGET);
       if (upCur)
         return;
@@ -1438,6 +1566,8 @@ static void pump_loads(void) {
       return; /* first uploads also allocate: time counts too */
     pthread_mutex_lock(&mu);
     Img *im = done_pop();
+    if (im && im->px && stale_job(im))
+      skip_job(im, 4);
     pthread_mutex_unlock(&mu);
     if (!im)
       return;
@@ -1559,24 +1689,30 @@ void img_background(void) {
   fprintf(stderr, "[img] background: freed %ld MB\n", (before - usedBytes) / 1048576);
 }
 void img_release_unused(int keepMb) {
-  long keep = keepMb > 0 ? (long)keepMb * 1024 * 1024 : budgetBytes;
-  if (usedBytes <= keep)
-    return;
-  int useFocus = focusRow >= 0 && frameNo - focusAt < 4; /* (the board was drawn just now) */
-  /* what was on screen in the last 2 s stays (a step back never reloads it); only a real overflow takes more */
-  unsigned minAge = usedBytes > keep + keep / 8 ? 3u : 120u;
-  for (int n = 0; n < (keepMb > 0 ? 64 : 6) && usedBytes > keep; n++) { /* (a few a frame: a burst of deletions made the TV's memory spike) */
+  long keep = keepMb > 0 ? (long)keepMb * IMG_MIB : budgetBytes;
+  int guard = constrained || keepMb > 0;
+  pthread_mutex_lock(&mu);
+  long pendingBytes = dnBytes + 2 * activeBytes + encodedBytes;
+  pthread_mutex_unlock(&mu);
+  long available = keep - pendingBytes;
+  /* While uploads are backed up, trim spare textures first and keep the visible working set. */
+  gfx_pool_trim(guard || usedBytes >= available ? 0 : available - usedBytes);
+  int focus = __atomic_load_n(&focusRow, __ATOMIC_RELAXED);
+  int useFocus = focus >= 0 && frameNo - __atomic_load_n(&focusAt, __ATOMIC_RELAXED) < 4;
+  unsigned minAge = guard || usedBytes > keep + keep / 8 ? 3u : 120u;
+  for (int n = 0; n < (guard ? 12 : 6) && usedBytes > available; n++) { /* (a few a frame: a burst of deletions made the TV's memory spike) */
     Img *vic = NULL;
     unsigned best = 0;
     for (int b = 0; b < BUCKETS; b++)
       for (Img *i = table[b]; i; i = i->next) {
-        if (!i->tex || i->pin || (!keepMb && i->hpin == hgen) || frameNo - i->lastUse < minAge)
+        if (!i->tex || i->state == 1 ||
+            (!guard && (i->pin || i->hpin == hgen)) || frameNo - i->lastUse < minAge)
           continue;
-        if (!keepMb && useFocus && i->row >= 0 && abs(i->row - focusRow) <= 3)
+        if (!guard && useFocus && i->row >= 0 && abs(i->row - focus) <= 3)
           continue; /* the rows the focus reaches in under a second stay (the guard still takes what it must) */
         unsigned d = 0;
         if (useFocus)
-          d = i->row < 0 ? 2u : i->row <= 1 ? 0u : (unsigned)abs(i->row - focusRow);
+          d = i->row < 0 ? 2u : i->row <= 1 ? 0u : (unsigned)abs(i->row - focus);
         unsigned age = frameNo - i->lastUse; /* (32 bits: the distance above 20 bits of age; 64 broke the ARM compiler) */
         unsigned sc = (d << 20) | (age < 0xfffffu ? age : 0xfffffu);
         if (!vic || sc > best) {
@@ -1585,19 +1721,20 @@ void img_release_unused(int keepMb) {
         }
       }
     if (!vic)
-      return;
+      break;
     gfx_tex_recycle(vic->tex, vic->pw, vic->ph, vic->pch, 1);
     vic->tex = 0;
     usedBytes -= vic->bytes;
     vic->bytes = 0;
     stEvict++;
-    vic->lost = keepMb > 0 ? 2 : 1;
+    vic->lost = guard ? 2 : 1;
     phEv[vic->lost]++;
     /* loaded again (from its small copy) only when it is asked for again: queueing it at once made a loop under memory
        pressure (decode, upload, evict, decode...) that filled the queue, and a new backdrop could not get in */
     vic->state = 2;
     vic->wantTex = 0;
   }
+  gfx_pool_trim(guard || usedBytes >= available ? 0 : available - usedBytes);
 }
 void img_cover_uv(float ta, float ba, int top, float *u0, float *v0, float *u1, float *v1) {
   *u0 = 0;

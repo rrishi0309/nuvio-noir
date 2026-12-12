@@ -5,12 +5,13 @@
 #define SB_STREMIO_H
 #include "cJSON.h"
 #include "core/addons.h"
+#include "core/catalog.h"
 
 #define CINEMETA "https://v3-cinemeta.strem.io"
 #define STREMIO_API "https://api.strem.io"
 
 /* a catalog entry / library card */
-typedef struct {
+typedef struct Item {
   char id[64], type[16], name[256], poster[512], background[512], logo[512], description[1024], metaLine[96];
   char videoId[80];
   float progress, left;
@@ -18,8 +19,9 @@ typedef struct {
   int up, upSe, upEp; /* Continue Watching's "Up next": videoId is the episode after the finished one, numbered so */
   int ep, anime;
   char epName[256]; /* an episode card on a title page: its menu offers the streams */
+  CatalogMetrics catalog;
 } Item;
-typedef struct {
+typedef struct ItemList {
   Item *items;
   int n;
   int total; /* total: the metas in the answer (a page may hold more than kept); -1: the source did not answer */
@@ -28,7 +30,7 @@ typedef struct {
 /* url: the first page as asked (also the cache's name); path: the address before the extra part, extra: what the
    first page is asked with (a required property's first option, or none), skip: the catalog takes "skip" (pages) */
 typedef struct {
-  char title[96], type[16], url[ADDON_URL_MAX + 256], key[48], path[ADDON_URL_MAX], extra[200];
+  char title[96], type[16], url[ADDON_URL_MAX + 256], key[48], path[ADDON_URL_MAX], extra[CATALOG_EXTRA_CAP];
   int skip, noAnime;
 } CatalogDef;
 
@@ -83,6 +85,9 @@ unsigned sb_search_catalog(const char *url, const char *type, int n, int bg,
 /* the next page of a catalog that pages: everything from item `skip` on (never cached). list NULL: the request failed
    (it can be asked again); list->n 0: the end. more: the answer's hasMore (1 / 0), -1 when it did not say */
 void sb_catalog_page(const CatalogDef *def, int skip, void (*cb)(ItemList *list, int more, void *ud), void *ud);
+/* The matching installed manifest entry, borrowed. Grid replies can hold up to CATALOG_GRID_LIMIT items. */
+const cJSON *sb_catalog_manifest(const CatalogDef *def);
+unsigned sb_catalog_grid_page(const CatalogDef *def, int skip, void (*cb)(ItemList *, int, void *), void *ud);
 /* every installed catalog that searches (its other properties optional), asked for q; 0 when none (Cinemeta's then) */
 int sb_source_def(const char *addonId, const char *base, const char *type, const char *catalog, const char *genre,
                   const char *title, CatalogDef *d);
@@ -162,7 +167,7 @@ unsigned lib_version(void); /* bumps on every change: boards rebuild when it mov
    lines) sent with every request for it; binge: behaviorHints.bingeGroup; size / hash: videoSize / videoHash */
 #define SB_URL_MAX 4096 /* some addons' debrid links run past 2 KB (their whole setup sealed in the address) */
 typedef enum { STREAM_CACHE_UNKNOWN, STREAM_CACHE_READY, STREAM_CACHE_PENDING } StreamCache;
-typedef struct {
+typedef struct Stream {
   char addon[96], name[256], title[512], url[SB_URL_MAX], filename[256];
   int p2p;
   char ext[512], hdrs[512], rhdrs[256], binge[96], hash[24];
@@ -171,6 +176,9 @@ typedef struct {
   unsigned long long addonKey;
   StreamCache cache;
   int debridVerified; /* the addon said so itself (behaviorHints.cached), not a label's guess */
+  char labelTitle[256]; /* the separate addon title, when a description occupies title */
+  char videoTrack[128], audioTrack[64], companionTrack[64]; /* bounded structured media fields, when supplied */
+  char releaseFile[56]; /* validated torrent hash and file index, for grouping displayed routes */
 } Stream;
 typedef struct {
   char name[96];
@@ -184,7 +192,7 @@ typedef struct {
 typedef void (*StreamPartCb)(StreamGroup *g, int groupIdx, void *ud);
 typedef void (*StreamDoneCb)(int total, void *ud);
 void sb_streams_warm(const char *type, const char *vid);
-void sb_streams_warm_clear(void); /* after cancelling the current page's prefetch */
+void sb_streams_warm_clear(void); /* leave the detail target; foreground readers keep their requests */
 unsigned sb_streams_warm_version(void);
 unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud);
 /* a preview's lookup: on the previews' own network lane, 5 s per addon, addons that keep failing left out for a while,
@@ -205,6 +213,8 @@ unsigned sb_streams_one(const char *type, const char *vid, int which, StreamPart
 void sb_stream_info(const Stream *s, char *out, size_t cap);
 /* the last played stream of a title/episode */
 unsigned sb_resume_version(void); /* bumps when a fresh addon answer updated a remembered stream */
+typedef enum { RESUME_UNAVAILABLE, RESUME_PLAYABLE, RESUME_P2P_BLOCKED } ResumeStream;
+ResumeStream sb_resume_lookup(const char *id, const char *vid, Stream *out);
 int sb_resume_stream(const char *id, const char *vid, Stream *out);
 void sb_remember_stream(const char *id, const char *vid, const Stream *s);
 void sb_forget_stream(const char *id, const char *vid); /* (the stream remembered for it is not offered again) */

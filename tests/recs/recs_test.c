@@ -526,7 +526,7 @@ static void t_rows(void) {
     snprintf(seeds[i].dir[0].name, 40, "Dir %d", i % 2);
   }
   recs_taste_build(seeds, 8, &t);
-  RecLang L[3] = { { "hi", 1 }, { "en", 1 }, { "ur", 0 } };
+  RecLang L[3] = { { "hi", 1, 0 }, { "en", 1, 0 }, { "ur", 0, 0 } };
   RecRowCtx cx = mkctx(L, 3, &t, seeds, 8, "IE", "2026-11-09");
   int n = recs_rows_build(&cx, d, 160);
   CHECK(n >= 60 && n <= 130, "rows: a normal build gives about 70-110 candidate rows (%d)", n);
@@ -700,7 +700,7 @@ static void t_rows(void) {
     CHECK(hasLang == 0, "rows: with several allowed languages mood rows have no language filter (TMDB takes one code)");
   }
   {
-    RecLang one1[1] = { { "hi", 1 } };
+    RecLang one1[1] = { { "hi", 1, 0 } };
     RecRowCtx c1 = mkctx(one1, 1, &t, seeds, 8, "IE", "2026-11-09");
     RecRowDef *d1 = malloc(sizeof(RecRowDef) * 160);
     int n1 = recs_rows_build(&c1, d1, 160), hl = 0;
@@ -875,7 +875,7 @@ static void t_kind(void) {
     seeds[i].nsim = 20;
   }
   recs_taste_build(seeds, 8, &t);
-  RecLang L[2] = { { "hi", 1 }, { "en", 1 } };
+  RecLang L[2] = { { "hi", 1, 0 }, { "en", 1, 0 } };
   RecRowCtx cx = mkctx(L, 2, &t, seeds, 8, "IE", "2026-11-09");
   cx.regionName = "Ireland";
   int nh = recs_rows_build(&cx, home, 160);
@@ -1332,7 +1332,7 @@ static void t_page(void) {
   CHECK(bywCount == 5, "slots: all five Because-you-watched rows are placed (%d)", bywCount);
   /* dedup */
   {
-    int viol2 = 0, violSix = 0, inEx = 0, ranked = 0;
+    int viol2 = 0, violSix = 0, inEx = 0;
     struct {
       int key;
       int c, six;
@@ -1356,7 +1356,6 @@ static void t_page(void) {
     for (int i = 0; i < pg.n; i++) {
       const RecRowDef *D = g_in[pg.rows[i].in].def;
       int rk = D->flags & RECS_F_RANK;
-      ranked += rk != 0;
       for (int q = 0; q < pg.rows[i].n; q++) {
         const RecCand *c = &g_in[pg.rows[i].in].cards[pg.rows[i].idx[q]];
         int key = recs_key(c->tmdb, c->kind);
@@ -2056,7 +2055,21 @@ static void t_picks(void) {
   }
 }
 
+static void shelf_plan(void) {
+  RecRowDef d[32] = { { .family = RF_CHART }, { .family = RF_BYW }, { .family = RF_PERSONAL } };
+  int n = recs_shelf_plan(d, 3, 32, 'm', NULL);
+  CHECK(n == 5 && d[0].family == RF_PERSONAL && d[1].family == RF_BYW && d[2].family == RF_GEMS &&
+        d[3].family == RF_ACCLAIM && d[4].family == RF_CHART, "discovery shelves survive a sparse history");
+  CHECK(strstr(d[2].path, "vote_count.lte=1500") && strstr(d[3].path, "vote_count.gte=3000"),
+        "hidden gems and top rated use separate vote windows");
+  memset(d, 0, sizeof d);
+  d[21].family = RF_GEMS;
+  strcpy(d[21].path, "/discover/tv?with_original_language=ko");
+  n = recs_shelf_plan(d, 24, 32, 't', NULL);
+  CHECK(n == 16 && d[0].family == RF_GEMS && strstr(d[0].path, "language=ko"), "prioritize a language shelf");
+}
 int main(int argc, char **argv) {
+  shelf_plan();
   if (argc > 2 && !strcmp(argv[1], "--real"))
     return real(argv[2]);
   if (argc > 2 && !strcmp(argv[1], "--home"))

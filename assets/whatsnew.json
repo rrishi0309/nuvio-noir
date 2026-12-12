@@ -44,6 +44,51 @@
   ],
   "releases": [
     {
+      "version": "0.4.0",
+      "items": [
+        {
+          "icon": "wn_av",
+          "title": "A better Dolby pick",
+          "text": "Noir looks for Dolby Vision with DD+ Atmos for TV speakers and FlexConnect. A File label shows formats the source advertises."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Debrid only, even on resume",
+          "text": "Debrid only blocks P2P playback. If a saved source is a torrent, choose a replacement and keep your place."
+        },
+        {
+          "icon": "p_src",
+          "title": "Less scrolling in Streams",
+          "text": "See cached releases and fewer duplicates in All. Hold OK for the original details. Sources in the player uses the same short labels."
+        },
+        {
+          "icon": "p_aud",
+          "title": "See what the TV detects",
+          "text": "Check the playing audio track for Atmos. The controls and the status badge use the TV’s report."
+        },
+        {
+          "icon": "wn_new",
+          "title": "A new look for Home",
+          "text": "Larger artwork, clearer titles and a brighter focus outline help you follow the remote across a shelf."
+        },
+        {
+          "icon": "g_sync",
+          "title": "Less waiting on repeat visits",
+          "text": "Noir reuses recent title details and starts finding sources while it checks what the TV can play."
+        },
+        {
+          "icon": "g_spark",
+          "title": "Discover by score, genre or year",
+          "text": "Use Discover with your TMDB key. Set a minimum score, vote count or runtime. Noir remembers movie and TV filters separately."
+        },
+        {
+          "icon": "wn_new",
+          "title": "Browse a shelf or revisit a search",
+          "text": "Press Blue on an addon shelf to browse and filter it. Recent searches stay on this profile. Remove one, clear them all or turn history off."
+        }
+      ]
+    },
+    {
       "version": "0.3.0",
       "items": [
         {

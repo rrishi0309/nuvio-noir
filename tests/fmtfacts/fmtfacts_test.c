@@ -1,4 +1,5 @@
 #include "core/fmtfacts.h"
+#include "screens/source_label.h"
 #include "core/soundpath.h"
 #include <assert.h>
 #include <stdio.h>
@@ -53,6 +54,74 @@ static FmtNowFacts playing(const char *label, const FmtNow *now) {
   FmtNowFacts f;
   fmtfacts_now(&s, &in, now, &f);
   return f;
+}
+static void addon_formats(void) {
+  Stream web = { .addon = "Comet", .name = "⚡ [TB⚡] Comet\n4K",
+                 .labelTitle = "HDR10+ DV",
+                 .filename = "Fixture.2026.2160p.WEB-DL.DDP5.1.Atmos.DV.HEVC-TEST.mkv",
+                 .url = "https://comet.test/web" };
+  /* A long formatter banner must leave room for the video's filename and title. */
+  memset(web.title, 'x', 470);
+  snprintf(web.title + 470, sizeof web.title - 470, "\n💾 18.4 GB\n🌐 English");
+  size_t k = strlen(web.name);
+  web.name[k++] = '\n';
+  memset(web.name + k, 'x', 200);
+  Stream remux = { .addon = "StremThru", .name = "[RD+] StremThru\n4K DV",
+                   .title = "🎬 Fixture\n💾 48 GB\n🌐 English",
+                   .filename = "Fixture.2026.2160p.DV.P7.BDRemux.TrueHD.Atmos.7.1-TEST.mkv",
+                   .url = "https://stremthru.test/remux" };
+  FmtFactsInput setup = { .caps = &c6, .durMin = 100, .mbps = 500 };
+  StreamTags tags;
+  best_stream_tags(&web, NULL, NULL, &tags);
+  assert(!strcmp(tags.res, "4K") && !strcmp(tags.hdr, "DV · HDR10+") && !strcmp(tags.audio, "EAC3 Atmos 5.1"));
+  assert(!strcmp(tags.codec, "HEVC") && !strcmp(tags.source, "WEB") && tags.sizeMB > 18000);
+  FmtFacts f;
+  char badge[128];
+  fmtfacts(&web, &setup, &f);
+  fmtfacts_source_badges(&f, badge, sizeof badge);
+  assert(!strcmp(badge, "DV · HDR10+ · DD+ Atmos 5.1 · 4K"));
+  assert(f.instant && !strcmp(f.service, "TB+") && !f.needsDownload);
+  fmtfacts_badges(&f, badge, sizeof badge);
+  assert(!strcmp(badge, "File · DV · HDR10+ · DD+ Atmos 5.1 · 4K"));
+  SourceLabel row;
+  setup.title = "Fixture";
+  source_label(&row, &web, &setup, 0);
+  assert(!strcmp(row.name, "WEB-DL · HEVC · TEST"));
+  assert(strstr(row.caption, "Comet") && strstr(row.caption, "EN"));
+  Stream special = web;
+  snprintf(special.filename, sizeof special.filename, "Fixture.2026.Extended.2160p.WEB-DL.DDP5.1.DV-TEST.mkv");
+  source_label(&row, &special, &setup, 0);
+  assert(strstr(row.name, "Extended"));
+  FmtFacts observed = f;
+  observed.observed = 1;
+  fmtfacts_badges(&observed, badge, sizeof badge);
+  assert(!strcmp(badge, "4K"));
+  setup.noAtmos = 1;
+  fmtfacts(&web, &setup, &f);
+  fmtfacts_source_badges(&f, badge, sizeof badge);
+  assert(strstr(badge, "DD+ Atmos → DD+ 5.1"));
+  setup.noAtmos = 0;
+  best_stream_tags(&remux, NULL, NULL, &tags);
+  assert(!strcmp(tags.source, "REMUX") && !strcmp(tags.audio, "TrueHD Atmos 7.1"));
+  fmtfacts(&remux, &setup, &f);
+  assert(!strcmp(f.labelRange, "DV 7") && !f.atmosHere);
+  const Stream *picks[] = { &remux, &web };
+  assert(best_pick(picks, 2, 100, &c6, 500, NULL) == &web);
+  assert(fmtfacts_pick(picks, 2, &setup, NULL, 1) == &web);
+  TvCaps receiver = c6;
+  receiver.pass = SOUND_PASS_TRUEHD;
+  setup.caps = &receiver;
+  setup.pass = receiver.pass;
+  assert(best_pick(picks, 2, 100, &receiver, 500, NULL) == &web);
+  assert(fmtfacts_pick(picks, 2, &setup, NULL, 1) == &web);
+  snprintf(web.title, sizeof web.title, "🎬 Fixture\n[TB⬇️]\n💾 18.4 GB\n🌐 English");
+  fmtfacts(&web, &setup, &f);
+  assert(f.needsDownload && !f.instant && !f.service[0]);
+  assert(best_pick(picks, 2, 100, &receiver, 500, NULL) == &remux);
+  web.cache = STREAM_CACHE_READY; /* explicit metadata takes precedence over contradictory formatter text */
+  fmtfacts(&web, &setup, &f);
+  assert(!f.needsDownload && f.instant);
+  assert(best_pick(picks, 2, 100, &receiver, 500, NULL) == &web);
 }
 /* SPEC 5.5: the player's strip claims only what the TV reported or the app decided */
 static void strip_tests(void) {
@@ -144,6 +213,7 @@ static void strip_tests(void) {
 }
 
 int main(void) {
+  addon_formats();
   SoundPath path = { .out = SOUND_OUT_EARC,
                      .digital = SOUND_DIGITAL_PASS,
                      .link = SOUND_LINK_EARC,
@@ -274,7 +344,7 @@ int main(void) {
   in.noConverter = 0;
   f = facts("DV Opus", "example.mkv");
   fmtfacts_badges(&f, badges, sizeof badges);
-  assert(!*badges);
+  assert(!strcmp(badges, "File · Dolby Vision"));
   Stream sharp = { .name = "2160p HDR10 AAC", .url = "http://fixture.invalid/4k" };
   Stream dolby = { .name = "1080p DV 8.1 EAC3 JOC", .url = "http://fixture.invalid/dolby.mp4" };
   Stream trhd = { .name = "1080p DV 8.1 TrueHD Atmos", .url = "http://fixture.invalid/truehd.mp4" };

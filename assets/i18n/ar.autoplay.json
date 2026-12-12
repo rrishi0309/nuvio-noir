@@ -43,7 +43,7 @@
  "Debrid and P2P": "Debrid وP2P",
  "Debrid only": "Debrid فقط",
  "Prefer P2P": "تفضيل P2P",
- "Debrid only never autoplays P2P. They stay in the list": "Debrid فقط لا يشغّل P2P تلقائيًا. تبقى في القائمة",
+ "Debrid only blocks P2P playback": "وضع Debrid فقط يمنع تشغيل P2P",
  "Stream type": "نوع البث",
  "Play automatically": "تشغيل تلقائيًا",
  "Over a higher resolution": "قبل الدقة الأعلى",

@@ -2,6 +2,7 @@
    resolution, a direct stream, the measured line carrying it, a sound that plays, the wanted audio language named.
    tests/best/early.sh builds and runs it. */
 #include "core/best.h"
+#include "core/soundpath.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -74,10 +75,10 @@ int main(void) {
   a = mk("Movie 2024 1080p WEB-DL EAC3", 0);
   check("no size named: its need is a guess from the resolution", &a, 1, &hd, 200, &none, 0);
   a = mk("Movie 2024 2160p WEB-DL DV EAC3 18 GB", 0);
-  check("Dolby Vision with no HDR fallback on a TV without it", &a, 1, &(TvCaps){ 2160, 1, 0, 1, 0, 0, 0, 0 }, 200,
+  check("Dolby Vision with no HDR fallback on a TV without it", &a, 1, &(TvCaps){ .maxRes = 2160, .hdr = 1, .av1 = 1 }, 200,
         &none, 0);
   a = mk("Movie 2024 2160p WEB-DL DV HDR EAC3 18 GB", 0);
-  check("Dolby Vision with an HDR fallback", &a, 1, &(TvCaps){ 2160, 1, 0, 1, 0, 0, 0, 0 }, 200, &none, 1);
+  check("Dolby Vision with an HDR fallback", &a, 1, &(TvCaps){ .maxRes = 2160, .hdr = 1, .av1 = 1 }, 200, &none, 1);
   a = mk("Movie 2024 1080p WEB-DL EAC3", 0);
   a.size = 6e9;
   check("size only in Stream.size", &a, 1, &hd, 200, &none, 1);
@@ -140,6 +141,15 @@ int main(void) {
   a = mk("Movie 2024 1080p WEB-DL EAC3 6 GB", 0);
   a.cache = STREAM_CACHE_READY;
   check("a cached debrid file", &a, 1, &hd, 200, &none, 1);
+  {
+    TvCaps earc = uhd;
+    earc.pass = SOUND_PASS_TRUEHD;
+    Stream remux = mk("4K DV\n[RD+]", 0);
+    snprintf(remux.filename, sizeof remux.filename, "Fixture.2160p.DV.P7.BDRemux.TrueHD.Atmos.mkv");
+    remux.size = 20e9;
+    check("profile 7 with TrueHD on eARC falls back to HDR10, so wait for another addon", &remux, 1,
+          &earc, 300, &none, 0);
+  }
   {
     const Stream *l[1] = { &a };
     BestRate r;

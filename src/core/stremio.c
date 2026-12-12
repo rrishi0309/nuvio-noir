@@ -19,6 +19,7 @@
 #include "core/best.h"
 #include "core/fmtfacts.h"
 #include "core/prefetch.h"
+#include "core/playpolicy.h"
 #include "core/reltime.h"
 #include "core/upnext.h"
 #include <stdio.h>
@@ -32,6 +33,7 @@
 static unsigned libVer = 1;
 static Uint32 libSyncT;
 static int libSyncing;
+static void streams_scope_moved(void);
 
 /* ---- small helpers ------------------------------------------------------------------------ */
 static void urlenc(const char *s, char *out, size_t cap) {
@@ -218,12 +220,17 @@ void sb_logout(void) {
   sb_forget_local();
 }
 void sb_forget_local(void) {
+  streams_scope_moved();
   store_scope_forget("stremio.");
   store_remove("authKey");
   store_remove("user");
   store_remove("addons");
   store_remove("lib");
   store_remove("cwDismissed");
+  store_remove("searchHistory");
+  store_remove("searchHistoryOff");
+  store_remove("discoverMovie");
+  store_remove("discoverTV");
   store_remove("recsDismissed"); /* (the account's "Not interested", as the Nuvio sign-out and the swap treat it) */
   store_remove("recsDismissedTT");
   store_remove("streams");
@@ -508,7 +515,7 @@ int sb_disc_defs(CatalogDef *out, int max, const char *type, int own) {
     if (type ? !strcmp(type, defs[i][1]) : i < 3)
       def_set(&out[n++], defs[i][0], defs[i][1], defs[i][2], NULL, 1, defs[i][3]);
   for (int i = 0; i < 5 && n < max; i++) {
-    char ex[64] = "", key[16];
+    char ex[64] = "", key[24];
     addon_extra_add(ex, sizeof ex, "genre", ser ? sgenres[i] : genres[i]);
     snprintf(key, sizeof key, ser ? "d_sg_%d" : "d_g_%d", i);
     def_set(&out[n++], ser ? sgenres[i] : genres[i], ser ? "series" : "movie",
@@ -735,6 +742,28 @@ static void cat_def(CatalogDef *d, const cJSON *ad, const char *type, const char
   snprintf(key, sizeof key, "c%08x", h);
   def_set(d, title, type, path, extra, skip, key);
 }
+const cJSON *sb_catalog_manifest(const CatalogDef *d) {
+  const cJSON *ad, *cat;
+  cJSON_ArrayForEach(ad, sb_addons()) {
+    if (!sb_addon_on(ad))
+      continue;
+    char base[ADDON_URL_MAX], te[96];
+    addon_base(ad, base, sizeof base);
+    addon_urlenc(d->type, te, sizeof te);
+    cJSON_ArrayForEach(cat, js_arr(js_obj(ad, "manifest"), "catalogs")) {
+      const char *id = js_str(cat, "id", NULL);
+      if (!id || strcmp(js_str(cat, "type", ""), d->type))
+        continue;
+      char path[ADDON_URL_MAX], ie[300], tail[420];
+      addon_urlenc(id, ie, sizeof ie);
+      snprintf(tail, sizeof tail, "/catalog/%s/%s", te, ie);
+      addon_join(path, sizeof path, base, tail);
+      if (!strcmp(d->path, path))
+        return cat;
+    }
+  }
+  return NULL;
+}
 /* a source to a catalog: its addon by id, then address; the catalog by id and type, then the id before its comma; else
    any addon listing it. An addon that lists no such catalog is still asked (with the source's own type): AIOMetadata
    answers for catalogs left out of its manifest, and pages them, so those page too until a page brings nothing new */
@@ -909,6 +938,7 @@ void sb_fill_item(Item *it, const cJSON *m, const char *type) {
   copy_str(it->background, sizeof it->background, js_str(m, "background", ""));
   copy_str(it->logo, sizeof it->logo, js_str(m, "logo", ""));
   copy_str(it->description, sizeof it->description, js_str(m, "description", ""));
+  catalog_metrics_read(&it->catalog, m);
   const char *ml = js_str(m, "metaLine", NULL);
   if (ml)
     copy_str(it->metaLine, sizeof it->metaLine, ml);
@@ -928,19 +958,25 @@ void itemlist_clear(ItemList *l) {
     l->n = 0;
   }
 } /* a list that lives in its owner */
-static ItemList *list_from_metas(const cJSON *metas, const char *type, int max) {
+static ItemList *list_from_metas(const cJSON *metas, const char *type, int max, int noAnime) {
   ItemList *l = calloc(1, sizeof *l);
+  if (!l)
+    return NULL;
   int n = cJSON_GetArraySize(metas);
   l->total = n;
   if (n > max)
     n = max;
   l->items = calloc(n ? n : 1, sizeof(Item));
+  if (!l->items) {
+    free(l);
+    return NULL;
+  }
   const cJSON *m;
   cJSON_ArrayForEach(m, metas) {
     if (l->n >= n)
       break;
     sb_fill_item(&l->items[l->n], m, type);
-    if (l->items[l->n].id[0])
+    if (l->items[l->n].id[0] && (!noAnime || !l->items[l->n].anime))
       l->n++;
   }
   return l;
@@ -960,7 +996,7 @@ static void exclude_anime(ItemList *l) {
   l->n = n;
 }
 static void cat_answer(const CatReq *r, ItemList *l, int cached) {
-  if (r->noAnime)
+  if (l && r->noAnime)
     exclude_anime(l);
   r->cb(l, cached, r->ud);
 }
@@ -970,9 +1006,11 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *metas = js_arr(j, "metas");
   if (metas && cJSON_GetArraySize(metas) && r->nocache)
-    r->cb(list_from_metas(metas, r->type, r->n), 0, r->ud); /* a search: no disk copy */
+    r->cb(list_from_metas(metas, r->type, r->n, 0), 0, r->ud); /* a search: no disk copy */
   else if (metas && cJSON_GetArraySize(metas)) {
-    ItemList *l = list_from_metas(metas, r->type, r->n);
+    ItemList *l = list_from_metas(metas, r->type, r->n, 0);
+    if (!l)
+      goto done;
     Uint32 tq1 = SDL_GetTicks();
     /* the slim list is what is cached; a copy under 12 h old stays on screen (the fresh order shows next launch) */
     cJSON *slim = cJSON_CreateArray();
@@ -987,12 +1025,25 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
       cJSON_AddStringToObject(o, "logo", it->logo);
       cJSON_AddStringToObject(o, "description", it->description);
       cJSON_AddStringToObject(o, "metaLine", it->metaLine);
+      catalog_metrics_write(o, &it->catalog);
       if (it->anime)
         cJSON_AddBoolToObject(o, "anime", 1);
       cJSON_AddItemToArray(slim, o);
     }
-    char *txt = cJSON_PrintUnformatted(slim);
-    cJSON_Delete(slim);
+    cJSON *entry = cJSON_CreateObject();
+    if (!cJSON_AddItemToObject(entry, "metas", slim)) {
+      cJSON_Delete(slim);
+      cJSON_Delete(entry);
+      cat_answer(r, l, 0);
+      goto done;
+    }
+    cJSON_AddNumberToObject(entry, "total", l->total);
+    char *txt = cJSON_PrintUnformatted(entry);
+    cJSON_Delete(entry);
+    if (!txt) {
+      cat_answer(r, l, 0);
+      goto done;
+    }
     int same = r->cachedJson && !strcmp(r->cachedJson, txt);
     char cp[1200];
     int fresh = r->cachedJson && cache_file(r->key, 43200, cp, sizeof cp);
@@ -1027,6 +1078,7 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     l->total = metas ? 0 : -1;
     r->cb(l, 0, r->ud);
   } /* no answer at all: -1 */
+done:
   net_json_free(j);
   free(r->cachedJson);
   free(r);
@@ -1046,9 +1098,14 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
   unsigned char *t = cache_read(r->key, 0, &cl);
   if (t) {
     cJSON *c = cJSON_Parse((const char *)t);
-    if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) {
+    const cJSON *metas = cJSON_IsArray(c) ? c : js_arr(c, "metas"); /* also read older plain arrays */
+    ItemList *l = cJSON_GetArraySize(metas) ? list_from_metas(metas, type, n, 0) : NULL;
+    if (l) {
+      double total = js_num(c, "total", l->total);
+      if (total > l->total && total <= INT_MAX)
+        l->total = (int)total;
       r->cachedJson = (char *)t;
-      cat_answer(r, list_from_metas(c, type, n), 1);
+      cat_answer(r, l, 1);
     } else
       free(t);
     cJSON_Delete(c);
@@ -1067,7 +1124,8 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
       return;
     }
   }
-  net_get(url, on_catalog, r);
+  if (!net_addon_get(url, 0, 0, 0, on_catalog, r))
+    on_catalog(0, NULL, 0, r);
 }
 void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemList *, int, void *), void *ud) {
   catalog_url(url, type, n, 0, cb, ud);
@@ -1087,15 +1145,18 @@ unsigned sb_search_catalog(const char *url, const char *type, int n, int bg, voi
   r->nocache = 1;
   r->cb = cb;
   r->ud = ud;
-  return bg ? net_get_bg(url, 10000, on_catalog, r) : net_get_timeout(url, 10000, on_catalog, r);
+  unsigned id = net_addon_get(url, 10000, bg, 0, on_catalog, r);
+  if (!id)
+    on_catalog(0, NULL, 0, r);
+  return id;
 }
 void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) {
   catalog_url(d->url, d->type, 16, d->noAnime, cb, ud);
 }
-/* a further page: the extra the catalog is shown with, and skip */
+/* A grid may keep more than a Home rail from the same raw page. */
 typedef struct {
   char type[16];
-  int noAnime;
+  int noAnime, max;
   void (*cb)(ItemList *, int, void *);
   void *ud;
 } PageReq;
@@ -1106,28 +1167,45 @@ static void on_page(int st, const unsigned char *b, size_t len, void *ud) {
   const cJSON *metas = js_arr(j, "metas");
   const cJSON *hm = cJSON_GetObjectItemCaseSensitive(j, "hasMore");
   int more = cJSON_IsBool(hm) ? cJSON_IsTrue(hm) : -1;
-  if (st == 200 && !j)
-    fprintf(stderr, "[addon] a catalog page that is not JSON\n");
-  ItemList *l = st == 200 || st == 404 ? list_from_metas(metas, r->type, 200) : NULL;
-  if (l && r->noAnime)
+  int grid = r->max == CATALOG_GRID_LIMIT;
+  ItemList *l = metas || st == 404 || (st == 200 && !grid)
+                    ? list_from_metas(metas, r->type, r->max, grid && r->noAnime) : NULL;
+  if (l && !grid && r->noAnime)
     exclude_anime(l);
   r->cb(l, more, r->ud);
   net_json_free(j);
   free(r);
 }
-void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
-  char ex[260], sk[16], t[280], url[ADDON_URL_MAX + 300];
-  copy_str(ex, sizeof ex, d->extra);
-  snprintf(sk, sizeof sk, "%d", skip);
-  addon_extra_add(ex, sizeof ex, "skip", sk);
-  snprintf(t, sizeof t, "/%s.json", ex);
-  addon_join(url, sizeof url, d->path, t);
+static unsigned ask_page(const CatalogDef *d, int skip, int grid, void (*cb)(ItemList *, int, void *), void *ud) {
+  char url[ADDON_URL_MAX + 300], extra[260], tail[280];
+  copy_str(extra, sizeof extra, d->extra);
+  if (d->skip || !grid) {
+    char sk[16];
+    snprintf(sk, sizeof sk, "%d", skip);
+    addon_extra_add(extra, sizeof extra, "skip", sk);
+  }
+  snprintf(tail, sizeof tail, "%s%s.json", extra[0] ? "/" : "", extra);
+  addon_join(url, sizeof url, d->path, tail);
   PageReq *r = calloc(1, sizeof *r);
+  if (!r) {
+    cb(NULL, -1, ud);
+    return 0;
+  }
   copy_str(r->type, sizeof r->type, d->type);
   r->noAnime = d->noAnime;
+  r->max = grid ? CATALOG_GRID_LIMIT : 200;
   r->cb = cb;
   r->ud = ud;
-  net_get(url, on_page, r);
+  unsigned req = net_addon_get(url, 0, 0, grid ? 4u * 1024 * 1024 : 0, on_page, r);
+  if (!req)
+    on_page(0, NULL, 0, r);
+  return req;
+}
+void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
+  ask_page(d, skip, 0, cb, ud);
+}
+unsigned sb_catalog_grid_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
+  return ask_page(d, skip, 1, cb, ud);
 }
 /* every catalog that takes a search (and needs nothing else), in addon order */
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
@@ -1345,7 +1423,7 @@ void sb_fmt_runtime(int mn, char *out, size_t cap) {
     out[0] = 0;
     return;
   }
-  char h[8], m[8];
+  char h[16], m[8];
   snprintf(h, sizeof h, "%d", mn / 60);
   snprintf(m, sizeof m, "%d", mn % 60);
   if (mn / 60)
@@ -1455,10 +1533,8 @@ static void meta_try(MetaReq *r) {
   }
   char url[ADDON_URL_MAX + 512];
   addon_url(url, sizeof url, r->bases[r->bi++], "meta", r->type, r->id, NULL);
-  if (r->prefetch)
-    net_get_bg_max(url, 10000, META_PREFETCH_MAX, on_meta, r);
-  else
-    net_get(url, on_meta, r);
+  if (!net_addon_get(url, r->prefetch ? 10000 : 0, r->prefetch, r->prefetch ? META_PREFETCH_MAX : 0, on_meta, r))
+    meta_done(r, NULL);
 }
 static void meta_go(MetaReq *r) {
   if (!r->nb) {
@@ -2975,6 +3051,7 @@ void sb_pull_library(void (*cb)(int, void *), void *ud) {
   free(body);
 }
 void sb_account_moved(void) {
+  streams_scope_moved();
   acctGen++;
   libSyncing = 0;
 }
@@ -2985,6 +3062,7 @@ typedef struct {
   unsigned long long h;
   SubEntry *subs;
   int n;
+  unsigned scope;
 } StreamSubs;
 static StreamSubs ssubs[128];
 static int ssubsAt;
@@ -3011,8 +3089,11 @@ static void stream_subs_keep(const char *key, const cJSON *arr, const char *addo
   }
   free(e->subs);
   e->h = h;
+  e->scope = store_stream_scope();
   e->subs = calloc(n, sizeof *e->subs);
   e->n = 0;
+  if (!e->subs)
+    return;
   const cJSON *x;
   cJSON_ArrayForEach(x, arr) {
     if (e->n >= n)
@@ -3033,8 +3114,10 @@ int sb_stream_subs(const Stream *s, SubEntry **out) {
   *out = NULL;
   unsigned long long h = str_hash(s->url[0] ? s->url : s->ext);
   for (int i = 0; i < 128; i++)
-    if (ssubs[i].h == h && ssubs[i].n) {
+    if (ssubs[i].h == h && ssubs[i].n && ssubs[i].scope == store_stream_scope()) {
       *out = malloc(ssubs[i].n * sizeof **out);
+      if (!*out)
+        return 0;
       memcpy(*out, ssubs[i].subs, ssubs[i].n * sizeof **out);
       return ssubs[i].n;
     }
@@ -3080,10 +3163,13 @@ static int magnet_url(const char *m, char *out, size_t cap) {
   return 1;
 }
 /* one stream object as the app keeps it; 0 when it has nothing to play or open */
-static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
+static int stream_parse(Stream *o, const cJSON *s, const char *addon, int keepSubs) {
   memset(o, 0, sizeof *o);
   if (!cJSON_IsObject(s))
     return 0;
+  const cJSON *fileIdx = cJSON_GetObjectItemCaseSensitive(s, "fileIdx");
+  int file = cJSON_IsNumber(fileIdx) && fileIdx->valueint >= 0 && fileIdx->valuedouble == fileIdx->valueint
+                 ? fileIdx->valueint : -1;
   const char *url = js_str(s, "url", NULL), *yt = js_str(s, "ytId", NULL), *ih = js_str(s, "infoHash", NULL),
              *ext = js_str(s, "externalUrl", NULL);
   if (url && !strncmp(url, "magnet:", 7)) {
@@ -3100,13 +3186,14 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
   else if (yt && *yt)
     snprintf(o->url, sizeof o->url, "ytid:%s", yt); /* played through the trailers' YouTube path */
   else if (ih && *ih) {
-    const cJSON *fi = cJSON_GetObjectItemCaseSensitive(s, "fileIdx");
-    int o2 = cJSON_IsNumber(fi) ? snprintf(o->url, sizeof o->url, "p2p://%s/%d?", ih, (int)fi->valuedouble)
+    int o2 = file >= 0 ? snprintf(o->url, sizeof o->url, "p2p://%s/%d?", ih, file)
                                 : snprintf(o->url, sizeof o->url, "p2p://%s/?", ih);
     const cJSON *src = js_arr(s, "sources"), *t;
     int nt = 0;
     if (src)
       cJSON_ArrayForEach(t, src) {
+        if (o2 < 0 || (size_t)o2 >= sizeof o->url)
+          break;
         if (nt >= 12 || !cJSON_IsString(t))
           continue;
         if (!strncmp(t->valuestring, "tracker:", 8)) {
@@ -3121,19 +3208,27 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
     copy_str(o->ext, sizeof o->ext, ext); /* a web page (or a stremio:// link): another device opens it */
   else
     return 0;
+  o->p2p = sb_playback_p2p(o);
+  /* Drop blocked entries before they occupy a place in the 40-row
+     display window. This also applies when re-parsing a warm reply. */
+  if (o->p2p && sb_debrid_only())
+    return 0;
   copy_str(o->addon, sizeof o->addon, addon);
-  copy_str(o->name, sizeof o->name, js_str(s, "name", ""));
-  copy_str(o->title, sizeof o->title, js_str(s, "description", js_str(s, "title", "")));
+  addon_stream_labels(s, o);
+  if (ih && strlen(ih) == 40 && strspn(ih, "0123456789abcdefABCDEF") == 40 && file >= 0)
+    snprintf(o->releaseFile, sizeof o->releaseFile, "%s/%d", ih, file);
   const cJSON *bh = js_obj(s, "behaviorHints");
+  const cJSON *data = js_obj(s, "streamData");
   const cJSON *cached = cJSON_GetObjectItemCaseSensitive(bh, "cached");
+  if (!cJSON_IsBool(cached))
+    cached = cJSON_GetObjectItemCaseSensitive(js_obj(data, "service"), "cached");
   if (sb_stream_is_debrid_link(o)) {
     if (cJSON_IsBool(cached)) {
       o->cache = cJSON_IsTrue(cached) ? STREAM_CACHE_READY : STREAM_CACHE_PENDING;
       o->debridVerified = 1;
     } else
-      o->cache = best_stream_cache_label(o->name, o->title);
+      o->cache = best_stream_cache(o, NULL, 0);
   }
-  copy_str(o->filename, sizeof o->filename, js_str(bh, "filename", ""));
   copy_str(o->binge, sizeof o->binge, js_str(bh, "bingeGroup", ""));
   o->notWeb = js_bool(bh, "notWebReady", 0);
   o->size = sane_size(js_numstr(bh, "videoSize", 0));
@@ -3145,7 +3240,7 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon) {
   }
   const cJSON *subs = js_arr(s, "subtitles");
   o->nsubs = subs ? cJSON_GetArraySize(subs) : 0;
-  if (o->nsubs)
+  if (keepSubs && o->nsubs)
     stream_subs_keep(o->url[0] ? o->url : o->ext, subs, addon);
   return 1;
 }
@@ -3164,21 +3259,21 @@ int sb_stream_is_limit(const Stream *s) {
       return 1;
   return 0;
 }
-typedef struct {
-  unsigned tok;
+typedef struct StreamReq {
+  struct StreamReq *next;
+  unsigned tok, scope;
   int pending, total, cancelled, count;
   StreamPartCb part;
   StreamDoneCb done;
   StreamAnsCb ans;
   void *ud;
   cJSON *own;
-  int bg, nids;
+  int bg;
   char vid[80];
   unsigned ids[ADDONS_MAX];
 } StreamReq;
-/* previews: the requests still out (to cancel), and the addons that gave no answer twice running (left out 10 min) */
-static StreamReq *bgLive[8];
-static int bgReq;
+static StreamReq *streamRequests;
+/* Preview addons that gave no answer twice running are left out for ten minutes. */
 static struct {
   char name[96];
   int fails;
@@ -3216,7 +3311,8 @@ static void addon_outcome(const char *nm, int index, int ok) {
     fprintf(stderr, "[addon] addon %d left out of previews for 10 min (no answer twice)\n", index + 1);
   }
 }
-typedef struct {
+typedef struct StreamPart {
+  struct StreamPart *next;
   StreamReq *req;
   int idx;
   char name[96];
@@ -3235,19 +3331,23 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   copy_str(out->name, sizeof out->name, js_str(s, "name", ""));
   copy_str(out->addon, sizeof out->addon, js_str(s, "addon", ""));
   copy_str(out->title, sizeof out->title, js_str(s, "title", ""));
-  out->p2p = !strncmp(out->url, "p2p://", 6);
+  out->p2p = js_bool(s, "p2p", 0) || sb_playback_p2p_url(out->url);
+  copy_str(out->labelTitle, sizeof out->labelTitle, js_str(s, "labelTitle", ""));
   out->addonKey = strtoull(js_str(s, "addonKey", ""), NULL, 16);
   out->debridVerified = js_bool(s, "debrid", 0);
   int cache = (int)js_num(s, "cache", STREAM_CACHE_UNKNOWN);
   if (cache == STREAM_CACHE_READY || cache == STREAM_CACHE_PENDING)
     out->cache = cache;
   else if (sb_stream_is_debrid_link(out))
-    out->cache = best_stream_cache_label(out->name, out->title);
+    out->cache = best_stream_cache(out, NULL, 0);
   copy_str(out->hdrs, sizeof out->hdrs, js_str(s, "hdrs", ""));
   copy_str(out->rhdrs, sizeof out->rhdrs, js_str(s, "rhdrs", ""));
   copy_str(out->binge, sizeof out->binge, js_str(s, "binge", ""));
   copy_str(out->filename, sizeof out->filename, js_str(s, "filename", ""));
   copy_str(out->hash, sizeof out->hash, js_str(s, "hash", ""));
+  copy_str(out->videoTrack, sizeof out->videoTrack, js_str(s, "videoTrack", ""));
+  copy_str(out->audioTrack, sizeof out->audioTrack, js_str(s, "audioTrack", ""));
+  copy_str(out->companionTrack, sizeof out->companionTrack, js_str(s, "companionTrack", ""));
   out->size = sane_size(js_num(s, "size", 0));
 }
 static void stream_to_saved(const Stream *s, cJSON *o) {
@@ -3255,6 +3355,10 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
   cJSON_AddStringToObject(o, "name", s->name);
   cJSON_AddStringToObject(o, "addon", s->addon);
   cJSON_AddStringToObject(o, "title", s->title);
+  if (s->p2p)
+    cJSON_AddBoolToObject(o, "p2p", 1);
+  if (s->labelTitle[0])
+    cJSON_AddStringToObject(o, "labelTitle", s->labelTitle);
   if (s->addonKey) {
     char key[17];
     snprintf(key, sizeof key, "%llx", s->addonKey);
@@ -3275,6 +3379,12 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
     cJSON_AddStringToObject(o, "filename", s->filename);
   if (s->hash[0])
     cJSON_AddStringToObject(o, "hash", s->hash);
+  if (s->videoTrack[0])
+    cJSON_AddStringToObject(o, "videoTrack", s->videoTrack);
+  if (s->audioTrack[0])
+    cJSON_AddStringToObject(o, "audioTrack", s->audioTrack);
+  if (s->companionTrack[0])
+    cJSON_AddStringToObject(o, "companionTrack", s->companionTrack);
   if (s->size > 0)
     cJSON_AddNumberToObject(o, "size", s->size);
 }
@@ -3331,7 +3441,7 @@ static void streams_answer(StreamPart *p, const cJSON *arr) {
     cJSON_ArrayForEach(s, arr) {
       if (g.n >= na)
         break;
-      if (stream_parse(&g.items[g.n], s, p->name)) {
+      if (stream_parse(&g.items[g.n], s, p->name, !r->bg)) {
         g.items[g.n].addonKey = p->addonKey;
         g.n++;
       }
@@ -3354,14 +3464,16 @@ static void streams_answer(StreamPart *p, const cJSON *arr) {
 static void stream_part_done(StreamPart *p) {
   StreamReq *r = p->req;
   --r->pending;
+  r->ids[p->idx] = 0;
   if (!r->cancelled && r->ans)
     r->ans(r->pending, r->count, p->idx, r->ud);
   if (r->pending <= 0) {
     if (!r->cancelled)
       r->done(r->total, r->ud);
-    for (int i = 0; i < 8; i++)
-      if (bgLive[i] == r)
-        bgLive[i] = NULL;
+    StreamReq **link = &streamRequests;
+    while (*link != r)
+      link = &(*link)->next;
+    *link = r->next;
     cJSON_Delete(r->own);
     free(r);
   }
@@ -3370,9 +3482,11 @@ static void stream_part_done(StreamPart *p) {
 static void on_streams(int st, const unsigned char *b, size_t n, void *ud) {
   StreamPart *p = ud;
   StreamReq *r = p->req;
-  if (st == 429)
+  if (r->scope != store_stream_scope())
+    r->cancelled = 1;
+  if (!r->cancelled && st == 429)
     bgt_addons_limited(p->idx, "HTTP 429");
-  if (r->bg && st != -1)
+  if (!r->cancelled && r->bg && st != -1)
     addon_outcome(p->name, p->idx, st == 200);
   if (!r->cancelled) {
     cJSON *j = st == 200 ? net_json(b) : NULL;
@@ -3405,59 +3519,170 @@ static const cJSON *video_streams(const char *type, const char *vid) {
   return NULL;
 }
 static void on_own_streams(int st, const unsigned char *b, size_t n, void *ud) {
-  (void)st;
   (void)b;
   (void)n;
   StreamPart *p = ud;
-  if (!p->req->cancelled)
+  if (p->req->scope != store_stream_scope())
+    p->req->cancelled = 1;
+  if (!p->req->cancelled && st != -1)
     streams_answer(p, p->req->own);
   stream_part_done(p);
 }
-/* Only the current title/episode is retained. Retry failed or expired reads through the normal request path. */
+/* All ownership and delivery is on the main thread. An in-flight listing can have
+   several foreground readers and one optional owner on the detail page. */
+typedef struct StreamLookup {
+  struct StreamLookup *next;
+  StreamPart *waiters;
+  unsigned id, scope;
+  int warm, backgroundAttempt, dispatching;
+  double at;
+  char type[16], vid[80], addon[96];
+  cJSON *root;
+  char url[];
+} StreamLookup;
+static StreamLookup *streamLookups;
 static struct {
-  unsigned version;
-  unsigned long long user;
+  unsigned version, scope;
   char type[16], vid[80];
-  struct {
-    unsigned long long urlKey;
-    char addon[96];
-    double at;
-    cJSON *items;
-  } group[PREFETCH_STREAMS];
+  StreamLookup *group[PREFETCH_STREAMS];
 } warmStreams;
 
+static int lookup_wanted(const StreamLookup *q) {
+  if (q->scope != store_stream_scope())
+    return 0;
+  for (const StreamPart *p = q->waiters; p; p = p->next)
+    if (!p->req->cancelled)
+      return 1;
+  return 0;
+}
+static void lookup_free(StreamLookup *q) {
+  StreamLookup **link = &streamLookups;
+  while (*link != q)
+    link = &(*link)->next;
+  *link = q->next;
+  net_json_free(q->root);
+  free(q);
+}
+static void lookup_prune(StreamLookup *q) {
+  if (q->dispatching || q->warm || lookup_wanted(q))
+    return;
+  if (q->id)
+    net_cancel(q->id);
+  else
+    lookup_free(q);
+}
 void sb_streams_warm_clear(void) {
-  for (int i = 0; i < PREFETCH_STREAMS; i++)
-    cJSON_Delete(warmStreams.group[i].items);
-  unsigned next = warmStreams.version + 1;
-  memset(&warmStreams, 0, sizeof warmStreams);
-  warmStreams.version = next;
+  for (int i = 0; i < PREFETCH_STREAMS; i++) {
+    StreamLookup *q = warmStreams.group[i];
+    if (!q)
+      continue;
+    warmStreams.group[i] = NULL;
+    q->warm = 0;
+    lookup_prune(q);
+  }
+  warmStreams.type[0] = warmStreams.vid[0] = 0;
+  warmStreams.scope = 0;
+  warmStreams.version++;
 }
 unsigned sb_streams_warm_version(void) {
+  if (warmStreams.scope && warmStreams.scope != store_stream_scope())
+    sb_streams_warm_clear();
   return warmStreams.version;
 }
 static int warm_matches(const char *type, const char *vid) {
-  return !strcmp(type, warmStreams.type) && !strcmp(vid, warmStreams.vid) &&
-         warmStreams.user == str_hash(sb_user_id());
+  return warmStreams.scope == store_stream_scope() && !strcmp(type, warmStreams.type) && !strcmp(vid, warmStreams.vid);
 }
-static int warm_fresh(int i) {
-  return warmStreams.group[i].items && app_now() - warmStreams.group[i].at < 75;
+static const cJSON *warm_items(const StreamLookup *q) {
+  return q && q->root && app_now() - q->at < 75 ? js_arr(q->root, "streams") : NULL;
 }
-static void on_warm_stream(int st, const unsigned char *body, size_t len, void *ud) {
+static void on_lookup(int status, const unsigned char *body, size_t len, void *ud) {
   (void)len;
-  if (st != 200 || warmStreams.user != str_hash(sb_user_id()))
-    return;
-  int i = (int)(uintptr_t)ud;
-  cJSON *root = net_json(body);
-  warmStreams.group[i].items = cJSON_Duplicate(js_arr(root, "streams"), 1);
-  warmStreams.group[i].at = app_now();
-  warmStreams.version++;
+  StreamLookup *q = ud;
+  q->id = 0;
+  int current = q->scope == store_stream_scope();
+  if (q->backgroundAttempt && status == 0 && net_addon_timed_out() && lookup_wanted(q)) {
+    q->backgroundAttempt = 0;
+    q->id = net_addon_get(q->url, 12000, 0, 2 * 1024 * 1024, on_lookup, q);
+    if (q->id)
+      return;
+  }
+  cJSON *root = current && status == 200 && (q->warm || lookup_wanted(q)) ? net_json(body) : NULL;
+  const cJSON *arr = js_arr(root, "streams");
+  q->dispatching = 1;
+  if (q->warm) {
+    if (arr) {
+      q->root = root;
+      root = NULL;
+      q->at = app_now();
+      warmStreams.version++;
+    } else {
+      for (int i = 0; i < PREFETCH_STREAMS; i++)
+        if (warmStreams.group[i] == q)
+          warmStreams.group[i] = NULL;
+      q->warm = 0;
+    }
+  }
+  while (q->waiters) {
+    StreamPart *p = q->waiters;
+    q->waiters = p->next;
+    if (q->scope != store_stream_scope())
+      p->req->cancelled = 1;
+    if (!p->req->cancelled) {
+      if (status == 429)
+        bgt_addons_limited(p->idx, "HTTP 429");
+      if (arr)
+        streams_answer(p, arr);
+      else
+        fprintf(stderr, "[addon] addon %d stream request: %s\n", p->idx + 1,
+                status == 200 ? "invalid stream list" : status > 0 ? "HTTP error" : "no answer");
+    }
+    stream_part_done(p);
+  }
   net_json_free(root);
+  q->dispatching = 0;
+  lookup_prune(q);
+}
+static StreamLookup *lookup_find(const char *type, const char *vid, const char *url) {
+  unsigned scope = store_stream_scope();
+  for (StreamLookup *q = streamLookups; q; q = q->next)
+    if (q->scope == scope && (warm_items(q) || (q->id && (q->warm || lookup_wanted(q)))) &&
+        !strcmp(q->type, type) && !strcmp(q->vid, vid) && !strcmp(q->url, url))
+      return q;
+  return NULL;
+}
+static StreamLookup *lookup_start(const char *type, const char *vid, const char *url, const char *addon, int warm) {
+  size_t n = strlen(url) + 1;
+  StreamLookup *q = calloc(1, sizeof *q + n);
+  if (!q)
+    return NULL;
+  copy_str(q->type, sizeof q->type, type);
+  copy_str(q->vid, sizeof q->vid, vid);
+  copy_str(q->addon, sizeof q->addon, addon);
+  memcpy(q->url, url, n);
+  q->scope = store_stream_scope();
+  q->warm = q->backgroundAttempt = warm;
+  q->id = warm ? prefetch_addon(url, 512 * 1024, on_lookup, q)
+               : net_addon_get(url, 45000, 0, 0, on_lookup, q);
+  if (!q->id) {
+    free(q);
+    return NULL;
+  }
+  q->next = streamLookups;
+  streamLookups = q;
+  return q;
+}
+static int stream_lookup_only(const cJSON *ad) {
+  return js_bool(js_obj(js_obj(ad, "manifest"), "behaviorHints"), "streamLookupOnly", 1);
 }
 void sb_streams_warm(const char *type, const char *vid) {
+  if (warm_matches(type, vid))
+    return;
+  sb_streams_warm_clear();
+  if (strlen(type) >= sizeof warmStreams.type || strlen(vid) >= sizeof warmStreams.vid)
+    return;
   copy_str(warmStreams.type, sizeof warmStreams.type, type);
   copy_str(warmStreams.vid, sizeof warmStreams.vid, vid);
-  warmStreams.user = str_hash(sb_user_id());
+  warmStreams.scope = store_stream_scope();
   if (video_streams(type, vid))
     return;
   const cJSON *ad, *addons = sb_addons();
@@ -3465,34 +3690,26 @@ void sb_streams_warm(const char *type, const char *vid) {
   cJSON_ArrayForEach(ad, addons) {
     if (n == PREFETCH_STREAMS)
       break;
-    if (!addon_serves(ad, "stream", type, vid) || addon_dead(addon_name(ad)) ||
-        !js_bool(js_obj(js_obj(ad, "manifest"), "behaviorHints"), "streamLookupOnly", 1))
+    if (!addon_serves(ad, "stream", type, vid) || addon_dead(addon_name(ad)) || !stream_lookup_only(ad))
       continue;
     char base[ADDON_URL_MAX], url[ADDON_URL_MAX + 512];
     addon_base(ad, base, sizeof base);
     addon_url(url, sizeof url, base, "stream", type, vid, NULL);
-    if (!prefetch_get(url, 512 * 1024, on_warm_stream, (void *)(uintptr_t)n))
+    if (lookup_find(type, vid, url))
+      continue;
+    StreamLookup *q = lookup_start(type, vid, url, addon_name(ad), 1);
+    if (!q)
       break;
-    warmStreams.group[n].urlKey = str_hash(url);
-    copy_str(warmStreams.group[n].addon, sizeof warmStreams.group[n].addon, addon_name(ad));
-    n++;
+    warmStreams.group[n++] = q;
   }
-}
-static cJSON *warm_answer(const char *type, const char *vid, const char *url) {
-  if (warm_matches(type, vid)) {
-    unsigned long long key = str_hash(url);
-    for (int i = 0; i < PREFETCH_STREAMS; i++)
-      if (warmStreams.group[i].urlKey == key && warm_fresh(i))
-        return cJSON_Duplicate(warmStreams.group[i].items, 1);
-  }
-  return NULL;
 }
 static void on_warm_cached(int st, const unsigned char *b, size_t n, void *ud) {
-  (void)st;
   (void)b;
   (void)n;
   StreamPart *p = ud;
-  if (!p->req->cancelled)
+  if (p->req->scope != store_stream_scope())
+    p->req->cancelled = 1;
+  if (!p->req->cancelled && st != -1)
     streams_answer(p, p->warm);
   cJSON_Delete(p->warm);
   stream_part_done(p);
@@ -3514,14 +3731,14 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
   if (!items)
     return;
   for (int i = 0; i < (own ? 1 : PREFETCH_STREAMS); i++) {
-    const cJSON *arr = own ? own : warm_fresh(i) ? warmStreams.group[i].items : NULL;
+    const cJSON *arr = own ? own : warm_items(warmStreams.group[i]);
     const cJSON *entry;
     const Stream *list[40];
     int count = 0;
     cJSON_ArrayForEach(entry, arr) {
       if (count == 40)
         break;
-      if (stream_parse(&items[count], entry, warmStreams.group[i].addon) && !best_stream_hidden(&items[count])) {
+      if (stream_parse(&items[count], entry, own ? "" : warmStreams.group[i]->addon, 0) && !best_stream_hidden(&items[count])) {
         list[count] = &items[count];
         count++;
       }
@@ -3545,29 +3762,42 @@ unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, Stream
   return sb_streams_ex(type, vid, part, done, NULL, ud);
 }
 static unsigned streams_req(const char *type, const char *vid, int only, StreamPartCb part, StreamDoneCb done,
-                            StreamAnsCb ans, void *ud);
+                            StreamAnsCb ans, void *ud, int bg);
 unsigned sb_streams_bg(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud) {
-  bgReq = 1;
-  return streams_req(type, vid, -1, part, done, NULL, ud);
+  return streams_req(type, vid, -1, part, done, NULL, ud, 1);
 }
 void sb_streams_cancel(unsigned tok) {
-  for (int i = 0; i < 8; i++) {
-    StreamReq *r = bgLive[i];
-    if (!r || r->tok != tok || r->cancelled)
+  if (!tok)
+    return;
+  for (StreamReq *r = streamRequests; r; r = r->next) {
+    if (r->tok != tok || r->cancelled)
       continue;
     r->cancelled = 1;
-    for (int k = 0; k < r->nids; k++)
-      net_cancel(r->ids[k]);
+    for (int k = 0; k < ADDONS_MAX; k++)
+      if (r->ids[k])
+        net_cancel(r->ids[k]);
+    for (StreamLookup *q = streamLookups, *next; q; q = next) {
+      next = q->next;
+      lookup_prune(q);
+    }
+    break;
   }
 }
-static unsigned streams_req(const char *type, const char *vid, int only, StreamPartCb part, StreamDoneCb done,
-                            StreamAnsCb ans, void *ud);
+static void streams_scope_moved(void) {
+  sb_streams_warm_clear();
+  for (StreamReq *r = streamRequests; r; r = r->next)
+    sb_streams_cancel(r->tok);
+  for (int i = 0; i < 128; i++) {
+    free(ssubs[i].subs);
+    ssubs[i] = (StreamSubs){0};
+  }
+}
 unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans,
                        void *ud) {
-  return streams_req(type, vid, -1, part, done, ans, ud);
+  return streams_req(type, vid, -1, part, done, ans, ud, 0);
 }
 unsigned sb_streams_one(const char *type, const char *vid, int which, StreamPartCb part, StreamDoneCb done, void *ud) {
-  return streams_req(type, vid, which, part, done, NULL, ud);
+  return streams_req(type, vid, which, part, done, NULL, ud, 0);
 }
 int sb_stream_addons(const char *type, const char *vid, StreamAddon *out, int max) {
   if (video_streams(type, vid)) {
@@ -3596,29 +3826,45 @@ int sb_stream_addons(const char *type, const char *vid, StreamAddon *out, int ma
 }
 /* only >= 0: that one of the addons serving the video (in the user's order), alone */
 static unsigned streams_req(const char *type, const char *vid, int only, StreamPartCb part, StreamDoneCb done,
-                            StreamAnsCb ans, void *ud) {
+                            StreamAnsCb ans, void *ud, int bg) {
+  sb_streams_warm_version();
   cJSON *a = sb_addons();
   StreamReq *r = calloc(1, sizeof *r);
+  if (!r) {
+    done(0, ud);
+    return 0;
+  }
+  r->scope = store_stream_scope();
   r->tok = ++streamTok;
   r->part = part;
   r->done = done;
   r->ans = ans;
   r->ud = ud;
   copy_str(r->vid, sizeof r->vid, vid);
-  r->bg = bgReq;
-  bgReq = 0;
+  r->bg = bg;
   const cJSON *own = video_streams(type, vid);
   if (own && only > 0)
     own = NULL, a = NULL; /* (its own list is the one group) */
   if (own) {
-    r->own = cJSON_Duplicate(own, 1);
     StreamPart *p = calloc(1, sizeof *p);
-    p->req = r;
-    copy_str(p->name, sizeof p->name, T("This title"));
-    r->pending = r->count = 1;
-    net_file("", on_own_streams, p);
-    return r->tok;
-  } /* (a file that is not there: answered on the next frame, never inside this call) */
+    r->own = cJSON_Duplicate(own, 1);
+    if (p && r->own) {
+      p->req = r;
+      copy_str(p->name, sizeof p->name, T("This title"));
+      r->ids[0] = net_file("", on_own_streams, p);
+      if (r->ids[0]) {
+        r->pending = r->count = 1;
+        r->next = streamRequests;
+        streamRequests = r;
+        return r->tok;
+      }
+    }
+    free(p);
+    cJSON_Delete(r->own);
+    free(r);
+    done(0, ud);
+    return 0;
+  }
   int idx = 0;
   const cJSON *ad;
   if (a)
@@ -3635,20 +3881,49 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
         idx++;
         continue;
       } /* (a preview: an addon that keeps failing is not waited for) */
+      int group = idx++;
       StreamPart *p = calloc(1, sizeof *p);
+      if (!p)
+        continue;
       p->req = r;
-      p->idx = idx++;
+      p->idx = group;
       copy_str(p->name, sizeof p->name, addon_name(ad));
       p->addonKey = stream_addon_key(ad);
       char base[ADDON_URL_MAX], url[ADDON_URL_MAX + 512];
       addon_base(ad, base, sizeof base);
       addon_url(url, sizeof url, base, "stream", type, vid, NULL);
+      int lookup = stream_lookup_only(ad);
+      unsigned id = 0;
+      if (!bg && lookup && strlen(type) < sizeof warmStreams.type && strlen(vid) < sizeof warmStreams.vid) {
+        StreamLookup *q = lookup_find(type, vid, url);
+        const cJSON *cached = warm_items(q);
+        if (cached)
+          p->warm = cJSON_Duplicate(cached, 1);
+        if (p->warm)
+          id = net_file("", on_warm_cached, p);
+        else {
+          if (!q || !q->id)
+            q = lookup_start(type, vid, url, p->name, 0);
+          if (q) {
+            if (q->backgroundAttempt && !q->waiters)
+              net_promote_queued(q->id);
+            p->next = q->waiters;
+            q->waiters = p;
+            r->pending++;
+            continue;
+          }
+        }
+      } else if (lookup)
+        id = net_addon_get(url, bg ? 5000 : 45000, bg, 0, on_streams, p);
+      else
+        id = bg ? net_get_bg(url, 5000, on_streams, p) : net_get_timeout(url, 45000, on_streams, p);
+      if (!id) {
+        cJSON_Delete(p->warm);
+        free(p);
+        continue;
+      }
       r->pending++;
-      p->warm = !r->bg && only < 0 ? warm_answer(type, vid, url) : NULL;
-      unsigned id = p->warm ? net_file("", on_warm_cached, p)
-                    : r->bg ? net_get_bg(url, 5000, on_streams, p)
-                            : net_get_timeout(url, 45000, on_streams, p);
-      r->ids[r->nids++] = id;
+      r->ids[group] = id;
     }
   r->count = r->pending;
   if (!r->pending) {
@@ -3656,20 +3931,12 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
     free(r);
     return 0;
   }
-  if (r->bg) {
-    int k = 0;
-    while (k < 8 && bgLive[k])
-      k++;
-    if (k < 8)
-      bgLive[k] = r;
-  }
+  r->next = streamRequests;
+  streamRequests = r;
   return r->tok;
 }
 void sb_stream_info(const Stream *s, char *out, size_t cap) {
-  snprintf(out, cap, "%s %s %s", s->name[0] ? s->name : s->addon, s->title, s->filename);
-  for (char *p = out; *p; p++)
-    if (*p == '\n' || *p == '\r' || *p == '\t')
-      *p = ' ';
+  best_stream_info(s, out, cap);
 }
 /* a remembered stream is only offered again to the account that played it, and only while the addon it came from is
    still installed and on (another account's, an older one's or a removed addon's streams never come back) */
@@ -3687,17 +3954,19 @@ static int resume_valid(const cJSON *s) {
       return 1;
   return 0;
 }
-int sb_resume_stream(const char *id, const char *vid, Stream *out) {
+ResumeStream sb_resume_lookup(const char *id, const char *vid, Stream *out) {
   char k[200];
   snprintf(k, sizeof k, "%s_%s", id, vid);
   const cJSON *all = store_node("streams"), *s = all ? cJSON_GetObjectItemCaseSensitive(all, k) : NULL;
   if (!s)
-    return 0;
+    return RESUME_UNAVAILABLE;
   if (!resume_valid(s)) {
     fprintf(stderr, "[resume] remembered stream's account or addon is unavailable\n");
-    return 0;
+    return RESUME_UNAVAILABLE;
   }
   stream_from_saved(out, s);
+  if (!sb_playback_allows(out))
+    return RESUME_P2P_BLOCKED;
   /* a stream this device can't play (a 4K or AV1 file remembered from a choice made by hand, a device that changed) is
      not resumed: the best stream for this device is chosen instead */
   {
@@ -3705,14 +3974,17 @@ int sb_resume_stream(const char *id, const char *vid, Stream *out) {
     if (out->url[0] && c && !best_rate(out, c, -1, 100, NULL)) {
       fprintf(stderr, "[resume] %s: the remembered stream does not suit this device (%dp max): choosing again\n", k,
               c->maxRes);
-      return 0;
+      return RESUME_UNAVAILABLE;
     }
   }
   if (out->url[0] && best_stream_hidden(out)) { /* the audio language is not one of "Sources in these languages only" */
     fprintf(stderr, "[resume] %s: the remembered stream is in a language the sources are limited away from: choosing again\n", k);
-    return 0;
+    return RESUME_UNAVAILABLE;
   }
-  return out->url[0] != 0;
+  return out->url[0] ? RESUME_PLAYABLE : RESUME_UNAVAILABLE;
+}
+int sb_resume_stream(const char *id, const char *vid, Stream *out) {
+  return sb_resume_lookup(id, vid, out) == RESUME_PLAYABLE;
 }
 void sb_remember_stream(const char *id, const char *vid, const Stream *s) {
   if (!s->url[0])

@@ -68,10 +68,6 @@ static int count(void) {
   int at[MAXP];
   return profile_rows(at) + 3;
 }
-static int row_of(int i) {
-  int at[MAXP];
-  return i - profile_rows(at);
-} /* R_SET.. for one of the three, negative for a profile */
 static int live(void) {
   return PP.open && app_overlay == &ov;
 } /* open and taking the keys (not under the PIN pad) */

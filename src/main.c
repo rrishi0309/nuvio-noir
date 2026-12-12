@@ -273,6 +273,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "core/oledidle.h"
 #include "core/bgtrailer.h"
 #include "core/pace.h"
+#include "core/pace_present.h"
 #include "core/stress.h"
 #include "core/nuvio.h"
 #include "screens/profiles.h"
@@ -372,19 +373,19 @@ static int script_key(const char *name) {
     const char *n;
     int k;
   } M[] = { { "left", K_LEFT }, { "right", K_RIGHT }, { "up", K_UP },       { "down", K_DOWN },     { "ok", K_OK },
-            { "back", K_BACK }, { "red", K_RED },     { "green", K_GREEN }, { "play", K_PLAYPAUSE } };
+            { "back", K_BACK }, { "red", K_RED },     { "green", K_GREEN }, { "blue", K_BLUE },
+            { "play", K_PLAYPAUSE } };
   for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
     if (!strcmp(M[i].n, name))
       return M[i].k;
   return 0;
 }
 __attribute__((noinline)) static void crash_deep(int n) {
-  volatile int *z = (volatile int *)(uintptr_t)0x8;
   if (n > 0) {
     crash_deep(n - 1);
     __asm__ volatile("");
   } else
-    *z = 1;
+    raise(SIGSEGV);
 } /* development: a crash a few calls deep (SB_CRASH_AT) */
 static void run_script(const char *script, int frame) {
   if (!script)
@@ -992,6 +993,12 @@ int main(int argc, char **argv) {
         : memMb < 3000 ? 256
                        : 384); /* pictures under the RAM the TV has (the shared atlas, backdrop and text add ~20 MB). A
                                   full Home of crops is ~390 MB: the C1 (2.6 GB, 500 MB idle) keeps ~20 rows, a PC all */
+#if SB_WEBOS
+  /* Picture textures share memory with video. Keep a full working set plus
+     a few adjacent rows, even when total RAM suggests we can keep most of Home. */
+  if (img_budget_mb() > 96)
+    img_set_budget_mb(96);
+#endif
   if (fill_dev_budget_pct() != 100 && img_budget_mb() > 0)
     img_set_budget_mb(img_budget_mb() * fill_dev_budget_pct() / 100); /* development: SB_DEV_BUDGET_PCT */
   i18n_init(plat_asset_dir(),
@@ -1072,6 +1079,16 @@ int main(int argc, char **argv) {
     pace_init();
 #endif
   unsigned cancelEv = plat_touch_cancel_event();
+#if SB_TV_PACER
+  int sampling = 0, hzState = -1;
+  Uint32 hzNext = 0;
+#endif
+  const int presentLog = getenv("SB_PRESENT_LOG") != NULL;
+  const double perfMs = presentLog ? 1000.0 / SDL_GetPerformanceFrequency() : 0;
+  Uint32 resumeAt = 0;
+  int wasAway = 0;
+  if (presentLog)
+    pace_present_init();
 #if SB_WEBOS
   int resizeAfterSwap = 0;
 #endif
@@ -1410,6 +1427,17 @@ int main(int argc, char **argv) {
     sync_away_tick();
 #endif
     if (app_away()) {
+      if (!wasAway && presentLog)
+        pace_present_gap();
+      wasAway = 1;
+#if SB_TV_PACER
+      if (sampling) {
+        GL_INTERVAL(0);
+        sampling = 0;
+        hzState = 0;
+        hzNext = SDL_GetTicks() + 20000;
+      }
+#endif
       screenIdle.activeAt = SDL_GetTicks() / 1000.0;
       /* No app/UI tick or GL work while away. These are the callbacks that must still make progress. */
       net_pump();
@@ -1452,6 +1480,10 @@ int main(int argc, char **argv) {
     }
 #endif
     Uint32 now = SDL_GetTicks();
+    if (wasAway) {
+      resumeAt = now + 1000;
+      wasAway = 0;
+    }
     float dt = (now - last) / 1000.0f;
     last = now;
     {
@@ -1476,6 +1508,26 @@ int main(int argc, char **argv) {
     Uint32 tNet = SDL_GetTicks() - tP0;
     store_pump();
     p2p_pump();
+    { /* Memory pressure is persistent and applied before starting new artwork work. */
+      static Uint32 checked;
+      static int started, level, calmer;
+      if (!started || now - checked >= 2000) {
+        checked = now;
+        started = 1;
+        int rss, swp;
+        plat_mem_self(&rss, &swp);
+        int avail = plat_mem_free_mb(), tot = plat_mem_total_mb();
+        int next = img_pressure_level(avail, rss, tot);
+        if (next >= level)
+          calmer = 0;
+        if (next > level || (next < level && ++calmer >= 3)) {
+          fprintf(stderr, "[mem] artwork pressure %d -> %d\n", level, next);
+          level = next;
+          calmer = 0;
+        }
+      }
+      img_set_pressure(level, player_open() && !player_page_under());
+    }
     img_frame();
     Uint32 tI0 = SDL_GetTicks();
     img_pump();
@@ -1556,6 +1608,7 @@ int main(int argc, char **argv) {
     /* a phone at rest (no finger, nothing scrolling or loading, no film, nothing pressed for 1.5 s): the screen keeps
        its last frame and the loop waits for input, drawing twice a second for what arrives by itself (a row, a picture
        asked for by that draw brings the full rate back until it is in). A TV and a scripted run draw every frame */
+    int presentFrame = presentLog;
     if (form_touch() && !script && !shot) {
       static Uint32 lastDraw;
       int q, w2;
@@ -1563,6 +1616,12 @@ int main(int argc, char **argv) {
       BgtState bs = bgt_state();
       int rest = !touch_busy() && !player_open() && app_splash_done && app_idle() > 1.5f && !q && !w2 &&
                  (bs == BGT_OFF || bs == BGT_GONE);
+      static int idleGap;
+      if (rest && presentLog && !idleGap)
+        pace_present_gap();
+      idleGap = rest;
+      if (rest)
+        presentFrame = 0;
       if (rest && SDL_GetTicks() - lastDraw < 500) {
         SDL_WaitEventTimeout(NULL, 40);
         continue;
@@ -1586,6 +1645,7 @@ int main(int argc, char **argv) {
     OledDim dim = oled_idle(&screenIdle, nowUi, fmax(nowUi - app_idle(), inputAt), oledMinutes,
                            player_open() || video_state() != VID_IDLE || !app_splash_done);
     Uint32 tA = SDL_GetTicks();
+    Uint64 presentDraw = presentFrame ? SDL_GetPerformanceCounter() : 0;
     gfx_begin(player_live() ? RGBA(0, 0, 0, 0) : PAGE); /* the video plane shows through the transparent window */
     {
       static int bench = -2, benchCalls = 0;
@@ -1675,6 +1735,7 @@ int main(int argc, char **argv) {
     if (dim.shade > 0)
       gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(255 * dim.shade)));
     gfx_end();
+    Uint64 presentDrawEnd = presentFrame ? SDL_GetPerformanceCounter() : 0;
     Uint32 tC = SDL_GetTicks();
     accEnd += tC - tB;
     img_release_unused(0);
@@ -1687,7 +1748,30 @@ int main(int argc, char **argv) {
     if (glFinishDev)
       glFinish();
     Uint64 tG1 = SDL_GetPerformanceCounter();
+    if (presentFrame) {
+      if (resumeAt && (Sint32)(now - resumeAt) >= 0)
+        resumeAt = 0;
+      PaceScene scene = resumeAt                  ? PACE_RESUME
+                        : player_open()            ? PACE_PLAYER
+                        : video_state() != VID_IDLE ? PACE_PREVIEW
+                        : frame < 300              ? PACE_BOOT
+                        : SCR != SCR_HOME          ? PACE_UI
+                        : app_idle() > 2           ? PACE_HOME_IDLE
+                                                   : PACE_HOME_ACTIVE;
+      PaceClock clock = vsyncOn ? PACE_SWAP : PACE_SOFTWARE;
+      double period = pace_period();
+#if SB_TV_PACER
+      if (sampling)
+        clock = PACE_CALIBRATING;
+#else
+      if (!stress_on())
+        period = 1000.0 / 60;
+#endif
+      pace_present_begin(scene, clock, period);
+    }
+    Uint64 presentSwap = presentFrame ? SDL_GetPerformanceCounter() : 0;
     GL_SWAP(win);
+    Uint64 presentSwapEnd = presentFrame ? SDL_GetPerformanceCounter() : 0;
 #if SB_WEBOS
     if (resizeAfterSwap) { /* a resize may be applied by the swap itself: ask the surface again once it has */
       resizeAfterSwap = 0;
@@ -1702,16 +1786,14 @@ int main(int argc, char **argv) {
     }
 #endif
     Uint32 tSwap = SDL_GetTicks();
-    { /* the rate the screen really takes frames at: a webOS 4 TV takes 48 a second, not its panel's 60 (paced at 60, a
-         fifth of the frames were never shown and all motion ran at four fifths of its speed). Measured once, at the
-         first quiet moment (nothing pressed for 3 s, after the start): 60 frames with the driver waiting for the
-         screen, their median; then the loop paces itself again, at that rate */
 #if SB_TV_PACER
-      static int hzState = -1, hzTries, baseHz = 60, curHz = 60, follow;
+    { /* Sample idle driver swaps alone. A trailer can leave the compositor at
+         50 Hz after unload, so recheck a slow reading at a later quiet moment. */
+      static int hzTries, baseHz = 60, curHz = 60, follow, slowChecks;
       static Uint64 hzLast;
       static float hzIv[60];
       static int hzN;
-      static Uint32 hzNext;
+      static Uint32 hzStart;
       if (hzState < 0) {
         hzState = !vsyncOn && !getenv("SB_HZ") && !getenv("SB_PACE") ? 0 : 3;
 #if SB_WINDOWED
@@ -1719,8 +1801,9 @@ int main(int argc, char **argv) {
 #endif
         follow = hzState == 0;
       }
-      if (hzState == 0 && frame > 300 && SDL_GetTicks() >= hzNext && app_idle() > 3 && !player_open() &&
-          video_state() == VID_IDLE) {
+      if (hzState == 0 && frame > 300 && (!hzNext || (Sint32)(SDL_GetTicks() - hzNext) >= 0) &&
+          app_idle() > 3 && !player_open() && video_state() == VID_IDLE &&
+          !(SDL_GetWindowFlags(win) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
         int q, w;
         img_queue_stats(&q, &w);
         if (q || w)
@@ -1728,14 +1811,27 @@ int main(int argc, char **argv) {
         hzState = 1;
         hzLast = 0;
         hzN = 0;
+        hzStart = SDL_GetTicks();
+#if SB_WEBOS
+        int rc = GL_INTERVAL(1);
+        int interval = SDL_GL_GetSwapInterval();
+        fprintf(stderr, "[pace] probe swap interval request=1 rc=%d reported=%d\n", rc, interval);
+        if (rc != 0 || interval != 1) {
+          GL_INTERVAL(0);
+          hzState = 3;
+        }
+#else
         GL_INTERVAL(1);
+#endif
       } else if (hzState == 1) {
         Uint64 c = SDL_GetPerformanceCounter();
         if (hzLast)
           hzIv[hzN++] = (float)((double)(c - hzLast) * 1000.0 / (double)SDL_GetPerformanceFrequency());
         hzLast = c;
-        if (app_idle() < 0.5f || video_state() != VID_IDLE) {
+        if (app_idle() < 0.5f || player_open() || video_state() != VID_IDLE || SDL_GetTicks() - hzStart > 3000 ||
+            (SDL_GetWindowFlags(win) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
           hzState = 0;
+          hzNext = SDL_GetTicks() + 20000;
           GL_INTERVAL(0);
         } /* a key or a video (a clip makes the TV run at 50): measured again at the next quiet moment */
         else if (hzN == 60) {
@@ -1750,34 +1846,40 @@ int main(int argc, char **argv) {
             }
             hzIv[j + 1] = x;
           }
-          float med = hzIv[hzN / 4],
-                best = 1e9f; /* (the quicker quarter: a frame that waits on the app is not the screen) */
-          static const int R[] = { 48, 50, 60 };
-          int hz = 0;
-          for (int i = 0; i < 3; i++) {
-            float d = fabsf(1000.0f / R[i] - med);
-            if (d < best && d < 0.6f) {
-              best = d;
-              hz = R[i];
-            }
-          }
-          fprintf(stderr, "[pace] frames reach the screen every %.1f ms (%.1f to %.1f)\n", med, hzIv[hzN / 10],
-                  hzIv[hzN - 1 - hzN / 10]);
+          float fast = hzIv[hzN / 4];
+          int hz = pace_probe_rate(hzIv, hzN);
+          fprintf(stderr, "[pace] idle swap probe p25=%.2f p50=%.2f p90=%.2f ms candidate=%d\n",
+                  fast, hzIv[hzN / 2], hzIv[hzN * 9 / 10], hz);
           if (hz) {
+            if (curHz != hz)
+              fprintf(stderr, "[pace] idle calibration %d -> %d Hz\n", curHz, hz);
             pace_set_hz(hz);
             baseHz = curHz = hz;
+            if (hz < 60 && ++slowChecks < 3) {
+              hzState = 0;
+              hzNext = SDL_GetTicks() + 30000;
+            }
           } else if (++hzTries < 30) {
             hzState = 0;
             hzNext = SDL_GetTicks() + 20000;
           }
         }
-      } /* (no rate matched: something was still busy; again in 10 s) */
-    hzDone:;
+      }
+    hzDone:
+      sampling = hzState == 1;
       /* a 25 or 50 fps clip makes a 60 Hz TV run its screen at 50: the app follows it while the clip is loaded (the
          other rates leave the screen at 60); one comparison a frame, pace only hears of a change */
       if (follow) {
-        float vf = video_frame_rate();
-        int want = baseHz == 60 && ((vf > 24.9f && vf < 25.1f) || (vf > 49.9f && vf < 50.1f)) ? 50 : baseHz;
+        static int hadVideo;
+        int playing = video_state() != VID_IDLE;
+        if (hadVideo && !playing && hzState == 2 && baseHz < 60) {
+          /* A previously stable 50 Hz environment may change on unload. */
+          hzState = slowChecks = hzTries = 0;
+          hzNext = SDL_GetTicks() + 20000;
+        }
+        hadVideo = playing;
+        float vf = playing ? video_frame_rate() : 0;
+        int want = pace_for_video(baseHz, vf);
         if (want != curHz) {
           curHz = want;
           pace_set_hz(want);
@@ -1787,8 +1889,8 @@ int main(int argc, char **argv) {
             fprintf(stderr, "[pace] back at %d\n", want);
         }
       }
-#endif
     }
+#endif
     {
       static int first = 1, ms = 30;
       if (first) {
@@ -1828,6 +1930,7 @@ int main(int argc, char **argv) {
     accCpu += tCpu1 - tCpu0;
     accSwap += tSwap - tCpu1;
     accN++;
+    Uint64 presentWait = presentFrame ? SDL_GetPerformanceCounter() : 0;
 #if !SB_TV_PACER
     if (stress_on())
       pace_wait((double)(tSwap - tCpu0) + accPreFrame);
@@ -1836,7 +1939,7 @@ int main(int argc, char **argv) {
 #else
     {
       int pm = profN;
-      if (!vsyncOn)
+      if (!vsyncOn && !sampling)
         pace_wait((double)(tSwap - tCpu0) + accPreFrame);
       else
         pace_observe();
@@ -1844,6 +1947,10 @@ int main(int argc, char **argv) {
         profN = pm;
     } /* the wait is not the frame's */
 #endif
+    if (presentFrame)
+      pace_present_end(presentSwapEnd * perfMs, (presentDrawEnd - presentDraw) * perfMs,
+                       (presentSwapEnd - presentSwap) * perfMs,
+                       (SDL_GetPerformanceCounter() - presentWait) * perfMs);
     frames++;
     frame++;
     if (frame == 1) {
@@ -1897,45 +2004,6 @@ int main(int argc, char **argv) {
       frames = 0;
       fpsT = SDL_GetTicks();
     }
-    { /* the memory guard, every 2 s: the TV ends an app that grows too big (it did at 340 MB of 641), so what can be
-         made again goes before that: the pictures of the pages under a playing video, then more as the app or the TV
-         gets tight */
-      static Uint32 gAt;
-      static int gLvl;
-      if (SDL_GetTicks() - gAt >= 2000) {
-        gAt = SDL_GetTicks();
-        int rss, swp;
-        plat_mem_self(&rss, &swp);
-        int fr = plat_mem_free_mb(), tot = plat_mem_total_mb();
-        int lvl = 0;
-        if (tot > 0 && rss > 0) {
-          if (rss > tot * 30 / 100)
-            lvl = 1;
-          if (rss > tot * 40 / 100)
-            lvl = 2;
-        }
-        if (fr >= 0 && fr < 60 && lvl < 1)
-          lvl = 1;
-        if (fr >= 0 && fr < 35)
-          lvl = 2; /* (a 641 MB TV runs with 70-120 MB free on its own: only real shortage counts) */
-        int film = player_open() && !player_page_under();
-        if (lvl >= 2) {
-          img_release_unused(4);
-          gfx_pool_clear();
-        } else if (lvl == 1) {
-          img_release_unused(img_budget_mb() / 2);
-          gfx_pool_clear();
-        } else if (film) {
-          img_release_unused(12);
-          gfx_pool_clear();
-        } /* (back on the page, they come again as they are drawn) */
-        if (lvl != gLvl) {
-          fprintf(stderr, "[mem] guard %d -> %d: app %d MB, TV free %d MB of %d%s\n", gLvl, lvl, rss, fr, tot,
-                  film ? " (a film plays)" : "");
-          gLvl = lvl;
-        }
-      }
-    }
     { /* every 30 s a line of where the memory is (the TV ends an app that takes too much: the shared log then says what
          grew) */
       static Uint32 memAt;
@@ -1951,7 +2019,7 @@ int main(int argc, char **argv) {
         long tb, pb;
         int tn;
         gfx_mem(&tb, &tn, &pb);
-        char ist[96];
+        char ist[160];
         img_stats(ist, sizeof ist);
         static const char *SN[] = {
           "sign-in", "home", "discover", "library", "title", "similar", "search", "settings"
@@ -1970,6 +2038,8 @@ int main(int argc, char **argv) {
         app_quit();
     }
   }
+  if (presentLog)
+    pace_present_gap();
   fprintf(stderr, "[exit] after %d frames\n", frame);
   p2p_shutdown(); /* the engine's threads end and its buffer files go */
   store_flush();

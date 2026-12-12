@@ -92,6 +92,7 @@ void app_play(const Stream *s, const char *type, const char *id, const char *vid
 void app_play_auto(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
 extern int app_play_auto_pick; /* set while app_play_auto() hands the stream to the player */
 void app_play_from_start(const Item *it);
+int app_take_play_from_start(const char *id, const char *vid);
 void app_open_external(
     const char *url,
     const char *name); /* an addon's outside link: a stremio:///detail page here, else a code for the phone */
@@ -142,14 +143,15 @@ float app_hold_k(double since); /* 0..1 of a hold begun then, on the same clock 
 /* ---- the top bar ---- */
 #define NAV_SEARCH 0 /* the bar reads Search, then the four tabs (as the page); the profile picture before them */
 #define NAV_HOME 1
-#define NAV_SHOWS 2 /* Shows and Movies: Discover's board, its titles of that kind (board_disc_type) */
-#define NAV_MOVIES 3
-#define NAV_ANIME 4 /* anime only (board_disc_type 4); a setting hides it (off by default) */
-#define NAV_CATALOGUE 5 /* the collections and every addon catalogue (board_disc_type 3); a setting hides it */
-#define NAV_LIVE 6 /* only with a live TV catalogue */
-#define NAV_LIB 7 /* My List */
-#define NAV_SET 8 /* not an item: Settings (opened from the profile panel or the red key); its box is the picture's */
-#define NAV_N 9
+#define NAV_DISCOVER 2 /* opens on OK only and uses the viewer’s own TMDB key */
+#define NAV_SHOWS 3 /* Shows and Movies: Discover's board, its titles of that kind (board_disc_type) */
+#define NAV_MOVIES 4
+#define NAV_ANIME 5 /* anime only (board_disc_type 4); a setting hides it (off by default) */
+#define NAV_CATALOGUE 6 /* the collections and every addon catalogue (board_disc_type 3); a setting hides it */
+#define NAV_LIVE 7 /* only with a live TV catalogue */
+#define NAV_LIB 8 /* My List */
+#define NAV_SET 9 /* not an item: Settings (opened from the profile panel or the red key); its box is the picture's */
+#define NAV_N 10
 typedef struct {
   int idx, active;
   int want;

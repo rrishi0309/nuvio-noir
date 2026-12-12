@@ -10,6 +10,7 @@ typedef enum {
   EASE_IN_OUT,
   EASE_OUT_BACK,
   EASE_LINEAR,
+  EASE_FOCUS,
   EASE_OUT_SOFT,
   EASE_CSS_EASE,
   EASE_CSS_EASEOUT,
@@ -27,7 +28,33 @@ typedef struct {
   float t, dur; /* seconds elapsed / duration */
   Ease ease;
   int on;
+  float velocity;
 } Tween;
+
+/* Exact critically damped solution. For a stationary start the remaining
+   error at one duration is 9*exp(-8), under 0.31%. Finish at the exact
+   target so a settled highlight stops requesting frames. */
+static inline float spring_progress(float x) {
+  if (x <= 0)
+    return 0;
+  if (x >= 1)
+    return 1;
+  float u = 8 * x;
+  return 1 - (1 + u) * expf(-u);
+}
+static inline void spring_advance(float *value, float *velocity, float target, float dur, float dt) {
+  if (dur <= 0 || dt >= dur) {
+    *value = target;
+    *velocity = 0;
+    return;
+  }
+  if (dt <= 0)
+    return;
+  float w = 8 / dur, gap = *value - target, c = *velocity + w * gap;
+  float decay = expf(-w * dt);
+  *value = target + (gap + c * dt) * decay;
+  *velocity = (*velocity - w * c * dt) * decay;
+}
 
 static inline float ease_apply(Ease e, float x) {
   if (x <= 0)
@@ -35,6 +62,8 @@ static inline float ease_apply(Ease e, float x) {
   if (x >= 1)
     return 1;
   switch (e) {
+  case EASE_FOCUS:
+    return spring_progress(x);
   case EASE_LINEAR:
     return x;
   case EASE_IN_OUT:
@@ -72,6 +101,7 @@ static inline float ease_apply(Ease e, float x) {
  * screen before it lets the TV's decoder go or starts the next */
 extern unsigned anim_moves;
 static inline void tween_set(Tween *t, float v) {
+  t->velocity = 0;
   t->from = t->to = t->v = v;
   t->on = 0;
   t->t = 0;
@@ -84,12 +114,17 @@ static inline void tween_to(Tween *t, float target, float dur, Ease e) {
   t->t = 0;
   dur *= ANIM_SPEED;
   t->dur = dur > 0 ? dur : 0.0001f;
+  /* Preserve momentum on repeated keys. Discard outward velocity on
+     reversal and limit incoming speed to the non-overshooting solution. */
+  float limit = (target - t->v) * 8 / t->dur;
+  if (e != EASE_FOCUS || t->ease != EASE_FOCUS || !t->on || t->velocity * limit <= 0)
+    t->velocity = 0;
+  else if (fabsf(t->velocity) > fabsf(limit))
+    t->velocity = limit;
   t->ease = e;
   t->on = 1;
-  if (dur <= 0) {
-    t->v = target;
-    t->on = 0;
-  }
+  if (dur <= 0)
+    tween_set(t, target);
 }
 static inline int tween_tick(Tween *t, float dt) {
   if (!t->on)
@@ -99,10 +134,14 @@ static inline int tween_tick(Tween *t, float dt) {
   float x = t->t / t->dur;
   if (x >= 1) {
     t->v = t->to;
+    t->velocity = 0;
     t->on = 0;
     return 1;
   }
-  t->v = t->from + (t->to - t->from) * ease_apply(t->ease, x);
+  if (t->ease == EASE_FOCUS)
+    spring_advance(&t->v, &t->velocity, t->to, t->dur, dt);
+  else
+    t->v = t->from + (t->to - t->from) * ease_apply(t->ease, x);
   return 1;
 }
 static inline int tween_done(const Tween *t) {
@@ -160,6 +199,6 @@ static inline float clampf(float v, float a, float b) {
 }
 /* one glide for every highlight, pill and ring that moves with the focus (sheets, menu, seasons, Library, top bar,
    episodes, faces): the same curve and time everywhere, so nothing moves differently */
-#define GLIDE_EASE EASE_ROW
+#define GLIDE_EASE EASE_FOCUS
 #define GLIDE_DUR 0.28f
 #endif

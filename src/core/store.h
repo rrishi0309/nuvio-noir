@@ -13,7 +13,9 @@ cJSON *store_node(const char *key);
 int store_set_node(const char *key, cJSON *node); /* takes ownership; 0: no memory, what was kept stays */
 cJSON *store_branch(const char *key, int array); /* the array (or object) under key, made if missing; NULL: no memory */
 void store_remove(const char *key);
+unsigned store_scope_serial(void); /* invalidates per-profile in-memory results on switches and logout */
 unsigned store_serial(void); /* bumps on every change: a value read once stays good while it holds */
+unsigned store_stream_scope(void); /* changes to the active account, profile or configured stream addons */
 int store_flush(void); /* writes now if dirty; 0: it could not be written */
 void store_pump(void); /* writes a little after the last change; call per frame */
 

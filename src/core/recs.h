@@ -12,6 +12,7 @@
 #include "core/stremio.h"
 
 void recs_tick(void);
+void recs_view(int pg, int row); /* visible recommendation row, -1 for page intent only */
 unsigned recs_version(void); /* bumps when the lists below change: Home rebuilds */
 /* copies (free with itemlist_clear); 0 when there is nothing */
 int recs_billboard(ItemList *out); /* Top picks: the rotating billboard, 8 at most */

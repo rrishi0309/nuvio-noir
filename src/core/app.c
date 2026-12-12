@@ -4,6 +4,8 @@
 #include "core/best.h"
 #include "core/keys.h"
 #include "core/store.h"
+#include "core/playpolicy.h"
+#include "screens/catgrid.h"
 #include "core/i18n.h"
 #include "ui/shared.h"
 #include "ui/orbs.h"
@@ -62,6 +64,10 @@ int (*app_resume_hook)(const Item *it);
 void (*app_card_menu_hook)(const Item *it);
 void (*app_play_hook)(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
 void app_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart) {
+  if (!sb_playback_allows(s)) {
+    toast(T("P2P playback is disabled in Debrid only mode"), 2500, NULL);
+    return;
+  }
   if (!s->url[0]) {
     app_open_external(s->ext, s->name);
     return;
@@ -80,17 +86,30 @@ void app_play_auto(const Stream *s, const char *type, const char *id, const char
   app_play_auto_pick = 0;
 }
 static char fromStartOnce[160];
+int app_take_play_from_start(const char *id, const char *vid) {
+  char key[sizeof fromStartOnce];
+  snprintf(key, sizeof key, "%s|%s", id, vid);
+  if (strcmp(fromStartOnce, key))
+    return 0;
+  fromStartOnce[0] = 0;
+  return 1;
+}
 /* "Watch from the beginning": the next play of this title/episode ignores the saved position */
 void app_play_from_start(const Item *it) {
   CwInfo ci;
   const char *vid = it->videoId[0] ? it->videoId : (lib_cw_info(it, &ci) ? ci.vid : it->id);
   snprintf(fromStartOnce, sizeof fromStartOnce, "%s|%s", it->id, vid);
   Stream st;
-  if (sb_resume_stream(it->id, vid, &st)) {
+  ResumeStream saved = sb_resume_lookup(it->id, vid, &st);
+  if (saved == RESUME_PLAYABLE) {
     app_play_auto(&st, it->type, it->id, vid, 1);
     return;
   }
-  if (it->ep) {
+  if (saved == RESUME_P2P_BLOCKED && best_on() && strcmp(it->type, "tv")) {
+    player_choose_best(it->type, it->id, vid);
+    return;
+  }
+  if (it->ep && !form_touch()) {
     extern void detail_open_streams(const char *vid);
     detail_open_streams(vid);
     return;
@@ -98,9 +117,8 @@ void app_play_from_start(const Item *it) {
   DetailParams p;
   memset(&p, 0, sizeof p);
   p.it = *it;
-  if (strcmp(vid, it->id))
-    snprintf(p.it.videoId, sizeof p.it.videoId, "%s", vid);
-  p.openStreams = 1;
+  snprintf(p.it.videoId, sizeof p.it.videoId, "%s", vid);
+  p.openStreams = p.reopenStreams = 1;
   app_go(SCR_DETAIL, &p, 0);
 }
 static Scr backStack[8];
@@ -408,7 +426,7 @@ static void tint_settle(TintJob *j) {
     cJSON_DeleteItemFromArray(m, 0); /* oldest out */
   store_set_node("tintMem2", cJSON_Duplicate(m, 1));
   char id[64];
-  snprintf(id, sizeof id, "%s", j->id);
+  memcpy(id, j->id, sizeof id);
   j->id[0] = 0;
   if (scopeId[0] && !strcmp(scopeId, id))
     accent_scope(scopeId, scopePoster, scopeLogo); /* the page waiting for it */
@@ -756,6 +774,7 @@ TopNav topNav = { .idx = NAV_HOME };
 static int tabPx = 28; /* the words' size (24 when a language's words would crowd the bar) */
 static const char *chipLabel(int i) {
   return i == NAV_HOME        ? T("Home")
+         : i == NAV_DISCOVER  ? T("Discover")
          : i == NAV_SHOWS     ? T("Shows")
          : i == NAV_MOVIES    ? T("Movies")
          : i == NAV_ANIME     ? T("Anime")
@@ -763,7 +782,7 @@ static const char *chipLabel(int i) {
          : i == NAV_LIVE      ? T("Live TV")
                               : T("My List");
 }
-static int catVis = 1, aniVis, liveVis; /* the Catalogue / Anime words are on the bar (read once per layout and frame) */
+static int catVis = 1, aniVis, liveVis, discoverVis; /* the Catalogue / Anime words are on the bar (read once per layout and frame) */
 int app_catalogue_on(void) {
   return strcmp(store_get("catalogueTab", "true"), "false") != 0;
 }
@@ -771,15 +790,18 @@ int app_anime_on(void) {
   return strcmp(store_get("animeTab", "false"), "true") == 0;
 }
 static int chipOn(int i) {
-  return i == NAV_CATALOGUE ? catVis : i == NAV_ANIME ? aniVis : i == NAV_LIVE ? liveVis : 1;
+  return i == NAV_DISCOVER ? discoverVis : i == NAV_CATALOGUE ? catVis : i == NAV_ANIME ? aniVis : i == NAV_LIVE ? liveVis : 1;
 }
 /* the tab a page belongs to: a collection tile's page is the Catalogue's, the other pages under a tab are counted as
    Home's */
 static Scr tab_scr(void) {
+  if (SCR == SCR_CAT && catgrid_is_discover())
+    return SCR_CAT;
   return SCR == SCR_DETAIL || SCR == SCR_SIM || SCR == SCR_CAT ? SCR_HOME : SCR;
 }
 static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
-  return s == SCR_SEARCH ? NAV_SEARCH
+  return s == SCR_CAT ? NAV_DISCOVER
+         : s == SCR_SEARCH ? NAV_SEARCH
          : s == SCR_HOME ? NAV_HOME
          : s == SCR_DISC ? (board_disc_type() == 2   ? NAV_MOVIES
                             : board_disc_type() == 3 ? NAV_CATALOGUE
@@ -809,9 +831,11 @@ static int chipFocused(int i) {
 static void topnav_layout(void) {
   float pad = 36, w[NAV_N] = { 0 }, tot = 0;
   catVis = app_catalogue_on();
+  discoverVis = catgrid_discover_available();
+  tabPx = 28;
   aniVis = app_anime_on();
   liveVis = sb_live_available();
-  for (int pass = 0; pass < 3; pass++) {
+  for (int pass = 0; pass < 5; pass++) {
     tot = BAR_H;
     w[NAV_SEARCH] = BAR_H;
     for (int i = NAV_HOME; i <= NAV_LIB; i++) {
@@ -826,6 +850,10 @@ static void topnav_layout(void) {
       pad = 24;
     else if (tabPx > 24)
       tabPx = 24;
+    else if (pad > 13)
+      pad = 13;
+    else
+      tabPx = 22;
   } /* a long language: less room round the words first, then smaller words */
   int rtl = app_rtl();
   float x = SB_W / 2 - tot / 2;
@@ -887,6 +915,12 @@ void topnav_leave(void) {
 } /* the pointer went into the page: the bar's pill lets go too */
 void topnav_switch(int i) {
   i = i < 0 ? 0 : i > NAV_SET ? NAV_SET : i;
+  if (i == NAV_DISCOVER) {
+    topnav_leave();
+    if (SCR != SCR_CAT || !catgrid_is_discover())
+      catgrid_open_discover(SCR == SCR_DISC && board_disc_type() == 1);
+    return;
+  }
   if (i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE)
     board_disc_type_set(i == NAV_SHOWS ? 1 : i == NAV_MOVIES ? 2 : i == NAV_ANIME ? 4 : i == NAV_LIVE ? 5 : 3); /* a board per tab */
   if (i == topNav.idx && (app_is_board(SCR) || SCR == SCR_SEARCH || SCR == SCR_SET) && tab_of(tab_scr()) == i)
@@ -957,7 +991,7 @@ static int topnav_key(int k) {
       nudge_start(&topNav.nudge, k);
       return 1;
     } /* the end of the bar */
-    if (i == NAV_SEARCH && SCR != SCR_SEARCH) {
+    if (i == NAV_DISCOVER || (i == NAV_SEARCH && SCR != SCR_SEARCH)) {
       topnav_flush(1);
       topNav.idx = i;
       topnav_paint();
@@ -969,6 +1003,10 @@ static int topnav_key(int k) {
     topNav.swAt = NOW + 0.15;
   } else if (k == K_DOWN || k == K_OK) {
     topnav_flush(0);
+    if (topNav.idx == NAV_DISCOVER) {
+      topnav_switch(NAV_DISCOVER);
+      return 1;
+    }
     if (topNav.idx == NAV_SEARCH && SCR != SCR_SEARCH) {
       if (k == K_OK) {
         topNav.active = 1;
@@ -1026,7 +1064,7 @@ static void chip_act(int i, int b) {
   topnav_flush(1);
   topNav.active = 1;
   topNav.idx = i;
-  if (i == NAV_SEARCH)
+  if (i == NAV_SEARCH || i == NAV_DISCOVER)
     topnav_key(K_OK); /* opens it, the highlight inside */
   else if (i != tab_of(tab_scr()) || !app_is_board(SCR)) {
     topNav.idx = -1;
@@ -1236,6 +1274,12 @@ void bg_clear(void) {
   bg_fade_away();
 }
 void bg_set(const char *u, int delayMs, const char *alt) {
+  /* NULL deliberately clears the page. An empty title URL has no fanart. */
+  char fallback[512];
+  if (u && !*u) {
+    u = splash_art_uri(SB_ART_FALLBACK_BACKDROP, fallback, sizeof fallback);
+    alt = NULL;
+  }
   if (!u || !*u) {
     if (bgCur[0] || bgWaiting)
       bg_clear();
@@ -1306,9 +1350,12 @@ void bg_tick(float dt) {
         bg_show(bgWant, tex, aspect);
       }
     } else if (img_failed(bgWant)) {
+      char fallback[512];
       if (bgAlt[0] && strcmp(bgAlt, bgWant)) {
         snprintf(bgWant, sizeof bgWant, "%s", bgAlt);
         bgAlt[0] = 0;
+      } else if (splash_art_uri(SB_ART_FALLBACK_BACKDROP, fallback, sizeof fallback) && strcmp(bgWant, fallback)) {
+        snprintf(bgWant, sizeof bgWant, "%s", fallback);
       } else {
         bgWaiting = 0;
         bgCur[0] = 0;
@@ -1737,6 +1784,10 @@ void app_back(void) {
 void app_open_external(const char *url, const char *name) {
   if (!url || !*url)
     return;
+  if (!sb_playback_allows_url(url)) {
+    toast(T("P2P playback is disabled in Debrid only mode"), 2500, NULL);
+    return;
+  }
   if (!strncmp(url, "stremio:///detail/", 18)) {
     char t[300];
     snprintf(t, sizeof t, "%s", url + 18);
@@ -1748,7 +1799,7 @@ void app_open_external(const char *url, const char *name) {
         *vid++ = 0;
       DetailParams p;
       memset(&p, 0, sizeof p);
-      snprintf(p.it.type, sizeof p.it.type, "%s", ty);
+      snprintf(p.it.type, sizeof p.it.type, "%.*s", (int)sizeof p.it.type - 1, ty);
       snprintf(p.it.id, sizeof p.it.id, "%s", id);
       if (vid && *vid) {
         snprintf(p.it.videoId, sizeof p.it.videoId, "%s", vid);
@@ -1776,9 +1827,15 @@ void app_open_external(const char *url, const char *name) {
 }
 void app_open_item(const Item *it) {
   if (it->cw && !it->up) {
+    const char *vid = it->videoId[0] ? it->videoId : it->id;
     Stream st;
-    if (sb_resume_stream(it->id, it->videoId, &st)) {
-      app_play_auto(&st, it->type, it->id, it->videoId, 0);
+    ResumeStream saved = sb_resume_lookup(it->id, vid, &st);
+    if (saved == RESUME_PLAYABLE) {
+      app_play_auto(&st, it->type, it->id, vid, 0);
+      return;
+    }
+    if (saved == RESUME_P2P_BLOCKED && best_on() && strcmp(it->type, "tv")) {
+      player_choose_best(it->type, it->id, vid);
       return;
     }
   }

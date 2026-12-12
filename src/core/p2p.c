@@ -1,6 +1,7 @@
 #include "platform/plat.h"
 #include "platform/mem.h"
 #include "core/p2p.h"
+#include "core/playpolicy.h"
 #include "core/sbengine.h"
 #include "core/store.h"
 #ifndef SB_P2P_DISK_ONLY
@@ -687,6 +688,13 @@ static int hexval(int c) {
   return isdigit(c) ? c - '0' : tolower(c) - 'a' + 10;
 }
 void p2p_resolve(const char *url, P2pCb cb, void *ud) {
+  int blocked = sb_debrid_only();
+  if (blocked || strncasecmp(url, "p2p://", 6)) {
+    if (cb)
+      cb(ud, NULL, blocked ? T("P2P playback is disabled in Debrid only mode") : T("Couldn’t start the P2P engine"),
+         0);
+    return;
+  }
   memset(&R, 0, sizeof R);
   R.cb = cb;
   R.ud = ud;
@@ -1027,6 +1035,9 @@ void p2p_player_closed(void) {
   idleSince = now_s();
 }
 void p2p_pump(void) {
+  int blocked = (E || R.on) && sb_debrid_only();
+  if (blocked && (R.on || A.ih[0]))
+    p2p_player_closed();
   usb_pump();
   static int swept;
   if (!swept) {
@@ -1055,9 +1066,10 @@ void p2p_pump(void) {
     if (A.ih[0])
       watch_room(t);
   }
-  watch_usb(t);
+  if (!blocked)
+    watch_usb(t);
   if (!R.on) {
-    if (E && es == ENG_ON && !A.ih[0] && idleSince > 0 && t - idleSince > idle_limit()) {
+    if (E && es == ENG_ON && !A.ih[0] && (blocked || (idleSince > 0 && t - idleSince > idle_limit()))) {
       ENG_SET(ENG_STOPPING);
       pthread_t th;
       if (!pthread_create(&th, NULL, engine_stop, NULL))
@@ -1065,7 +1077,10 @@ void p2p_pump(void) {
       else
         ENG_SET(ENG_ON);
       idleSince = 0;
-      fprintf(stderr, "[p2p] engine stopped after %.0f idle seconds\n", idle_limit());
+      if (blocked)
+        fprintf(stderr, "[p2p] engine stopped for Debrid only mode\n");
+      else
+        fprintf(stderr, "[p2p] engine stopped after %.0f idle seconds\n", idle_limit());
     }
     return;
   }

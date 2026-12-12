@@ -15,6 +15,8 @@ GLuint img_get(const char *url, int w, int h, float *aspect);
    centre, 2: cover-cropped from the top) with its corners rounded by `radius` (layout units), so it
    draws with the plain image program. A variant of its own; shares the download with img_get. */
 GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit);
+/* Optional high-resolution art for the stable selection. Call each visible frame after drawing/choosing a fallback. */
+GLuint img_get_upgrade_shaped(const char *url, int w, int h, float radius, int fit);
 int img_shaped_loaded(const char *url, int w, int h, float radius, int fit);
 int img_shaped_failed(const char *url, int w, int h, float radius, int fit);
 /* fit 3: a poster card cut from a wide picture, at its subject (Netflix's way): the window of the picture's 16:9
@@ -51,6 +53,8 @@ void img_pin_shaped(const char *url, int w, int h, float radius, int fit); /* (a
 void img_background(void); /* the app is hidden or sent to the back: every picture texture and the spare pool let go (main thread) */
 void img_release_unused(int keepMb); /* evicts least recently drawn textures over the budget */
 void img_set_budget_mb(int mb);
+int img_pressure_level(int availableMb, int rssMb, int totalMb);
+void img_set_pressure(int level, int film); /* 0 normal, 1 low, 2 critical */
 void img_set_draw_scale(
     float s); /* surface pixels per layout unit when below 1: pictures are decoded at the size really drawn */
 void img_set_draw_scale_up(float s); /* the same above 1 too (a phone's dp canvas): pictures as sharp as its pixels */

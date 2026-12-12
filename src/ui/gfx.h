@@ -203,6 +203,7 @@ int gfx_draw_calls(void);
 int gfx_quads(void);
 double gfx_flush_ms(int reset);
 void gfx_mem(long *bytes, int *count, long *pooled);
+void gfx_pool_trim(long bytes); /* cap the spare pool at this many bytes */
 void gfx_pool_clear(void); /* lets go of the textures kept for reuse */ /* the textures made and alive (pooled ones
                                                                            included), for the memory line */
 void gfx_fill_report(char *out, int cap); /* SB_FILL=1: the screen area drawn per frame, by kind (development) */

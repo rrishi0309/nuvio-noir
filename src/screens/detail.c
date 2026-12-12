@@ -45,6 +45,9 @@
 #define PP_STEP 154.0f /* a face's column 140 + 14 */
 #define BD 76.0f /* a round button */
 #define BG 16.0f /* between them */
+#define TITLE_INSET 84.0f
+#define TITLE_WIDTH (SB_W - 2 * TITLE_INSET)
+#define SYNOPSIS_W (TITLE_WIDTH * 0.54f)
 #define DESC_LH 42.0f /* the synopsis: 28px at 1.5, at most 122px */
 typedef struct {
   int n;
@@ -99,7 +102,7 @@ static struct {
   Timer1 epRingPop;
   int epRingOn;
   int col;
-  Tween lowerY;
+  Tween lowerY, titleY;
   Tween moreA, moreY, btnsA, btnsY;
   Tween posterA, posterX, posterS;
   char logoUrl[512], bgKeep[512];
@@ -317,7 +320,7 @@ static void rel_date(const cJSON *v, char *out, size_t cap) {
   if (sscanf(r, "%d-%d-%d", &y, &m, &d) != 3 || m < 1 || m > 12)
     return;
   static const char *M[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-  char ds[8], ys[8];
+  char ds[16], ys[16];
   snprintf(ds, sizeof ds, "%d", d);
   snprintf(ys, sizeof ys, "%d", y);
   char mon[32];
@@ -329,7 +332,9 @@ static void rel_date(const cJSON *v, char *out, size_t cap) {
   char *yp = strstr(tmp, "{y}");
   if (yp) {
     *yp = 0;
-    snprintf(out, cap, "%s%s%s", tmp, ys, yp + 3);
+    char expanded[sizeof tmp + sizeof ys];
+    snprintf(expanded, sizeof expanded, "%s%s%s", tmp, ys, yp + 3);
+    snprintf(out, cap, "%.*s", (int)cap - 1, expanded);
   } else
     snprintf(out, cap, "%s", tmp);
 }
@@ -543,7 +548,7 @@ static const char *imdb_of(char *buf, size_t cap) {
   const char *x = js_str(D.meta, "imdb_id", NULL);
   if (!x || !*x)
     x = ID();
-  snprintf(buf, cap, "%s", x);
+  snprintf(buf, cap, "%.*s", (int)cap - 1, x);
   char *c = strchr(buf, ':');
   if (c)
     *c = 0;
@@ -962,13 +967,13 @@ static const char *desc_text(void) {
 /* the synopsis has more lines than the page shows (3) */
 static int desc_cut(void) {
   const char *d = desc_text();
-  return *d && text_wrap_count(d, (SB_W - 96) * 0.68f, 4, 28, 400, 0) > 3;
+  return *d && text_wrap_count(d, SYNOPSIS_W, 4, 28, TEXT_READING, 0) > 3;
 }
 static float desc_h_now(void) {
   const char *d = desc_text();
   if (!*d)
     return 0;
-  float h = text_wrap_count(d, (SB_W - 96) * 0.68f, 3, 28, 400, 0) * DESC_LH;
+  float h = text_wrap_count(d, SYNOPSIS_W, 3, 28, TEXT_READING, 0) * DESC_LH;
   return h > 122 ? 122 : h;
 }
 static float names_h_now(void) {
@@ -1039,9 +1044,9 @@ static void dc_check(void) {
       free(it);
     }
   }
-  float W = SB_W - 96;
+  float W = TITLE_WIDTH;
   DC.name = mname();
-  DC.nameN = text_wrap_count(DC.name, W * 0.7f, 2, 78, 800, -1.6f);
+  DC.nameN = text_wrap_count(DC.name, W * 0.7f, 2, 78, TEXT_DISPLAY, TITLE_TRACK);
   {
     char ml[200];
     const char *rel = js_str(D.meta, "releaseInfo", js_str(D.meta, "year", ""));
@@ -1252,8 +1257,10 @@ static void bg_apply(void) {
   const char *src = D.bgKeep[0] ? D.bgKeep : NULL;
   if (!src) {
     Item it = meta_item();
-    if (!it.background[0] && !it.poster[0])
+    if (!it.background[0] && !it.poster[0]) {
+      bg_set("", 0, NULL);
       return;
+    }
     src = sb_bg_mid(&it, u, sizeof u);
     sb_poster_of(&it, alt, sizeof alt);
   } else
@@ -1476,6 +1483,7 @@ static void enter(const void *pp) {
   }
   D.col = -1;
   tween_set(&D.lowerY, 0);
+  tween_set(&D.titleY, is_series() ? 114 : 260);
   tween_set(&D.moreA, 1);
   tween_set(&D.moreY, 0);
   tween_set(&D.btnsA, 1);
@@ -1507,10 +1515,8 @@ static void enter(const void *pp) {
     D.moreUntil = app_now() + 0.7; /* the card's words come in with the page (one motion); without them the synopsis
                                       waits for the details (0.7 s at most) */
     make_btns();
-    if (!D.bgKeep[0] && (D.p.it.background[0] || D.p.it.poster[0])) {
-      char u[512], a[512];
-      bg_set(sb_bg_mid(&D.p.it, u, sizeof u), 0, sb_poster_of(&D.p.it, a, sizeof a));
-    }
+    if (!D.bgKeep[0])
+      bg_apply();
     paint();
   }
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
@@ -1792,6 +1798,8 @@ static void tick(float dt) {
   fpill_tick(&D.pill, dt);
   faces_tick();
   tween_tick(&D.lowerY, dt);
+  tween_to(&D.titleY, is_series() ? 114 : D.nppl ? 162 : 260, .32f, GLIDE_EASE);
+  tween_tick(&D.titleY, dt);
   tween_tick(&D.moreA, dt);
   tween_tick(&D.moreY, dt);
   tween_tick(&D.btnsA, dt);
@@ -2049,6 +2057,7 @@ static void draw_btns(float lx, int rtl) {
   if (D.pill.a.v > 0.001f) {
     float px = rtl ? lx - D.pill.x.v - D.pill.w.v : lx + D.pill.x.v;
     gfx_offset_push(px - D.pill.x.v + nx, ny);
+    fpill_halo(&D.pill, -1, 0.96f, col_alpha(ACC2, 0.38f));
     fpill_draw(&D.pill, -1, 0.96f);
     gfx_offset_pop();
     float hk = D.hk.v;
@@ -2085,6 +2094,8 @@ static void draw_btns(float lx, int rtl) {
     if (b->fb.v < 0.999f)
       gfx_circle(x + BD / 2 + fo, BD / 2 + fy, BD / 2,
                  col_alpha(base, 1 - b->fb.v)); /* its own glass; the pill shows through once focused */
+    if (b->fb.v < 0.999f)
+      gfx_ring(x + fo, fy, BD, BD, BD / 2, 1.5f, WHITE_A((int)(62 * (1 - b->fb.v))));
     uint32_t fg = b->f ? ACC_FG : WHITE_A(255);
     icon_draw(icon, rtl ? x + BD - 21 - 34 + fo : x + 21 + fo, 21 + fy, 34, fg);
     if (b->la.v > 0.001f) {
@@ -2300,10 +2311,12 @@ static void face_none(float x, float y) {
 static float OUTK; /* Back: how far the page is through leaving (0 while it is the page) */
 static void draw(void) {
   int rtl = app_rtl();
-  float X0 = 48, X1 = SB_W - 48, W = X1 - X0;
+  float X0 = TITLE_INSET, X1 = SB_W - TITLE_INSET, W = X1 - X0;
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float lx = rtl ? X1 : X0;
-  float y = 100;
+  /* A compact episode rail keeps its room. A movie without cast can
+     sit lower in the artwork and still fit three lines plus all actions. */
+  float y = D.titleY.v;
   double now = app_now();
   float PK = revpanel_page_k(), pbY = 0;
   if (PK > 0.001f) {
@@ -2312,9 +2325,11 @@ static void draw(void) {
   } /* the reviews rising: the page goes up and away, its buttons stay */
   int pageHits = hit_count(); /* (what the page under the reviews registers is dropped once they rise: only the panel
                                  and the buttons at the top are clicked) */
-  /* the cover: nothing in its place while it loads, then it fades in (one already in memory is simply there) */
   dc_check();
-  if (D.posterA.v > 0.001f) {
+  /* Leave the artwork unobstructed when a full backdrop is available. */
+  int wideArt = D.bgKeep[0] || D.p.it.background[0] || *js_str(D.meta, "background", "");
+  gfx_rrect_h(0, 0, SB_W, SB_H, 0, BLACK_A(rtl ? 0 : 130), BLACK_A(rtl ? 130 : 0));
+  if (!wideArt && D.posterA.v > 0.001f) {
     const char *src = DC.cover;
     GLuint t = src && *src ? img_get_shaped(src, 330, 495, 16, 0) : 0;
     if (ph_hold())
@@ -2404,7 +2419,7 @@ static void draw(void) {
   if (!drewLogo) {
     char sk[80];
     snprintf(sk, sizeof sk, "logo:%s", ID());
-    int n = sx_text_wrapped(sk, DC.name, lx, y, W * 0.7f, 2, 78, 800, WHITE_A(255), -1.6f, al, 78 * 1.04f);
+    int n = sx_text_wrapped(sk, DC.name, lx, y, W * 0.7f, 2, 78, TEXT_DISPLAY, WHITE_A(255), TITLE_TRACK, al, 78 * 1.04f);
     y += n * 78 * 1.04f;
   }
   y += 22;
@@ -2415,8 +2430,13 @@ static void draw(void) {
   if (!*formats && !strcmp(vid, detailWarm.vid))
     formats = detailWarm.badges;
   if (*formats) {
-    y += 10;
-    text_draw(formats, lx, y, 24, 600, WHITE_A(230), 0, W * 0.68f, al);
+    y += 16;
+    float fw = fminf(text_width(formats, 24, 600, 0), W * 0.68f);
+    float fx = rtl ? lx - fw - 34 : lx;
+    gfx_rrect(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, RGBA(10, 16, 28, 185));
+    gfx_ring(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, 1.5f, col_alpha(ACC2, .55f));
+    text_draw(formats, rtl ? lx - 17 : lx + 17, y, 24, 600, WHITE_A(245), 0, fw, al);
+    y += 6;
     y += text_line_height(24);
   }
   /* the facts: the awards in gold, the country */
@@ -2444,7 +2464,7 @@ static void draw(void) {
     const char *desc = DC.desc;
     float dh = DC.descH;
     if (*desc) {
-      text_draw_wrapped(desc, lx, yy + 22 + (DESC_LH - text_line_height(28)) / 2, W * 0.68f, 3, 28, 400, WHITE_A(219),
+      text_draw_wrapped(desc, lx, yy + 22 + (DESC_LH - text_line_height(28)) / 2, SYNOPSIS_W, 3, 28, TEXT_READING, WHITE_A(232),
                         0, al, DESC_LH);
       yy += 22 + dh;
     }
@@ -2677,7 +2697,7 @@ static int origin(float *x, float *y) {
   if (topNav.active)
     return 0;
   int rtl = app_rtl();
-  float lx = rtl ? SB_W - 48 : 48;
+  float lx = rtl ? SB_W - TITLE_INSET : TITLE_INSET;
   if (D.zone == 3 && D.pIdx < D.nppl) {
     float cx = rtl ? lx - D.pIdx * PP_STEP - 140 : lx + D.pIdx * PP_STEP;
     *x = cx + 70;

@@ -1663,8 +1663,10 @@ int video_audio_tracks(VidTrack *out, int max) {
 }
 int video_audio_report(VidTrack *out) {
   pthread_mutex_lock(&mu);
-  int has = S.hasAudioReport;
-  *out = S.audioReport;
+  /* An audioInfo event for the previous language can still be in flight.
+     Never apply its immersive flag to the newly selected track. */
+  int has = S.hasAudioReport && (!S.audioSelected || S.audioReport.idx == S.curAud);
+  *out = has ? S.audioReport : (VidTrack){ 0 };
   pthread_mutex_unlock(&mu);
   return has;
 }

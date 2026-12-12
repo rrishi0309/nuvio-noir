@@ -1,5 +1,4 @@
-/* What the side sheets and the title page share: the strong ease-out the page uses for sheets, pills and rings
-   (cubic-bezier(.23,1,.32,1), close to a quintic ease-out), and the gliding accent highlight under the focus. */
+/* Shared spring and focus plate for side sheets and detail controls. */
 #ifndef SB_SHEET_H
 #define SB_SHEET_H
 #include <math.h>
@@ -10,41 +9,15 @@
 static inline float ease_quint(float x) {
   return x <= 0 ? 0 : x >= 1 ? 1 : 1 - powf(1 - x, 5);
 }
-/* a value gliding on that curve */
-typedef struct {
-  float from, to, v, t, dur;
-  int on;
-} QT;
+typedef Tween QT;
 static inline void qt_set(QT *q, float v) {
-  q->from = q->to = q->v = v;
-  q->on = 0;
-  q->t = 0;
+  tween_set(q, v);
 }
 static inline void qt_to(QT *q, float to, float dur) {
-  if (q->to == to && (q->on || q->v == to))
-    return;
-  if (dur <= 0) {
-    qt_set(q, to);
-    return;
-  }
-  q->from = q->v;
-  q->to = to;
-  q->t = 0;
-  q->dur = dur * ANIM_SPEED;
-  q->on = 1;
+  tween_to(q, to, dur, GLIDE_EASE);
 }
 static inline void qt_tick(QT *q, float dt) {
-  if (!q->on)
-    return;
-  if (dt > 0.034f)
-    dt = 0.034f; /* a slow frame (a panel's glass made as it opens) never skips the start of a motion */
-  q->t += dt;
-  float x = q->t / q->dur;
-  if (x >= 1) {
-    q->v = q->to;
-    q->on = 0;
-  } else
-    q->v = q->from + (q->to - q->from) * ease_apply(GLIDE_EASE, x);
+  tween_tick(q, dt);
 }
 
 /* the accent highlight: appears in place (never glides in from a stale spot), fades in 0.16 s, then glides; OK gives

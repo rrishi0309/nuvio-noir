@@ -1,4 +1,5 @@
 #include "core/fillstat.h"
+#include "core/catalog_score.h"
 #include "ui/widgets.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
@@ -119,7 +120,7 @@ static void meta_parse(const char *ml, const char *genres, const char *name, Met
   if (rt)
     sb_fmt_runtime(rt, p->rt, sizeof p->rt);
   if (!p->imdb[0] && !p->year[0] && !p->rt[0] && *ml)
-    snprintf(p->rest, sizeof p->rest, "%s", ml);
+    snprintf(p->rest, sizeof p->rest, "%.*s", (int)sizeof p->rest - 1, ml);
   if (genres && *genres)
     snprintf(p->genres, sizeof p->genres, "%s", genres);
 }
@@ -562,7 +563,15 @@ void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) 
   cp->lg = i18n_gen();
   cp->crop = 0;
   cp->lbl[0] = cp->left[0] = 0;
-  cp->leftW = 0;
+  cp->leftW = cp->ratingW = 0;
+  if (!wide && !strstr(it->poster, "rpdb.") && !strstr(it->poster, "ratingposterdb")) {
+    float score = it->catalog.imdbScore > 0 ? it->catalog.imdbScore : it->catalog.tmdbScore;
+    if (score > 0 && score <= 10) {
+      snprintf(cp->rating, sizeof cp->rating, "%s %.1f", it->catalog.imdbScore > 0 ? "IMDb" : "TMDB", score);
+      cp->ratingW = text_width(cp->rating, 21, 650, 0) + 24;
+    } else if (poster_score(it->metaLine, cp->rating, sizeof cp->rating))
+      cp->ratingW = text_width(cp->rating, 21, 650, 0) + 24;
+  }
   if (artOverride) {
     Item *tmp = malloc(sizeof *tmp);
     if (tmp) {
@@ -678,6 +687,13 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
      shadow, the marks in the accent's own contrast colour */
   int watched = !wide && lib_item_watched(it), inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
   float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
+  if (!wide && shown > 0 && cp->ratingW && w >= cp->ratingW + 32 + (watched + inLib) * 50 &&
+      strcmp(store_get("posterRatings", "true"), "false")) {
+    float sw = cp->ratingW, sx = rtl ? x + w - sw - 12 : x + 12;
+    gfx_rrect(sx, by, sw, 38, 12, RGBA(8, 11, 17, 218));
+    text_draw(cp->rating, sx + sw / 2, by + (38 - text_line_height(21)) / 2, 21, 650, WHITE_A(247), 0,
+              sw - 14, ALIGN_CENTER);
+  }
   if (inLib) {
     float sx =
         watched ? (rtl ? bx + 42 + 8 : bx - 8 - 42)
@@ -832,6 +848,11 @@ float lift_begin_z(unsigned long long key, int focused, float hold, float x, flo
 }
 void lift_end(unsigned long long key, float x, float y, float w, float h, float r) {
   LiftE *e = lift_find(key, 0);
+  /* The bright edge tracks the lift, including when shine is disabled. */
+  if (e && e->k.v > 0.002f) {
+    gfx_ring_out(x, y, w, h, r, 4, WHITE_A((int)(245 * e->k.v)));
+    gfx_ring_out(x - 5, y - 5, w + 10, h + 10, r + 5, 2, col_alpha(ACC2, .44f * e->k.v));
+  }
   if (e && e->k.v > 0.002f && strcmp(store_get("posterShine", "true"), "false")) {
     float k = e->k.v;
     gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(24 * k)),
@@ -844,7 +865,7 @@ void lift_end(unsigned long long key, float x, float y, float w, float h, float 
                                         : p > 1 ? 1
                                                 : p),
             pos = -0.2f + 1.0f * q,
-            al = 78 * q + 110 * sinf(3.14159f * q); /* bright as it crosses, settling to its faint rest */
+            al = 18 * q + 74 * sinf(3.14159f * q); /* bright as it crosses, settling to its faint rest */
       gfx_glare(x, y, w, h, r, pos, WHITE_A((int)(al * k)));
     }
   }

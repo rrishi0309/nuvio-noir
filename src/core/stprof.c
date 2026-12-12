@@ -9,7 +9,8 @@
 #include <string.h>
 #include <strings.h>
 
-static const char *const KEYS[] = { "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed",
+static const char *const KEYS[] = { "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
+  "discoverMovie", "discoverTV",
                                     "recsLang1", "recsLang2", "recsLang3",     "recsLang4",       "recsLang5",
                                     "recsLang6", "recsLang7", "recsLang8" };
 const char *const *sp_keys(int *n) {

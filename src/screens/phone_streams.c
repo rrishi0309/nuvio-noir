@@ -139,6 +139,20 @@ static void rebuild(void) {
         n++;
       }
     }
+  if (S.filter < 0 && n > first) {
+    unsigned char duplicate[MAXI];
+    best_stream_duplicates(S.items + first, n - first, duplicate);
+    int kept = first;
+    for (int i = first; i < n; i++) {
+      if (duplicate[i - first])
+        continue;
+      S.items[kept] = S.items[i];
+      S.kind[kept] = S.kind[i];
+      S.group[kept] = S.group[i];
+      kept++;
+    }
+    n = kept;
+  }
   if (best_on() && S.filter < 0 && n > first) {
     BestRate r;
     const Stream *b =
@@ -461,7 +475,7 @@ static void tick(float dt) {
 
 /* the extra pills a row shows: HDR first (lit), then the sound, the source, the codec */
 typedef struct {
-  char t[24];
+  char t[32];
   int hot;
 } RowPill;
 static int pills_of(const StreamTags *g, RowPill *p, int max) {

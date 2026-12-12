@@ -36,6 +36,10 @@ unsigned net_get_bg_max(const char *url, int timeout, size_t maxBody, NetCb cb, 
   fake[issued].ud = ud;
   return ++issued;
 }
+unsigned net_addon_get(const char *url, int timeout, int bg, size_t maxBody, NetCb cb, void *ud) {
+  assert(bg && !strcmp(url, "listing"));
+  return net_get_bg_max("fixture", timeout, maxBody, cb, ud);
+}
 void net_cancel(unsigned id) {
   assert(id > 0 && id <= issued);
   cancelled++;
@@ -45,7 +49,8 @@ static void callback(int st, const unsigned char *b, size_t n, void *ud) {
   replies++;
 }
 static void warming(void) {
-  for (int i = 0; i < PREFETCH_REQUESTS; i++)
+  assert(prefetch_addon("listing", 256, callback, NULL));
+  for (int i = 1; i < PREFETCH_REQUESTS; i++)
     assert(prefetch_get("fixture", 256, callback, NULL));
   fake[0].cb(200, NULL, 0, fake[0].ud);
   assert(replies == 1 && !prefetch_get("fixture", 256, callback, NULL));
@@ -73,7 +78,30 @@ static void idle_timer(void) {
   assert(!oled_idle(&idle, 1000, 283, 0, 0).shade);
 }
 
+#include "core/recent.h"
+#include "core/catalog_score.h"
+static void history(void) {
+  Recent h = {0};
+  recent_commit(&h, "  ");
+  assert(!h.n);
+  for (int i = 0; i < 10; ++i) {
+    char s[] = "Film 0";
+    s[5] += i;
+    recent_commit(&h, s);
+  }
+  recent_commit(&h, " film 4 ");
+  assert(h.n == 8 && !strcmp(h.q[0], "film 4") && !strcmp(h.q[7], "Film 2"));
+  recent_remove(&h, 0);
+  assert(h.n == 7 && !strcmp(h.q[0], "Film 9"));
+  recent_commit(&h, "夕暮れ");
+  assert(!strcmp(h.q[0], "夕暮れ"));
+}
 int main(void) {
+  history();
+  char label[24];
+  assert(poster_score("2026   123 min   IMDb 8.3", label, sizeof label) && !strcmp(label, "IMDb 8.3"));
+  assert(poster_score("TMDB 7.86", label, sizeof label) && !strcmp(label, "TMDB 7.9"));
+  assert(!poster_score("PG-13", label, sizeof label) && !poster_score("IMDb 77%", label, sizeof label));
   tracks();
   warming();
   idle_timer();

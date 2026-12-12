@@ -1121,6 +1121,43 @@ static void byw_rows(Bld *b, char kind, const RecRowDef *home, int nHome, int wa
   }
 }
 
+int recs_shelf_plan(RecRowDef *rows, int n, int capacity, char kind, const char *(*tr)(const char *)) {
+  static const int order[] = { RF_PERSONAL, RF_BYW, RF_GEMS, RF_ACCLAIM, RF_CHART, RF_TREND, RF_NEW, RF_LANG_GENRE,
+                               RF_MOOD, RF_PROVIDER, RF_DECADE, RF_PERSON };
+  int first = 0;
+  for (unsigned k = 0; k < sizeof order / sizeof order[0]; ++k) {
+    int i = first;
+    while (i < n && rows[i].family != order[k])
+      ++i;
+    int gems = order[k] == RF_GEMS;
+    if (i == n) {
+      if ((!gems && order[k] != RF_ACCLAIM) || n == capacity)
+        continue;
+      /* No strong language signal yet. Use a broad vote window, without
+         pretending we already know the viewer's taste. */
+      RecRowDef *r = &rows[n++];
+      *r = (RecRowDef){ .family = (unsigned char)order[k], .kind = kind, .flags = RECS_F_KEEP,
+                        .seed = -1, .maxAge = RECS_AGE_LIST };
+      snprintf(r->key, sizeof r->key, "shelf|%d|%c", order[k], kind);
+      snprintf(r->path, sizeof r->path, "/discover/%s?sort_by=vote_average.desc&vote_count.gte=%d%s",
+               kind == 'm' ? "movie" : "tv", gems ? (kind == 'm' ? 300 : 150) : (kind == 'm' ? 3000 : 1500),
+               !gems ? "" : kind == 'm' ? "&vote_count.lte=1500" : "&vote_count.lte=1000");
+    }
+    RecRowDef row = rows[i];
+    if (gems || order[k] == RF_ACCLAIM) {
+      const char *title = gems ? "Hidden gems" : "Top rated · TMDB";
+      snprintf(row.title, sizeof row.title, "%s", tr ? tr(title) : title);
+      row.affinity = gems ? 1.95f : 1.9f;
+      row.flags |= RECS_F_KEEP;
+    }
+    memmove(rows + first + 1, rows + first, (size_t)(i - first) * sizeof row);
+    rows[first++] = row;
+  }
+  /* Keep the variety above even for a long history, without requesting
+     every genre/language combination as soon as the app opens. */
+  return n < 16 ? n : 16;
+}
+
 int recs_rows_build(const RecRowCtx *cx, RecRowDef *out, int max) {
   Bld B;
   bld_init(&B, cx, out, max);

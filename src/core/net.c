@@ -4,6 +4,7 @@
 #include "platform/plat.h"
 #include "core/net.h"
 #include "core/url.h"
+#include "core/tmdb_routes.h"
 #include "core/update.h"
 #include "cJSON.h"
 #include <stdio.h>
@@ -184,7 +185,7 @@ static int follow_get(CURL *c, const char *original, Redirects *chain, CURLcode 
 /* ---- requests ------------------------------------------------------------------------------- */
 typedef struct Req {
   unsigned id;
-  char *url, *hdr, *post, *ctype;
+  char *url, *hdr, *post, *ctype, *cacheKey;
   size_t postLen;
   NetCb cb;
   void *ud;
@@ -199,6 +200,8 @@ typedef struct Req {
   double total; /* net_size: only the headers are read (2: net_resolve, the final address kept) */
   int bg; /* the previews' lane */
   size_t maxBody; /* 0: no limit; a longer answer fails the transfer */
+  int addon, retryTimedOut, addonTimedOut;
+  unsigned long long retryAt; /* first attempt: reserve time to recover when no body starts */
   char *eff;
   int file; /* net_file: url is a local path */
   struct curl_slist *res; /* CURLOPT_RESOLVE for this transfer (fix_apply), freed with it */
@@ -239,10 +242,15 @@ static int is_cancelled(const Req *r) {
   return cancelled;
 }
 
+static int transfer_cancelled(const Req *r) {
+  /* A cache fill can still serve other callers after the original subscriber has cancelled. */
+  return r->id && !r->cacheKey && is_cancelled(r);
+}
+
 static size_t on_data(char *p, size_t s, size_t n, void *ud) {
   Req *r = ud;
   size_t add = s * n;
-  if (r->id && is_cancelled(r))
+  if (transfer_cancelled(r))
     return 0;
   if (r->manualGet && r->status >= 300 && r->status < 400)
     return add;
@@ -275,6 +283,8 @@ static size_t on_header(char *p, size_t s, size_t n, void *ud) {
   if (!strncmp(h, "HTTP/", 5)) {
     r->total = 0;
     r->status = atoi(strchr(h, ' ') ? strchr(h, ' ') + 1 : "0");
+    if (r->addon && r->status >= 400)
+      r->retryAt = 0;
   } else if (!strncasecmp(h, "content-range:", 14)) {
     char *sl = strrchr(h, '/');
     if (sl)
@@ -333,6 +343,17 @@ static void share_make(void) {
   f_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
 }
 static int nReq, nConn, nShake, nDns;
+static unsigned tmdbWire[TR_COUNT], tmdbHits, tmdbJoined, tmdbH2;
+static void tmdb_report(void) { /* under mu */
+  static const char *const name[TR_COUNT] = { "find", "detail", "ids", "season", "discover", "trending", "search",
+                                              "person", "ratings", "config", "other" };
+  fprintf(stderr, "[tmdb] wire");
+  for (int i = 0; i < TR_COUNT; ++i)
+    if (tmdbWire[i])
+      fprintf(stderr, " %s=%u", name[i], tmdbWire[i]);
+  fprintf(stderr, " h2=%u hit=%u joined=%u\n", tmdbH2, __atomic_load_n(&tmdbHits, __ATOMIC_RELAXED),
+          __atomic_load_n(&tmdbJoined, __ATOMIC_RELAXED));
+}
 static double shakeSum, dnsSum, waitSum;
 /* per host, for the line every 40 requests: which hosts the time went to, and which never answered */
 #define NHOST 24
@@ -345,7 +366,8 @@ static int netLog = -1; /* SB_NETLOG: one line for every request over 1 s */
 /* the host of url, and nothing else: no user, path or query (keys and tokens live there; the log leaves the device) */
 static void url_host(const char *url, char *out, size_t cap) {
   HttpOrigin origin;
-  snprintf(out, cap, "%s", http_origin(url, &origin) ? origin.host : "");
+  if (cap)
+    snprintf(out, cap, "%.*s", (int)(cap - 1), http_origin(url, &origin) ? origin.host : "");
 }
 static int hst_slot(const char *h) { /* under mu */
   int lru = 0;
@@ -636,6 +658,8 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
   f_easy_getinfo(c, CURLINFO_CONNECT_TIME, &con);
   f_easy_getinfo(c, CURLINFO_APPCONNECT_TIME, &tls);
   f_easy_getinfo(c, CURLINFO_STARTTRANSFER_TIME, &ttfb);
+  curl_off_t got = 0;
+  f_easy_getinfo(c, CURLINFO_SIZE_DOWNLOAD_T, &got);
   f_easy_getinfo(c, CURLINFO_TOTAL_TIME, &tot);
   f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &eff);
@@ -649,6 +673,15 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
   if (netLog < 0)
     netLog = getenv("SB_NETLOG") != NULL;
   nReq++;
+  if (!strcmp(host, FIX_HOSTS[0])) {
+    const char *scheme = eff ? strstr(eff, "://") : NULL;
+    ++tmdbWire[tmdb_route(scheme ? strchr(scheme + 3, '/') : NULL)];
+#if LIBCURL_VERSION_NUM >= 0x073200
+    long protocol = 0;
+    if (!f_easy_getinfo(c, CURLINFO_HTTP_VERSION, &protocol) && protocol == CURL_HTTP_VERSION_2_0)
+      ++tmdbH2;
+#endif
+  }
   if (nc > 0)
     nConn++;
   if (nc > 0 && tls > con && con > 0) {
@@ -667,8 +700,6 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
     hst[h].n++;
     hst[h].fail += failed;
     hst[h].ms += tot * 1000;
-    curl_off_t got = 0;
-    f_easy_getinfo(c, CURLINFO_SIZE_DOWNLOAD_T, &got);
     hst[h].kb += (double)got / 1024;
     if (tot * 1000 > hst[h].worst)
       hst[h].worst = tot * 1000;
@@ -676,17 +707,16 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
   /* a host that does not answer: the first 3 times each, with where it stopped (an ISP block hangs in "connect") */
   if (failed && h >= 0 && hst[h].logged < 3) {
     hst[h].logged++;
-    fprintf(stderr, "[net] %s failed: curl %d, http %ld after %.0f ms (dns %.0f, connect %.0f, tls %.0f)\n", host,
-            (int)rc, code, tot * 1000, dns * 1000, con * 1000, tls > 0 ? tls * 1000 : 0.0);
+    fprintf(stderr, "[net] %s failed: curl %d, http %ld, %lld bytes after %.0f ms (dns %.0f, connect %.0f, tls %.0f)\n",
+            host, (int)rc, code, (long long)got, tot * 1000, dns * 1000, con * 1000, tls > 0 ? tls * 1000 : 0.0);
   } else if (netLog && tot > 1.0) {
-    curl_off_t sz = 0;
-    f_easy_getinfo(c, CURLINFO_SIZE_DOWNLOAD_T, &sz);
     fprintf(stderr,
             "[net] slow %s: %.0f ms (queued %.0f, dns %.0f, connect %.0f, tls %.0f, first byte %.0f), %lld KB%s\n",
             host, tot * 1000, waitMs > 0 ? waitMs : 0.0, dns * 1000, con * 1000, tls * 1000, ttfb * 1000,
-            (long long)(sz / 1024), nc > 0 ? ", new connection" : "");
+            (long long)(got / 1024), nc > 0 ? ", new connection" : "");
   }
   if (nReq % 40 == 0) {
+    tmdb_report();
     fprintf(stderr,
             "[net] %d requests, %d opened a connection, handshake average %.0f ms, dns average %.0f ms, queued average "
             "%.0f ms\n",
@@ -718,6 +748,7 @@ static int append_header(struct curl_slist **hs, const char *line) {
   *hs = next;
   return 1;
 }
+static int http2;
 static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
   if (share)
     f_easy_setopt(c, CURLOPT_SHARE, share);
@@ -726,7 +757,9 @@ static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
   f_easy_setopt(c, CURLOPT_WRITEDATA, r);
   r->manualGet = !r->noRedirect && r->hdr && !r->post;
   long timeout = r->timeoutMs > 0 ? r->timeoutMs : 20000L;
-  r->redirects = (Redirects){ .deadline = ms_now() + (unsigned long long)timeout };
+  if (!r->redirects.deadline)
+    r->redirects.deadline = ms_now() + (unsigned long long)timeout;
+  r->redirects.count = r->redirects.stripped = 0;
   r->status = 0;
   f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, r->noRedirect || r->hdr ? 0L : 1L);
   f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
@@ -744,7 +777,7 @@ static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
     r->res = NULL;
   }
   fix_apply(c, r->url, &r->res, NULL);
-  if (r->manualGet) {
+  if (r->manualGet || r->addon) {
     f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
     f_easy_setopt(c, CURLOPT_HEADERDATA, r);
   }
@@ -793,6 +826,7 @@ static void read_result(CURL *c, Req *r, CURLcode rc) {
   long code = 0;
   f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
   r->status = rc == CURLE_OK ? (int)code : 0;
+  r->addonTimedOut = r->addon && rc == CURLE_OPERATION_TIMEDOUT && code < 400;
   if (r->size == 2) {
     char *e = NULL;
     f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &e);
@@ -815,8 +849,28 @@ static int cancel_progress(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, c
   (void)b;
   (void)c;
   (void)d;
-  return is_cancelled(ud);
+  Req *r = ud;
+  if (r->retryAt && !r->len && ms_now() >= r->retryAt) {
+    r->retryTimedOut = 1;
+    return 1;
+  }
+  return transfer_cancelled(r);
 }
+static int addon_retry(CURL *c, const Req *r, CURLcode rc) {
+  long status = 0;
+  f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+  if (status >= 400)
+    return 0;
+  return rc == CURLE_PARTIAL_FILE || rc == CURLE_RECV_ERROR || rc == CURLE_SEND_ERROR || rc == CURLE_GOT_NOTHING ||
+         rc == CURLE_COULDNT_CONNECT || rc == CURLE_HTTP2 || rc == CURLE_HTTP2_STREAM ||
+         (rc == CURLE_OPERATION_TIMEDOUT && !r->len);
+}
+static void clear_body(Req *r) {
+  free(r->body);
+  r->body = NULL;
+  r->len = r->cap = 0;
+}
+static CURL *kept_handle(int *kept);
 static void perform(Req *r, int slot) {
   r->waitMs = r->qAt ? (double)(ms_now() - r->qAt) : -1;
   if (fix_down(r->url)) {
@@ -824,37 +878,78 @@ static void perform(Req *r, int slot) {
     return;
   }
   int kept = slot >= 0 && slot < keepSlots;
-  CURL *c = kept ? handles[slot] : NULL;
-  if (c)
-    f_easy_reset(c);
-  else
-    c = f_easy_init();
+  CURL *c;
+  if (slot < 0)
+    c = kept_handle(&kept);
+  else {
+    c = kept ? handles[slot] : NULL;
+    if (c)
+      f_easy_reset(c);
+    else
+      c = f_easy_init();
+    if (kept)
+      handles[slot] = c;
+  }
   if (!c)
     return;
-  if (kept)
-    handles[slot] = c;
+  unsigned long long deadline = 0;
+  if (r->addon) {
+    unsigned long long timeout = r->timeoutMs > 0 ? (unsigned long long)r->timeoutMs : 20000;
+    unsigned long long reserve = timeout / 4 < 4000 ? timeout / 4 : 4000;
+    deadline = ms_now() + timeout;
+    if (reserve >= 250)
+      r->retryAt = deadline - reserve;
+  }
   for (int attempt = 0; attempt < 2; attempt++) {
-    if (attempt) { /* (the retry: a clean handle, an empty body, the DoH address from fix_apply) */
-      f_easy_reset(c);
-      free(r->body);
-      r->body = NULL;
-      r->len = r->cap = 0;
+    if (attempt) {
+      unsigned long long now = ms_now();
+      if (deadline && now + 100 >= deadline)
+        break;
+      if (f_easy_reset)
+        f_easy_reset(c);
+      else {
+        f_easy_cleanup(c);
+        c = f_easy_init();
+        if (!c)
+          return;
+      }
+      clear_body(r);
     }
     if (kept) {
       f_easy_setopt(c, CURLOPT_MAXCONNECTS, (long)keepConns);
       f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
     }
     struct curl_slist *hs = NULL;
+    r->redirects.deadline = deadline;
+    int again = 0;
     if (prepare(c, r, &hs)) {
-      if (slot >= SLOW0 && slot < BG0 && f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, cancel_progress) == CURLE_OK) {
+      if (deadline) {
+        unsigned long long now = ms_now();
+        f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)(now < deadline ? deadline - now : 1));
+        f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
+        if (attempt) {
+          f_easy_setopt(c, CURLOPT_FRESH_CONNECT, 1L);
+          f_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+        } else if (http2)
+          f_easy_setopt(c, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+      }
+      if ((r->addon || (slot >= SLOW0 && slot < BG0)) &&
+          f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, cancel_progress) == CURLE_OK) {
         f_easy_setopt(c, CURLOPT_XFERINFODATA, r);
         f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
       }
       CURLcode result;
       do {
         result = f_easy_perform(c);
-      } while (next_get(c, r, &result) && !is_cancelled(r));
+      } while (next_get(c, r, &result) && !transfer_cancelled(r));
+      if (r->retryTimedOut)
+        result = CURLE_OPERATION_TIMEDOUT;
+      r->retryAt = 0;
+      r->retryTimedOut = 0;
+      again = !attempt && r->addon && addon_retry(c, r, result);
       read_result(c, r, result);
+      if (r->addon && result != CURLE_OK)
+        clear_body(r);
     }
     if (hs)
       f_slist_free_all(hs);
@@ -862,7 +957,8 @@ static void perform(Req *r, int slot) {
       f_slist_free_all(r->res);
       r->res = NULL;
     }
-    if (attempt || r->status != 0 || r->size || is_cancelled(r) || !fix_retry(r->url))
+    if (attempt || r->status != 0 || r->size || transfer_cancelled(r) ||
+        (!again && (r->addon || !fix_retry(r->url))))
       break;
   }
   if (!kept)
@@ -874,9 +970,157 @@ static void parse_body(Req *r) {
     while (*b == ' ' || *b == '\n' || *b == '\r' || *b == '\t')
       b++;
     if (*b == '{' || *b == '[')
-      r->json = cJSON_ParseWithLength((const char *)r->body, r->len);
+      r->json = cJSON_ParseWithLengthOpts((const char *)r->body, r->len + (r->cacheKey != NULL), NULL,
+                                         r->cacheKey != NULL);
   }
 }
+
+/* In-memory JSON responses for explicitly opted-in API requests. In-flight entries have one producer;
+   subscribers keep their request IDs and each receives its own body and JSON tree. */
+#define CACHE_ENTRIES 128
+#define CACHE_MAX_BYTES (8u * 1024 * 1024)
+#define CACHE_MAX_ENTRY (512u * 1024)
+#define CACHE_TTL_MS 300000
+typedef struct {
+  char *key;
+  unsigned char *body;
+  size_t len;
+  unsigned long long expires, used;
+  int status, pending, waiters, available;
+} CachedGet;
+static CachedGet cache[CACHE_ENTRIES];
+static size_t cacheBytes;
+static pthread_mutex_t cacheMu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cacheCv = PTHREAD_COND_INITIALIZER;
+
+static void cache_drop(CachedGet *e) { /* under cacheMu, with no readers */
+  if (e->body)
+    cacheBytes -= e->len + 1;
+  free(e->body);
+  free(e->key);
+  *e = (CachedGet){ 0 };
+}
+static CachedGet *cache_oldest(void) {
+  CachedGet *old = NULL;
+  for (int i = 0; i < CACHE_ENTRIES; i++) {
+    CachedGet *e = &cache[i];
+    if (e->key && !e->pending && !e->waiters && (!old || e->used < old->used))
+      old = e;
+  }
+  return old;
+}
+static CachedGet *cache_begin(Req *r, int *hit) {
+  pthread_mutex_lock(&cacheMu);
+  unsigned long long now = ms_now();
+  CachedGet *empty = NULL;
+  for (int i = 0; i < CACHE_ENTRIES; i++) {
+    CachedGet *e = &cache[i];
+    if (e->key && !e->pending && !e->waiters && e->expires <= now)
+      cache_drop(e);
+    if (!e->key) {
+      if (!empty)
+        empty = e;
+      continue;
+    }
+    if (strcmp(r->cacheKey, e->key) || (!e->pending && e->expires <= now))
+      continue;
+    int joined = e->pending;
+    e->waiters++;
+    while (e->pending)
+      pthread_cond_wait(&cacheCv, &cacheMu);
+    if (e->available) {
+      if (e->body)
+        r->body = malloc(e->len + 1);
+      if (r->body) {
+        memcpy(r->body, e->body, e->len + 1);
+        r->len = e->len;
+      }
+      if (!e->body || r->body) {
+        r->status = e->status;
+        *hit = 1;
+        if (!strncmp(r->cacheKey, "tmdb:", 5))
+          __atomic_fetch_add(joined ? &tmdbJoined : &tmdbHits, 1u, __ATOMIC_RELAXED);
+      }
+      e->used = ms_now();
+    }
+    if (--e->waiters == 0 && !e->expires)
+      cache_drop(e);
+    pthread_mutex_unlock(&cacheMu);
+    return NULL;
+  }
+  if (!empty) {
+    empty = cache_oldest();
+    if (empty)
+      cache_drop(empty);
+  }
+  if (empty) {
+    empty->key = strdup(r->cacheKey);
+    if (empty->key)
+      empty->pending = 1;
+    else
+      empty = NULL;
+  }
+  pthread_mutex_unlock(&cacheMu);
+  return empty;
+}
+static void cache_complete(CachedGet *e, const Req *r) {
+  pthread_mutex_lock(&cacheMu);
+  int keep = r->status == 200 && r->json && r->len < CACHE_MAX_ENTRY;
+  if (keep || e->waiters) {
+    size_t bytes = r->body ? r->len + 1 : 0;
+    if (bytes <= CACHE_MAX_BYTES) {
+      while (bytes > CACHE_MAX_BYTES - cacheBytes) {
+        CachedGet *old = cache_oldest();
+        if (!old)
+          break;
+        cache_drop(old);
+      }
+      if (bytes && bytes <= CACHE_MAX_BYTES - cacheBytes)
+        e->body = malloc(bytes);
+      if (!bytes || e->body) {
+        if (e->body)
+          memcpy(e->body, r->body, bytes);
+        cacheBytes += bytes;
+        e->len = r->len;
+        e->status = r->status;
+        e->available = 1;
+        e->used = ms_now();
+        if (keep)
+          e->expires = e->used + CACHE_TTL_MS;
+      }
+    }
+  }
+  e->pending = 0;
+  if (e->waiters)
+    pthread_cond_broadcast(&cacheCv);
+  else if (!e->expires)
+    cache_drop(e);
+  pthread_mutex_unlock(&cacheMu);
+}
+static void perform_cached(Req *r, int slot) {
+  int hit = 0;
+  CachedGet *e = cache_begin(r, &hit);
+  if (!hit)
+    perform(r, slot);
+  if (!r->status)
+    clear_body(r);
+  parse_body(r);
+  if (e)
+    cache_complete(e, r);
+}
+cJSON *net_fetch_cached_json(const char *url, const char *header, const char *cacheKey, int timeoutMs, int *status) {
+  *status = 0;
+  char *hdr = header ? strdup(header) : NULL;
+  if (header && !hdr)
+    return NULL;
+  Req r = { .url = (char *)url, .hdr = hdr, .cacheKey = (char *)cacheKey, .timeoutMs = timeoutMs };
+  perform_cached(&r, -1);
+  *status = r.status;
+  free(hdr);
+  free(r.body);
+  return r.json;
+}
+
 static Req *pop_req(Req **head, Req **tail) { /* under mu, with a nonempty queue */
   Req *r = *head;
   *head = r->next;
@@ -969,9 +1213,12 @@ static void *worker(void *arg) {
     inflight[slot] = r;
     pthread_mutex_unlock(&mu);
     if (!is_cancelled(r)) {
-      perform(r, slot);
-      /* a JSON answer is parsed here, off the drawing thread (catalogs, metadata, streams: tens of ms each on a TV) */
-      parse_body(r);
+      if (r->cacheKey)
+        perform_cached(r, slot);
+      else {
+        perform(r, slot);
+        parse_body(r);
+      }
     }
     pthread_mutex_lock(&mu);
     inflight[slot] = NULL;
@@ -1286,6 +1533,7 @@ int net_init(const char *ca) {
   const curl_version_info_data *version = f_version_info ? f_version_info(CURLVERSION_NOW) : NULL;
   int asyncDns = version && (version->features & CURL_VERSION_ASYNCHDNS);
   dnsAsync = asyncDns;
+  http2 = version && (version->features & CURL_VERSION_HTTP2);
   int multi = asyncDns && start_slow_worker();
   if (multi)
     fprintf(stderr, "[net] slow lane: curl multi, up to %d transfers and %d kept connections\n", slowLimit, keepConns);
@@ -1310,7 +1558,7 @@ static void push_req(Req *r) { /* under mu */
       bgQ = r;
     bgTail = r;
     pthread_cond_signal(&bgCv);
-  } else if (r->timeoutMs > 20000) {
+  } else if (!r->addon && !r->cacheKey && r->timeoutMs > 20000) {
     if (!slowQ)
       slow_notify();
     if (slowTail)
@@ -1328,25 +1576,40 @@ static void push_req(Req *r) { /* under mu */
     pthread_cond_signal(&cv);
   }
 }
-static int bgNext; /* the next request goes to the previews' lane */
-static size_t maxNext; /* the next request's answer limit */
-static unsigned enqueue_x(const char *url, const char *hdr, const char *post, const char *ctype, long timeoutMs,
-                          int size, int noRedirect, NetCb cb, void *ud) {
+typedef struct {
+  long timeoutMs;
+  int size, noRedirect, bg, addon;
+  size_t maxBody;
+  const char *cacheKey;
+} ReqOpts;
+static unsigned enqueue(const char *url, const char *hdr, const char *post, const char *ctype, ReqOpts opts, NetCb cb,
+                        void *ud) {
   Req *r = calloc(1, sizeof *r);
-  r->bg = bgNext;
-  bgNext = 0;
-  r->maxBody = maxNext;
-  maxNext = 0;
+  if (!r)
+    return 0;
+  r->bg = opts.bg;
+  r->maxBody = opts.maxBody;
+  r->addon = opts.addon;
+  r->cacheKey = opts.cacheKey ? strdup(opts.cacheKey) : NULL;
   r->url = strdup(url);
   r->hdr = hdr ? strdup(hdr) : NULL;
   r->post = post ? strdup(post) : NULL;
   r->postLen = post ? strlen(post) : 0;
   r->ctype = post ? strdup(ctype ? ctype : "application/json") : NULL;
+  if (!r->url || (hdr && !r->hdr) || (post && (!r->post || !r->ctype))) {
+    free(r->url);
+    free(r->hdr);
+    free(r->post);
+    free(r->ctype);
+    free(r->cacheKey);
+    free(r);
+    return 0;
+  }
   r->cb = cb;
   r->ud = ud;
-  r->timeoutMs = timeoutMs;
-  r->size = size;
-  r->noRedirect = noRedirect;
+  r->timeoutMs = opts.timeoutMs;
+  r->size = opts.size;
+  r->noRedirect = opts.noRedirect;
   pthread_mutex_lock(&mu);
   unsigned id = r->id = nextId++;
   push_req(r);
@@ -1354,55 +1617,50 @@ static unsigned enqueue_x(const char *url, const char *hdr, const char *post, co
   pthread_mutex_unlock(&mu);
   return id;
 }
-static unsigned enqueue_c(const char *url, const char *hdr, const char *post, const char *ctype, long timeoutMs,
-                          NetCb cb, void *ud) {
-  return enqueue_x(url, hdr, post, ctype, timeoutMs, 0, 0, cb, ud);
-}
-static unsigned enqueue_t(const char *url, const char *hdr, const char *post, long timeoutMs, NetCb cb, void *ud) {
-  return enqueue_x(url, hdr, post, NULL, timeoutMs, 0, 0, cb, ud);
-}
-static unsigned enqueue(const char *url, const char *hdr, const char *post, NetCb cb, void *ud) {
-  return enqueue_t(url, hdr, post, 0, cb, ud);
-}
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud) {
-  return enqueue_t(url, NULL, NULL, timeoutMs, cb, ud);
+  return enqueue(url, NULL, NULL, NULL, (ReqOpts){ .timeoutMs = timeoutMs }, cb, ud);
 }
 unsigned net_get(const char *url, NetCb cb, void *ud) {
-  return enqueue(url, NULL, NULL, cb, ud);
+  return net_get_timeout(url, 0, cb, ud);
 }
 unsigned net_get_hdr(const char *url, const char *hdr, NetCb cb, void *ud) {
-  return enqueue(url, hdr, NULL, cb, ud);
+  return enqueue(url, hdr, NULL, NULL, (ReqOpts){ 0 }, cb, ud);
+}
+unsigned net_addon_get(const char *url, int timeoutMs, int bg, size_t maxBody, NetCb cb, void *ud) {
+  return enqueue(url, NULL, NULL, NULL,
+                 (ReqOpts){ .timeoutMs = timeoutMs, .bg = bg, .maxBody = maxBody, .addon = 1 }, cb, ud);
+}
+unsigned net_get_cached_json(const char *url, const char *hdr, const char *cacheKey, int timeoutMs, NetCb cb, void *ud) {
+  return enqueue(url, hdr, NULL, NULL, (ReqOpts){ .timeoutMs = timeoutMs, .cacheKey = cacheKey }, cb, ud);
 }
 unsigned net_size(const char *url, NetCb cb, void *ud) {
-  return enqueue_x(url, NULL, NULL, NULL, 10000, 1, 0, cb, ud);
+  return enqueue(url, NULL, NULL, NULL, (ReqOpts){ .timeoutMs = 10000, .size = 1 }, cb, ud);
 }
 unsigned net_resolve(const char *url, NetCb cb, void *ud) {
-  bgNext = 1;
-  return enqueue_x(url, NULL, NULL, NULL, 10000, 2, 0, cb, ud);
+  return enqueue(url, NULL, NULL, NULL, (ReqOpts){ .timeoutMs = 10000, .bg = 1, .size = 2 }, cb, ud);
 }
 unsigned net_get_bg(const char *url, int timeoutMs, NetCb cb, void *ud) {
-  bgNext = 1;
-  return enqueue_x(url, NULL, NULL, NULL, timeoutMs, 0, 0, cb, ud);
+  return net_get_bg_max(url, timeoutMs, 0, cb, ud);
 }
 unsigned net_get_bg_max(const char *url, int timeoutMs, size_t maxBody, NetCb cb, void *ud) {
-  bgNext = 1;
-  maxNext = maxBody;
-  return enqueue_x(url, NULL, NULL, NULL, timeoutMs, 0, 0, cb, ud);
+  return enqueue(url, NULL, NULL, NULL, (ReqOpts){ .timeoutMs = timeoutMs, .bg = 1, .maxBody = maxBody }, cb, ud);
 }
 unsigned net_post_bg(const char *url, const char *body, const char *contentType, const char *headers, int timeoutMs,
                      NetCb cb, void *ud) {
-  bgNext = 1;
-  return enqueue_c(url, headers, body ? body : "", contentType ? contentType : "", timeoutMs, cb, ud);
+  return enqueue(url, headers, body ? body : "", contentType ? contentType : "",
+                 (ReqOpts){ .timeoutMs = timeoutMs, .bg = 1 }, cb, ud);
 }
 unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud) {
   return net_account(url, NULL, json, 20000, cb, ud);
 }
 unsigned net_post_hdr_t(const char *url, const char *body, const char *contentType, const char *headers, int timeoutMs,
                         NetCb cb, void *ud) {
-  return enqueue_c(url, headers, body ? body : "", contentType ? contentType : "", timeoutMs, cb, ud);
+  return enqueue(url, headers, body ? body : "", contentType ? contentType : "",
+                 (ReqOpts){ .timeoutMs = timeoutMs }, cb, ud);
 }
 unsigned net_account(const char *url, const char *headers, const char *json, int timeoutMs, NetCb cb, void *ud) {
-  return enqueue_x(url, headers, json, "application/json", timeoutMs, 0, 1, cb, ud);
+  return enqueue(url, headers, json, "application/json",
+                 (ReqOpts){ .timeoutMs = timeoutMs, .noRedirect = 1 }, cb, ud);
 }
 /* Unlink under mu so a cancelled request can finish even when all workers are busy. */
 static int cancel_queued(unsigned id, Req **head, Req **tail) {
@@ -1421,6 +1679,30 @@ static int cancel_queued(unsigned id, Req **head, Req **tail) {
     return 1;
   }
   return 0;
+}
+/* A foreground reader can take a queued warm listing out of the preview lane.
+   Once a worker has picked it up the same transfer continues on that worker. */
+void net_promote_queued(unsigned id) {
+  pthread_mutex_lock(&mu);
+  Req *prev = NULL;
+  for (Req *r = bgQ; r; prev = r, r = r->next) {
+    if (r->id != id)
+      continue;
+    if (prev)
+      prev->next = r->next;
+    else
+      bgQ = r->next;
+    if (bgTail == r)
+      bgTail = prev;
+    r->bg = 0;
+    r->next = queue;
+    queue = r;
+    if (!queueTail)
+      queueTail = r;
+    pthread_cond_signal(&cv);
+    break;
+  }
+  pthread_mutex_unlock(&mu);
 }
 /* A running request finishes so its connection can be reused. */
 void net_cancel_queued(unsigned id) {
@@ -1514,6 +1796,10 @@ void net_json_free(cJSON *j) {
 }
 static const unsigned char *curBody;
 static cJSON *curJson;
+static int curAddonTimedOut;
+int net_addon_timed_out(void) {
+  return curAddonTimedOut;
+}
 cJSON *net_json(const unsigned char *body) {
   if (body && body == curBody && curJson) {
     cJSON *j = curJson;
@@ -1534,6 +1820,7 @@ void net_pump(void) {
     pthread_mutex_unlock(&mu);
     curBody = r->body;
     curJson = r->json;
+    curAddonTimedOut = !cancelled && r->addonTimedOut;
     r->json = NULL;
     {
       static int slowLog = -1;
@@ -1546,17 +1833,23 @@ void net_pump(void) {
         else
           r->cb(r->status, r->body ? r->body : (const unsigned char *)"", r->len, r->ud);
       }
-      if (slowLog && SDL_GetTicks() - tc0 > 6)
-        fprintf(stderr, "[netcb] %u ms for %.120s (%zu bytes)\n", SDL_GetTicks() - tc0, r->url, r->len);
+      if (slowLog && SDL_GetTicks() - tc0 > 6) {
+        char host[64];
+        url_host(r->url, host, sizeof host);
+        fprintf(stderr, "[netcb] %u ms for %s (%zu bytes)\n", SDL_GetTicks() - tc0,
+                host[0] ? host : "local response", r->len);
+      }
     } /* development: which answers cost a frame */
     if (curJson)
       net_json_free(curJson);
     curJson = NULL;
     curBody = NULL; /* the callback did not want the tree */
+    curAddonTimedOut = 0;
     free(r->url);
     free(r->hdr);
     free(r->post);
     free(r->ctype);
+    free(r->cacheKey);
     free(r->body);
     free(r);
     pthread_mutex_lock(&mu);
@@ -2195,11 +2488,7 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     f_easy_setopt(c, CURLOPT_SHARE, share); /* a reconnect then skips the DNS lookup and resumes TLS */
   if (caPath[0])
     f_easy_setopt(c, CURLOPT_CAINFO, caPath);
-  char eb[CURL_ERROR_SIZE];
-  eb[0] = 0;
-  f_easy_setopt(c, CURLOPT_ERRORBUFFER, eb);
   CURLcode rc = f_easy_perform(c);
-  f_easy_setopt(c, CURLOPT_ERRORBUFFER, (char *)NULL);
   long nc = 0;
   f_easy_getinfo(c, CURLINFO_NUM_CONNECTS, &nc);
   h->conns += nc;
@@ -2247,16 +2536,15 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   } /* a resolved address that moves on: the caller asks the addon again */
   {
     long rcnt = 0;
-    char *ip = NULL, *e = NULL, *l = NULL;
+    char *e = NULL, *l = NULL;
     f_easy_getinfo(c, CURLINFO_REDIRECT_COUNT, &rcnt);
-    f_easy_getinfo(c, CURLINFO_PRIMARY_IP, &ip);
     f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &e);
     f_easy_getinfo(c, CURLINFO_REDIRECT_URL, &l);
     char he[220], hl[220];
     url_host(e, he, sizeof he);
     url_host(l, hl, sizeof hl);
-    snprintf(h->why, sizeof h->why, "curl %d (%s), HTTP %d, %ld redirects, at %s%s%s, ip %s", (int)rc,
-             eb[0] ? eb : "no message", r.status, rcnt, he, hl[0] ? ", next " : "", hl, ip && ip[0] ? ip : "?");
+    snprintf(h->why, sizeof h->why, "curl %d, HTTP %d, %ld redirects, at %.80s%s%.80s", (int)rc,
+             r.status, rcnt, he, hl[0] ? ", next " : "", hl);
   }
   if (rc == CURLE_OPERATION_TIMEDOUT)
     return NR_TIMEOUT;

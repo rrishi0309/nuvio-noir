@@ -49,15 +49,15 @@
 #include "screens/confirmcard.h"
 #include "screens/welcome.h"
 #include "ui/qr.h"
-#define SET_FOCUS RGB(0xd9, 0xd9, 0xd9)
-#define SET_FOCUS_TEXT RGB(0x14, 0x14, 0x14)
-#define SET_GROUP WHITE_A(128)
+#define SET_FOCUS RGB(0xf2, 0xf6, 0xff)
+#define SET_FOCUS_TEXT RGB(0x0b, 0x12, 0x1d)
+#define SET_GROUP WHITE_A(172)
 #define SET_CATEGORY WHITE_A(217)
 #define SET_CURRENT WHITE_A(255)
 #define SET_ICON WHITE_A(179)
 #define SET_LABEL WHITE_A(230)
-#define SET_DESC WHITE_A(153)
-#define SET_VALUE WHITE_A(153)
+#define SET_DESC WHITE_A(174)
+#define SET_VALUE WHITE_A(203)
 #define SET_LOGOUT RGB(0xef, 0x8f, 0x8a)
 #define SET_LOGOUT_FOCUS RGB(0x72, 0x2a, 0x25)
 #define LOOK_H 156.0f
@@ -106,7 +106,9 @@ static const Opt ONLYO[] = { { "all", "Off" } }; /* Sources in these languages o
 /* a desktop (#44): how far the player reads ahead, and the interface's size */
 static const Opt BUFA[] = { { "0", "Standard" }, { "300", "Up to 5 minutes" }, { "600", "Up to 10 minutes" } };
 static const Opt POSC[] = { { "original", "Original posters" }, { "wide", "Cropped wide picture" } };
+#if SB_WINDOWED
 static const Opt UISC[] = { { "100", "100%" }, { "90", "90%" }, { "80", "80%" }, { "70", "70%" } };
+#endif
 static const Opt SVOL[] = { { "10", "10%" }, { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" },
                             { "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
 static const Opt COMMON_LANGUAGES[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
@@ -385,7 +387,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 static Setting playBase[13], playS[13];
 static Setting subsS[15];
 static Setting audS[5];
-static Setting lookS[8];
+static Setting lookS[9];
 static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
@@ -1050,7 +1052,7 @@ static int rank_refresh(void) {
   if (!strcmp(sig, rankSig))
     return 0;
   snprintf(rankSig, sizeof rankSig, "%s", sig);
-  char nm[96], a[200], b[200], c[200], sum[320], rest[240];
+  char nm[96], a[200], b[200], c[200], sum[672], rest[240];
   rank_name(nm, sizeof nm);
   int orig = rank_orig();
   snprintf(a, sizeof a, "%s", orig ? T("Prefer the original language") : T1("Prefer {lang} audio", "lang", nm));
@@ -1371,7 +1373,7 @@ static void build(void) {
   set_s(&prefBase[PB_QUAL], "prefQuality", "Source quality",
         "Unticked types are only played when nothing else is found", QUALO, 4, QUAL_ALL);
   set_s(&prefBase[PB_TYPE], "prefStreamType", "Stream type",
-        "Debrid only never autoplays P2P. They stay in the list", STYPEO, 3, "both");
+        "Debrid only blocks P2P playback", STYPEO, 3, "both");
   set_s(&prefBase[PB_ONLY], "streamOnly", "Sources in these languages only",
         "Tick the languages to list and play. Sources that name no language, or are multi-audio, stay", ONLYO, 1, "all");
   /* Appearance, row by row: Screensaver only where there is one (a TV), Interface size only on a desktop */
@@ -1381,6 +1383,8 @@ static void build(void) {
   set_s(&lookS[nlook++], "posterCards", "Poster cards",
         "The posters your addons give, or each title\xe2\x80\x99s wide picture cut to fit the card", POSC, 2,
         "original");
+  set_s(&lookS[nlook++], "posterRatings", "Poster ratings", "Show IMDb or TMDB scores supplied with posters",
+        OO, 2, "true");
   set_s(&lookS[nlook++], "posterShine", "Card shine", "The light that sweeps across a focused card", OO, 2, "true");
   set_s(&lookS[nlook++], "catalogueTab", "Catalogue tab",
         "Collections and your addons\xe2\x80\x99 catalogues in their own tab", OO, 2, "true");
@@ -2091,9 +2095,9 @@ static void hl_to(Hl *p, float y, float h, int on, uint32_t col) {
       tween_set(&p->h, h);
       tween_set(&p->in, hlIn);
     } else {
-      tween_to(&p->y, y, 0.24f, EASE_SNAP);
-      tween_to(&p->h, h, 0.24f, EASE_SNAP);
-      tween_to(&p->in, hlIn, 0.24f, EASE_SNAP);
+      tween_to(&p->y, y, 0.27f, GLIDE_EASE);
+      tween_to(&p->h, h, 0.27f, GLIDE_EASE);
+      tween_to(&p->in, hlIn, 0.27f, GLIDE_EASE);
     }
   }
   if (col != p->to) {
@@ -2976,6 +2980,7 @@ static void preview_look(float x, float y, float w, const char *mode) {
 }
 /* About: the app's icon, name, version and update state, then what the new version brings */
 #define AB_ICO 140.0f
+#define TMDB_ACK "This product uses the TMDB API but is not endorsed or certified by TMDB."
 static float about_hd(void) {
   float b = text_line_height(46) + 4 + text_line_height(28) + 14 + 16 + text_line_height(26);
   return b > AB_ICO ? b : AB_ICO;
@@ -2989,7 +2994,7 @@ static float about_h(void) {
   ser = update_serial();
   lang = i18n_lang();
   int n = update_note_count();
-  h = 28 + about_hd() + 28;
+  h = 28 + about_hd() + 14 + 30 * text_wrap_count(TMDB_ACK, CLW - 60, 3, 22, TEXT_READING, 0) + 28;
   if (n) {
     h += 22 + 20 + text_line_height(26) + 12;
     for (int i = 0; i < n; i++)
@@ -3054,10 +3059,13 @@ static void preview_about(float x, float y, float w) {
               0, ALIGN_LEFT);
     hit_add(wx, ty, ww, sh, wn_focus, wn_act, 0, 0);
   }
+  float ny = y + 28 + about_hd() + 14;
+  text_draw_wrapped(TMDB_ACK, rtl ? x + w - 30 : x + 30, ny, w - 60, 3, 22, TEXT_READING,
+                    WHITE_A(180), 0, al, 30);
   int n = update_note_count();
   if (!n)
     return;
-  float ny = y + 28 + about_hd() + 22;
+  ny += 30 * text_wrap_count(TMDB_ACK, w - 60, 3, 22, TEXT_READING, 0) + 22;
   gfx_rect(x + 30, ny, w - 60, 1, WHITE_A(20));
   ny += 20;
   text_draw(T1("What’s new in {v}", "v", av), rtl ? x + w - 30 : x + 30, ny, 26, 600, WHITE_A(230), 0, w - 60, al);
@@ -3620,6 +3628,10 @@ static void draw(void) {
   /* ---- the categories ---- */
   float cx = MX(WX, CATW);
   gfx_offset_push(0, fy);
+  gfx_opacity_push(fa);
+  gfx_rrect_v(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, RGB(30, 37, 52), RGB(17, 21, 31));
+  gfx_ring(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, 1.5f, WHITE_A(23));
+  gfx_opacity_pop();
   gfx_clip_push(cx, WY, CATW, COLH);
   gfx_opacity_push(fa);
   gfx_offset_push(0, WY + S.catsY.v);
@@ -3664,6 +3676,10 @@ static void draw(void) {
     gfx_opacity_pop();
   }
   gfx_offset_pop();
+  if (S.catsY.v < -.5f)
+    gfx_rrect_v(cx, WY, CATW, 30, 0, RGB(30, 37, 52), RGBA(30, 37, 52, 0));
+  if (S.catY[ncat - 1] + S.catsY.v + 64 > COLH + 2)
+    gfx_rrect_v(cx, WY + COLH - 44, CATW, 44, 0, RGBA(17, 21, 31, 0), RGB(17, 21, 31));
   gfx_clip_pop();
 #if SB_PRECISE_POINTER_NAV
   if (S.zone != 2)
@@ -3691,7 +3707,7 @@ static void draw(void) {
       gfx_opacity_push(oe);
       gfx_offset_push(0, 14 * S.optsDir * (1 - oe));
     }
-    line(T(c->lb), rtl ? clx + CLW - 24 : clx + 24, 0, HEADH, 40, 700, SET_CURRENT, -0.5f, CLW - 48, al);
+    line(T(c->lb), rtl ? clx + CLW - 24 : clx + 24, 0, HEADH, 44, TEXT_DISPLAY, SET_CURRENT, -1.25f, CLW - 48, al);
     float y = HEADH + 18;
     if (c->prev) {
       if (!strcmp(c->prev, "about"))

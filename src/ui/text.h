@@ -20,6 +20,11 @@ enum {
   ALIGN_END = 4
 }; /* START/END follow the UI direction */
 
+/* Named weights also key the width, wrap and raster caches. Keep the
+   same role at measurement and paint, including shared title marks. */
+enum { TEXT_DISPLAY = 730, TEXT_READING = 450 };
+#define TITLE_TRACK (-2.35f)
+
 /* Font choice for the subtitle renderer, carried through the text caches as a distinct weight. */
 enum { TEXT_ATKINSON_SEMIBOLD = 1600 };
 

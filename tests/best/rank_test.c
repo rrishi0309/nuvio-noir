@@ -228,7 +228,7 @@ int main(void) {
     want("90 Mbps, 150 min: the same (lang)", pick("lang", "", "hin", rep, 4), 1);
     want("90 Mbps, 150 min: the same (custom res,lang)", pick("custom", "res,lang", "hin", rep, 4), 1);
     lineMbps = 300;
-    want("300 Mbps: the 58 GB remux carries (picture)", pick("picture", "", "hin", rep, 4), 0);
+    want("300 Mbps: the TV still prefers DD+ Atmos (picture)", pick("picture", "", "hin", rep, 4), 1);
     want("300 Mbps: the 58 GB remux carries (lang)", pick("lang", "", "hin", rep, 4), 0);
     /* nothing at 4K fits: the lighter 1080p in the same language (the fit comes before the resolution) */
     lineMbps = 90;
@@ -387,6 +387,14 @@ int main(void) {
     best_rate(&st[0], tvc, lineMbps, 100, &r);
     best_badge(&r, NULL, badge, sizeof badge);
     want("badge P2P", !strcmp(badge, "1080p \xc2\xb7 WEB \xc2\xb7 P2P"), 1);
+    Stream cache[2] = { mk("Comet", "Movie 2160p WEB-DL DD+ Atmos", 10, 0),
+                        mk("StremThru", "⚡ [TB⚡]\nMovie 2160p WEB-DL DD+ Atmos", 10, 0) };
+    want("picture: cached debrid beats an otherwise equal unknown link", pick("picture", "", NULL, cache, 2), 1);
+    want("custom direct: the same formatter cache flag", pick("custom", "direct", NULL, cache, 2), 1);
+    cache[1].cache = STREAM_CACHE_PENDING;
+    want("explicit pending overrides the cached label", pick("picture", "", NULL, cache, 2), 0);
+    cache[0].cache = STREAM_CACHE_PENDING;
+    want("pending rows cannot autoplay", pick("picture", "", NULL, cache, 2), -1);
   }
   /* the setting's parser */
   order("lang,res,quality,size,direct,addon", "lang,res,quality,size,direct,addon");

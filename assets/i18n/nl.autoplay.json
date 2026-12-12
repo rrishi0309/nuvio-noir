@@ -43,7 +43,7 @@
  "Debrid and P2P": "Debrid en P2P",
  "Debrid only": "Alleen Debrid",
  "Prefer P2P": "P2P voorrang geven",
- "Debrid only never autoplays P2P. They stay in the list": "Alleen Debrid speelt nooit P2P automatisch af. Ze blijven in de lijst",
+ "Debrid only blocks P2P playback": "Alleen Debrid blokkeert P2P-weergave",
  "Stream type": "Streamtype",
  "Play automatically": "Automatisch afspelen",
  "Over a higher resolution": "Boven een hogere resolutie",

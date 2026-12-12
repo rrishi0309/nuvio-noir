@@ -5,6 +5,7 @@
    source, size (with the running time: its bitrate), seeds. Debrid files are taken at the best quality the
    TV and the line carry, P2P streams need live peers. The scoring is the web app's, number for number. */
 #include "core/best.h"
+#include "core/playpolicy.h"
 #include "core/soundpath.h"
 #include "core/i18n.h"
 #include <stdio.h>
@@ -153,7 +154,7 @@ static void fold_label(const char *s, char *out, size_t cap, int joined) {
   if (!cap)
     return;
   size_t o = 0;
-  int units = 0, space = 0, folded = 0;
+  int space = 0, folded = 0;
   const unsigned char *p = (const unsigned char *)s;
   while (*p) {
     uint32_t cp;
@@ -168,14 +169,15 @@ static void fold_label(const char *s, char *out, size_t cap, int joined) {
       p += n;
       continue;
     }
-    if (folded && (cp == 0xfe0e || cp == 0xfe0f)) {
+    if ((cp >= 0x200b && cp <= 0x200f) || (cp == 0xfeff) ||
+        (folded && (cp == 0xfe0e || cp == 0xfe0f))) {
       p += n;
       continue;
     }
-    char a = n == 1 ? (char)cp : fold_char(cp);
+    char a = n == 1 ? (char)cp : label_space(cp) ? ' ' : fold_char(cp);
     folded = n > 1 && a != 0;
-    int u = (n == 4 ? 2 : 1) + space, bytes = a ? 1 : n;
-    if (o + (size_t)(bytes + space) >= cap || (joined && units + u > 600))
+    int bytes = a ? 1 : n;
+    if (o + (size_t)(bytes + space) >= cap)
       break;
     if (space)
       out[o++] = ' ';
@@ -186,7 +188,6 @@ static void fold_label(const char *s, char *out, size_t cap, int joined) {
       o += (size_t)n;
     }
     p += n;
-    units += u;
     space = 0;
   }
   out[o] = 0;
@@ -194,27 +195,70 @@ static void fold_label(const char *s, char *out, size_t cap, int joined) {
 static void lower(const char *s, char *out, size_t cap) {
   fold_label(s, out, cap, 0);
 }
-StreamCache best_stream_cache_label(const char *name, const char *description) {
-  char raw[sizeof((Stream *)0)->name + sizeof((Stream *)0)->title], label[sizeof raw];
-  snprintf(raw, sizeof raw, "%s %s", name, description);
-  lower(raw, label, sizeof label);
-  if (has_word(label, "uncached") || strstr(label, "not cached") || strstr(label, "needs to download") ||
-      strstr(label, "download]") || strstr(label, "\xe2\x8f\xb3") || strstr(label, "\xe2\x8c\x9b"))
-    return STREAM_CACHE_PENDING;
-  int ready = has_word(label, "cached") || strstr(label, "\xe2\x9a\xa1");
+static StreamCache cache_label(const char *raw, const char **service) {
+  char label[sizeof((Stream *)0)->name + sizeof((Stream *)0)->title + sizeof((Stream *)0)->labelTitle];
+  fold_label(raw, label, sizeof label, 1);
+  for (char *p = label; *p; p++)
+    if (*p >= 'A' && *p <= 'Z')
+      *p += 'a' - 'A';
+  int pending = has_word(label, "uncached") || strstr(label, "not cached") || strstr(label, "not-cached") ||
+                strstr(label, "needs to download") || strstr(label, "download]") ||
+                strstr(label, "⏳") || strstr(label, "⌛");
+  int ready = has_word(label, "cached") || has_word(label, "instant") || strstr(label, "⚡");
   for (const char *p = label; (p = strchr(p, '[')); p++) {
-    int n = 0;
-    while (p[1 + n] >= 'a' && p[1 + n] <= 'z')
-      n++;
+    size_t n = strspn(p + 1, "abcdefghijklmnopqrstuvwxyz");
     if (n < 2 || n > 3)
       continue;
     const char *tag = p + 1 + n;
-    if (!strncmp(tag, "\xe2\xac\x87]", 4) || !strncmp(tag, "\xe2\xac\x87\xef\xb8\x8f]", 7))
-      return STREAM_CACHE_PENDING;
-    if (tag[0] == '+' && tag[1] == ']')
+    if (*tag == '+' && tag[1] == ']')
       ready = 1;
+    if (!strncmp(tag, "⬇]", strlen("⬇]")) || !strncmp(tag, "⬇️]", strlen("⬇️]")))
+      pending = 1;
   }
-  return ready ? STREAM_CACHE_READY : STREAM_CACHE_UNKNOWN;
+  static const char *const codes[] = { "RD", "AD", "PM", "TB", "DL", "ED", "OC" };
+  for (size_t i = 0; i < sizeof codes / sizeof *codes; i++) {
+    for (const char *p = label; (p = strcasestr(p, codes[i])); p += 2) {
+      if (!word_at(label, p, 2, 1, 1))
+        continue;
+      const char *tag = p + 2 + strspn(p + 2, " \t");
+      int bracket = p > label && p[-1] == '[';
+      if (!strncmp(tag, "⬇", strlen("⬇")) || (bracket && *tag == '-' && tag[1] == ']'))
+        pending = 1;
+      if (*tag == '+' || !strncmp(tag, "⚡", strlen("⚡")))
+        ready = 1, *service = codes[i];
+      else if (bracket && *tag == ']' && !*service)
+        *service = codes[i]; /* a leading bolt or explicit cached flag can supply the status */
+    }
+  }
+  return pending ? STREAM_CACHE_PENDING : ready ? STREAM_CACHE_READY : STREAM_CACHE_UNKNOWN;
+}
+StreamCache best_stream_cache_label(const char *name, const char *description) {
+  char raw[sizeof((Stream *)0)->name + sizeof((Stream *)0)->title];
+  snprintf(raw, sizeof raw, "%s %s", name, description);
+  const char *service = NULL;
+  return cache_label(raw, &service);
+}
+StreamCache best_stream_cache(const Stream *s, char *service, size_t cap) {
+  if (service && cap)
+    service[0] = 0;
+  if (s->p2p || (strncasecmp(s->url, "http://", 7) && strncasecmp(s->url, "https://", 8)))
+    return STREAM_CACHE_UNKNOWN;
+  StreamCache cache = s->cache;
+  if (cache == STREAM_CACHE_PENDING || (cache == STREAM_CACHE_READY && (!service || !cap)))
+    return cache;
+  char raw[sizeof s->name + sizeof s->title + sizeof s->labelTitle];
+  snprintf(raw, sizeof raw, "%s %s %s", s->name, s->title, s->labelTitle);
+  const char *code = NULL;
+  StreamCache read = cache_label(raw, &code);
+  if (cache == STREAM_CACHE_UNKNOWN)
+    cache = read;
+  if (cache == STREAM_CACHE_READY && service && cap) {
+    if (code && read != STREAM_CACHE_PENDING)
+      snprintf(service, cap, "%s+", code);
+    else
+      snprintf(service, cap, "Instant");
+  }
+  return cache;
 }
 static void blank(char *s, const char *set) {
   for (; *s; s++)
@@ -230,16 +274,17 @@ static const char *opt_sp_dash(const char *p) {
   return p;
 }
 
-/* The addon's text for parsing: folded letter styles and spaces, at most 600 UTF-16 units of input. */
+/* The addon's text for parsing, with folded letter styles and spaces. */
 void best_stream_info(const Stream *s, char *out, size_t cap) {
-  char raw[1200];
-  snprintf(raw, sizeof raw, "%s %s %s", s->name[0] ? s->name : s->addon, s->title, s->filename);
+  char raw[sizeof s->name + sizeof s->title + sizeof s->filename + sizeof s->labelTitle];
+  snprintf(raw, sizeof raw, "%s %s %s %s", s->name[0] ? s->name : s->addon, s->title, s->filename, s->labelTitle);
   fold_label(raw, out, cap, 1);
 }
 
 const char *best_res_of(const char *label) {
   char s[2048];
   lower(label, s, sizeof s);
+  blank(s, "_");
   if (strstr(s, "2160p") || has_word(s, "4k") || has_word(s, "uhd"))
     return "4K";
   if (strstr(s, "1440p") || has_word(s, "2k"))
@@ -256,19 +301,58 @@ const char *best_res_of(const char *label) {
    are the profile tags ("HDR.DVP8" is a hybrid), whole words as "dv" is: "dvp" inside another word never counts */
 static int dv_named(const char *s) {
   return has_word(s, "dv") || has_word(s, "dovi") || has_word(s, "dolby vision") || has_word(s, "dolbyvision") ||
-         has_word(s, "dvp5") || has_word(s, "dvp7") || has_word(s, "dvp8");
+         has_word(s, "dvp5") || has_word(s, "dvp7") || has_word(s, "dvp8") || has_word(s, "dvhe") || has_word(s, "dvh1");
+}
+int best_dv_profile(const char *label) {
+  char text[2048];
+  lower(label, text, sizeof text);
+  blank(text, "_");
+  for (const char *p = text; *p; p++) {
+    if (p != text && wch((unsigned char)p[-1]))
+      continue;
+    if ((!strncmp(p, "dvhe.0", 6) || !strncmp(p, "dvh1.0", 6)) &&
+        (p[6] == '5' || p[6] == '7' || p[6] == '8') && !wch((unsigned char)p[7]))
+      return p[6] - '0'; /* The trailing number is a codec level, not compatibility ID. */
+  }
+  static const char *const tags[] = { "dolby vision", "dolby.vision", "dolbyvision", "dovi", "dv" };
+  for (size_t i = 0; i < sizeof tags / sizeof *tags; i++) {
+    size_t n = strlen(tags[i]);
+    for (const char *p = text; (p = strstr(p, tags[i])); p += n) {
+      if (!word_at(text, p, n, 1, 0))
+        continue;
+      const char *q = p + n;
+      if (*q == 'p' && is_dig((unsigned char)q[1])) {
+        q++;
+      } else {
+        if (wch((unsigned char)*q))
+          continue;
+        q += strspn(q, " .-:(");
+        if (!strncmp(q, "profile", 7))
+          q += 7 + strspn(q + 7, " .-:(");
+        if (*q == 'p')
+          q += 1 + strspn(q + 1, " .-:(");
+      }
+      if (*q != '5' && *q != '7' && *q != '8')
+        continue;
+      if (*q == '8' && q[1] == '.' && (q[2] == '1' || q[2] == '4') && !wch((unsigned char)q[3]))
+        return 80 + q[2] - '0';
+      if (!wch((unsigned char)q[1]) && (q[1] != '.' || !is_dig((unsigned char)q[2])))
+        return *q - '0';
+    }
+  }
+  return 0;
 }
 /* an HDR word, not the letters ("HDRip" is a source): the picture a TV without Dolby Vision falls back to */
 static int hdr_base_named(const char *s) {
-  return has_word(s, "hdr") || has_word(s, "hdr10") || has_word(s, "hdr10plus") || find_w(s, "hdr10p", 0, 1);
+  return has_word(s, "hdr") || has_word(s, "hdr10") || has_word(s, "hdr10plus") || has_word(s, "hdr10p");
 }
 void best_hdr_of(const char *label, char *out, size_t cap) {
   char s[2048];
   lower(label, s, sizeof s);
   blank(s, "._");
   int dv = dv_named(s);
-  const char *h = (strstr(s, "hdr10+") || strstr(s, "hdr10 +") || strstr(s, "hdr10plus") || strstr(s, "hdr10 plus") ||
-                   find_w(s, "hdr10p", 0, 1))
+  const char *h = (find_w(s, "hdr10+", 1, 0) || find_w(s, "hdr10 +", 1, 0) || has_word(s, "hdr10plus") ||
+                   has_word(s, "hdr10 plus") || has_word(s, "hdr10p"))
                       ? "HDR10+"
                   : has_word(s, "hdr10")        ? "HDR10"
                   : (has_word(s, "hdr") && !dv) ? "HDR"
@@ -323,11 +407,13 @@ static int codec_ch(const char *s, const char *w, int bounds) {
 }
 static const char *ddplus_at(const char *s) {
   const char *first = NULL;
-  static const char *const names[] = { "ddp", "dd+", "eac3", "e-ac3", "eac-3", "e-ac-3", "ec-3", "dolby digital plus" };
+  static const char *const names[] = {
+    "ddpa", "ddp", "dd+", "eac3", "e-ac3", "eac-3", "e-ac-3", "ec-3", "dolby digital plus"
+  };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     size_t n = strlen(names[i]);
     for (const char *p = s; (p = strstr(p, names[i])); p += n)
-      if (word_at(s, p, n, 1, 0)) {
+      if (word_at(s, p, n, 1, 0) && (!wch((unsigned char)p[n]) || is_dig((unsigned char)p[n]))) {
         if (!first || p < first)
           first = p;
         break;
@@ -339,10 +425,11 @@ void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048];
   lower(label, s, sizeof s);
   blank(s, "._");
-  const char *au = "";
-  if (strstr(s, "truehd"))
+  const char *au = "", *start = s, *plus = ddplus_at(s), *truehd = strstr(s, "truehd");
+  if (truehd) {
     au = "TrueHD";
-  else if (dts_then(s, "x", 1) || has_word(s, "dts:x"))
+    start = truehd;
+  } else if (dts_then(s, "x", 1) || has_word(s, "dts:x"))
     au = "DTS:X";
   else if (dts_hd_ma(s) || dts_then(s, "ma", 1))
     au = "DTS-HD MA";
@@ -350,9 +437,10 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "DTS-HD";
   else if (has_word(s, "dts"))
     au = "DTS";
-  else if (ddplus_at(s))
+  else if (plus) {
     au = "EAC3";
-  else if (has_word(s, "dd") || codec_ch(s, "dd", 1) || has_word(s, "ac3") || has_word(s, "ac-3") ||
+    start = plus;
+  } else if (has_word(s, "dd") || codec_ch(s, "dd", 1) || has_word(s, "ac3") || has_word(s, "ac-3") ||
            strstr(s, "dolby digital"))
     au = "AC3";
   else if (has_word(s, "aac") || codec_ch(s, "aac", 0) || strstr(s, "aac2"))
@@ -363,16 +451,48 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "FLAC";
   else if (has_word(s, "mp3"))
     au = "MP3";
-  int atmos = has_word(s, "atmos") ||
-              (!strcmp(au, "EAC3") && (has_word(s, "joc") || has_word(s, "ddpa") || codec_ch(s, "ddpa", 1)));
+  else if (has_word(s, "lpcm") || has_word(s, "pcm"))
+    au = "LPCM";
+  else if (has_word(s, "vorbis"))
+    au = "Vorbis";
+  char track[2048];
+  if (truehd || plus) {
+    size_t len = strcspn(start, "/|;\n,[]");
+    size_t codecLen = !strncmp(start, "e-ac-3", 6) ? 6 : !strncmp(start, "e-ac3", 5) ? 5 : 1;
+    for (size_t i = codecLen; i < len; i++) {
+      const char *q = start + i;
+      if (!strncmp(q, " + ", 3) || (!wch((unsigned char)q[-1]) &&
+          (!strncmp(q, "aac", 3) ||
+           !strncmp(q, "truehd", 6) || !strncmp(q, "ac3", 3) || !strncmp(q, "ddp", 3) ||
+           !strncmp(q, "dd+", 3) || !strncmp(q, "eac3", 4) || !strncmp(q, "e-ac-3", 6) ||
+           !strncmp(q, "ac-3", 4) || !strncmp(q, "dd ", 3) || !strncmp(q, "dd5", 3) ||
+           !strncmp(q, "dts", 3) || !strncmp(q, "opus", 4) || !strncmp(q, "flac", 4) ||
+           !strncmp(q, "mp3", 3) || !strncmp(q, "pcm", 3) || !strncmp(q, "lpcm", 4) ||
+           !strncmp(q, "vorbis", 6)))) {
+        len = i;
+        break;
+      }
+    }
+    memcpy(track, start, len);
+    track[len] = 0;
+    start = track;
+  }
+  int atmos = (!*au || !strcmp(au, "EAC3") || !strcmp(au, "TrueHD")) && has_word(start, "atmos");
+  atmos |= !strcmp(au, "EAC3") && (has_word(start, "joc") || has_word(start, "ddpa") || codec_ch(start, "ddpa", 1));
   char a[24];
   snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
-  /* channels: the first "5 1" not glued to another number */
+  /* Start at the named Dolby codec so a preceding DV profile or size can't become its channel count. */
   char ch[8] = "";
   if (*a)
-    for (const char *p = s; *p; p++)
-      if (p[0] >= '1' && p[0] <= '9' && (p == s || (!is_dig((unsigned char)p[-1]) && p[-1] != '.')) &&
-          (p[1] == ' ' || p[1] == '.') && (p[2] == '0' || p[2] == '1') && !is_dig((unsigned char)p[3])) {
+    for (const char *p = start; *p; p++)
+      if (p[0] >= '1' && p[0] <= '9' && (p == start || !is_dig((unsigned char)p[-1])) &&
+          p[1] == ' ' && (p[2] == '0' || p[2] == '1') && !is_dig((unsigned char)p[3])) {
+        if (p[0] == '8' && p[2] == '1' && best_dv_profile(label) == 81)
+          continue;
+        const char *unit = p + 3 + strspn(p + 3, " ");
+        if (!strncmp(unit, "gb", 2) || !strncmp(unit, "gib", 3) ||
+            !strncmp(unit, "mb", 2) || !strncmp(unit, "mib", 3))
+          continue;
         snprintf(ch, sizeof ch, "%c.%c", p[0], p[2]);
         break;
       }
@@ -494,7 +614,7 @@ static void to_fixed1(double v, char *out, size_t cap) {
   snprintf(b, sizeof b, "%.20f", v);
   char *d = strchr(b, '.');
   if (!d) {
-    snprintf(out, cap, "%s.0", b);
+    snprintf(out, cap, "%.60s.0", b);
     return;
   }
   int up = d[2] >= '5';
@@ -598,33 +718,33 @@ static const struct {
   const char *code, *w[9], *flag, *flag2;
   int indian; /* the India flag names Hindi only when no other Indian language is named */
 } LANG[] = {
-  { "eng", { "english", "eng", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xa7", "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8" },
+  { "eng", { "english", "eng", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xa7", "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8", 0 },
   { "fre",
     { "french", "fre", "fra", "vf", "vff", "vfq", "vfi", "truefrench", "francais" },
     "\xf0\x9f\x87\xab\xf0\x9f\x87\xb7",
-    NULL },
+    NULL, 0 },
   { "spa",
     { "spanish", "spa", "esp", "castellano", "latino", "espanol", NULL },
     "\xf0\x9f\x87\xaa\xf0\x9f\x87\xb8",
-    "\xf0\x9f\x87\xb2\xf0\x9f\x87\xbd" },
-  { "ger", { "german", "ger", "deu", "deutsch", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xaa", NULL },
-  { "ita", { "italian", "ita", "italiano", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb9", NULL },
+    "\xf0\x9f\x87\xb2\xf0\x9f\x87\xbd", 0 },
+  { "ger", { "german", "ger", "deu", "deutsch", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xaa", NULL, 0 },
+  { "ita", { "italian", "ita", "italiano", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb9", NULL, 0 },
   { "por",
     { "portuguese", "por", "dublado", "portugues", NULL },
     "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb9",
-    "\xf0\x9f\x87\xa7\xf0\x9f\x87\xb7" },
-  { "rus", { "russian", "rus", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xba", NULL },
-  { "ukr", { "ukrainian", "ukr", NULL }, "\xf0\x9f\x87\xba\xf0\x9f\x87\xa6", NULL },
-  { "pol", { "polish", "pol", "lektor", NULL }, "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb1", NULL },
-  { "tur", { "turkish", "tur", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xb7", NULL },
-  { "ara", { "arabic", "ara", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xa6", NULL },
-  { "dut", { "dutch", "nld", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb1", NULL },
+    "\xf0\x9f\x87\xa7\xf0\x9f\x87\xb7", 0 },
+  { "rus", { "russian", "rus", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xba", NULL, 0 },
+  { "ukr", { "ukrainian", "ukr", NULL }, "\xf0\x9f\x87\xba\xf0\x9f\x87\xa6", NULL, 0 },
+  { "pol", { "polish", "pol", "lektor", NULL }, "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb1", NULL, 0 },
+  { "tur", { "turkish", "tur", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xb7", NULL, 0 },
+  { "ara", { "arabic", "ara", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xa6", NULL, 0 },
+  { "dut", { "dutch", "nld", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb1", NULL, 0 },
   { "hin", { "hindi", "hin", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb3", NULL, 1 },
-  { "jpn", { "japanese", "jpn", NULL }, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5", NULL },
-  { "kor", { "korean", "kor", NULL }, "\xf0\x9f\x87\xb0\xf0\x9f\x87\xb7", NULL },
-  { "chi", { "chinese", "chi", "mandarin", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3", NULL },
-  { "swe", { "swedish", "swe", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xaa", NULL },
-  { "heb", { "hebrew", "heb", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb1", NULL },
+  { "jpn", { "japanese", "jpn", NULL }, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5", NULL, 0 },
+  { "kor", { "korean", "kor", NULL }, "\xf0\x9f\x87\xb0\xf0\x9f\x87\xb7", NULL, 0 },
+  { "chi", { "chinese", "chi", "mandarin", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3", NULL, 0 },
+  { "swe", { "swedish", "swe", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xaa", NULL, 0 },
+  { "heb", { "hebrew", "heb", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb1", NULL, 0 },
   /* the rest by their full names only: their short tags (tam, tel, mal, kan...) are ordinary words and names */
   { "tam", { "tamil", NULL }, NULL, NULL, 1 },
   { "tel", { "telugu", NULL }, NULL, NULL, 1 },
@@ -633,16 +753,16 @@ static const struct {
   { "ben", { "bengali", "bangla", NULL }, NULL, NULL, 1 },
   { "mar", { "marathi", NULL }, NULL, NULL, 1 },
   { "pan", { "punjabi", NULL }, NULL, NULL, 1 },
-  { "tha", { "thai", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xad", NULL },
-  { "ind", { "indonesian", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xa9", NULL },
-  { "vie", { "vietnamese", NULL }, "\xf0\x9f\x87\xbb\xf0\x9f\x87\xb3", NULL },
-  { "dan", { "danish", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xb0", NULL },
-  { "nor", { "norwegian", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb4", NULL },
-  { "fin", { "finnish", NULL }, "\xf0\x9f\x87\xab\xf0\x9f\x87\xae", NULL },
-  { "gre", { "greek", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xb7", NULL },
-  { "cze", { "czech", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xbf", NULL },
-  { "hun", { "hungarian", NULL }, "\xf0\x9f\x87\xad\xf0\x9f\x87\xba", NULL },
-  { "rum", { "romanian", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xb4", NULL }
+  { "tha", { "thai", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xad", NULL, 0 },
+  { "ind", { "indonesian", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xa9", NULL, 0 },
+  { "vie", { "vietnamese", NULL }, "\xf0\x9f\x87\xbb\xf0\x9f\x87\xb3", NULL, 0 },
+  { "dan", { "danish", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xb0", NULL, 0 },
+  { "nor", { "norwegian", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb4", NULL, 0 },
+  { "fin", { "finnish", NULL }, "\xf0\x9f\x87\xab\xf0\x9f\x87\xae", NULL, 0 },
+  { "gre", { "greek", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xb7", NULL, 0 },
+  { "cze", { "czech", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xbf", NULL, 0 },
+  { "hun", { "hungarian", NULL }, "\xf0\x9f\x87\xad\xf0\x9f\x87\xba", NULL, 0 },
+  { "rum", { "romanian", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xb4", NULL, 0 }
 };
 #define NLANG (int)(sizeof LANG / sizeof LANG[0])
 #define NLANG_WEB 18 /* the web app's own languages: the old pair reads only these, as it does */
@@ -884,7 +1004,7 @@ static int ceiling_of(const TvCaps *c, const BestOrder *o) {
   return o && o->res > 0 && o->res < panel ? o->res : panel;
 }
 static int is_p2p(const Stream *s) {
-  return s->p2p || !strncmp(s->url, "p2p://", 6);
+  return sb_playback_p2p(s);
 }
 static unsigned qmask_of(const BestOrder *o) {
   unsigned m = o ? o->qmask & 15u : 0;
@@ -912,22 +1032,18 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   for (size_t i = 0; i < sizeof CAM / sizeof CAM[0]; i++)
     if (has_word(l, CAM[i]))
       return 0;
-  if (!p2p) {
-    char nt[1100], raw[1100];
-    snprintf(raw, sizeof raw, "%s %s", s->name, s->title);
-    lower(raw, nt, sizeof nt); /* debrid, not in the cloud yet */
-    if (strstr(nt, "download]") || strstr(nt, "uncached") || strstr(nt, "needs to download") ||
-        strstr(nt, "\xe2\x8f\xb3"))
-      return 0;
-  }
+  StreamCache cache = best_stream_cache(s, NULL, 0);
+  if (cache == STREAM_CACHE_PENDING)
+    return 0;
   int sd = p2p ? seeds_of(t) : -1;
   if (p2p && sd >= 0 && sd < 8)
     return 0; /* a P2P stream needs a healthy swarm: a thin one stalls */
-  const char *rl = best_res_of(t);
+  StreamFormat fmt;
+  best_stream_format(s, &fmt);
+  const char *rl = fmt.res;
   int r = res_n(rl), rr = r ? r : 720;
-  char hd[32], au[32], a0[32];
-  best_hdr_of(t, hd, sizeof hd);
-  best_audio_of(t, au, sizeof au);
+  const char *hd = fmt.hdr, *au = fmt.audio;
+  char a0[32];
   snprintf(a0, sizeof a0, "%s", au);
   {
     char *sp = strchr(a0, ' ');
@@ -939,18 +1055,18 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   double sc = by_res(rr, 400, 340, 300, 200, 80);
   if (!r)
     sc -= 40;
-  int qrank = quality_rank(l);
+  int qrank = !strcmp(fmt.source, "REMUX") ? 4 : !strcmp(fmt.source, "Blu-ray") ? 3 :
+              !strcmp(fmt.source, "WEB") ? 2 : !strcmp(fmt.source, "HDTV");
   static const int QSC[] = { 0, 4, 20, 24, 30 };
   sc += QSC[qrank];
-  if (hd[0])
+  if (hd[0] && strcmp(hd, "SDR"))
     sc += c->hdr ? 12 : -10;
-  int dv = dv_named(l), hdrBase = hdr_base_named(l);
+  int dv = !strncmp(hd, "DV", 2), hdrBase = fmt.hdrBase;
   int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL, dm = best_dts_mode();
   int thd = codec == SOUND_TRUEHD, truehdPass = sound_codec_passes(codec, c->pass);
-  int otherProfile = has_word(l, "dvp5") || has_word(l, "p5") || has_word(l, "dvp8") || has_word(l, "p8");
-  int profile7 = has_word(l, "dvp7") || has_word(l, "p7") ||
-                 (!otherProfile && (qrank == 4 || has_word(l, "fel") || has_word(l, "mel")));
-  if (dv && thd && truehdPass && profile7) {
+  int profile7 = fmt.dv7Hint;
+  int profile7Hdr = dv && thd && truehdPass && profile7;
+  if (profile7Hdr) {
     dv = 0; /* The player uses the HDR10 base for profile 7 with TrueHD passthrough. */
     hdrBase = 1;
   }
@@ -958,6 +1074,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   int hdr10First =
       c->dv && c->hdr && best_dv_prefer(); /* (the setting: HDR10 streams stand where Dolby Vision ones did;
                                               only on a display that reports HDR10 too: else DV stays first) */
+  weak |= profile7Hdr && c->dv && !hdr10First;
   if (dv)
     sc += c->dv ? (hdr10First ? 0 : 92) : (hdrBase ? -5 : -30); /* the TV's own Dolby Vision first; without it the HDR
                                                                    base plays */
@@ -971,8 +1088,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
             (!strcmp(a0, "AC3") && c->noac3)); /* Dolby Digital (Plus) on a device without it (some Android ones) */
   int mute =
       ((dts && !cdts && dm != 1) || (thd && !truehd) || dd) &&
-      !other_audio(
-          l); /* nothing else named: the sound is the one this TV can't decode (DTS set to Convert: it will be) */
+      !fmt.otherAudio; /* nothing else named: the sound is the one this TV can't decode (DTS set to Convert: it will be) */
   if ((dts && cdts) || (thd && truehd))
     sc += 16; /* the TV decodes the special track: the best sound it can give */
   else if (dts || thd || dd) {
@@ -988,15 +1104,14 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     sc -= 15;
   char fallback[32] = "";
   if (thd && atm && !truehd) {
-    if (!best_dolby_companion(t, fallback, sizeof fallback))
-      snprintf(fallback, sizeof fallback, "%s", best_converted_audio(au));
+    snprintf(fallback, sizeof fallback, "%s", fmt.companion[0] ? fmt.companion : best_converted_audio(au));
     sc += strstr(fallback, "Atmos") && !c->noeac3 ? 34 : -18;
   } else if (atm && codec == SOUND_EAC3 && !c->noeac3) {
     sc += 34;
-  } else if (atm && thd && truehd) {
-    sc += (c->pass & SOUND_PASS_TRUEHD) ? 52 : 26;
+  } else if (atm && thd) {
+    sc += (c->pass & SOUND_PASS_TRUEHD) ? 52 : -18;
   }
-  if (has_word(l, "av1") && !c->av1) {
+  if (!strcmp(fmt.codec, "AV1") && !c->av1) {
     sc -= 200; /* nothing to fall back to: the picture won't decode */
     weak = 1;
   }
@@ -1011,6 +1126,8 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
          cap = p2p ? fmin(line, sd > 0 ? 2 + sd * 1.5 : 4) : line; /* a swarm gives roughly 1.5 Mbps a seed */
   sc +=
       p2p ? (sd < 0 ? -80 : fmin(45, 7 * log(sd + 1) / M_LN2) - 35) : 40; /* seeds unknown: its health can't be told */
+  if (cache == STREAM_CACHE_READY)
+    sc += 12;
   if (!o)
     return 1;
   o->s = s;
@@ -1024,6 +1141,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   o->tier = curLangs ? tier_of(t, l, NULL) : -1;
   o->rank = qrank;
   o->place = 0;
+  o->cache = cache;
   if (resOut)
     *resOut = r;
   /* the summary: "4K  ·  DV HDR10  ·  EAC3 Atmos 5.1  ·  29.3 GB  ·  484 seeds" */
@@ -1051,9 +1169,9 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     snprintf(parts[np++], 48, "%s", au);
   if (mb) {
     if (mb >= 1024) {
-      char f[32];
+      char f[64];
       to_fixed1(mb / 1024, f, sizeof f);
-      snprintf(parts[np++], 48, "%s GB", f);
+      snprintf(parts[np++], 48, "%.40s GB", f);
     } else
       snprintf(parts[np++], 48, "%.0f MB", floor(mb + 0.5));
   }
@@ -1071,7 +1189,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     k += snprintf(o->sum + k, k < sizeof o->sum ? sizeof o->sum - k : 0, "%s%s", i ? "  \xc2\xb7  " : "", parts[i]);
   return 1;
 }
-static const TvCaps FALLBACK = { 1080, 0, 0, 0, 0, 0 };
+static const TvCaps FALLBACK = { .maxRes = 1080 };
 /* c NULL: the kept caps, else a 1080p panel (a caller asking only for the summary line); mbps < 0: the measured speed
  */
 int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out) {
@@ -1087,7 +1205,7 @@ int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, Best
     best_order_load(&prefs);
     curOrd = &prefs;
   }
-  int ok = rate(s, c, mbps, durMin, out, NULL);
+  int ok = rate(s, c, mbps, durMin > 0 ? durMin : 100, out, NULL);
   curOrd = was;
   return ok;
 }
@@ -1197,7 +1315,7 @@ void best_order_for(const char *rank, const char *list, BestOrder *o) {
   }
 }
 #ifdef SB_BEST_PURE
-static BestOrder testOrder = { 1, 0, { 0 } };
+static BestOrder testOrder = { .picture = 1 };
 void best_set_order(const BestOrder *o) {
   if (o)
     testOrder = *o;
@@ -1238,8 +1356,8 @@ static int cmp_criterion(int k, const BestRate *a, const BestRate *b, const Best
     break;
   case BEST_C_DIRECT: {
     int pv = ord && ord->stype == 2 ? 3 : 0; /* prefer P2P: it comes first */
-    int ra = is_p2p(a->s) ? pv : a->s->cache == STREAM_CACHE_READY ? 2 : 1;
-    int rb = is_p2p(b->s) ? pv : b->s->cache == STREAM_CACHE_READY ? 2 : 1;
+    int ra = is_p2p(a->s) ? pv : a->cache == STREAM_CACHE_READY ? 2 : 1;
+    int rb = is_p2p(b->s) ? pv : b->cache == STREAM_CACHE_READY ? 2 : 1;
     d = ra - rb;
     break;
   }
@@ -1502,7 +1620,7 @@ static int ideal_ord(const BestRate *r, const TvCaps *c, double mbps, const Best
     return 0; /* (the user's ceiling is the "panel" here; with P2P preferred nothing is ever ideal) */
   if (strncmp(r->s->url, "http://", 7) && strncmp(r->s->url, "https://", 8))
     return 0;
-  if (r->s->cache == STREAM_CACHE_PENDING || !r->sized)
+  if (best_stream_cache(r->s, NULL, 0) == STREAM_CACHE_PENDING || !r->sized)
     return 0;
   if (r->mute || r->weak || !best_rate_fits(r))
     return 0;
@@ -1537,10 +1655,9 @@ void best_badge(const BestRate *r, const BestLangs *langs, char *out, size_t cap
   out[0] = 0;
   if (!r || !r->s)
     return;
-  char t[2048], tmp[64];
+  char tmp[64];
   const char *parts[4];
   int np = 0;
-  best_stream_info(r->s, t, sizeof t);
   if (langs && langs->pri[0]) {
     int tier = best_lang_tier(r->s, langs);
     const char *code = tier == 0 ? langs->pri : tier == 1 ? langs->fb : "";
@@ -1554,12 +1671,15 @@ void best_badge(const BestRate *r, const BestLangs *langs, char *out, size_t cap
       parts[np++] = tmp;
     }
   }
-  const char *res = best_res_of(t), *src = best_source_of(t);
+  StreamFormat fmt;
+  best_stream_format(r->s, &fmt);
+  const char *res = fmt.res, *src = fmt.source;
   if (*res)
     parts[np++] = res;
   if (*src)
     parts[np++] = src;
-  parts[np++] = is_p2p(r->s) ? T("P2P") : (r->s->cache == STREAM_CACHE_READY || r->s->debridVerified) ? T("Debrid") : T("Direct");
+  parts[np++] = is_p2p(r->s) ? T("P2P") : best_stream_cache(r->s, NULL, 0) == STREAM_CACHE_READY
+                                             ? T("Debrid") : T("Direct");
   size_t k = 0;
   for (int i = 0; i < np && k + 1 < cap; i++) {
     int w = snprintf(out + k, cap - k, "%s%s", i ? " \xc2\xb7 " : "", parts[i]);
@@ -1589,6 +1709,120 @@ static const char *skip_marks(const char *p) {
       return p;
   }
 }
+
+typedef struct {
+  char name[256];
+  StreamFormat fmt;
+  int ext, eligible, priority;
+} ReleaseKey;
+
+/* Generic filenames such as "video.mkv" occur on unrelated files. */
+static void release_name(const char *src, ReleaseKey *key) {
+  const char *start = src;
+  for (const char *p = src; *p; p++)
+    if (*p == '/' || *p == '\\')
+      start = p + 1;
+  start = skip_marks(start);
+  size_t len = strcspn(start, "\r\n");
+  if (!len || len >= sizeof key->name)
+    return;
+  char line[sizeof key->name];
+  memcpy(line, start, len);
+  line[len] = 0;
+  char name[sizeof key->name];
+  lower(line, name, sizeof name);
+  len = strlen(name);
+  while (len && isspace((unsigned char)name[len - 1]))
+    name[--len] = 0;
+  static const char *const extensions[] = { ".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm", ".mov" };
+  int ext = 0;
+  for (size_t i = 0; i < sizeof extensions / sizeof *extensions; i++) {
+    size_t n = strlen(extensions[i]);
+    if (len > n && !strcmp(name + len - n, extensions[i])) {
+      name[len - n] = 0;
+      ext = (int)i + 1;
+      break;
+    }
+  }
+  if (!ext)
+    return;
+  char format[sizeof key->name];
+  snprintf(format, sizeof format, "%s", name);
+  blank(format, "._-[]()");
+  size_t first = strcspn(format, " ");
+  char part[24];
+  snprintf(part, sizeof part, "%.*s", (int)(first < sizeof part ? first : sizeof part - 1), format);
+  if (!first || *best_res_of(part) || !*best_res_of(format) ||
+      (!quality_rank(format) && !dv_named(format) && !hdr_base_named(format)))
+    return;
+  snprintf(key->name, sizeof key->name, "%s", name);
+  key->ext = ext;
+}
+
+static ReleaseKey release_key(const Stream *s) {
+  ReleaseKey key = { 0 };
+  if (!s || is_p2p(s) || (strncasecmp(s->url, "http://", 7) && strncasecmp(s->url, "https://", 8)))
+    return key;
+  StreamCache cache = best_stream_cache(s, NULL, 0);
+  key.eligible = 1;
+  key.priority = cache == STREAM_CACHE_READY ? (s->debridVerified ? 3 : 2) : cache == STREAM_CACHE_UNKNOWN;
+  release_name(s->filename, &key);
+  best_stream_format(s, &key.fmt);
+  return key;
+}
+
+static int different_audio(const char *a, const char *b) {
+  if (!*a || !*b)
+    return 0;
+  const char *ca = strrchr(a, ' '), *cb = strrchr(b, ' ');
+  return sound_codec(a) != sound_codec(b) || (!!strstr(a, "Atmos") != !!strstr(b, "Atmos")) ||
+         (ca && cb && is_dig((unsigned char)ca[1]) && is_dig((unsigned char)cb[1]) && strcmp(ca, cb));
+}
+
+static int same_release(const Stream *a, const Stream *b, const ReleaseKey *ka, const ReleaseKey *kb) {
+  if (a->addonKey && b->addonKey ? a->addonKey == b->addonKey : !strcmp(a->addon, b->addon))
+    return 0;
+  if ((a->size > 0 && b->size > 0 && a->size != b->size) ||
+      (a->hash[0] && b->hash[0] && strcasecmp(a->hash, b->hash)))
+    return 0;
+  if (different_audio(ka->fmt.audio, kb->fmt.audio) || different_audio(ka->fmt.companion, kb->fmt.companion))
+    return 0;
+  if (ka->fmt.dvProfile && kb->fmt.dvProfile && ka->fmt.dvProfile != kb->fmt.dvProfile)
+    return 0;
+  if (*ka->fmt.res && *kb->fmt.res && strcmp(ka->fmt.res, kb->fmt.res))
+    return 0;
+  if (a->releaseFile[0] && b->releaseFile[0])
+    return !strcasecmp(a->releaseFile, b->releaseFile);
+  if (!strcmp(a->url, b->url) && !strcmp(a->hdrs, b->hdrs) && !strcmp(a->rhdrs, b->rhdrs))
+    return 1;
+  if (a->size > 0 && a->size == b->size && strlen(a->hash) == 16 &&
+      strspn(a->hash, "0123456789abcdefABCDEF") == 16 && !strcasecmp(a->hash, b->hash))
+    return 1;
+  return a->size > 0 && a->size == b->size && ka->name[0] && ka->ext == kb->ext && !strcmp(ka->name, kb->name);
+}
+
+void best_stream_duplicates(const Stream *const *list, int n, unsigned char *duplicate) {
+  if (n <= 0)
+    return;
+  memset(duplicate, 0, (size_t)n);
+  ReleaseKey *keys = calloc((size_t)n, sizeof *keys);
+  if (!keys)
+    return;
+  for (int i = 0; i < n; i++)
+    keys[i] = release_key(list[i]);
+  for (int priority = 3; priority >= 0; priority--)
+    for (int i = 0; i < n; i++)
+      if (keys[i].eligible && keys[i].priority == priority)
+        for (int j = 0; j < n; j++)
+          if (keys[j].eligible && !duplicate[j] &&
+              (keys[j].priority > priority || (j < i && keys[j].priority == priority)) &&
+              same_release(list[i], list[j], &keys[i], &keys[j])) {
+            duplicate[i] = 1;
+            break;
+          }
+  free(keys);
+}
+
 /* "Clayface.2026.2160p.AMZN.WEB-DL.DDP5.1.HDR.H.265-CHORTLE.mkv" read as "2026 2160p AMZN WEB-DL DDP5.1 HDR H 265-
    CHORTLE": the title the page already shows is cut off the front, the extension and the dots go */
 static void tidy_release(const char *src, const char *title, char *out, size_t cap) {
@@ -1665,11 +1899,74 @@ static void tidy_release(const char *src, const char *title, char *out, size_t c
 static const char *codec_of(const char *l) {
   if (has_word(l, "av1"))
     return "AV1";
-  if (has_word(l, "hevc") || has_word(l, "x265") || has_word(l, "h265") || strstr(l, "h 265") || has_word(l, "h.265"))
+  if (has_word(l, "dvhe") || has_word(l, "dvh1") || has_word(l, "hevc") || has_word(l, "x265") || has_word(l, "h265") || strstr(l, "h 265") || has_word(l, "h.265"))
     return "HEVC";
   if (has_word(l, "avc") || has_word(l, "x264") || has_word(l, "h264") || strstr(l, "h 264") || has_word(l, "h.264"))
     return "AVC";
   return "";
+}
+void best_stream_format(const Stream *s, StreamFormat *o) {
+  *o = (StreamFormat){ .res = "", .source = "", .codec = "" };
+  const char *filename = s->filename;
+  for (const char *p = filename; *p; p++)
+    if (*p == '/' || *p == '\\')
+      filename = p + 1;
+  const char *fields[] = { s->videoTrack, filename, s->title, s->labelTitle, s->name };
+  int rangeAt = -1;
+  for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+    char t[1024], flat[1024], hdr[32];
+    lower(fields[i], t, sizeof t);
+    if (!*t)
+      continue;
+    snprintf(flat, sizeof flat, "%s", t);
+    blank(flat, "._-[]()");
+    if (!*o->res)
+      o->res = best_res_of(t);
+    if (!*o->source && i)
+      o->source = best_source_of(t);
+    if (!*o->codec) {
+      o->codec = codec_of(flat);
+      o->hi10 = has_word(flat, "hi10p") ||
+                (!strcmp(o->codec, "AVC") && (has_word(flat, "10bit") || has_word(flat, "10 bit")));
+    }
+    best_hdr_of(t, hdr, sizeof hdr);
+    if (!hdr[0] && has_word(t, "sdr"))
+      snprintf(hdr, sizeof hdr, "SDR");
+    int profile = best_dv_profile(t);
+    if (!o->hdr[0] && hdr[0]) {
+      snprintf(o->hdr, sizeof o->hdr, "%s", hdr);
+      rangeAt = (int)i;
+      o->hdrBase = hdr_base_named(flat);
+      o->dvProfile = profile;
+      o->dv7Hint = has_word(flat, "fel") || has_word(flat, "mel");
+    } else if (rangeAt > 0 && !strcmp(o->hdr, "HDR") && !strncmp(hdr, "HDR10", 5)) {
+      snprintf(o->hdr, sizeof o->hdr, "%s", hdr);
+    } else if (rangeAt > 0 && !strcmp(o->hdr, "DV") && !strncmp(hdr, "DV", 2) &&
+               (!o->dvProfile || o->dvProfile == profile) && o->dvProfile != 5 && strstr(hdr, "HDR10")) {
+      /* A secondary description can name the base layer of the same hybrid. */
+      snprintf(o->hdr, sizeof o->hdr, "%s", hdr);
+      o->hdrBase = 1;
+    }
+  }
+  o->dv7Hint = o->dvProfile == 7 || (!o->dvProfile && !strncmp(o->hdr, "DV", 2) &&
+               (o->dv7Hint || !strcmp(o->source, "REMUX") || !strcmp(o->source, "Blu-ray")));
+  const char *audio[] = { s->audioTrack, filename, s->title, s->labelTitle, s->name };
+  for (size_t i = 0; i < sizeof audio / sizeof *audio; i++) {
+    best_audio_of(audio[i], o->audio, sizeof o->audio);
+    if (!o->audio[0])
+      continue;
+    int codec = sound_codec(o->audio);
+    if (!i) {
+      best_audio_of(s->companionTrack, o->companion, sizeof o->companion);
+      o->otherAudio = o->companion[0] != 0;
+    } else if (codec == SOUND_TRUEHD || codec == SOUND_DTS || codec == SOUND_DTSHD) {
+      char folded[1024];
+      lower(audio[i], folded, sizeof folded);
+      o->otherAudio = other_audio(folded);
+      best_dolby_companion(audio[i], o->companion, sizeof o->companion);
+    }
+    break;
+  }
 }
 void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title, StreamTags *o) {
   memset(o, 0, sizeof *o);
@@ -1679,15 +1976,16 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
   char t[2048], l[2048];
   best_stream_info(s, t, sizeof t);
   lower(t, l, sizeof l);
-  const char *r = best_res_of(t);
-  snprintf(o->res, sizeof o->res, "%s", r);
-  best_hdr_of(t, o->hdr, sizeof o->hdr);
-  best_audio_of(t, o->audio, sizeof o->audio);
-  snprintf(o->source, sizeof o->source, "%s", best_source_of(t));
+  StreamFormat fmt;
+  best_stream_format(s, &fmt);
+  snprintf(o->res, sizeof o->res, "%s", fmt.res);
+  snprintf(o->hdr, sizeof o->hdr, "%s", fmt.hdr);
+  snprintf(o->audio, sizeof o->audio, "%s", fmt.audio);
+  snprintf(o->source, sizeof o->source, "%s", fmt.source);
+  snprintf(o->codec, sizeof o->codec, "%s", fmt.codec);
   char b[2048];
   snprintf(b, sizeof b, "%s", l);
   blank(b, "._-[]()");
-  snprintf(o->codec, sizeof o->codec, "%s", codec_of(b));
   double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t);
   o->sizeMB = isfinite(mb) && mb > 0 && mb <= 1e8 ? mb : 0;
   o->seeds = seeds_of(t);
@@ -1725,8 +2023,8 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
 void best_raw_text(const Stream *s, char *out, size_t cap) {
   if (!cap)
     return;
-  char src[1200];
-  snprintf(src, sizeof src, "%s\n%s\n%s", s->name, s->title, s->filename);
+  char src[sizeof s->name + sizeof s->title + sizeof s->filename + sizeof s->labelTitle];
+  snprintf(src, sizeof src, "%s\n%s\n%s\n%s", s->name, s->title, s->filename, s->labelTitle);
   size_t k = 0;
   int pend = 0;
   for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
@@ -2432,8 +2730,9 @@ static int was_skipped(const Stream *s) {
   return 0;
 }
 static struct {
-  unsigned tok;
+  unsigned tok, request;
   int on, done, fin, wait, said3, t12, t30, dur, durKnown, first, hasUse, tGrace;
+  int waitingCaps;
   double t0, useAt; /* useAt: when a stream was first usable (hasUse) */
   char type[16], vid[80];
   BestLangs langs; /* the languages of this choice, fixed when it starts */
@@ -2456,6 +2755,8 @@ static struct {
   void *ud;
 } F;
 static void flow_end(void) {
+  sb_streams_cancel(F.request);
+  F.request = 0;
   F.on = 0;
   free(F.all);
   free(F.place);
@@ -2488,9 +2789,9 @@ _Static_assert(ADDONS_MAX <= BEST_FIRST_ADDONS, "BestFirst must have a place for
 static int first_usable_and_fresh(const Stream *s) {
   if (sb_stream_is_limit(s) || was_skipped(s))
     return 0;
-  if (F.ord.stype == 1 && is_p2p(s))
-    return 0; /* "Debrid only": a P2P stream is never played automatically (the list still has it) */
-  return !(s->p2p || !strncmp(s->url, "p2p://", 6)) || p2p_available();
+  if (is_p2p(s))
+    return F.ord.stype != 1 && !sb_debrid_only() && p2p_available();
+  return 1;
 }
 /* An early pick (best_pick_is_ideal: the panel's resolution, the wanted language, a direct stream) can hardly be
    bettered only for the presets: the web app's score and the language preset. A custom order (the addon criterion
@@ -2505,7 +2806,7 @@ static int order_allows_early(const BestOrder *o) {
   return o->n == lang.n && !memcmp(o->c, lang.c, sizeof(int) * (size_t)lang.n);
 }
 static void decide(int force) {
-  if (!F.on || F.fin)
+  if (!F.on || F.fin || (F.waitingCaps && !F.t30))
     return;
   double now = app_now(), el = now - F.t0;
   BestRate r;
@@ -2520,6 +2821,8 @@ static void decide(int force) {
   } else if (F.first) {
     int at = 0;
     b = best_first_ready(&F.fs, F.done || force || el >= 12, &at);
+    if (b && !sb_playback_allows(b))
+      b = NULL;
     if (b) {
       memset(&r, 0, sizeof r);
       if (!best_rate(b, NULL, -1, F.dur, &r)) { /* (left out by the scoring: said by its addon's name) */
@@ -2624,6 +2927,7 @@ static void decide(int force) {
   }
   F.fin = 1;
   fprintf(stderr, "[best] selected stream (resolution %d, P2P %d)\n", r.res, b->p2p);
+  sb_streams_warm_clear();
   Stream pick = *b;
   if (F.status)
     F.status(r.sum, F.ud);
@@ -2696,12 +3000,6 @@ static void on_done(int total, void *ud) {
   F.done = 1;
   decide(1);
 }
-static void on_caps(const TvCaps *c, void *ud) {
-  (void)c;
-  if (!F.on || (unsigned)(uintptr_t)ud != F.tok)
-    return;
-  sb_streams_ex(F.type, F.vid, on_part, on_done, on_ans, ud);
-}
 unsigned best_choose(const char *type, const char *vid, int durMin, BestStatusCb status, BestDoneCb done, void *ud) {
   return best_choose_preferred(type, vid, durMin, status, done, ud, NULL);
 }
@@ -2729,8 +3027,14 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
   snprintf(F.vid, sizeof F.vid, "%s", vid);
   unsigned tok = F.tok;
   say();
-  best_caps_probe(on_caps, (void *)(uintptr_t)tok);
-  return tok;
+  /* Ask while the TV reports its capabilities, joining the detail listing when it is already underway. */
+  F.waitingCaps = best_caps() == NULL;
+  unsigned request = sb_streams_ex(F.type, F.vid, on_part, on_done, on_ans, (void *)(uintptr_t)tok);
+  if (F.on && F.tok == tok)
+    F.request = request;
+  if (F.on && F.tok == tok && F.waitingCaps)
+    best_caps_probe(NULL, NULL);
+  return F.on && F.tok == tok ? tok : 0;
 }
 void best_choose_cancel(unsigned tok) {
   if (F.on && F.tok == tok)
@@ -2765,8 +3069,10 @@ void best_tick(void) {
   pthread_mutex_unlock(&mailMu);
   if (cr) {
     caps_landed(&c, csure, ccfg);
-    if (F.on && F.tGrace)
-      decide(0);
+    if (F.on && (F.waitingCaps || F.tGrace)) {
+      F.waitingCaps = 0;
+      decide(F.done || F.t30);
+    }
   }
   if (sr) {
     speed_landed(sok, mb);

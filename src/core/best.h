@@ -65,6 +65,7 @@ typedef struct {
   const Stream *s;
   double sc, need, cap;
   int mute, res, weak, sized, tier, rank, place;
+  StreamCache cache;
   char sum[192];
 } BestRate; /* mute: its text names only DTS / TrueHD and this TV can't decode it; res: the resolution read from its
                text (0 none); weak: it plays, but on a stand-in (the sound is another track), or not at all (AV1, or
@@ -76,6 +77,11 @@ typedef struct {
 int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, BestRate *out);
 int best_rate_fits(const BestRate *r); /* the same bandwidth headroom used by the picker */
 StreamCache best_stream_cache_label(const char *name, const char *description);
+/* Explicit cache state wins over text. service, when supplied, receives a ready service badge such as "TB+". */
+StreamCache best_stream_cache(const Stream *s, char *service, size_t cap);
+/* Mark redundant HTTP(S) rows from different addons, in the supplied display order. Cached copies win ties in
+   release identity. The caller supplies n bytes for duplicate and may keep the original rows in addon views. */
+void best_stream_duplicates(const Stream *const *list, int n, unsigned char *duplicate);
 /* the pick among n streams: the panel's own resolution first, then lower ones, each only among streams the line
    carries, and in each the ones whose sound plays here before the DTS / TrueHD-only ones; NULL when nothing is left. c
    NULL = the kept caps (or a 1080p panel), mbps < 0 = the measured speed */
@@ -96,7 +102,7 @@ typedef struct {
   /* the preferences (Settings > Playback > Automatic pick), read once per choice; all zero = the defaults:
      res: the ceiling in p (0 auto: the TV's own; else 2160 / 1080 / 720, the effective one is min(panel, res));
      qmask: the TICKED source types, bit 0 remux, 1 bluray, 2 web, 3 hdtv (0 and 15 = all ticked: no effect);
-     stype: 0 both, 1 debrid only (P2P is never played automatically), 2 prefer P2P */
+     stype: 0 both, 1 debrid only, 2 prefer P2P */
   int res;
   unsigned qmask;
   int stype;
@@ -126,6 +132,12 @@ typedef struct {
   double sizeMB;
   int seeds, multi;
 } StreamTags;
+typedef struct {
+  const char *res, *source, *codec;
+  char hdr[32], audio[32], companion[32];
+  int dvProfile, dv7Hint, hdrBase, otherAudio, hi10;
+} StreamFormat;
+void best_stream_format(const Stream *s, StreamFormat *out);
 void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title, StreamTags *out);
 /* the raw text, for the details: the addon's name and description on one line each, without the invisible joiners and
    selectors addons put between symbols. Always ends in a terminator inside cap, however many short lines it has */
@@ -196,6 +208,8 @@ void best_stream_info(const Stream *s, char *out, size_t cap);
 /* the tags read from that text, as the player's info chips read them ("4K", "DV · HDR10", "EAC3 Atmos 5.1") */
 const char *best_res_of(const char *label);
 void best_hdr_of(const char *label, char *out, size_t cap);
+/* A named Dolby Vision profile, 81 for 8.1, 84 for 8.4, 0 if unspecified. */
+int best_dv_profile(const char *label);
 void best_audio_of(const char *label, char *out, size_t cap);
 int best_dolby_companion(const char *label, char *out, size_t cap);
 const char *best_converted_audio(const char *audio);

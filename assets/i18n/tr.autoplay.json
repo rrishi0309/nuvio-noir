@@ -43,7 +43,7 @@
  "Debrid and P2P": "Debrid ve P2P",
  "Debrid only": "Yalnızca Debrid",
  "Prefer P2P": "P2P’yi tercih et",
- "Debrid only never autoplays P2P. They stay in the list": "Yalnızca Debrid, P2P’yi asla otomatik oynatmaz. Listede kalırlar",
+ "Debrid only blocks P2P playback": "Yalnızca Debrid, P2P oynatmayı engeller",
  "Stream type": "Yayın türü",
  "Play automatically": "Otomatik oynat",
  "Over a higher resolution": "Daha yüksek çözünürlükten önce",

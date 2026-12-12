@@ -10,6 +10,7 @@
 #include "core/store.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
+#include "screens/art.h"
 #include "ui/text.h"
 #include "ui/img.h"
 #include "ui/icon.h"
@@ -36,7 +37,6 @@
 #define RAIL_Y 212.0f
 #define PILL_H 60.0f /* as the top bar's */
 static const char *F_LB[NF] = { "All", "Movies", "Shows", "In progress", "Watched", "Not watched" };
-static const char *F_IC[NF] = { "lib_all", "lib_movie", "lib_series", "lib_prog", "lib_seen", "lib_new" };
 static const char *S_KEY[4] = { "added", "watched", "az", "year" };
 static const char *S_LB[4] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest" };
 
@@ -632,33 +632,6 @@ static void draw_card(const LibIt *o, float x, float y, int load) {
       gfx_rrect(app_rtl() ? x + LW - 12 - pw : x + 12, y + LH - 12 - 5, pw, 5, 2.5f, WHITE_A(255));
   }
 }
-static void facts_draw(Facts *F, float hx, float y, int al, int rtl) {
-  float mw;
-  if (!F->measured || ((F->meta[0] || F->gen[0]) && meta_stale(&F->mp))) {
-    F->measured = 1; /* on the first frame they show */
-    if (F->meta[0] || F->gen[0])
-      meta_prep(&F->mp, F->meta, F->gen, NULL, 25);
-    F->lftW = F->lft[0] ? text_width(F->lft, 25, 600, 0) : 0;
-  }
-  if (F->meta[0] || F->gen[0])
-    mw = meta_draw_p(&F->mp, hx, y, WHITE_A(255), al);
-  else
-    mw = text_draw(F->bits, hx, y, 25, 600, WHITE_A(255), 0, 0, al);
-  if (F->lft[0]) {
-    float lx = mw > 0 ? 22 : 0, tw = F->lftW;
-    text_draw(F->lft, rtl ? hx - mw - lx : hx + mw + lx, y, 25, 600, WHITE_A(255), 0, 0, al);
-    if (F->left) {
-      float bx = rtl ? hx - mw - lx - tw - 18 - 200 : hx + mw + lx + tw + 18, by = y + text_line_height(25) / 2 - 3;
-      gfx_rrect(bx, by, 200, 6, 3, WHITE_A(64));
-      float pw = 200 * clampf(F->pct, 0, 1);
-      gfx_rrect(rtl ? bx + 200 - pw : bx, by, pw, 6, 3, WHITE_A(255));
-    }
-  }
-  y += text_line_height(25) + 12;
-  if (F->desc[0])
-    text_draw_wrapped(F->desc, hx, y, 1150, 2, 27, 400, WHITE_A(209), 0, al, 40);
-}
-/* one title in the head at alpha a; old = the facts it had a moment ago, still fading out under the new ones (fk) */
 static void draw(void) {
   int rtl = app_rtl();
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
@@ -712,12 +685,14 @@ static void draw(void) {
   /* the grid: the focused row on top, the rows around it */
   gfx_clip_push(34, GRID_TOP, SB_W - 34, SB_H - GRID_TOP);
   if (!L.n) {
-    float y = GRID_TOP + 14 + 30;
+    float y = GRID_TOP + 330;
     int any = L.nall > 0;
-    text_draw(any ? T("Nothing here yet") : T("Your library is empty."), hx, y, 30, 600, WHITE_A(217), 0, SB_W - 96,
-              al);
-    text_draw(any ? T("Try another filter") : T("Hold OK on any title (or use + Library) to add it here."), hx,
-              y + text_line_height(30) + 10, 25, 400, WHITE_A(191), 0, SB_W - 96, al);
+    empty_art(SB_ART_EMPTY_LIST, SB_W / 2, y - 280, 340);
+    text_draw(any ? T("Nothing here yet") : T("Your library is empty."), SB_W / 2, y, 40, TEXT_DISPLAY,
+              WHITE_A(243), 0, SB_W - 96, ALIGN_CENTER);
+    text_draw_wrapped(any ? T("Try another filter") : T("Hold OK on any title (or use + Library) to add it here."),
+                      SB_W / 2, y + text_line_height(40) + 12, 1240, 3, 27, TEXT_READING, WHITE_A(194), 0,
+                      ALIGN_CENTER, 38);
   }
 
   float gy = L.gridY.v;

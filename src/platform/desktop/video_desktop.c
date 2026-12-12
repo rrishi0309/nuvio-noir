@@ -165,6 +165,9 @@ int video_audio_tracks(VidTrack *out, int max) {
     t->channels = ch;
     snprintf(t->name, sizeof t->name, "%s %s", t->codec, ch == 6 ? "5.1" : ch == 8 ? "7.1" : "2.0");
     t->idx = n++;
+    const char *immersive = getenv("SB_VID_IMMERSIVE");
+    if (immersive && !t->idx)
+      snprintf(t->immersive, sizeof t->immersive, "%s", immersive);
     const char *c = strchr(e, ',');
     if (!c)
       break;

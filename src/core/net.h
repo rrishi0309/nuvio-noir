@@ -26,6 +26,14 @@ unsigned net_get_bg(const char *url, int timeoutMs, NetCb cb, void *ud);
 unsigned net_get_bg_max(const char *url, int timeoutMs, size_t maxBody, NetCb cb,
                         void *ud); /* an answer over maxBody bytes fails */
 unsigned net_get_hdr(const char *url, const char *extraHeader, NetCb cb, void *ud); /* several: one per line */
+/* Idempotent addon reads. One fresh HTTP/1.1 retry on a transient transfer failure, within the original timeout
+   (0 selects 20 seconds). bg selects the previews' lane; maxBody 0 leaves the answer size unrestricted. */
+unsigned net_addon_get(const char *url, int timeoutMs, int bg, size_t maxBody, NetCb cb, void *ud);
+int net_addon_timed_out(void); /* only during a net callback, excludes HTTP errors and cancellation */
+/* Share complete 200 JSON answers and in-flight reads. cacheKey identifies the API, credential version and full
+   query without including credentials. The blocking form is for worker threads and returns an owned JSON tree. */
+unsigned net_get_cached_json(const char *url, const char *hdr, const char *cacheKey, int timeoutMs, NetCb cb, void *ud);
+struct cJSON *net_fetch_cached_json(const char *url, const char *hdr, const char *cacheKey, int timeoutMs, int *status);
 unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud);
 /* a POST with its own headers: one "Name: value" per line ("\n" between them); a User-Agent among them
    replaces the app's. contentType NULL or "" sends none of ours. net_post_hdr_t: a timeout other than 20 s */
@@ -36,6 +44,7 @@ unsigned net_account(const char *url, const char *headers, const char *json, int
 /* a GET allowed to take longer (or shorter) than the usual 20 s, e.g. stream addons that resolve debrid links */
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud);
 void net_cancel(unsigned id);
+void net_promote_queued(unsigned id); /* take a queued background listing into the foreground lane */
 void net_cancel_queued(unsigned id); /* only if it has not started: a running one finishes (its connection stays) */
 void net_pump(void); /* delivers finished requests; call once per frame */
 /* inside a callback: the JSON body, already parsed on the network worker (else parsed now); the caller owns the tree */
@@ -110,7 +119,7 @@ int net_range_get(NetRange *r, const char *url, long long start, long len, unsig
 void net_range_free(NetRange *r);
 /* Redirects are followed by default. Off (a link already resolved): a 3xx returns NR_MOVED, its Location in
    net_range_location. net_range_url: the address the last good read came from, redirects followed. net_range_why:
-   the last failure in curl's words (hosts only). net_range_conns: connections opened over the handle's reads.
+   the last failure's curl and HTTP codes (hosts only). net_range_conns: connections opened over the handle's reads.
    net_range_info: once, the libcurl and receive buffer in use, to the log. */
 void net_range_follow(NetRange *r, int on);
 /* Strict (off by default): a read succeeds only as a 206 whose Content-Range starts where asked and ends where asked
