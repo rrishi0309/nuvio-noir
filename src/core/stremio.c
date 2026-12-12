@@ -4007,6 +4007,18 @@ void sb_remember_stream(const char *id, const char *vid, const Stream *s) {
   store_set_node("streams", all);
 }
 
+/* A rejected automatic load must not evict a different choice, a refreshed
+   URL or a different account's remembered stream. Watch progress lives separately. */
+void sb_forget_rejected_stream(const char *id, const char *vid, const char *url) {
+  char k[200];
+  snprintf(k, sizeof k, "%s_%s", id, vid);
+  const cJSON *saved = cJSON_GetObjectItemCaseSensitive(store_node("streams"), k);
+  if (saved && url && *url && !strcmp(js_str(saved, "url", ""), url) && resume_valid(saved)) {
+    sb_forget_stream(id, vid);
+    resumeVer++;
+  }
+}
+
 void sb_forget_stream(const char *id, const char *vid) {
   cJSON *all = store_node("streams");
   char k[200];

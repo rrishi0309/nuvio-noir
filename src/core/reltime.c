@@ -4,6 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+void sb_fmt_clock(const struct tm *local, int ampm, char *out, size_t cap) {
+  int h = local->tm_hour;
+  if (ampm)
+    snprintf(out, cap, "%d:%02d %s", h % 12 ? h % 12 : 12, local->tm_min, h < 12 ? "AM" : "PM");
+  else
+    snprintf(out, cap, "%02d:%02d", h, local->tm_min);
+}
+
 static int two_digits(const char *p) {
   return isdigit((unsigned char)p[0]) && isdigit((unsigned char)p[1]) ? (p[0] - '0') * 10 + (p[1] - '0') : -1;
 }

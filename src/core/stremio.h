@@ -217,6 +217,7 @@ typedef enum { RESUME_UNAVAILABLE, RESUME_PLAYABLE, RESUME_P2P_BLOCKED } ResumeS
 ResumeStream sb_resume_lookup(const char *id, const char *vid, Stream *out);
 int sb_resume_stream(const char *id, const char *vid, Stream *out);
 void sb_remember_stream(const char *id, const char *vid, const Stream *s);
+void sb_forget_rejected_stream(const char *id, const char *vid, const char *url);
 void sb_forget_stream(const char *id, const char *vid); /* (the stream remembered for it is not offered again) */
 
 /* ---- subtitles ---- */

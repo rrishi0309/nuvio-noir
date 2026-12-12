@@ -309,7 +309,7 @@ struct MkvSession {
   int nall; /* tries: reads of that point that came back without its line */
   NetRange *net;
   double backoffUntil, backoffMs;
-  int fails;
+  int fails, lastHttp;
   int haveFirst, firstDone, mp4;
   int firstSt; /* the file's first read (the latest try until one answers 2xx): its HTTP status (0 no answer) */
   long long firstTotal;
@@ -367,6 +367,7 @@ static int range_full(MkvSession *s, long long start, long len, unsigned char **
     long long t;
     int st;
     err = net_range_get(s->net, s->url, start + have, len - have, &b, &g, &t, &st, TIMEOUT_MS);
+    s->lastHttp = st;
     note_first(s, t, st);
     if (t > 0)
       tot = t;
@@ -400,8 +401,7 @@ static int range_full(MkvSession *s, long long start, long len, unsigned char **
 }
 static int range_once(MkvSession *s, long long start, long len, unsigned char **out, long *got) {
   long long t;
-  int st;
-  return net_range_get(s->net, s->url, start, len, out, got, &t, &st, TIMEOUT_MS);
+  return net_range_get(s->net, s->url, start, len, out, got, &t, &s->lastHttp, TIMEOUT_MS);
 }
 
 /* ---- head: Segment, SeekHead, Info, Tracks, Chapters ---- */
@@ -1738,8 +1738,8 @@ static void prune(MkvSession *s) {
     s->nscanned = w;
   }
 }
-/* the next pending point: the window around the playhead for every text track; then (not on P2P streams) the rest of
- * the chosen one, ahead first */
+/* Once selected, only the chosen track drives requests. group() still picks up neighbouring
+ * languages for free. With no selection, keep the usual window for switching and Auto-sync. */
 static int pick(MkvSession *s, int *urgent) {
   double now = now_pos(s), lo = now - BEHIND_S, hi = now + (s->p2p ? P2P_AHEAD_S : AHEAD_S);
   if (s->p2p && s->buffered >= 0)
@@ -1755,7 +1755,7 @@ static int pick(MkvSession *s, int *urgent) {
   }
   int i;
   for (i = a; i < s->nall && s->all[i].t <= hi; i++)
-    if (!s->status[i]) {
+    if (!s->status[i] && (s->sel < 0 || s->all[i].num == s->sel)) {
       *urgent = 1;
       return i;
     }
@@ -1763,7 +1763,7 @@ static int pick(MkvSession *s, int *urgent) {
   if (s->p2p || s->sel < 0)
     return -1;
   TState *sel = ts_of(s, s->sel);
-  if (!sel || sel->total > FULL_TRACK_MAX)
+  if (!sel || sel->scan || sel->state == 2 || sel->total > FULL_TRACK_MAX)
     return -1;
   for (; i < s->nall; i++)
     if (!s->status[i] && s->all[i].num == s->sel)
@@ -2286,10 +2286,18 @@ static const char *errname(int e) {
 }
 static void fallback(MkvSession *s, const char *why) {
   lock(s);
-  s->state = MKV_FALLBACK;
+  /* A rejected request stops the reader, but the selected track may already be
+     complete. Keep its metadata and let the player check each position. */
+  int cached = 0;
+  if (s->state == MKV_HARVESTING)
+    for (int k = 0; k < s->nts; k++)
+      cached += s->ts[k].n;
+  s->state = cached ? MKV_CACHED : MKV_FALLBACK;
   snprintf(s->err, sizeof s->err, "%s", why);
+  TState *t = ts_of(s, s->sel);
+  fprintf(stderr, "[mkv] reader stopped (%s, HTTP %d), cached %d lines, selected %d/%d at %.1f s\n",
+          why, s->lastHttp, cached, t ? t->n : 0, t ? t->total : 0, now_pos(s));
   unlock(s);
-  fprintf(stderr, "[mkv] no embedded subtitles from the file here (%s)\n", why);
 }
 /* Only a complete leading ftyp with a known movie brand. Image files (AVIF/HEIF) also use ftyp.
    Do not infer the container from a URL, MIME type, or an arbitrary occurrence of "ftyp". */
@@ -2722,9 +2730,11 @@ static void *session_main(void *arg) {
     }
     lock(s);
     int urgent = 0, i = pick(s, &urgent);
+    TState *selected = ts_of(s, s->sel);
+    int scan = s->hasScan && (!selected || selected->scan);
     unlock(s);
     if (i < 0) {
-      if (!s->hasScan) {
+      if (!scan) {
         wait_for(s, 1.0);
         continue;
       } /* wait for the playhead */
@@ -3036,13 +3046,22 @@ int mkv_video_codec(MkvSession *s, char *out, int cap) {
   return out[0] != 0;
 }
 /* ---- for the styled renderer ---- */
+int mkv_can_style(MkvSession *s, int n) {
+  if (!s)
+    return 0;
+  lock(s);
+  TState *t = ts_by_n(s, n);
+  int ok = t && (s->state != MKV_CACHED || t->rawOn);
+  unlock(s);
+  return ok;
+}
 void mkv_style(MkvSession *s, int n,
                int on) { /* the events of track n kept as they are; the lines read so far are read again with them */
   if (!s)
     return;
   lock(s);
   TState *t = ts_by_n(s, n);
-  if (t && t->tr->kind == 2 && t->rawOn != !!on) {
+  if (t && s->state != MKV_CACHED && t->tr->kind == 2 && t->rawOn != !!on) {
     for (int a = 0; a < t->n; a++) {
       free(t->l[a].t);
       if (t->rawOn)
@@ -3143,10 +3162,20 @@ int mkv_track_status(MkvSession *s, int n) {
     r = -1;
   else if (s->listed && !t)
     r = -1; /* not a text track */
-  else if (t && s->state == MKV_HARVESTING) {
+  else if (t && (s->state == MKV_HARVESTING || s->state == MKV_CACHED)) {
+    int cached = s->state == MKV_CACHED;
     double now = now_pos(s), lo = now - BEHIND_S, hi = now + READY_AHEAD_S;
-    for (int i = 0; i < t->n && !r; i++)
-      if (t->l[i].e >= lo && t->l[i].s <= hi)
+    if (cached && !t->n)
+      r = -1;
+    else if (t->n && t->n == t->total)
+      r = 1;
+    /* A stopped reader must not change renderers in the middle of a cue.
+       During silence, check the next indexed line before handing off to the TV.
+       A scan has no index, so use its nearby lines as before. */
+    int indexedCache = cached && !t->scan;
+    double from = indexedCache ? now : lo, to = indexedCache ? now : hi;
+    for (int i = 0; !r && i < t->n && t->l[i].s <= to; i++)
+      if (t->l[i].e >= from)
         r = 1;
     if (!r && t->scan)
       r = s->cur.on && s->cur.ts > hi;
@@ -3159,13 +3188,22 @@ int mkv_track_status(MkvSession *s, int n) {
         else
           z = m;
       }
-      r = 1;
-      for (int i = a; i < s->nall && s->all[i].t <= hi; i++)
-        if (s->all[i].num == t->tr->num && s->status[i] != 2) {
+      r = !indexedCache;
+      for (int i = a; i < s->nall && (indexedCache || s->all[i].t <= hi); i++) {
+        if (s->all[i].num != t->tr->num)
+          continue;
+        if (s->status[i] != 2) {
           r = 0;
           break;
         }
+        if (indexedCache && s->all[i].t > now) {
+          r = 1; /* the next cue is here, even if a later read failed */
+          break;
+        }
+      }
     } /* a point read without its line is not covered: the TV keeps drawing there */
+    if (cached && !r)
+      r = -1; /* no reader remains to fill this gap */
   }
   unlock(s);
   return r;

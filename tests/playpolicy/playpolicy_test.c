@@ -178,6 +178,12 @@ static void resume_policy(void) {
   snprintf(out.url, sizeof out.url, "https://video.example.test/debrid-link");
   sb_remember_stream("show", "episode", &out);
   assert(sb_resume_stream("show", "episode", &out) && !out.p2p);
+  unsigned before = sb_resume_version();
+  sb_forget_rejected_stream("show", "episode", "https://video.example.test/different");
+  sb_forget_rejected_stream("show", "another", out.url);
+  assert(sb_resume_version() == before && sb_resume_stream("show", "episode", &out));
+  sb_forget_rejected_stream("show", "episode", out.url);
+  assert(sb_resume_version() == before + 1 && !sb_resume_stream("show", "episode", &out));
   cJSON_Delete(state);
 }
 

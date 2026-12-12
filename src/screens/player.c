@@ -20,6 +20,7 @@
 #include "core/net.h"
 #include "core/prefetch.h"
 #include "core/playpolicy.h"
+#include "core/reltime.h"
 #include "core/store.h"
 #include "core/subs.h"
 #include "core/video.h"
@@ -818,18 +819,23 @@ static void fail(const char *t) {
     best_skip(P.st.url); /* OK picks the best of the others */
   }
   int autoGo = P.canNext && autoPick && !P.pictured && autoTries < AUTO_TRIES;
-  P.autoNextAt = autoGo ? now_() + 1.5 : 0;
+  /* A confirmed rejection cannot be repaired by waiting on the same link.
+     Keep retry on the next tick so the failing load can unwind before prepare(). */
+  int rejected = autoGo && P.httpSt == 400 && !P.isP2p && !P.altTried;
+  if (rejected)
+    sb_forget_rejected_stream(P.id, P.vid, P.st.url);
+  P.autoNextAt = autoGo ? now_() + (rejected ? .001 : 1.5) : 0;
   if (autoGo)
     fprintf(stderr, "[player] auto-picked stream failed: the next one by itself (%d of %d)\n", autoTries + 1,
             AUTO_TRIES);
   char s[400];
-  if (form_touch()) /* a phone has buttons for these (ps_draw): the line says only what happened */
-    snprintf(s, sizeof s, "%s", autoGo ? T("Trying the next stream…") : t);
+  if (autoGo)
+    snprintf(s, sizeof s, "%s", T("Trying the next stream…"));
+  else if (form_touch())
+    snprintf(s, sizeof s, "%s", t);
   else
     snprintf(s, sizeof s, "%s  ·  %s", t,
-             autoGo      ? T("Trying the next stream…  ·  Back: close")
-             : P.canNext ? T("OK: try the next stream  ·  Back: close")
-                         : T("Press Back to close"));
+             P.canNext ? T("OK: try the next stream  ·  Back: close") : T("Press Back to close"));
   set_status(s);
 }
 static int stop_blocked_playback(const char *url) {
@@ -1495,11 +1501,12 @@ static void sub_check(void) {
   for (int i = 0; i < P.nEmb; i++)
     if (P.emb[i].idx == n)
       k = i;
-  if (st > 0 && SL.wait) {
-    SL.wait = 0;
-    if (SL.tv && !SL.failed) {
+  if (st > 0 && (SL.wait || SL.failed)) {
+    SL.wait = SL.failed = 0;
+    if (SL.tv) {
       SL.tv = 0;
       video_select_text(-1);
+      fprintf(stderr, "[subs] embedded #%d: app drawing again at %.1f s\n", n, video_time());
     }
     if (!SL.ready)
       fprintf(stderr, "[subs] embedded #%d ready in %.1f s\n", n, now_() - SL.at);
@@ -1520,8 +1527,10 @@ static void sub_check(void) {
     } else {
       fprintf(stderr, "[subs] embedded #%d: the file can't be read here (%s)\n", n, mkv_error(mkv));
       toast(T("Subtitle extraction failed"), 3000, NULL);
-      snprintf(P.curSub, sizeof P.curSub, "off");
-      mkv_select(mkv, -1);
+      if (mkv_state(mkv) != MKV_CACHED) {
+        snprintf(P.curSub, sizeof P.curSub, "off");
+        mkv_select(mkv, -1);
+      } /* A seek back into cached lines can restore this track. */
     }
     refresh_tray(4);
   } else if (!st && SL.wait && !SL.tv && !SL.ready && now_() - SL.at > 6 && k >= 0 && embKind[k] == 1 &&
@@ -1553,6 +1562,11 @@ static void ass_sync(void) {
     return;
   }
   if (!asssubs_on() || openN != n || openMkv != mkv) {
+    if (!mkv_can_style(mkv, n)) {
+      if (asssubs_on())
+        asssubs_close();
+      return; /* only the plain text survived, and no worker can fetch raw ASS events */
+    }
     asssubs_open(mkv, n, P.url, P.emb[k].lang);
     openN = n;
     openMkv = mkv;
@@ -7625,7 +7639,7 @@ static void try_next(void) {
   prepare(P.vid, 0, 0);
   if (requested)
     P.playRequested = requested;
-  set_status(T("Choosing the best stream"));
+  set_status(T("Trying the next stream…"));
   bestSess++;
   bestTok = best_choose(P.type, P.vid, best_runtime(P.meta), on_best_status, on_best_done, (void *)(uintptr_t)bestSess);
 }
@@ -8056,8 +8070,8 @@ static void info_update(void) {
   }
   health_update();
   char key[sizeof P.infoKey];
-  snprintf(key, sizeof key, "%.12s|%d|%d%.63s|%.1099s|%.48s|%d", P.res ? P.res : "", P.curAud, P.pick.list,
-           P.pick.addon, P.curSub, P.sizeTxt, P.nEmb);
+  snprintf(key, sizeof key, "%.12s|%d|%d%.63s|%.1099s|%.48s|%d|%d", P.res ? P.res : "", P.curAud, P.pick.list,
+           P.pick.addon, P.curSub, P.sizeTxt, P.nEmb, SL.tv);
   if (!strcmp(key, P.infoKey))
     return;
   int first = !P.infoKey[0];
@@ -8086,7 +8100,7 @@ static void info_update(void) {
       if (P.emb[i].idx == nn) {
         char lb[120];
         emb_label(i, lb, sizeof lb);
-        snprintf(sub, sizeof sub, "%s · %s", lb, T("In the file"));
+        snprintf(sub, sizeof sub, "%s · %s", lb, SL.tv ? T("TV subtitles") : T("In the file"));
       }
   } else if (!strncmp(P.curSub, "ext:", 4)) {
     int i = sub_row(1, P.ext, P.nExt);
@@ -9089,7 +9103,8 @@ static void draw_art(void) {
       nl = tm_wrap(&nmW, P.name, SB_W * 0.8f, 3, 78, TEXT_DISPLAY, TITLE_TRACK);
       lh = nl * 78 * 1.05f;
     }
-    int tag = P.isTrailer || !strcmp(P.type, "other"), ln = !ss && !P.failed;
+    int terminal = P.failed && !P.autoNextAt;
+    int tag = P.isTrailer || !strcmp(P.type, "other"), ln = !ss && !terminal;
     float L24 = text_line_height(24), L25 = text_line_height(25);
     PS.n = 0;
     float psH = form_touch() && !ss ? ps_height() : 0;
@@ -9146,7 +9161,7 @@ static void draw_art(void) {
     }
     if (!ss) {
       y += 20;
-      xline_draw(&stX[0], loading_line(status), SB_W / 2, y, 25, P.failed ? RGB(0xff, 0xb9, 0xb9) : WHITE_A(168),
+      xline_draw(&stX[0], loading_line(status), SB_W / 2, y, 25, terminal ? RGB(0xff, 0xb9, 0xb9) : WHITE_A(168),
                  SB_W - 200, ALIGN_CENTER);
       if (psH)
         ps_layout(y + fmaxf(34, L25) + 24 * tdp());
@@ -9640,23 +9655,28 @@ static void draw_osd(void) {
         app_fs_button(W - 38, 46 + text_line_height(38) /
                                        2); /* (Windows: the fullscreen button in the corner, the clock left of it) */
     app_clock_draw(W - 64 - fsR, 46, 1);
-    double d = dur();
-    if (d > 0) {
-      time_t t = time(NULL) + (time_t)(d - video_time());
-      static char s[64];
+    double remaining = dur() - video_time();
+    if (remaining > 0 && remaining < 7 * 86400) {
+      time_t t = time(NULL) + (time_t)remaining;
+      int minutes = remaining < 60 ? 0 : (int)(remaining / 60 + 0.5);
+      static char s[160];
       static long sMin = -1;
-      static unsigned sLg; /* made again when its minute or the language changes */
-      if ((long)(t / 60) != sMin || sLg != i18n_gen()) {
+      static int sLeft = -1;
+      static unsigned sLg;
+      if ((long)(t / 60) != sMin || sLeft != minutes || sLg != i18n_gen()) {
         sMin = (long)(t / 60);
+        sLeft = minutes;
         sLg = i18n_gen();
         struct tm tm;
         localtime_r(&t, &tm);
-        char e[16];
-        snprintf(e, sizeof e, "%02d:%02d", tm.tm_hour, tm.tm_min);
-        snprintf(s, sizeof s, "%s", T1("Ends at {t}", "t", e));
+        char e[16], length[48];
+        sb_fmt_clock(&tm, !strcmp(i18n_lang(), "en"), e, sizeof e);
+        sb_fmt_runtime(minutes, length, sizeof length);
+        const char *left = minutes ? T1("{t} left", "t", length) : T("Less than a minute left");
+        snprintf(s, sizeof s, "%s · %s", left, T1("Ends at {t}", "t", e));
         text_upper(s, sizeof s);
       }
-      txt_sh(s, W - 64 - fsR, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(178), 1.6f, 0, ALIGN_RIGHT,
+      txt_sh(s, W - 64 - fsR, 46 + text_line_height(38) / 2 + 38 + 14, 20, 600, WHITE_A(198), 1.1f, 760, ALIGN_RIGHT,
              128);
     } /* a quiet line just under the clock's glass, in line with the time */
     if (P.live && !P.isTrailer && !P.healthStats && !nerds_on() && P.tray.openA.v <= .001f) {

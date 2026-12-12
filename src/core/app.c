@@ -5,6 +5,7 @@
 #include "core/keys.h"
 #include "core/store.h"
 #include "core/playpolicy.h"
+#include "core/reltime.h"
 #include "screens/catgrid.h"
 #include "core/i18n.h"
 #include "ui/shared.h"
@@ -682,7 +683,7 @@ void exit_ask(void) {
 }
 
 /* ---- the clock ---- */
-static char clockTxt[8], clockOld[8];
+static char clockTxt[16], clockOld[16];
 static Timer1 clockAnim;
 static double clockAt;
 static void clock_tick(void) {
@@ -693,8 +694,8 @@ static void clock_tick(void) {
   time_t t = time(NULL);
   struct tm tm;
   localtime_r(&t, &tm);
-  char s[8];
-  snprintf(s, sizeof s, "%02d:%02d", tm.tm_hour, tm.tm_min);
+  char s[sizeof clockTxt];
+  sb_fmt_clock(&tm, !strcmp(i18n_lang(), "en"), s, sizeof s);
   if (strcmp(s, clockTxt)) {
     int first = !clockTxt[0];
     snprintf(clockOld, sizeof clockOld, "%s", clockTxt);
@@ -712,9 +713,11 @@ static void clock_tick(void) {
 #endif
 static float lg_drift_at(float ph);
 void app_clock_draw(float right, float y, float alpha) {
-  static float W;
-  if (W <= 0)
-    W = text_width("00:00", 38, 600, -0.6f);
+  static float widths[2];
+  int ampm = !strcmp(i18n_lang(), "en");
+  if (widths[ampm] <= 0)
+    widths[ampm] = text_width(ampm ? "00:00 AM" : "00:00", 38, 600, -0.6f);
+  float W = widths[ampm];
   float x0 = right - W;
   if (alpha < 1)
     gfx_opacity_push(alpha);
@@ -741,7 +744,7 @@ void app_clock_draw(float right, float y, float alpha) {
       n++;
   else
     n = strlen(clockTxt);
-  char pre[8];
+  char pre[sizeof clockTxt];
   snprintf(pre, sizeof pre, "%.*s", (int)n, clockTxt);
   float pw = n ? text_width(pre, 38, 600, -0.6f) : 0;
   if (n)

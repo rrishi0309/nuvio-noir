@@ -1,15 +1,15 @@
 /* Subtitles inside Matroska files, without reading the film: the head of the file (tracks,
    chapters), the Cues index, then one small Range per subtitle block nearest the playhead first
    (about 0.1 % of the file). Files without an index are scanned near the playhead, gently. One
-   session per stream harvests every text track at once (muxers keep the same line in all
-   languages side by side), so choosing a track shows its lines at once. Works over debrid links
+   session per stream prioritizes the chosen track and collects nearby languages in the same
+   reads. If later reads fail, MKV_CACHED keeps usable lines available for playback and seeks. Works over debrid links
    and the P2P engine's local stream alike. Calls are for the main thread; the reading runs on
    the session's own thread. */
 #ifndef SB_MKVSUBS_H
 #define SB_MKVSUBS_H
 #include <stdint.h>
 typedef struct MkvSession MkvSession;
-enum { MKV_STARTING = 0, MKV_HARVESTING = 1, MKV_FALLBACK = -1 };
+enum { MKV_STARTING = 0, MKV_HARVESTING = 1, MKV_CACHED = 2, MKV_FALLBACK = -1 };
 typedef struct {
   int n;
   char lang[16], name[128], codec[32];
@@ -63,6 +63,7 @@ int mkv_index_kind(MkvSession *s);
 /* styled ASS: mkv_style keeps track n's events as the file has them (its lines read so far are read again); new ones
    come from mkv_events_since (cursor starts at 0; fn is called under the session's lock: quick), the script header from
    mkv_track_header (malloc'd, NULL none); the Attachments element (fonts) is at mkv_attachments_at (-1 none) */
+int mkv_can_style(MkvSession *s, int n); /* cached sessions need the original ASS events already in memory */
 void mkv_style(MkvSession *s, int n, int on);
 int mkv_events_since(MkvSession *s, int n, unsigned *cursor, void (*fn)(void *ud, const char *ev, double s, double e),
                      void *ud);

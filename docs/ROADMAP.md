@@ -29,6 +29,10 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
   - One compatibility retry for readable MKV and MP4/MOV files that fail to start on webOS.
   - MP4 duration and seeking fixes, safer MKV parsing and conversion for four more audio formats.
   - Muted previews by default and a shared on/off setting across Playback and For You.
+- **0.4.2**
+  - Prioritize the selected subtitle track and keep cached lines after HTTP failures.
+  - Recover faster from rejected resume links and identify subtitles rendered by the TV.
+  - Show time remaining beside the finish time and AM/PM on the English clock.
 
 ## Then: the C6 session (needs the owner)
 1. Run the session in [DOLBY.md](DOLBY.md):
@@ -37,7 +41,7 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
    - seeking and sync.
 2. Tune Auto from the results. Decide whether ATMOS must be declared, or whether the TV finds JOC by itself.
 3. Measure frame timing and memory on Home and in the player.
-4. Check 0.4.1 on the TV for sustained 60 Hz, Play latency, TMDB request counts, memory and FlexConnect output.
+4. Check 0.4.2 on the TV for sustained 60 Hz, Play latency, TMDB request counts, memory and FlexConnect output.
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
 
 ## 0.5.0
