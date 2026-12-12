@@ -698,7 +698,8 @@ static void merge_prog(Cx *c) {
     double t = prog_t(row);
     cJSON *l = ensure_item(c, id, js_str(row, "content_type", "movie"), NULL);
     cJSON *s = state_of(l);
-    if (js_num(l, NM_PROGRESS_EDIT, 0) || t < t_of(s, "lastWatched") || t <= 0)
+    double previous = t_of(s, "lastWatched");
+    if (js_num(l, NM_PROGRESS_EDIT, 0) || t < previous || t <= 0)
       continue;
     const char *vid = js_str(row, "video_id", "");
     char v[200];
@@ -717,16 +718,21 @@ static void merge_prog(Cx *c) {
     int identityChanged = set_progress_identity(s, js_str(row, "progress_key", ""), se, ep);
     if (identityChanged)
       mark(c, l);
-    if (t == t_of(s, "lastWatched") && !strcmp(v, js_str(s, "video_id", "")) &&
-        pos == js_num(s, "timeOffset", 0) && dur == js_num(s, "duration", 0))
+    int moved = strcmp(v, js_str(s, "video_id", "")) || pos != js_num(s, "timeOffset", 0);
+    if (t == previous && !moved && dur == js_num(s, "duration", 0))
       continue;
+    /* Like local playback, a new position after removal can resume without saving the title.
+       A replayed row or metadata update cannot undo the removal. The separate dismissal still applies. */
+    double modified = item_mtime(l);
+    if (pos > 0 && moved && t > previous && t > modified && js_bool(l, "removed", 0) && !js_bool(l, "temp", 0))
+      set_b(l, "temp", 1);
     char iso[40];
     nm_ms_iso(t, iso, sizeof iso);
     set_s(s, "video_id", v);
     set_n(s, "timeOffset", pos);
     set_n(s, "duration", dur);
     set_s(s, "lastWatched", iso);
-    if (item_mtime(l) < t)
+    if (modified < t)
       set_s(l, "_mtime", iso);
     mark(c, l);
   }

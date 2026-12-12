@@ -28,30 +28,37 @@ int main(void) {
   s.lastHttp = 400;
   fallback(&s, "http");
   assert(mkv_state(&s) == MKV_CACHED);
-  assert(mkv_track_status(&s, 0) == 1 && mkv_track_status(&s, 1) == -1);
+  assert(mkv_track_status(&s, 0, s.pos) == 1 && mkv_track_status(&s, 1, s.pos) == -1);
   MkvLine line;
   char text[64];
   assert(mkv_lines_at(&s, 0, 3308, &line, 1, text, sizeof text) == 1 && !strcmp(line.t, "First line"));
   mkv_set_pos(&s, 3314, 30);
-  assert(mkv_track_status(&s, 0) == 1); /* silence between known lines */
+  assert(mkv_track_status(&s, 0, s.pos) == 1); /* silence between known lines */
   points[3].t = 3328; /* the following line failed, but the next one is cached */
-  assert(mkv_track_status(&s, 0) == 1);
+  assert(mkv_track_status(&s, 0, s.pos) == 1);
+  mkv_set_pos(&s, 3325, 30);
+  assert(mkv_track_status(&s, 0, s.pos - 2) == 1); /* delayed dialogue still on screen */
+  assert(mkv_lines_at(&s, 0, s.pos - 2, &line, 1, text, sizeof text) == 1 && !strcmp(line.t, "Second line"));
+  assert(mkv_track_status(&s, 0, s.pos) == -1);
+  mkv_set_pos(&s, 3322, 30);
+  assert(mkv_track_status(&s, 0, s.pos + 2) == -1); /* advanced dialogue ends exactly at 3324 */
+  assert(mkv_track_status(&s, 0, s.pos) == 1); /* scheduling clock did not move */
   points[3].t = 3600;
   mkv_set_pos(&s, 3600, 30);
-  assert(mkv_track_status(&s, 0) == -1); /* the missing part really needs the TV */
+  assert(mkv_track_status(&s, 0, s.pos) == -1); /* the missing part really needs the TV */
   mkv_set_pos(&s, 3308, 30);
-  assert(mkv_track_status(&s, 0) == 1); /* a seek back into the cache */
+  assert(mkv_track_status(&s, 0, s.pos) == 1); /* a seek back into the cache */
   status[3] = 2;
   s.ts[0].done = s.ts[0].n = 3;
   check_complete(&s);
   assert(pick(&s, &urgent) == -1);
   mkv_set_pos(&s, 3500, 30);
-  assert(mkv_track_status(&s, 0) == 1); /* fully cached, even in a long quiet scene */
+  assert(mkv_track_status(&s, 0, s.pos) == 1); /* fully cached, even in a long quiet scene */
   s.ts[0].scan = 1;
   s.ts[0].total = 0;
-  assert(mkv_track_status(&s, 0) == -1);
+  assert(mkv_track_status(&s, 0, s.pos) == -1);
   mkv_set_pos(&s, 3308, 30);
-  assert(mkv_track_status(&s, 0) == 1); /* unindexed, with an active cached cue */
+  assert(mkv_track_status(&s, 0, s.pos) == 1); /* unindexed, with an active cached cue */
   tracks[0].kind = 2;
   assert(!mkv_can_style(&s, 0));
   mkv_style(&s, 0, 1); /* no worker remains to replace the plain text */

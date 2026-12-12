@@ -23,4 +23,6 @@ if [ "${NO_NUVIO:-0}" != 1 ]; then
     { echo "no Nuvio settings in RELEASE_KEYS: the package would have no Nuvio sign-in" >&2; exit 1; }
 fi
 KEYS="$KEYS" OUT="$OUT" bash "$ROOT/packaging/webos/pack.sh"
-bash "$ROOT/tools/webos-feed.sh" "$OUT/$IPK" "$SITE"
+notes="$ROOT/docs/releases/$V.md"
+[[ -f "$notes" ]] || notes=""
+bash "$ROOT/tools/webos-feed.sh" "$OUT/$IPK" "$SITE" "$notes"

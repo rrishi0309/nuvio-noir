@@ -82,10 +82,10 @@ ares-launch --device nuvio-tv io.github.rrishi0309.nuvionoir
 
 ## Releases
 
-After building the two native libraries, run `RELEASE_KEYS=~/origin-build/keys.env tools/release.sh "$(cat VERSION)"` to make the release package in `dist/release/` and the Homebrew Channel feed in `dist/site/`. The feed and in-app updater read the same manifest and SHA-256. To publish, write `docs/releases/<version>.md` (it becomes the GitHub release notes), set `VERSION` and `packaging/webos/appinfo.json`, then push a `v<version>` tag; the release workflow does the rest.
+After building the two native libraries, run `RELEASE_KEYS=~/origin-build/keys.env tools/release.sh "$(cat VERSION)"` to make the release package in `dist/release/` and the Homebrew Channel feed in `dist/site/`. The feed and in-app updater read the same manifest and SHA-256. To publish, write `docs/releases/<version>.md` (it becomes the GitHub release notes), move the previous entry in `assets/whatsnew.json` into its `releases` list, add the new version and items at the top level, then update `VERSION` and `packaging/webos/appinfo.json`. Push a `v<version>` tag to start the release workflow.
 
 The release workflow checks that the tag and webOS appinfo match `VERSION`. It attaches the IPK and digest to the GitHub Release, then deploys the feed to GitHub Pages. The webOS CLI can warn about `requiredACG`. Noir uses the base native manifest permissions and targets sideloading on webOS 26. [LG Access Control Group guide](https://webostv.developer.lge.com/develop/guides/acg-guide) The repository's Pages source is GitHub Actions, with the `github-pages` environment allowing `v*` tags.
 
 ## Tests
 
-Run `SB_ASAN=1 bash tests/run-all.sh` on Ubuntu with a C compiler, SDL2 headers, libcurl and zlib. On macOS, the base documents `SKIP="nuvio subs"` for the ASan run with Homebrew SDL2. Use `tools/format.sh` for C formatting with clang-format 19.1.7.
+Run `SB_ASAN=1 bash tests/run-all.sh` on Ubuntu or macOS with a C compiler, Python 3, SDL2 headers, libcurl and zlib. Ensure `sdl2-config` and `curl-config` are on the path. On macOS the full suite runs with Homebrew SDL2. Use `tools/format.sh` for C formatting with clang-format 19.1.7.

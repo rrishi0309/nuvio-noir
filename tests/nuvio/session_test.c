@@ -3,6 +3,9 @@
 #include "core/nuvio.h"
 #include "core/nuvio_merge.h"
 #include "core/store.h"
+#include "core/stremio.h"
+#include "core/tmdb.h"
+#include "core/url.h"
 #include "cJSON.h"
 #include <assert.h>
 #include <stdio.h>
@@ -38,13 +41,37 @@ void lib_invalidate(void) {}
 unsigned lib_version(void) { return 0; }
 cJSON *lib_all(void) { return store_branch("lib", 0); }
 void recs_account_changed(void) {}
+int acct_is_nuvio(void) { return !strcmp(store_get("acctKind", ""), "nuvio"); }
+void sb_account_moved(void) {}
+const char *sb_auth_key(void) { return store_get("authKey", NULL); }
+cJSON *sb_addons_account(void) { return store_node("addons"); }
+void sync_home_changed(void) { assert(0); }
+int nv_home_items_ok(const cJSON *items) { (void)items; return 0; }
+int http_origin(const char *url, HttpOrigin *out) { (void)url; (void)out; assert(0); return 0; }
+unsigned net_get_bg(const char *url, int ms, NetCb cb, void *ud) {
+  (void)url; (void)ms; (void)cb; (void)ud;
+  assert(0);
+  return 0;
+}
+/* The transport suite drives the real key validator. Here observe what each Nuvio session offers it. */
+static int imported;
+int tmdb_builtin(void) { return 0; }
+int tmdb_has_key(void) { return imported; }
+int tmdb_key_from_nuvio(void) { return imported; }
+void tmdb_key_clear(void) { assert(0); }
+void tmdb_key_drop_nuvio(void) { imported = 0; }
+int tmdb_key_offer(const char *k, int fromNuvio) {
+  assert(fromNuvio && !strcmp(k, "fixture_nuvio_key_12345"));
+  imported = 1;
+  return TKO_CHECKING;
+}
 const char *plat_device_name(void) { return "fixture"; }
 void plat_thread_background(int nice) { (void)nice; }
 #include <SDL2/SDL.h>
 Uint64 SDL_GetPerformanceFrequency(void) { return 1000; }
 static Uint64 ticks;
 Uint64 SDL_GetPerformanceCounter(void) { return ticks; }
-Uint32 SDL_GetTicks(void) { return 0; }
+Uint32 SDL_GetTicks(void) { return (Uint32)ticks; }
 
 
 static void logout(int chosen, const char *expires) {
@@ -102,6 +129,7 @@ static void late_refresh(int replace) {
 }
 
 static void save_kept_profiles(void) {
+  store_set("acctKind", "nuvio");
   store_set("nvAccess", "tv-session");
   store_set("nvRefresh", "tv-refresh");
   store_set("nvExp", "4102444800");
@@ -110,6 +138,72 @@ static void save_kept_profiles(void) {
   assert(store_set_node("nvProfiles", cJSON_Parse("[{\"i\":1,\"name\":\"Viewer\",\"pin\":false,\"pinVerified\":true},"
                                                    "{\"i\":2,\"name\":\"Locked\",\"pin\":true,\"pinVerified\":true}]")));
   store_flush();
+}
+static const char *credential = "[{\"provider\":\"tmdb\",\"credential_json\":{\"api_key\":\"fixture_nuvio_key_12345\"}}]";
+static unsigned addon_pull(int profile, int expectCreds) {
+  unsigned req = count;
+  nv_sync_addons(NULL, NULL);
+  assert(count == req + 2 + expectCreds);
+  if (expectCreds) {
+    assert(strstr(requests[req].url, "sync_pull_provider_credentials"));
+    char body[64];
+    snprintf(body, sizeof body, "{\"p_profile_id\":%d}", profile);
+    assert(!strcmp(requests[req].body, body));
+  }
+  assert(strstr(requests[req + expectCreds].url, "sync_pull_home_catalog_settings"));
+  reply(req + expectCreds, 200, "[]");
+  reply(req + expectCreds + 1, 200, "[{\"enabled\":false}]");
+  return req;
+}
+static void profile_credentials(void) {
+  save_kept_profiles();
+  store_set("nvHasTmdb", "1"); /* stale global hint from an older version */
+  unsigned req = count;
+  nv_pull_profiles(NULL, NULL);
+  reply(req, 200, "[]");
+  reply(req + 1, 200, "[{\"profile_index\":1},{\"profile_index\":2}]");
+  assert(!nv_has_tmdb_key());
+  reply(addon_pull(1, 1), 200, credential);
+  assert(nv_has_tmdb_key() && imported && !store_get("nvHasTmdb", NULL));
+  addon_pull(1, 0);
+  store_set("nvTmdbValidated", "profile-one");
+  unsigned stale = count;
+  nv_use_tmdb_key();
+  nv_profile_select(2);
+  assert(!nv_has_tmdb_key() && !imported && !store_get("nvTmdbValidated", NULL));
+  req = addon_pull(2, 1); /* the new profile gets its own ten-minute throttle */
+  reply(stale, 200, credential);
+  assert(!nv_has_tmdb_key() && !imported);
+  reply(req, 200, credential);
+  assert(nv_has_tmdb_key() && imported);
+  req = count;
+  nv_use_tmdb_key();
+  reply(req, 503, "[]");
+  assert(nv_has_tmdb_key() && imported); /* an error is not an empty snapshot */
+  stale = count;
+  nv_use_tmdb_key();
+  nv_use_tmdb_key();
+  reply(stale + 1, 200, "[]");
+  reply(stale, 200, credential);
+  assert(!nv_has_tmdb_key() && !imported);
+  nv_profile_select(1);
+  assert(!strcmp(store_get("nvTmdbValidated", ""), "profile-one") && !imported);
+  reply(addon_pull(1, 1), 200, credential);
+  assert(imported);
+  acct_begin_add();
+  assert(!acct_is_nuvio() && !imported && !nv_has_tmdb_key() && !store_get("nvTmdbValidated", NULL));
+  assert(acct_restore_kept() && !imported);
+  req = count;
+  nv_pull_profiles(NULL, NULL);
+  reply(req, 200, "[]");
+  reply(req + 1, 200, "[{\"profile_index\":1}]");
+  reply(addon_pull(1, 1), 200, credential);
+  assert(imported);
+  req = count;
+  nv_use_tmdb_key();
+  nv_logout();
+  reply(req, 200, credential);
+  assert(!nv_has_tmdb_key() && !imported && !store_get("nvHasTmdb", NULL) && !store_get("nvTmdbValidated", NULL));
 }
 static void profile_locks(void) {
   const char *rows = "[{\"profile_index\":1,\"name\":\"Viewer\"},{\"profile_index\":2,\"name\":\"Locked\"}]";
@@ -140,9 +234,14 @@ static void profile_locks(void) {
   assert(ok == 1 && nv_profile_can_open(1) && !nv_profile_can_open(2));
 
   req = count;
+  nv_use_tmdb_key();
+  reply(req, 200, credential);
+  assert(imported);
+  req = count;
   nv_pull_profiles(done, &ok);
   reply(req, 200, "[{\"profile_index\":1,\"pin_enabled\":true}]");
   assert(nv_profiles_loading() && !nv_profile_can_open(nv_profile_current())); /* re-gate before the roster */
+  assert(!imported && !nv_has_tmdb_key());
   reply(req + 1, 200, rows);
   assert(ok == 1 && !nv_profile_can_open(nv_profile_current()));
 
@@ -295,7 +394,8 @@ int main(int argc, char **argv) {
     else {
       assert(!strcmp(argv[2], "restart"));
       profile_locks();
-      puts("saved profile restart, delayed lock and failed lock checks passed");
+      profile_credentials();
+      puts("saved profile restart, lock checks and profile credentials passed");
     }
     return 0;
   }

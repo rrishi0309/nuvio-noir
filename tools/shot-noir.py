@@ -28,7 +28,10 @@ SCENES = {  # remote input, screenshot frame
     "empty-results": ("150:up,175:right,207:ok", 330),
     "offline": ("150:up,175:right,207:ok", 330),
     "filters": ("150:up,175:right,207:ok,272:ok,299:down,317:down,335:down,355:right,375:right", 425),
-    "catalog": ("150:blue,220:up,247:ok", 298),
+    "catalog": ("150:blue,220:right,245:down,284:blue", 332),
+    "catalog-back": ("150:blue,220:right,245:down,284:blue,315:right,337:back", 390),
+    "whats-new": ("", 255),
+    "whats-new-end": ("215:down,227:wheel -1,239:down,251:down,263:down,275:down,287:down", 345),
     "streams": ("170:ok", 365),
     "settings": ("150:red", 220),
     "profiles": ("", 220),
@@ -187,7 +190,9 @@ def main():
                     env["SB_TMDB"] += "/" + scene
                 Path(tmp, "tmdb.key").write_text("offline-fixture-only")
                 state.update(recsOn="false")
-            if scene == "catalog":
+            if scene.startswith("whats-new"):
+                state["whatsNewSeen"] = "previous"
+            if scene in ("catalog", "catalog-back"):
                 state["addons"][0]["manifest"]["catalogs"][0]["extra"] = [
                     {"name": "genre", "options": ["Adventure", "Comedy", "Drama", "Mystery"]}]
             if scene == "recent":

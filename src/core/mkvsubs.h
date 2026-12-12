@@ -79,7 +79,6 @@ int mkv_lines_at(MkvSession *s, int n, double t, MkvLine *out, int max, char *te
 int mkv_lines_in(MkvSession *s, int n, double lo, double hi, MkvLine *out, int max, char *textBuf,
                  int textCap); /* the lines between lo and hi: count of all, the first max copied */
 int mkv_chapters(MkvSession *s, MkvChapter *out, int max); /* -1 not read yet, else the count */
-int mkv_track_status(
-    MkvSession *s,
-    int n); /* track n: 1 its lines are here (or none near the playhead), 0 still reading, -1 it cannot be read */
+/* 1 ready, 0 still reading, -1 unavailable. Pass the same delay-adjusted time as mkv_lines_at. */
+int mkv_track_status(MkvSession *s, int n, double subtitleTime);
 #endif

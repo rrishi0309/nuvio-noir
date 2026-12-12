@@ -176,6 +176,43 @@ static void t_progress_down(void) {
   cJSON_Delete(e);
   cJSON_Delete(rp);
 }
+static void t_progress_after_removal(void) {
+  cJSON *lib = J("{}"), *empty = J("[]");
+  cJSON *rows = J("[{\"content_id\":\"resume\",\"position_ms\":9000,\"last_watched\":1800000000000},"
+                  "{\"content_id\":\"episode\",\"season\":1,\"episode\":2,\"position\":7000,\"last_watched\":1800000000000},"
+                  "{\"content_id\":\"replay\",\"position\":7000,\"last_watched\":1800000000000},"
+                  "{\"content_id\":\"old\",\"position\":9000,\"last_watched\":1795000000000},"
+                  "{\"content_id\":\"tie\",\"position\":9000,\"last_watched\":\"" NEW "\"},"
+                  "{\"content_id\":\"zero\",\"position\":0,\"last_watched\":1800000000000},"
+                  "{\"content_id\":\"saved\",\"position\":9000,\"last_watched\":1800000000000}]");
+  const cJSON *row;
+  cJSON_ArrayForEach(row, rows) {
+    const char *id = js_str(row, "content_id", "");
+    int series = !strcmp(id, "episode"), removed = strcmp(id, "saved") != 0;
+    cJSON_AddItemToObject(lib, id, item(id, series ? "series" : "movie", removed, NEW, OLD, 7000, 120000,
+                                        series ? "episode:1:1" : id));
+  }
+  NmIn in = base(lib, empty, rows, empty);
+  in.prevP = empty;
+  NmOut out;
+  nm_merge(&in, &out);
+  cJSON_ArrayForEach(row, rows) {
+    const char *id = js_str(row, "content_id", "");
+    const cJSON *l = js_obj(lib, id);
+    CHECK(js_bool(l, "removed", 0) == (strcmp(id, "saved") != 0), "phone playback does not change Library membership");
+    CHECK(js_bool(l, "temp", 0) == (!strcmp(id, "resume") || !strcmp(id, "episode")), id);
+  }
+  CHECK(js_num(js_obj(js_obj(lib, "resume"), "state"), "timeOffset", 0) == 9000 && has_changed(&out, "resume"),
+        "new positive phone progress restores the resume card");
+  CHECK(!out.writes, "phone playback on removed titles makes no TV edits");
+  nm_out_free(&out);
+  nm_merge(&in, &out);
+  CHECK(!out.writes && !out.nChanged, "the same progress snapshot is a no-op");
+  nm_out_free(&out);
+  cJSON_Delete(rows);
+  cJSON_Delete(empty);
+  cJSON_Delete(lib);
+}
 static void t_progress_up(void) {
   cJSON *
       lib = obj_with(item("tt6", "movie", 0, NEW, NEW, 7000, 120000, "tt6")),
@@ -591,6 +628,7 @@ int main(void) {
   t_library_edits_only();
   t_capped_no_push();
   t_progress_down();
+  t_progress_after_removal();
   t_progress_up();
   t_progress_finished();
   t_progress_newer_phone();

@@ -1290,14 +1290,15 @@ static void ep_ring(void) {
       tween_set(&D.epRingA, 1);
   }
 }
+static float episode_offset(void) {
+  return -(D.epIdx > 1 ? D.epIdx - 1 : 0) * EP_W;
+}
 static void paint(void) {
   if (!app_scroll_hold() ||
       D.col < 0) { /* (a desktop's hover: the page stays as it is; a key, the wheel or a click moves it) */
     collapse(D.zone == 2 ? 2 : D.zone == 1 ? 1 : 0, 0);
-    if (D.zone == 2) {
-      float x = (D.epIdx > 1 ? D.epIdx - 1 : 0) * EP_W;
-      tween_to(&D.epsX, -x, 0.26f, EASE_OUT);
-    }
+    if (D.zone == 2)
+      tween_to(&D.epsX, episode_offset(), 0.26f, EASE_OUT);
   } /* the focused card sits second, the previous one stays in view */
   ep_ring();
   int pr = D.zone == 3;
@@ -1373,7 +1374,7 @@ static void render(void) {
       char vid[80];
       snprintf(vid, sizeof vid, "%s", av);
       if (select_episode(vid, oe)) {
-        tween_set(&D.epsX, -(D.epIdx > 1 ? D.epIdx - 1 : 0) * EP_W);
+        tween_set(&D.epsX, episode_offset());
         if (oe && snap) {
           D.col = -1;
           collapse(2, 1);
@@ -1618,6 +1619,29 @@ static void not_aired(const char *vid) {
   detail_open_streams(vid);
   streams_empty_note(m); /* the list opens as usual; if nothing is there, these words take its place */
 }
+/* The app has already mirrored the arrows for RTL. Only a fresh press can leave the current row. */
+static int step_episode(int k) {
+  int dir = k == K_RIGHT ? 1 : -1;
+  int e = D.epIdx + dir;
+  if (e >= 0 && e < D.neps) {
+    D.epIdx = e;
+    return 1;
+  }
+  int s = D.seasonIdx + dir;
+  if (!D.neps || D.sPending || app_key_held() || s < 0 || s >= D.nseasons || !D.seasons[s].neps)
+    return 0;
+  D.epHold = 0;
+  D.epK = 0;
+  D.seasonIdx = s;
+  build_eps();
+  rsEp = -1; /* the restart target changes even between two one-episode seasons */
+  if (dir < 0) {
+    D.epIdx = D.neps - 1;
+    tween_set(&D.epsX, episode_offset());
+    tween_set(&D.epRingX, D.epIdx * EP_W);
+  }
+  return 1;
+}
 static int key_in(int k);
 int detail_page_btn_key(int k) {
   if (k != K_LEFT && k != K_RIGHT && k != K_OK)
@@ -1729,12 +1753,10 @@ static int key_in(int k) {
     paint();
     return 1;
   }
-  int e0 = D.epIdx;
-  if (k == K_RIGHT)
-    D.epIdx = D.epIdx + 1 < D.neps ? D.epIdx + 1 : D.epIdx;
-  else if (k == K_LEFT)
-    D.epIdx = D.epIdx > 0 ? D.epIdx - 1 : 0;
-  else if (k == K_UP)
+  if (k == K_LEFT || k == K_RIGHT) {
+    if (!step_episode(k))
+      nudge_start(&D.nudge, k);
+  } else if (k == K_UP)
     D.zone = 1;
   else if (k == K_OK) {
     if (D.epIdx < D.neps) {
@@ -1783,7 +1805,7 @@ static int key_in(int k) {
     paint();
     return 1;
   }
-  if (((k == K_LEFT || k == K_RIGHT) && D.epIdx == e0) || k == K_DOWN)
+  if (k == K_DOWN)
     nudge_start(&D.nudge, k);
   paint();
   return 1;
@@ -2752,4 +2774,6 @@ static int menu_streams(void) {
 static const Item *focused_menu(void) {
   return best_on() && D.zone == 2 ? NULL : focused();
 } /* best stream on: holding an episode is its streams, not its menu */
+#ifndef SB_DETAIL_NAV_TEST
 Screen detailScreen = { enter, leave, key, tick, draw, focused_menu, open_ep, NULL, origin, out, menu_streams };
+#endif

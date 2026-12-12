@@ -192,7 +192,7 @@ static void fold_label(const char *s, char *out, size_t cap, int joined) {
   }
   out[o] = 0;
 }
-static void lower(const char *s, char *out, size_t cap) {
+void best_fold_label(const char *s, char *out, size_t cap) {
   fold_label(s, out, cap, 0);
 }
 static StreamCache cache_label(const char *raw, const char **service) {
@@ -283,7 +283,7 @@ void best_stream_info(const Stream *s, char *out, size_t cap) {
 
 const char *best_res_of(const char *label) {
   char s[2048];
-  lower(label, s, sizeof s);
+  best_fold_label(label, s, sizeof s);
   blank(s, "_");
   if (strstr(s, "2160p") || has_word(s, "4k") || has_word(s, "uhd"))
     return "4K";
@@ -305,7 +305,7 @@ static int dv_named(const char *s) {
 }
 int best_dv_profile(const char *label) {
   char text[2048];
-  lower(label, text, sizeof text);
+  best_fold_label(label, text, sizeof text);
   blank(text, "_");
   for (const char *p = text; *p; p++) {
     if (p != text && wch((unsigned char)p[-1]))
@@ -348,7 +348,7 @@ static int hdr_base_named(const char *s) {
 }
 void best_hdr_of(const char *label, char *out, size_t cap) {
   char s[2048];
-  lower(label, s, sizeof s);
+  best_fold_label(label, s, sizeof s);
   blank(s, "._");
   int dv = dv_named(s);
   const char *h = (find_w(s, "hdr10+", 1, 0) || find_w(s, "hdr10 +", 1, 0) || has_word(s, "hdr10plus") ||
@@ -423,7 +423,7 @@ static const char *ddplus_at(const char *s) {
 }
 void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048];
-  lower(label, s, sizeof s);
+  best_fold_label(label, s, sizeof s);
   blank(s, "._");
   const char *au = "", *start = s, *plus = ddplus_at(s), *truehd = strstr(s, "truehd");
   if (truehd) {
@@ -653,7 +653,7 @@ int best_dolby_companion(const char *label, char *out, size_t cap) {
   if (!cap)
     return 0;
   char s[2048];
-  lower(label, s, sizeof s);
+  best_fold_label(label, s, sizeof s);
   blank(s, "._");
   const char *p = ddplus_at(s);
   int plus = p != NULL;
@@ -1016,7 +1016,7 @@ static int qok_of(const BestRate *r, unsigned m) {
 }
 const char *best_source_of(const char *label) {
   char t[2048];
-  lower(label ? label : "", t, sizeof t);
+  best_fold_label(label ? label : "", t, sizeof t);
   blank(t, "._-[]()");
   static const char *const N[] = { "", "HDTV", "WEB", "Blu-ray", "REMUX" };
   return N[quality_rank(t)];
@@ -1024,7 +1024,7 @@ const char *best_source_of(const char *label) {
 static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestRate *o, int *resOut) {
   char t[2048], l[2048];
   best_stream_info(s, t, sizeof t);
-  lower(t, l, sizeof l);
+  best_fold_label(t, l, sizeof l);
   blank(l, "._-[]()");
   int p2p = s->p2p;
   static const char *CAM[] = { "cam", "camrip",   "hdcam", "ts",       "hdts",  "telesync",
@@ -1503,7 +1503,7 @@ const Stream *best_first_ready(const BestFirst *f, int waitedOut, int *at) {
 static LangMask audio_named(const Stream *s, const BestLangs *reading, char *l, size_t cap, int *tierOut) {
   char t[2048];
   best_stream_info(s, t, sizeof t);
-  lower(t, l, cap);
+  best_fold_label(t, l, cap);
   blank(l, "._-[]()");
   const BestLangs *was = curLangs;
   curLangs = reading;
@@ -1730,7 +1730,7 @@ static void release_name(const char *src, ReleaseKey *key) {
   memcpy(line, start, len);
   line[len] = 0;
   char name[sizeof key->name];
-  lower(line, name, sizeof name);
+  best_fold_label(line, name, sizeof name);
   len = strlen(name);
   while (len && isspace((unsigned char)name[len - 1]))
     name[--len] = 0;
@@ -1915,7 +1915,7 @@ void best_stream_format(const Stream *s, StreamFormat *o) {
   int rangeAt = -1;
   for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
     char t[1024], flat[1024], hdr[32];
-    lower(fields[i], t, sizeof t);
+    best_fold_label(fields[i], t, sizeof t);
     if (!*t)
       continue;
     snprintf(flat, sizeof flat, "%s", t);
@@ -1961,7 +1961,7 @@ void best_stream_format(const Stream *s, StreamFormat *o) {
       o->otherAudio = o->companion[0] != 0;
     } else if (codec == SOUND_TRUEHD || codec == SOUND_DTS || codec == SOUND_DTSHD) {
       char folded[1024];
-      lower(audio[i], folded, sizeof folded);
+      best_fold_label(audio[i], folded, sizeof folded);
       o->otherAudio = other_audio(folded);
       best_dolby_companion(audio[i], o->companion, sizeof o->companion);
     }
@@ -1975,7 +1975,7 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
     return;
   char t[2048], l[2048];
   best_stream_info(s, t, sizeof t);
-  lower(t, l, sizeof l);
+  best_fold_label(t, l, sizeof l);
   StreamFormat fmt;
   best_stream_format(s, &fmt);
   snprintf(o->res, sizeof o->res, "%s", fmt.res);

@@ -15,6 +15,12 @@ Bring your own Nuvio or Stremio account, addons and media sources. Nuvio Noir sh
 
 Releases include Nuvio sign-in: the app opens on Nuvio and offers phone or QR sign-in, with Stremio as the second choice. The release carries only Nuvio's public sign-in settings, the same server address and app key that Nuvio's own apps ship. No personal keys, such as TMDB or Trakt, are built into a release. [Build configuration](docs/building.md#nuvio-account-configuration)
 
+## Remote shortcuts
+
+- In **Settings → About**, press Up from the first option to reach **What’s new**. Use Up, Down or the wheel to read current and earlier releases. Channel Up and Channel Down move a page at a time.
+- Press **Blue** on an addon shelf to browse it. In the catalogue or Discover, press **Blue** from any row to open Filters. Back discards pending changes and keeps your selection. The Mac preview maps Blue to F4.
+- In a show's episode row, press the arrow again at either end to cross into the adjacent season. Holding the arrow stops at the boundary.
+
 ## Building
 
 Run `tools/build.sh mac --run` for the Mac preview. Run `tools/build.sh webos` for the TV binary and `bash packaging/webos/pack.sh` to stage it with the native engine and converter. The Mac preview requires SDL2 and OpenGL. The TV build uses Zig and the openlgtv SDK. GitHub Actions runs the host tests and webOS build on branch pushes and pull requests. A matching `v*` tag publishes the IPK to GitHub Releases and the feed to Pages. [Build and release instructions](docs/building.md)

@@ -29,7 +29,6 @@
 #define SMAX 24
 #define NCAT 16
 #define SGC 4
-#define SROWH 456.0f /* the scroll step per row (the web's; its rows lie 420 apart) */
 #define SPITCH 420.0f /* a poster (354) and the space under it (66) */
 #define LEFT_X 72.0f
 #define TOP_Y 132.0f
@@ -48,10 +47,12 @@ static void history_save(void) {
   store_set_node("searchHistory", a);
 }
 static void history_add(const char *q) {
-  if (!recentOff && q[0] && searchScope == store_scope_serial()) {
-    recent_commit(&recent, q);
-    history_save();
-  }
+  if (recentOff || !q[0] || searchScope != store_scope_serial())
+    return;
+  if (recent.n && !strcmp(recent.q[0], q))
+    return; /* Submitting the query may have saved it before a poster was opened. */
+  recent_commit(&recent, q);
+  history_save();
 }
 static int history_last(void) {
   return recent.n ? recent.n + 1 : 0; /* Clear all when populated, then the history switch */
@@ -911,6 +912,10 @@ static void leave(void) {
 static const Item *focused(void) {
   return S.zone == 2 && S.ri < S.items.n ? &S.items.items[S.ri] : NULL;
 }
+static void open_result(const Item *it) {
+  history_add(S.q);
+  app_open_item(it);
+}
 static void history_choose(void) {
   if (recentIdx == history_last()) {
     recentOff = !recentOff;
@@ -1112,8 +1117,7 @@ static int key(int k) {
       else if (r < (S.items.n - 1) / C)
         S.ri = S.items.n - 1;
     } else if (k == K_OK) {
-      history_add(S.q);
-      app_open_item(&S.items.items[S.ri]);
+      open_result(&S.items.items[S.ri]);
       return 1;
     } else if (k == K_BACK) {
       S.zone = 0;
@@ -1190,7 +1194,7 @@ static void tick(float dt) {
   }
   int row = S.ri / SGC;
   if (!app_scroll_hold())
-    tween_to(&S.gridY, -(row > 1 ? (row - 1) * SROWH : 0), 0.3f,
+    tween_to(&S.gridY, -(row > 0 ? (row - 1) * SPITCH + (S.nsug ? 36 : 0) : 0), 0.3f,
              EASE_OUT); /* (a desktop's hover: the results stay put) */
   if (act && S.zone == 2 && S.ri < S.items.n) {
     float gx = (app_rtl() ? SB_W - RIGHT_X - 236 - (S.ri % SGC) * 272 : RIGHT_X + (S.ri % SGC) * 272),
@@ -1447,7 +1451,7 @@ static void draw(void) {
   gfx_offset_pop();
   gfx_offset_push(0, 0); /* the grid: no rise, it only fades in with the screen */
   float gy = ry + 10;
-  gfx_clip_push(rtl ? rx - GRID_W - 22 : rx - 22, gy - 8, GRID_W + 44, 828); /* (room for the focused poster to grow) */
+  gfx_clip_push(rtl ? rx - GRID_W - 22 : rx - 22, gy - 14, GRID_W + 44, SB_H - gy + 14);
   float ga = S.gridIn.on ? 1 - powf(1 - timer_x(&S.gridIn), 2) : 1;
   gfx_opacity_push(ga);
   gfx_offset_push(nudge_x(&S.nudge) * (S.zone == 2), nudge_y(&S.nudge) * (S.zone == 2) + gy + 12 + S.gridY.v);
@@ -1463,7 +1467,7 @@ static void draw(void) {
       const TmdbLoc *L = tmdb_loc(it->type, it->id, 1); /* translated poster and name, in place when they land */
       const char *src = L && L->poster && L->poster[0] ? L->poster : i < SMAX ? S.pu[i] : "";
       unsigned long long lk = lift_key(&S, i);
-      lift_begin(lk, pass, pass ? hp : 0, x, y, 236, 354, 16);
+      float lift = lift_begin(lk, pass, pass ? hp : 0, x, y, 236, 354, 16);
       GLuint t = src && *src ? img_get_shaped(src, 236, 354, 16, 0) : 0;
       if (t && i == 0 && (qLogged & 6) == 4) {
         qLogged |= 2;
@@ -1476,8 +1480,8 @@ static void draw(void) {
       if (pass && hp > 0)
         hold_trace_draw(x, y, 236, 354, 16, ease_apply(EASE_IN_OUT, hp));
       lift_end(lk, x, y, 236, 354, 16);
-      hit_add(x, y, 236, 354 + 12 + 32, res_focus, NULL, i, 0);
-      text_draw(L && L->name && L->name[0] ? L->name : it->name, rtl ? x + 236 - 2 : x + 2, y + 354 + 12, 25, 600,
+      hit_add(x, y, 236, 354 + 28 + 32, res_focus, NULL, i, 0);
+      text_draw(L && L->name && L->name[0] ? L->name : it->name, rtl ? x + 236 - 2 : x + 2, y + 354 + 12 + 16 * lift, 25, 600,
                 pass ? WHITE_A(255) : WHITE_A(217), 0, 232, al);
     }
 
@@ -1487,7 +1491,10 @@ static void draw(void) {
   gfx_offset_pop();
   gfx_opacity_pop();
 }
-Screen searchScreen = { enter, leave, key, tick, draw, focused, NULL, text_in, NULL, NULL, NULL, edit };
+Screen searchScreen = {
+  .enter = enter, .leave = leave, .key = key, .tick = tick, .draw = draw, .focused = focused,
+  .open = open_result, .text = text_in, .edit = edit
+};
 
 /* ---- phones (screens/phone_search.c): the same search, typed on the system's keyboard ---- */
 const char *search_query(void) {

@@ -9,6 +9,10 @@
    bytes stub_body was given, and nothing else is used */
 static unsigned char *body;
 static size_t body_len;
+/* Only used to time the stub request. Keep this test independent of the SDL runtime. */
+Uint32 SDL_GetTicks(void) {
+  return 0;
+}
 void stub_body(const unsigned char *b, size_t n) {
   free(body);
   body = malloc(n + 1);

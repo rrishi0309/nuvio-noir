@@ -95,7 +95,7 @@ static void draw(void) {
   gfx_scale_pop();
   gfx_offset_pop();
 }
-static Screen card = { .key = key, .tick = tick, .draw = draw };
+static Screen card = { .key = key, .tick = tick, .draw = draw, .instantClose = 1 };
 
 void diagcard_show(void) {
   choice = left = failed = 0;

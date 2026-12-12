@@ -165,7 +165,7 @@ static void draw(void) {
   gfx_scale_pop();
   gfx_offset_pop();
 }
-static Screen reportScreen = { .key = key, .tick = tick, .draw = draw };
+static Screen reportScreen = { .key = key, .tick = tick, .draw = draw, .instantClose = 1 };
 
 void tvreport_show(void) {
   app_overlay = &reportScreen;

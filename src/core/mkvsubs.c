@@ -3152,7 +3152,7 @@ int mkv_listed(MkvSession *s) {
   return l;
 }
 /* ready: it has lines near the playhead, or everything there has been read (a quiet stretch has none to show) */
-int mkv_track_status(MkvSession *s, int n) {
+int mkv_track_status(MkvSession *s, int n, double subtitleTime) {
   if (!s)
     return -1;
   lock(s);
@@ -3164,7 +3164,9 @@ int mkv_track_status(MkvSession *s, int n) {
     r = -1; /* not a text track */
   else if (t && (s->state == MKV_HARVESTING || s->state == MKV_CACHED)) {
     int cached = s->state == MKV_CACHED;
-    double now = now_pos(s), lo = now - BEHIND_S, hi = now + READY_AHEAD_S;
+    /* The active reader follows playback. After it stops, coverage follows the subtitle renderer. */
+    double now = cached ? subtitleTime : now_pos(s);
+    double lo = now - BEHIND_S, hi = now + READY_AHEAD_S;
     if (cached && !t->n)
       r = -1;
     else if (t->n && t->n == t->total)
@@ -3175,7 +3177,7 @@ int mkv_track_status(MkvSession *s, int n) {
     int indexedCache = cached && !t->scan;
     double from = indexedCache ? now : lo, to = indexedCache ? now : hi;
     for (int i = 0; !r && i < t->n && t->l[i].s <= to; i++)
-      if (t->l[i].e >= from)
+      if (t->l[i].e > from)
         r = 1;
     if (!r && t->scan)
       r = s->cur.on && s->cur.ts > hi;

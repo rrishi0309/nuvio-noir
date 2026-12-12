@@ -8,6 +8,6 @@ case "$(uname -s)" in
   *) strip=-Wl,--gc-sections ;;
 esac
 cc -std=c11 -D_GNU_SOURCE -g -O1 -ffunction-sections -fdata-sections ${SB_ASAN:+-fsanitize=address,undefined} \
-  -DSB_APP_ID='"test"' -Isrc -Ithird_party/cjson $(sdl2-config --cflags) \
+  -DSB_APP_ID='"test"' -Isrc -Ithird_party/cjson $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" \
   tests/httpd/share_test.c src/core/collections.c third_party/cjson/cJSON.c "$strip" -pthread -lm -o "$tmp/share"
 "$tmp/share"

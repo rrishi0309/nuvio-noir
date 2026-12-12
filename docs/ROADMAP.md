@@ -33,6 +33,11 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
   - Prioritize the selected subtitle track and keep cached lines after HTTP failures.
   - Recover faster from rejected resume links and identify subtitles rendered by the TV.
   - Show time remaining beside the finish time and AM/PM on the English clock.
+- **0.4.3**
+  - Scroll through release history, open Filters from any catalogue row, and move between seasons with the remote.
+  - Restore navigation after closing Filters, This TV or Remote diagnostics. Save direct searches when history is enabled.
+  - Respect subtitle delays, episode air times and stylised source labels. Keep repeated seek feedback stable.
+  - Isolate imported TMDB keys, restore Continue Watching after new phone progress, and retry failed state writes.
 
 ## Then: the C6 session (needs the owner)
 1. Run the session in [DOLBY.md](DOLBY.md):
@@ -53,9 +58,9 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
   from March 2027.
 - Magic Remote MR26 checks: pointer, wheel, Back, voice typing in the TV keyboard, and wake/resume.
 - Nuvio profiles: rename, delete and avatar from the TV, following Nuvio's own TV app.
-- Use the folded labels in the player's own label checks too.
 
 ## Keeping up with Better Stremio
+- See the [December 12 upstream review](research/upstream-0.4.3.md) for the changes included in 0.4.3 and candidates for later testing.
 - The `betterstremio` remote is read-only here. Merge its releases on a branch, keep our identity, privacy and
   Dolby changes, run CI, then merge.
 

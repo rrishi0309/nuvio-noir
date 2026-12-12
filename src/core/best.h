@@ -203,6 +203,8 @@ int best_lang_known(const char *code); /* a 3-letter code the stream text is rea
 int best_runtime(const cJSON *meta);
 /* the running time used for bitrates: the title's own, else 45 min an episode, 110 a film */
 int best_dur(const cJSON *meta, const char *type);
+/* Lowercase styled Latin letters for matching. Keep line breaks and other scripts intact. */
+void best_fold_label(const char *s, char *out, size_t cap);
 /* the text a stream is read from (name or addon, title, file name), as the player reads it */
 void best_stream_info(const Stream *s, char *out, size_t cap);
 /* the tags read from that text, as the player's info chips read them ("4K", "DV · HDR10", "EAC3 Atmos 5.1") */

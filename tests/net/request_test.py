@@ -17,6 +17,8 @@ from urllib.parse import parse_qs, urlsplit
 seen = Counter()
 kept = set()
 lock = threading.Lock()
+validating = threading.Event()
+release = threading.Event()
 
 class FixtureServer(ThreadingHTTPServer):
     def shutdown_request(self, request):
@@ -92,7 +94,15 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, b'{"looks":true}garbage')
         elif path == "/large":
             self.reply(200, b'{"large":"' + b'x' * (512 * 1024) + b'"}')
+        elif path == "/wait-for-validation":
+            self.reply(200 if validating.wait(2) else 503, b"{}")
+        elif path == "/release-validation":
+            release.set()
+            self.reply(200, b"{}")
         elif path == "/configuration":
+            if name[2] == "fixture_late_key_12345":
+                validating.set()
+                assert release.wait(8)
             self.reply(200, b"{}")
         else:
             self.reply(404, b"{}")
@@ -107,6 +117,12 @@ with tempfile.TemporaryDirectory() as folder:
     Path(folder, "tmdb.key").write_text(first_key)
     Path(folder, "cache").mkdir()
     subprocess.run([sys.argv[1], base, folder], env=env, check=True, timeout=20)
+with tempfile.TemporaryDirectory() as folder:
+    Path(folder, "tmdb.key").write_text("fixture_legacy_key_12345")
+    Path(folder, "tmdb.key.src").write_text("nuvio")
+    subprocess.run([sys.argv[1], base, folder, "nuvio"], env=env, check=True, timeout=20)
+    assert Path(folder, "tmdb.key").read_text() == "fixture_phone_key_12345"
+    assert not Path(folder, "tmdb.key.src").exists()
 
 assert seen == {
     ("/addon/reset", "", ""): 2,
@@ -128,7 +144,13 @@ assert seen == {
     ("/malformed", "", first_key): 2,
     ("/large", "", first_key): 2,
     ("/configuration", "", next_key): 1,
+    ("/wait-for-validation", "", ""): 1,
+    ("/release-validation", "", ""): 1,
+    ("/configuration", "", "fixture_late_key_12345"): 1,
+    ("/configuration", "", "fixture_nuvio_key_12345"): 3,
+    ("/configuration", "", "fixture_racing_key_12345"): 1,
+    ("/configuration", "", "fixture_phone_key_12345"): 1,
     ("/find/tt10001", "", next_key): 1,
 }, seen
 assert len(kept) < seen["/addon/keep-alive", "", ""]
-print("Addon retries stayed within budget and TMDB shared only eligible responses")
+print("Addon retry budgets, TMDB response sharing and Nuvio key lifecycle passed")

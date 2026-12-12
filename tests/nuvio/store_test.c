@@ -1,15 +1,21 @@
-/* The per-profile swap of the store: A's data set aside, B's in its place, and back again to exactly what A had. */
+/* Store durability, recovery, sign-out and per-profile swaps, with synthetic accounts only. */
 #include "core/store.h"
 #include "core/json.h"
 #include <SDL2/SDL.h>
+#include <dirent.h>
+#include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+static pthread_mutex_t writerGate = PTHREAD_MUTEX_INITIALIZER;
 void plat_thread_background(int nice) {
   (void)nice;
+  pthread_mutex_lock(&writerGate);
+  pthread_mutex_unlock(&writerGate);
 }
 
 /* The store only needs a clock. Loading Homebrew's SDL2 compatibility library can put up a startup dialog. */
@@ -21,8 +27,9 @@ Uint64 SDL_GetPerformanceCounter(void) {
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (Uint64)t.tv_sec * SDL_GetPerformanceFrequency() + t.tv_nsec;
 }
+static Uint32 ticks;
 Uint32 SDL_GetTicks(void) {
-  return (Uint32)(SDL_GetPerformanceCounter() / 1000000);
+  return ticks;
 }
 
 static int fails, checks;
@@ -289,6 +296,111 @@ static void failed_print(const char *base) {
   store_flush();
   CHECK(has(d, "state.json", "{\"uiLang\":\"ja\"}"), "the failed print left it dirty: the next flush saves it");
 }
+/* A cache clear is a fence on the same writer. Only the empty synthetic cache is touched. */
+static void drain_writer(void) {
+  CHECK(!cache_room_start(LONG_MAX), "queued a fence behind the save");
+  for (int i = 0; i < 3000 && !cache_room_done(); i++)
+    usleep(1000);
+  CHECK(cache_room_done(), "the writer finished the preceding jobs");
+}
+static void queued_flush(const char *base) {
+  char d[1200];
+  fresh_dir(base, "queued", d, sizeof d);
+  store_init(d);
+  pthread_mutex_lock(&writerGate); /* before the first pump starts the cache writer */
+  store_set("uiLang", "fr");
+  ticks += 1600;
+  store_pump();
+  CHECK(!exists(d, "state.json"), "the frame does not write to disk");
+  cJSON_Hooks hooks = { count_alloc, count_free };
+  cJSON_InitHooks(&hooks);
+  failAlloc = 1;
+  CHECK(store_flush() && has(d, "state.json", "{\"uiLang\":\"fr\"}"),
+        "exit flush can save the queued bytes even without memory for another print");
+  failAlloc = 0;
+  cJSON_InitHooks(NULL);
+  store_set("authKey", "synthetic");
+  ticks += 1600;
+  store_pump();
+  store_remove("authKey");
+  CHECK(store_flush(), "sign-out flush succeeded");
+  store_forget_copies();
+  pthread_mutex_unlock(&writerGate);
+  drain_writer();
+  CHECK(has(d, "state.json", "{\"uiLang\":\"fr\"}"), "no older save can undo sign-out");
+  store_init(d);
+  CHECK(!store_get("authKey", NULL) && has(d, "state.json.bak", "{\"uiLang\":\"fr\"}"),
+        "restart and backup stay signed out");
+}
+static void retry_save(const char *base) {
+  char d[1200], p[1300];
+  fresh_dir(base, "retry", d, sizeof d);
+  store_init(d);
+  snprintf(p, sizeof p, "%s/state.json", d);
+  CHECK(!mkdir(p, 0755), "block the final rename even as root");
+  store_set("uiLang", "it");
+  ticks += 1600;
+  store_pump();
+  drain_writer();
+  DIR *h = opendir(d);
+  struct dirent *e;
+  int temps = 0;
+  while (h && (e = readdir(h)))
+    temps += strstr(e->d_name, ".tmp") != NULL;
+  CHECK(h && !temps, "failed rename leaves no snapshot behind");
+  if (h)
+    closedir(h);
+  store_pump(); /* consume the failure */
+  CHECK(!rmdir(p), "restore storage");
+  ticks += 1600;
+  store_pump();
+  drain_writer();
+  CHECK(!exists(d, "state.json"), "failed save backs off beyond the normal debounce");
+  ticks += 1500;
+  store_pump();
+  drain_writer();
+  CHECK(has(d, "state.json", "{\"uiLang\":\"it\"}"), "automatic retry saves without another edit");
+
+  store_set("uiLang", "ja");
+  cJSON_Hooks hooks = { count_alloc, count_free };
+  cJSON_InitHooks(&hooks);
+  failAlloc = 1;
+  ticks += 1600;
+  store_pump();
+  failAlloc = 0;
+  cJSON_InitHooks(NULL);
+  store_pump();
+  drain_writer();
+  CHECK(has(d, "state.json", "{\"uiLang\":\"it\"}"), "failed print is not retried every frame");
+  ticks += 3100;
+  store_pump();
+  drain_writer();
+  CHECK(has(d, "state.json", "{\"uiLang\":\"ja\"}"), "a failed async print is retried after backoff");
+
+  store_set("uiLang", "de"); /* previous result still waiting to be collected */
+  ticks += 1600;
+  store_pump();
+  drain_writer();
+  CHECK(has(d, "state.json", "{\"uiLang\":\"de\"}"), "success of an older save cannot clear a newer edit");
+
+  store_set("uiLang", "es");
+  cJSON_InitHooks(&hooks);
+  failAlloc = 1;
+  for (int i = 0; i < 7; i++) {
+    ticks += 61000;
+    store_pump();
+  }
+  failAlloc = 0;
+  cJSON_InitHooks(NULL);
+  ticks += 59000;
+  store_pump();
+  drain_writer();
+  CHECK(has(d, "state.json", "{\"uiLang\":\"de\"}"), "repeated failures increase the delay");
+  ticks += 1100;
+  store_pump();
+  drain_writer();
+  CHECK(has(d, "state.json", "{\"uiLang\":\"es\"}"), "retry delay is capped at one minute");
+}
 static const char *const K[] = { "lib", "addons", "nvLastSync" };
 int main(int argc, char **argv) {
   if (argc < 2)
@@ -329,6 +441,8 @@ int main(int argc, char **argv) {
   unreadable_state(argv[1]);
   restored_and_forgotten(argv[1]);
   failed_print(argv[1]);
+  queued_flush(argv[1]);
+  retry_save(argv[1]);
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;
 }

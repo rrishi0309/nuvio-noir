@@ -83,6 +83,17 @@ static char qrBearer[2048];
 static int lost;
 static unsigned authGen = 1, loginGen = 1;
 static int syncGen = 1; /* moves with the profile */
+static unsigned credsGen;
+static double credsAt = -1;
+static int hasTmdb;
+static void invalidate_profile(void) {
+  syncGen++;
+  credsGen++;
+  credsAt = -1;
+  hasTmdb = 0;
+  store_remove("nvHasTmdb"); /* older builds kept this hint across profiles */
+  tmdb_key_drop_nuvio();
+}
 static unsigned locksGeneration;
 static cJSON *verifiedPins, *pinDeadlines;
 static void send_req(NvReq *r);
@@ -253,6 +264,7 @@ static void on_refresh(int st, const cJSON *j, void *ud) {
     keep_tokens(j);
   else if (st == 400 || st == 401 || st == 403) {
     lost = 1;
+    invalidate_profile();
     fprintf(stderr, "[nuvio] the session was refused (HTTP %d): signed out\n", st);
   }
   int n = nWaiting;
@@ -303,7 +315,7 @@ const char *nv_email(void) {
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV",
                                       "nvLastSync", "nvLastSyncError", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
-                                      "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats" };
+                                      "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats", "nvTmdbValidated" };
 /* (For You's languages are each profile's own: one watches Hindi and Malayalam, another Tamil. The ones chosen before
    this stay with the profile that was in use; the others start on Automatic. The region stays the TV's) */
 #define NSCOPED ((int)(sizeof SCOPED / sizeof *SCOPED))
@@ -332,7 +344,7 @@ void nv_logout(void) {
   for (int i = 0; i < NSCOPED; i++)
     if (strncmp(SCOPED[i], "recsLang", 8))
       store_remove(SCOPED[i]); /* (the languages in use stay: a preference of the TV's too, not the account's data) */
-  syncGen++;
+  invalidate_profile();
   store_scope_forget("nv-");
   store_flush();
   store_forget_copies(); /* (the old copies of state.json keep the session) */
@@ -349,7 +361,8 @@ void nv_logout(void) {
 static const char *const ACCT_KEYS[] = {
   "authKey",         "user",        "addons",     "lib",        "streams",  "recsDismissed",
   "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
-  "discoverMovie", "discoverTV", "nvLastSync", "nvLastSyncError", "nvSyncState", "spProfiles", "spProfile"
+  "discoverMovie", "discoverTV", "nvLastSync", "nvLastSyncError", "nvSyncState", "spProfiles", "spProfile",
+  "nvTmdbValidated"
 }; /* (a Stremio account's profiles go with it) */
 #define NACCT ((int)(sizeof ACCT_KEYS / sizeof *ACCT_KEYS))
 static int stremio_file(void) {
@@ -365,7 +378,7 @@ int acct_other_kept(void) {
   return acct_is_nuvio() ? stremio_file() : nuvio_kept();
 }
 static void acct_moved(void) {
-  syncGen++;
+  invalidate_profile();
   invalidate_auth();
   sb_account_moved();
   store_flush();
@@ -520,7 +533,8 @@ void nv_qr_start(NvDoneCb cb, void *ud) {
 }
 static void replace_session(const cJSON *j) {
   lost = 0;
-  syncGen++;
+  invalidate_profile();
+  store_remove("nvTmdbValidated");
   keep_tokens(j);
   store_set("acctKind", "nuvio");
   store_flush();
@@ -675,7 +689,7 @@ static void profiles_done(ProfilePull *x) {
     }
     locksGeneration = fresh ? authGen : 0;
     if (wasOpen && !nv_profile_can_open(index))
-      syncGen++; /* invalidate in-flight profile data and writes before returning to the chooser */
+      invalidate_profile(); /* invalidate in-flight profile data and writes before returning to the chooser */
     if (fresh)
       avatars_pull();
     if (x->cb)
@@ -699,7 +713,7 @@ static void on_locks(int st, const cJSON *rows, void *ud) {
         if (js_num(row, "profile_index", 0) == index && js_bool(row, "pin_enabled", 0) &&
             !js_bool(verifiedPins, key, 0)) {
           locksGeneration = 0;
-          syncGen++;
+          invalidate_profile();
           break;
         }
     } /* a positive lock result closes access even if the roster is still on its way */
@@ -962,7 +976,7 @@ void nv_profile_select(int index) {
   if (cur)
     nv_scope(cur, from, sizeof from);
   nv_scope(index, to, sizeof to);
-  syncGen++;
+  invalidate_profile();
   store_scope_swap(cur ? from : NULL, to, SCOPED,
                    NSCOPED); /* the old profile's data set aside, this one's back: instant, nothing downloaded */
   char v[16];
@@ -1227,52 +1241,50 @@ static void on_addons(int st, const cJSON *j, void *ud) {
 /* the profile's saved keys (Nuvio's own apps keep them per profile): its TMDB key turns on the recommendations without
    anyone typing one. Only a few names come back: the rows hold other services' keys too, which are left alone */
 static void on_creds(int st, const cJSON *j, void *ud) {
-  if ((intptr_t)ud != syncGen)
+  if ((uintptr_t)ud != credsGen || !acct_is_nuvio() || !nv_profile_can_open(nv_profile_current()))
     return;
   if (st != 200 || !cJSON_IsArray(j)) {
     fprintf(stderr, "[nuvio] saved keys: http %d\n", st);
     return;
   }
-  int has = 0;
+  const char *key = "";
   const cJSON *r;
   cJSON_ArrayForEach(r, j) {
-    const char *pv = js_str(r, "provider", "");
-    if (!strcmp(pv, "tmdb") && js_str(js_obj(r, "credential_json"), "api_key", "")[0])
-      has = 1;
-  }
-  if (strcmp(store_get("nvHasTmdb", ""), has ? "1" : "0"))
-    store_set("nvHasTmdb", has ? "1" : "0"); /* (Settings > Keys offers it when another key is in use, or none) */
-  cJSON_ArrayForEach(r, j) {
-    const char *pv = js_str(r, "provider", "");
-    if (strcmp(pv, "tmdb"))
+    if (strcmp(js_str(r, "provider", ""), "tmdb"))
       continue;
-    const char *k = js_str(js_obj(r, "credential_json"), "api_key", "");
-    fprintf(stderr, "[nuvio] the account has %s TMDB key\n", k[0] ? "a" : "no");
-    if (k[0] && tmdb_key_offer(k, 1) == TKO_CHECKING)
-      fprintf(stderr, "[nuvio] its TMDB key is being checked\n");
+    key = js_str(js_obj(r, "credential_json"), "api_key", "");
+    if (*key)
+      break;
   }
+  store_remove("nvHasTmdb");
+  hasTmdb = *key != 0;
+  if (!hasTmdb) {
+    store_remove("nvTmdbValidated");
+    tmdb_key_drop_nuvio();
+  } else if (tmdb_key_offer(key, 1) == TKO_CHECKING)
+    fprintf(stderr, "[nuvio] its TMDB key is being checked\n");
 }
-static double credsAt;
 static void pull_creds(void) {
   double now = SDL_GetTicks() / 1000.0;
-  if (credsAt && now - credsAt < 600)
+  if (!acct_is_nuvio() || (credsAt >= 0 && now >= credsAt && now - credsAt < 600))
     return;
   credsAt = now; /* (at most every 10 minutes) */
   cJSON *p = cJSON_CreateObject();
   cJSON_AddNumberToObject(p, "p_profile_id", nv_profile_current());
-  rpc("sync_pull_provider_credentials", p, on_creds, (void *)(intptr_t)syncGen);
+  /* An explicit Settings refresh can overtake a pull for the same profile. */
+  rpc("sync_pull_provider_credentials", p, on_creds, (void *)(uintptr_t)++credsGen);
 }
 int nv_has_tmdb_key(void) {
-  return nv_signed_in() && !strcmp(store_get("nvHasTmdb", ""), "1");
+  return hasTmdb && acct_is_nuvio() && nv_profile_can_open(nv_profile_current());
 }
 void nv_use_tmdb_key(
     void) { /* "Use the key from your Nuvio account": the user's own key goes, the account's is asked for at once */
-  if (!nv_profile_can_open(nv_profile_current()))
+  if (!acct_is_nuvio() || !nv_profile_can_open(nv_profile_current()))
     return;
   if (tmdb_has_key() && !tmdb_key_from_nuvio())
     tmdb_key_clear();
   store_remove("tmdbNoNuvio");
-  credsAt = 0;
+  credsAt = -1;
   pull_creds();
 }
 /* what Nuvio shows on Home: which of the addons' catalogues, in what order, under what titles (its "Catalog order"

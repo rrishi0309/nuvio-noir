@@ -51,13 +51,13 @@
 Scr SCR = SCR_HOME;
 Screen *screens[SCR_N];
 Screen *app_overlay;
-static Screen *seenOv[8];
+static Screen *seenOv[16];
 static int nseenOv; /* overlays that have shown: drawn and ticked while they close */
 void app_overlay_keep(Screen *s) {
   for (int k = 0; k < nseenOv; k++)
     if (seenOv[k] == s)
       return;
-  if (nseenOv < 8)
+  if (nseenOv < (int)(sizeof seenOv / sizeof seenOv[0]))
     seenOv[nseenOv++] = s;
 } /* drawn and ticked from now on, shown or not */
 int app_splash_done;
@@ -2764,16 +2764,10 @@ void app_tick(float dt) {
     return; /* the app rests while the film plays (not while the player fades over it or away from it) */
   if (screens[SCR] && screens[SCR]->tick)
     screens[SCR]->tick(dt);
-  /* every overlay that has shown keeps ticking after it lets go (its closing motion plays out, and its state settles:
-     frozen half-closed, the next opening was taken for a reopening mid-close and skipped its entrance) */
-  if (app_overlay) {
-    int k = 0;
-    for (; k < nseenOv; k++)
-      if (seenOv[k] == app_overlay)
-        break;
-    if (k == nseenOv && nseenOv < 8)
-      seenOv[nseenOv++] = app_overlay;
-  }
+  /* Animated overlays finish closing after releasing input. An immediate sheet would keep drawing
+     and registering its pointer shield over the next screen if we retained it here. */
+  if (app_overlay && !app_overlay->instantClose)
+    app_overlay_keep(app_overlay);
   for (int k = 0; k < nseenOv; k++)
     if (seenOv[k] != app_overlay && seenOv[k]->tick)
       seenOv[k]->tick(dt);

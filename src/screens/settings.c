@@ -1533,6 +1533,7 @@ static const char *val_text(const Setting *o, char *buf, size_t cap) {
 }
 /* a new category's settings come in from the side the focus moved to */
 static void show_cat(int i, int dir) {
+  wnBtn = 0;
 #if SB_PRECISE_POINTER_NAV
   pointerScroll &= ~(SCROLL_OPTIONS | SCROLL_CHOICES);
   tween_set(&S.optsY, 0);
@@ -2677,7 +2678,7 @@ static void tick(float dt) {
   tween_to(&S.loA, S.zone == 0 && cats[S.cat].out ? 0.25f : 1, 0.22f, EASE_CSS_EASE);
   int oz = S.zone != 0 && S.cat == S.shown && S.idx < S.optN;
   float oy = 0;
-  if (oz) {
+  if (oz && !wnBtn) {
     float b = S.optY[S.idx] + S.optH[S.idx];
     if (b > CLH - 72) {
       oy = b - CLH + 72;
@@ -3020,6 +3021,7 @@ static void wn_focus(int a, int b) {
   (void)a;
   (void)b;
   S.zone = 1;
+  S.idx = 0;
   wnBtn = 1;
 }
 static void wn_act(int a, int b) {
@@ -3157,6 +3159,7 @@ static void opt_focus(int i, int b) {
   topnav_leave();
   if (S.cat != S.shown)
     return;
+  wnBtn = 0;
   if (w || S.zone != 1 || S.idx != i) {
     S.zone = 1;
     S.idx = i;

@@ -13,6 +13,12 @@ playback and returns to the chooser.
 Signing out on the TV revokes only its own Nuvio session. Going Back from the sign-in profile chooser uses
 the same local sign-out. If the TV token has expired, the TV still clears its local credentials.
 
+Noir uses a TMDB key from Nuvio only while that profile is open. The key stays in memory. A saved SHA-256
+digest lets Noir skip another validation request when the profile supplies the same key again. Signing out,
+changing profiles or services, or locking the profile drops the imported key and cancels any pending check.
+A successful sync with no TMDB key also drops it. A failed sync leaves the current key in place. Keys entered
+in Settings take priority and stay on the TV. Choosing to stop using the Nuvio key prevents automatic import.
+
 ## Shared data
 
 Noir pulls each profile's saved library, watch progress and watched marks before sending TV edits.
@@ -40,6 +46,10 @@ and a still-truncated snapshot, Noir checks timestamps and sends newer TV edits 
 explicit progress deletes from the delta. Other absences stay pending until a complete read establishes which keys
 are missing. Progress paging depends on the server honoring the range requests. Older builds tracked library
 and watched keys only.
+
+After a title leaves Library, new playback on the phone can put it back in Continue Watching. The TV looks for
+a newer, positive position on a different video or at a different offset. This leaves the title out of Library,
+preserves the profile's Continue Watching dismissal rules and sends no edit to Nuvio.
 
 Only explicit TV edits go up. A TV removal needs a matching server row. For progress and watched marks,
 an equal or newer server timestamp wins. A phone library re-addition takes precedence over an older TV removal.

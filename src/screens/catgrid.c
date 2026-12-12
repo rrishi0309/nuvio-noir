@@ -19,11 +19,12 @@
 #include <time.h>
 
 #define COLS 6
-#define POSTER_W 244
-#define POSTER_H 366
-#define GRID_GAP 44
+#define POSTER_W 232
+#define POSTER_H 348
+#define GRID_GAP 56
 #define GRID_EDGE ((SB_W - COLS * POSTER_W - (COLS - 1) * GRID_GAP) / 2)
-#define ROWH (POSTER_H + 58.0f)
+#define ROWH (POSTER_H + 72.0f)
+#define GRID_PAD 26 /* clear the zoomed poster and focus ring */
 #define GRID_TOP 224
 #define MAX_PROVIDER_FIELDS 16
 #define SHEET_ROWS 8
@@ -682,6 +683,10 @@ static void header_act(int id, int unused) {
 }
 
 static int key(int k) {
+  if (k == K_BLUE) {
+    open_filters(); /* Keep the current poster or header selected beneath the sheet. */
+    return 1;
+  }
   if (k == K_BACK) {
     cancel_requests();
     itemlist_clear(&G.items);
@@ -776,7 +781,7 @@ static int origin(float *x, float *y) {
   if (app_rtl())
     cx = SB_W - cx - POSTER_W;
   *x = cx + POSTER_W / 2;
-  *y = GRID_TOP + G.gridY.v + 16 + row * ROWH + POSTER_H / 2;
+  *y = GRID_TOP + G.gridY.v + GRID_PAD + row * ROWH + POSTER_H / 2;
   return 1;
 }
 static void cat_focus(int i, int b) {
@@ -820,7 +825,7 @@ static void draw(void) {
   /* the cards; the focused one last, over its neighbours as it grows */
   int fi = focused_card() ? G.idx : -1;
   float hp = app_hold_progress();
-  int r0 = (int)((-G.gridY.v - 16) / ROWH) - 1;
+  int r0 = (int)((-G.gridY.v - GRID_PAD) / ROWH) - 1;
   if (r0 < 0)
     r0 = 0;
   int r1 = (int)((-G.gridY.v + SB_H - top) / ROWH) + 1;
@@ -832,22 +837,22 @@ static void draw(void) {
       if ((i == fi) != pass)
         continue;
       int row = i / COLS;
-      float y = 16 + row * ROWH;
+      float y = GRID_PAD + row * ROWH;
       if (y + G.gridY.v > SB_H - top || y + POSTER_H + G.gridY.v < 0)
         continue;
       float x = GRID_EDGE + (i % COLS) * (POSTER_W + GRID_GAP);
       if (rtl)
         x = SB_W - x - POSTER_W;
       unsigned long long lk = lift_key(&G, G.view[i]);
-      lift_begin(lk, pass, pass ? hp : 0, x, y, POSTER_W, POSTER_H, CARD_R);
+      float lift = lift_begin(lk, pass, pass ? hp : 0, x, y, POSTER_W, POSTER_H, CARD_R);
       const Item *it = at(i);
       card_draw_prep(it, NULL, x, y, POSTER_W, POSTER_H, 0, 0, abs(row - G.idx / COLS) <= 2);
       if (pass && hp > 0)
         hold_trace_draw(x, y, POSTER_W, POSTER_H, CARD_R, ease_apply(EASE_IN_OUT, hp));
       lift_end(lk, x, y, POSTER_W, POSTER_H, CARD_R);
-      text_draw(it->name, rtl ? x + POSTER_W : x, y + POSTER_H + 12, 23, pass ? 650 : 500,
+      text_draw(it->name, rtl ? x + POSTER_W : x, y + POSTER_H + 12 + 16 * lift, 23, pass ? 650 : 500,
                 WHITE_A(pass ? 255 : 207), 0, POSTER_W, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
-      hit_add(x, y, POSTER_W, POSTER_H + 38, cat_focus, NULL, i, 0);
+      hit_add(x, y, POSTER_W, POSTER_H + 56, cat_focus, NULL, i, 0);
     }
   gfx_offset_pop();
   gfx_opacity_pop();
@@ -858,10 +863,15 @@ static float mirrored(float x, float w) {
   return app_rtl() ? SB_W - x - w : x;
 }
 
-static void button(const char *label, float x, float y, float w, float h, int focus) {
+static void button(const char *label, float x, float y, float w, float h, int focus, int blue) {
   gfx_rrect(x, y, w, h, 14, focus ? WHITE_A(247) : WHITE_A(26));
-  text_draw(label, x + w / 2, y + h / 2 - 14, 25, 650, focus ? RGB(19, 23, 32) : WHITE_A(225),
-            0, w - 24, ALIGN_CENTER);
+  /* Centre the label and the remote hint together, with the dot on the leading edge. */
+  int dir = blue ? (app_rtl() ? -1 : 1) : 0;
+  float cx = x + w / 2 + dir * 12;
+  float width = text_draw(label, cx, y + h / 2 - 14, 25, 650, focus ? RGB(19, 23, 32) : WHITE_A(225),
+                          0, w - 24 - (blue ? 24 : 0), ALIGN_CENTER);
+  if (blue)
+    gfx_circle(cx - dir * (width / 2 + 17), y + h / 2, 7, RGB(68, 145, 255));
 }
 
 static void draw_header(void) {
@@ -892,12 +902,12 @@ static void draw_header(void) {
   float w = 218, moreX = SB_W - GRID_EDGE - w, filterX = more_button() ? moreX - w - 16 : moreX;
   float x = mirrored(filterX, w);
   int hf = !topNav.active && app_overlay != &filterSheet;
-  button(filter, x, 127, w, 56, hf && (G.header == HEADER_FILTERS || (!G.nview && G.header < 0)));
+  button(filter, x, 127, w, 56, hf && (G.header == HEADER_FILTERS || (!G.nview && G.header < 0)), 1);
   hit_add(x, 127, w, 56, header_focus, header_act, HEADER_FILTERS, 0);
   if (more_button()) {
     x = mirrored(moreX, w);
     const char *label = G.failed ? T("Retry") : G.paging ? T("Loading…") : T("Load more");
-    button(label, x, 127, w, 56, hf && G.header == HEADER_MORE);
+    button(label, x, 127, w, 56, hf && G.header == HEADER_MORE, 0);
     hit_add(x, 127, w, 56, header_focus, header_act, HEADER_MORE, 0);
   }
 }
@@ -997,15 +1007,15 @@ static void edit_draw(void) {
   float fy = y + h - 84;
   float applyX = rtl ? x + inset : x + w - inset - 222;
   float resetX = rtl ? applyX + 236 : applyX - 236;
-  button(T("Apply"), applyX, fy, 222, 56, G.editRow == n);
+  button(T("Apply"), applyX, fy, 222, 56, G.editRow == n, 0);
   hit_add(applyX, fy, 222, 56, edit_focus, edit_act, n, 0);
-  button(T("Reset"), resetX, fy, 222, 56, G.editRow == n + 1);
+  button(T("Reset"), resetX, fy, 222, 56, G.editRow == n + 1, 0);
   hit_add(resetX, fy, 222, 56, edit_focus, edit_act, n + 1, 0);
   gfx_opacity_pop();
   gfx_offset_pop();
 }
 
-static Screen filterSheet = { .key = edit_key, .draw = edit_draw };
+static Screen filterSheet = { .key = edit_key, .draw = edit_draw, .instantClose = 1 };
 Screen catScreen = {
   .enter = enter, .key = key, .tick = tick, .draw = draw, .focused = focused, .open = open_it, .origin = origin,
   .menu = card_menu

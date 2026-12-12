@@ -137,21 +137,6 @@ static int has_word(const char *s, const char *w) {
   }
   return 0;
 }
-static const char *res_of(const char *label) {
-  char s[640];
-  lower(label, s, sizeof s);
-  if (strstr(s, "2160p") || has_word(s, "4k") || has_word(s, "uhd"))
-    return "4K";
-  if (strstr(s, "1440p") || has_word(s, "2k"))
-    return "1440p";
-  if (strstr(s, "1080p") || has_word(s, "fhd"))
-    return "1080p";
-  if (strstr(s, "720p"))
-    return "720p";
-  if (strstr(s, "576p") || strstr(s, "480p") || has_word(s, "sd"))
-    return "SD";
-  return "";
-}
 static const char *res_of_video(int w, int h) {
   if (!w || !h)
     return "";
@@ -290,7 +275,7 @@ static struct {
   int open, closing, live, failed, started;
   double openedAt;
   double playRequested, sourceReady; /* duration diagnostics only, cleared at the first picture */
-  char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], sname[700], saddon[96], url[SB_URL_MAX],
+  char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], saddon[96], url[SB_URL_MAX],
       alt[SB_URL_MAX];
   int altTried, p2pRetried;
 #if SB_WEBOS || SB_PREVIEW
@@ -354,7 +339,7 @@ static struct {
     float delay, oldW;
   } chip[8];
   int nchip; /* old, xAt, oldW: the words before a change, crossfading */
-  double seekT, seekCommitAt, lastKeyAt;
+  double seekT, seekFrom, seekCommitAt, lastKeyAt;
   int seekDir, rep, skm, skOn;
   char seekTxt[48];
   double seekTxtUntil;
@@ -426,6 +411,7 @@ static struct {
   /* the stream as its addon gave it (headers, group, file facts); the subtitles addons installed for this video, the
      language chosen in their tab */
   Stream st;
+  StreamFormat sourceFormat; /* source hints only, never proof of what the TV played */
   SubFindSource adxSources[SUBS_ADDONS_MAX];
   int nAdxSources;
   char subLang[24];
@@ -865,10 +851,6 @@ static int tv_code(const char *tv, int lo, int hi) {
 }
 static const char *fail_reason(void) {
   const char *tv = video_error();
-  char lab[1100];
-  snprintf(lab, sizeof lab, "%s %s", P.sname, P.st.filename);
-  for (char *c = lab; *c; c++)
-    *c = (char)tolower((unsigned char)*c);
   const TvCaps *c = best_caps();
   int http = !P.isP2p && !strncmp(P.url, "http", 4) && P.sizeTok;
   fprintf(stderr, "[player] failure: native %d, HTTP %d, P2P %d\n", atoi(tv), P.httpSt, P.isP2p);
@@ -890,22 +872,23 @@ static const char *fail_reason(void) {
     return T("Not enough peers yet");
   if (strstr(tv, "Network") || tv_code(tv, 300, 399))
     return T("The connection to the stream dropped");
-  StreamFormat fmt;
-  best_stream_format(&P.st, &fmt);
-  int hevc = !strcmp(fmt.codec, "HEVC");
-  int ten = strstr(lab, "10bit") || strstr(lab, "10 bit") || strstr(lab, "10-bit") || fmt.hdrBase;
-  if (c && !strcmp(fmt.codec, "AV1") && !c->av1)
+  const StreamFormat *fmt = &P.sourceFormat;
+  char lab[sizeof P.st.name + sizeof P.st.title + sizeof P.st.filename + sizeof P.st.labelTitle];
+  sb_stream_info(&P.st, lab, sizeof lab);
+  int hevc = !strcmp(fmt->codec, "HEVC");
+  int ten = strcasestr(lab, "10bit") || strcasestr(lab, "10 bit") || strcasestr(lab, "10-bit") || fmt->hdrBase;
+  if (c && !strcmp(fmt->codec, "AV1") && !c->av1)
     return T(form_touch() ? "This device can’t play AV1 video" : "This TV can’t play AV1 video");
   if (c && hevc && ten && !c->hdr)
     return T(form_touch() ? "This device can’t play HEVC 10-bit video" : "This TV can’t play HEVC 10-bit video");
-  if (c && !strncmp(fmt.hdr, "DV", 2) && !fmt.hdrBase && !c->dv)
+  if (c && !strncmp(fmt->hdr, "DV", 2) && !fmt->hdrBase && !c->dv)
     return T(form_touch() ? "This device can’t play Dolby Vision video" : "This TV can’t play Dolby Vision video");
-  if (c && !strcmp(fmt.res, "4K") && c->maxRes && c->maxRes < 2160)
+  if (c && !strcmp(fmt->res, "4K") && c->maxRes && c->maxRes < 2160)
     return T(form_touch() ? "This device can’t play 4K video" : "This TV can’t play 4K video");
-  if (c && (fmt.hdrBase || !strcmp(fmt.hdr, "HLG")) && !c->hdr)
+  if (c && (fmt->hdrBase || !strcmp(fmt->hdr, "HLG")) && !c->hdr)
     return T(form_touch() ? "This device can’t show HDR video" : "This TV can’t show HDR video");
-  if (video_audio_unsupported() || (c && ((!strncmp(fmt.audio, "TrueHD", 6) && !c->truehd) ||
-                                         (!strncmp(fmt.audio, "DTS", 3) && !c->dts))))
+  if (video_audio_unsupported() || (c && ((!strncmp(fmt->audio, "TrueHD", 6) && !c->truehd) ||
+                                         (!strncmp(fmt->audio, "DTS", 3) && !c->dts))))
     if (tv_code(tv, 200, 200) || tv_code(tv, 203, 203) || video_audio_unsupported())
       return T(form_touch() ? "This device can’t play this video’s sound (DTS or TrueHD)"
                             : "This TV can’t play this video’s sound (DTS or TrueHD)");
@@ -1497,7 +1480,7 @@ static void sub_check(void) {
   if (!SL.mkv || strncmp(P.curSub, "emb:", 4) || now_() < SL.checkAt)
     return;
   SL.checkAt = now_() + .25;
-  int n = atoi(P.curSub + 4), st = mkv_track_status(mkv, n), k = -1;
+  int n = atoi(P.curSub + 4), st = mkv_track_status(mkv, n, video_time() - P.subDelay), k = -1;
   for (int i = 0; i < P.nEmb; i++)
     if (P.emb[i].idx == n)
       k = i;
@@ -2277,13 +2260,13 @@ typedef struct {
 } AudioTracks;
 
 static int aud_atmos_named(const char *name) {
-  char label[96];
-  lower(name, label, sizeof label);
+  char label[128];
+  best_fold_label(name, label, sizeof label);
   return has_word(label, "atmos") || has_word(label, "joc");
 }
 static int aud_main_name(const char *name) {
   char s[128];
-  lower(name, s, sizeof s);
+  best_fold_label(name, s, sizeof s);
   return !strstr(s, "comment") && !strstr(s, "descrip") && !strstr(s, "described") &&
          !has_word(s, "director") && !has_word(s, "ad") && !has_word(s, "visually impaired");
 }
@@ -2298,11 +2281,11 @@ static int audio_label_language(const MkvAudio *tracks, int n, int ord) {
         (!tracks[i].lang[0] || !strcasecmp(tracks[i].lang, "und") || lang_match(lang, tracks[i].lang)))
       return 0;
   char language[64];
-  lower(name, language, sizeof language);
-  const char *fields[] = { P.st.name, P.st.addon, P.st.title, P.st.filename };
+  best_fold_label(name, language, sizeof language);
+  const char *fields[] = { P.st.name, P.st.addon, P.st.title, P.st.labelTitle, P.st.filename };
   for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; i++) {
     char label[1200], *save;
-    lower(fields[i], label, sizeof label);
+    best_fold_label(fields[i], label, sizeof label);
     for (char *part = strtok_r(label, "/|;\n[]", &save); part; part = strtok_r(NULL, "/|;\n[]", &save)) {
       part += strspn(part, " \t");
       size_t len = strlen(language);
@@ -2318,7 +2301,7 @@ static int audio_label_language(const MkvAudio *tracks, int n, int ord) {
         if (j == ord || !other || !*other || lang_match(lang, tracks[j].lang))
           continue;
         char folded[64];
-        lower(other, folded, sizeof folded);
+        best_fold_label(other, folded, sizeof folded);
         ambiguous |= has_word(part + len, folded);
       }
       if (!ambiguous)
@@ -2338,10 +2321,9 @@ static int audio_file_atmos(const MkvAudio *tracks, int n, int ord) {
   for (int i = 0; i < n; i++)
     if (i != ord && sound_codec(tracks[i].codec) == SOUND_EAC3 && aud_main_name(tracks[i].name))
       return audio_label_language(tracks, n, ord) ? VID_ATMOS_LABEL : VID_ATMOS_UNPROVEN;
-  StreamFormat fmt;
-  best_stream_format(&P.st, &fmt);
-  if ((sound_codec(fmt.audio) == SOUND_EAC3 && strstr(fmt.audio, "Atmos")) ||
-      (sound_codec(fmt.companion) == SOUND_EAC3 && strstr(fmt.companion, "Atmos")))
+  const StreamFormat *fmt = &P.sourceFormat;
+  if ((sound_codec(fmt->audio) == SOUND_EAC3 && strstr(fmt->audio, "Atmos")) ||
+      (sound_codec(fmt->companion) == SOUND_EAC3 && strstr(fmt->companion, "Atmos")))
     return VID_ATMOS_LABEL;
   return VID_ATMOS_UNPROVEN;
 }
@@ -2912,9 +2894,8 @@ static int audio_convert(int ord, int copy, int dv, const char *why) {
       return 0;
     dv = 0;
   }
-  int hevc = dv || (mkv_video_codec(mkv, vc, sizeof vc)
-                        ? strstr(vc, "HEVC") != NULL
-                        : has_word(P.sname, "hevc") || has_word(P.sname, "x265") || has_word(P.sname, "h265"));
+  int hevc = dv || (mkv_video_codec(mkv, vc, sizeof vc) ? strstr(vc, "HEVC") != NULL
+                                                       : !strcmp(P.sourceFormat.codec, "HEVC"));
   /* (Convert in Settings tries the sound anyway; Auto and a sound copied for Dolby Vision keep the "no") */
   int forced = hevc && best_learned("hlsHevcOk") == 0 && !P.r81.on && !P.dts.rescue && !fmp4;
   if (forced && !(dv && route != DV_AUTO) && (copy || best_dts_mode() != 1))
@@ -3035,9 +3016,7 @@ static int dv7_defer_wanted(void) {
   const TvCaps *c = best_caps();
   if (!c || !c->dv)
     return 0;
-  StreamFormat fmt;
-  best_stream_format(&P.st, &fmt);
-  return (p7 && fmt.dv7Hint) || (p5 && fmt.dvProfile == 5);
+  return (p7 && P.sourceFormat.dv7Hint) || (p5 && P.sourceFormat.dvProfile == 5);
 }
 static void audio_restore_native(int ord, double at) {
   if (P.r81.on) {
@@ -3234,7 +3213,9 @@ static void audio_id(int key, char *out, size_t cap) {
     snprintf(out, cap, "%d", key);
 }
 static int audio_commentary(const char *name) {
-  return strcasestr(name, "commentary") != NULL || !strcasecmp(name, "director");
+  char label[128];
+  best_fold_label(name, label, sizeof label);
+  return strstr(label, "commentary") != NULL || !strcmp(label, "director");
 }
 static TrackOrder audio_order_key(const AudioTracks *a, int i, const char *const want[], int nw) {
   const MkvAudio *f = a->nFile ? &a->file[i] : NULL;
@@ -4390,16 +4371,18 @@ static void seek_by(int dir) {
   P.seekDir = dir;
   step *= P.rep < 4 ? 1 : P.rep < 10 ? 3 : 6;
   double base = P.seekT >= 0 ? P.seekT : video_time();
+  if (P.seekT < 0 || !P.skOn || P.scrub || P.barDown)
+    P.seekFrom = base; /* the movie keeps playing until this run of taps is committed */
   P.seekT = base + dir * step;
   if (P.seekT < 0)
     P.seekT = 0;
   if (P.seekT > d - 1)
-    P.seekT = d - 1;
+    P.seekT = fmax(0, d - 1);
   if (P.mode == 0)
     P.skm = 1;
   else
     arm_hide();
-  int dd = (int)(P.seekT - video_time() + (P.seekT >= video_time() ? 0.5 : -0.5)), a = dd < 0 ? -dd : dd;
+  int dd = (int)round(P.seekT - P.seekFrom), a = dd < 0 ? -dd : dd;
   char m[16], s[16];
   snprintf(m, sizeof m, "%d", a / 60);
   snprintf(s, sizeof s, "%d", a % 60);
@@ -5785,7 +5768,6 @@ static void tray_data(void) {
         eps[j] = eps[j - 1];
         eps[j - 1] = tmp;
       }
-    time_t nowT = time(NULL);
     for (int i = 0; i < ne && P.tray.n < MAXROW; i++) {
       const cJSON *e = eps[i];
       TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 2);
@@ -5804,18 +5786,8 @@ static void tray_data(void) {
       char ds[32] = "";
       if (sscanf(rel, "%d-%d-%d", &y, &m, &d) == 3)
         snprintf(ds, sizeof ds, "%d/%d/%d", d, m, y);
-      int up = 0;
-      if (strlen(rel) >= 10) {
-        struct tm tm;
-        memset(&tm, 0, sizeof tm);
-        if (sscanf(rel, "%d-%d-%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday) == 3) {
-          tm.tm_year -= 1900;
-          tm.tm_mon--;
-          up = timegm(&tm) > nowT;
-        }
-      }
-      if (up)
-        snprintf(x->sub, 120, "%s", T1("Upcoming · {d}", "d", ds));
+      if (sb_video_unreleased(e))
+        snprintf(x->sub, 120, "%s", *ds ? T1("Upcoming · {d}", "d", ds) : T("Upcoming"));
       else
         snprintf(x->sub, 120, "%s", ds);
       snprintf(x->ov, 300, "%s", js_str(e, "overview", js_str(e, "description", "")));
@@ -6692,17 +6664,10 @@ static void fill_from_meta(void) {
             break;
           }
     }
-    if (nxt) {
-      const char *rel = js_str(nxt, "released", "");
-      struct tm tm;
-      memset(&tm, 0, sizeof tm);
-      if (strlen(rel) >= 10 && sscanf(rel, "%d-%d-%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday) == 3) {
-        tm.tm_year -= 1900;
-        tm.tm_mon--;
-        if (timegm(&tm) > time(NULL))
-          nxt = NULL;
-      }
-    } /* not out yet */
+    if (nxt && sb_video_unreleased(nxt)) {
+      P.next.has = 0; /* refreshed metadata can also invalidate a queued shuffle pick */
+      nxt = NULL;
+    }
     if (cur)
       snprintf(P.epTitle, sizeof P.epTitle, "%s", js_str(cur, "name", js_str(cur, "title", "")));
     if (nxt) {
@@ -6815,9 +6780,7 @@ static void status_wait(void) {
 static int dts_defer_wanted(void) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
-  StreamFormat fmt;
-  best_stream_format(&P.st, &fmt);
-  return aud_convert_needed(fmt.audio);
+  return aud_convert_needed(P.sourceFormat.audio);
 }
 static void dts_defer_tick(void) {
   int listed = mkv_listed(mkv);
@@ -7062,9 +7025,15 @@ static int startup_rescue(void) {
   return 0;
 #endif
 }
+/* Use the same field precedence as the source list until the decoder reports the actual dimensions. */
+static void read_source_format(void) {
+  best_stream_format(&P.st, &P.sourceFormat);
+  P.res = P.sourceFormat.res;
+}
 static void start_video(void) {
   if (stop_blocked_playback(P.url))
     return;
+  read_source_format();
   P.started = 1;
   P.isTrailer = !strcmp(P.type, "other");
   P.isHls = strstr(P.url, ".m3u8") != NULL;
@@ -7075,7 +7044,6 @@ static void start_video(void) {
     pl_load_resume(P.url);
   build_btns();
   apply_aspect();
-  P.res = res_of(P.sname);
   if ((episodic() || (strcmp(P.type, "movie") && strcmp(P.type, "other") && strcmp(P.vid, P.id))) && !P.isTrailer &&
       (!P.next.has || !P.videos)) {
     ask_meta();
@@ -7439,9 +7407,6 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
 #endif
     fprintf(stderr, "[player] the stream uses the header proxy\n");
   } /* every request for it carries them */
-  char info[700];
-  sb_stream_info(s, info, sizeof info);
-  snprintf(P.sname, sizeof P.sname, "%s", info);
   snprintf(P.saddon, sizeof P.saddon, "%s", s->addon);
   if (!strncmp(P.url, "ytid:", 5)) { /* a YouTube video: found as the trailers are, behind the title art */
     P.resolving = 1;

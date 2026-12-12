@@ -16,7 +16,7 @@ void store_remove(const char *key);
 unsigned store_scope_serial(void); /* invalidates per-profile in-memory results on switches and logout */
 unsigned store_serial(void); /* bumps on every change: a value read once stays good while it holds */
 unsigned store_stream_scope(void); /* changes to the active account, profile or configured stream addons */
-int store_flush(void); /* writes now if dirty; 0: it could not be written */
+int store_flush(void); /* persists the latest state, including queued changes; 0 on failure */
 void store_pump(void); /* writes a little after the last change; call per frame */
 
 /* file caches: bytes under a name (hashed from the key), with an age in seconds */

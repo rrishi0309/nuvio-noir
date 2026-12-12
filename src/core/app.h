@@ -36,6 +36,7 @@ typedef struct {
   int (*menu)(
       void); /* a desktop's right button / menu key on the focused element: what holding OK does there (1), else 0 */
   int (*edit)(int cmd); /* a text line's editing command (ui/tedit.h): 1 = taken (the line is edited here) */
+  int instantClose; /* overlay has no closing animation or work after dismissal */
 } Screen;
 
 /* parameters for the title page */

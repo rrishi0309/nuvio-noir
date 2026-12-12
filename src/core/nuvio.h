@@ -64,7 +64,7 @@ typedef struct {
 NvSyncStatus nv_sync_status(void);
 unsigned nv_lib_sync_age(void); /* ms since the last library sync began (huge when none yet) */
 void nv_push_soon(void); /* a change here: synced a few seconds later */
-int nv_has_tmdb_key(void); /* the signed-in account keeps a TMDB key (seen at the last sync) */
+int nv_has_tmdb_key(void); /* the active profile keeps a TMDB key (seen at the last sync) */
 void nv_use_tmdb_key(void); /* use that key here: the user's own one goes */
 void nv_tick(void); /* per frame, only with a Nuvio account */
 #endif

@@ -1,48 +1,83 @@
 {
-  "version": "0.2.1",
+  "version": "0.4.3",
   "items": [
     {
-      "icon": "g_phone",
-      "title": "Remote diagnostics",
-      "text": "Share live playback status and scrubbed logs with a watcher on your home network for 2 or 8 hours."
+      "icon": "g_spark",
+      "title": "Scroll through What’s new",
+      "text": "Use Up and Down or the remote wheel. In Settings › About, you can also read earlier releases."
     },
     {
-      "icon": "wn_new",
-      "title": "Nuvio Noir",
-      "text": "Better Stremio's look, rebuilt for the LG C6. A new icon, and a quiet interface with no clicks."
+      "icon": "g_stack",
+      "title": "Filters from any row",
+      "text": "Press Blue in Discover or an addon catalogue to open Filters. Back cancels your changes and keeps your place."
     },
     {
-      "icon": "wn_people",
-      "title": "Nuvio first",
-      "text": "Sign in with your Nuvio account from your phone or a QR code. Stremio sign-in is still there."
+      "icon": "nav_search",
+      "title": "Find a search again",
+      "text": "Opening a result saves your search on this profile when recent searches are on."
     },
     {
-      "icon": "wn_av",
-      "title": "Dolby Vision + Atmos",
-      "text": "The TV is told when a track is DD+ Atmos, and Dolby Vision with Atmos ranks first. Settings › Audio › Sound system."
+      "icon": "p_subs",
+      "title": "Keep delayed dialogue in sync",
+      "text": "Cached subtitles now respect your timing adjustment if the source stops responding."
+    },
+    {
+      "icon": "p_aud",
+      "title": "Clearer playback labels",
+      "text": "The player recognises stylised audio and video labels, including Atmos, commentary and audio description."
     },
     {
       "icon": "g_sync",
-      "title": "Safer sync",
-      "text": "Phone removals win over TV edits that were already waiting. Save, replay or mark watched again on the TV to sync a new edit."
+      "title": "Continue from your phone",
+      "text": "New phone progress can bring a removed title back to Continue Watching without adding it to your Library."
     },
     {
       "icon": "wn_people",
-      "title": "Profile PINs",
-      "text": "Noir checks profile locks before opening Home. If the check fails, retry or select a profile to enter its PIN."
-    },
-    {
-      "icon": "g_phone",
-      "title": "Logs stay on your TV",
-      "text": "Share logs opens a temporary page on your home Wi-Fi. Nothing is uploaded."
-    },
-    {
-      "icon": "info",
-      "title": "This TV",
-      "text": "Your display, sound and system support, in Settings › About."
+      "title": "Separate TMDB keys",
+      "text": "A TMDB key from Nuvio stays with its profile. After restarting, Noir waits for that profile to sync before using the key."
     }
   ],
   "releases": [
+    {
+      "version": "0.4.2",
+      "items": [
+        {
+          "icon": "p_subs",
+          "title": "Subtitles through interruptions",
+          "text": "If the source stops responding, Noir keeps showing the lines it has. The controls show “TV subtitles” when webOS takes over."
+        },
+        {
+          "icon": "p_src",
+          "title": "Resume from another source",
+          "text": "If a server rejects a saved link, automatic playback tries another source and keeps your place."
+        },
+        {
+          "icon": "info",
+          "title": "Time left at a glance",
+          "text": "Open the player controls to see the time remaining and when the video will finish."
+        }
+      ]
+    },
+    {
+      "version": "0.4.1",
+      "items": [
+        {
+          "icon": "wn_av",
+          "title": "Another way to start a movie",
+          "text": "If the TV cannot start a compatible MKV, MP4 or MOV file, Noir tries the same picture in a different container."
+        },
+        {
+          "icon": "p_aud",
+          "title": "Check picture and sound",
+          "text": "The player shows the formats reported by webOS. Open the controls to check again after switching audio tracks."
+        },
+        {
+          "icon": "info",
+          "title": "Quieter previews",
+          "text": "Previews start muted unless you already chose a volume. Adjust it in Settings › Playback › Preview volume."
+        }
+      ]
+    },
     {
       "version": "0.4.0",
       "items": [
@@ -125,6 +160,51 @@
           "icon": "g_spark",
           "title": "OLED idle dim",
           "text": "The interface dims and shifts during idle time. Change the delay in Settings › Appearance."
+        }
+      ]
+    },
+    {
+      "version": "0.2.1",
+      "items": [
+        {
+          "icon": "g_phone",
+          "title": "Remote diagnostics",
+          "text": "Share live playback status and scrubbed logs with a watcher on your home network for 2 or 8 hours."
+        },
+        {
+          "icon": "wn_new",
+          "title": "Nuvio Noir",
+          "text": "Better Stremio's look, rebuilt for the LG C6. A new icon, and a quiet interface with no clicks."
+        },
+        {
+          "icon": "wn_people",
+          "title": "Nuvio first",
+          "text": "Sign in with your Nuvio account from your phone or a QR code. Stremio sign-in is still there."
+        },
+        {
+          "icon": "wn_av",
+          "title": "Dolby Vision + Atmos",
+          "text": "The TV is told when a track is DD+ Atmos, and Dolby Vision with Atmos ranks first. Settings › Audio › Sound system."
+        },
+        {
+          "icon": "g_sync",
+          "title": "Safer sync",
+          "text": "Phone removals win over TV edits that were already waiting. Save, replay or mark watched again on the TV to sync a new edit."
+        },
+        {
+          "icon": "wn_people",
+          "title": "Profile PINs",
+          "text": "Noir checks profile locks before opening Home. If the check fails, retry or select a profile to enter its PIN."
+        },
+        {
+          "icon": "g_phone",
+          "title": "Logs stay on your TV",
+          "text": "Share logs opens a temporary page on your home Wi-Fi. Nothing is uploaded."
+        },
+        {
+          "icon": "info",
+          "title": "This TV",
+          "text": "Your display, sound and system support, in Settings › About."
         }
       ]
     }

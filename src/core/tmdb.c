@@ -7,6 +7,7 @@
 #include "core/app.h"
 #include "core/json.h"
 #include "core/anime_map.h"
+#include "sbcrypto.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,9 +132,11 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static char key[420], builtin[420], keyPath[1200], locDir[1200], apiBase[256];
 static char phoneKey[420];
 static unsigned phoneKeyGen, seenKeyGen; /* a key saved from the phone (server thread) */
-static unsigned requestKeyGen = 1; /* partitions in-memory API responses across changes of credential */
-static char srcPath[1200], keySrc[8],
-    newSrc[8]; /* where the key came from: "" the user (phone or paste), "nuvio" the Nuvio account */
+static _Atomic unsigned requestKeyGen = 1; /* partitions in-memory API responses across changes of credential */
+static char srcPath[1200];
+static int keyFromNuvio, checkFromNuvio;
+static unsigned nvRequest, nvCheckGen;
+static char nvCandidate[420];
 static _Atomic int checkSt; /* the last pasted or offered key: TK_* (tmdb.h) */
 static int key_ok(const char *k) {
   size_t n = strlen(k);
@@ -212,9 +215,8 @@ static void call_url(const char *path, const char *k, char *url, size_t ucap, ch
     snprintf(url, ucap, "%s%s%capi_key=%s", apiBase, path, strchr(path, '?') ? '&' : '?', e);
   }
 }
-/* a key checked against TMDB before it is kept (a worker or the server thread: it waits on the network); src "" the
-   user's own, "nuvio" from the account. TK_KEPT, TK_BAD (TMDB refused it, or not a key at all) or TK_NET */
-static int key_try(const char *raw, const char *src) {
+/* Only keys the user entered on this device go to tmdb.key (a worker or the phone page's server thread). */
+static int key_try(const char *raw) {
   char k[420];
   strip_ws(raw, k, sizeof k);
   if (!key_ok(k))
@@ -230,13 +232,9 @@ static int key_try(const char *raw, const char *src) {
     return TK_NET;
   if (!write_file(keyPath, k, strlen(k)))
     return TK_NET;
-  if (src[0])
-    write_file(srcPath, src, strlen(src));
-  else
-    remove(srcPath);
+  remove(srcPath);
   pthread_mutex_lock(&mu);
   snprintf(phoneKey, sizeof phoneKey, "%s", k);
-  snprintf(newSrc, sizeof newSrc, "%s", src);
   phoneKeyGen++;
   pthread_mutex_unlock(&mu);
   return TK_KEPT;
@@ -244,22 +242,30 @@ static int key_try(const char *raw, const char *src) {
 /* the key page's Save (server thread) */
 /* the phone page's answer: 1 kept, 0 refused by TMDB, -1 TMDB did not answer (a network or an ISP block, not the key) */
 static int key_from_phone(const char *raw) {
-  int r = key_try(raw, "");
+  int r = key_try(raw);
   return r == TK_KEPT ? 1 : r == TK_NET ? -1 : 0;
 }
-typedef struct {
-  char k[420], src[8];
-} Offer;
 static void *offer_thread(void *a) {
-  Offer *o = a;
   plat_thread_background(5);
-  checkSt = key_try(o->k, o->src);
-  fprintf(stderr, "[tmdb] %s key: %s\n", o->src[0] ? o->src : "pasted",
+  checkSt = key_try(a);
+  fprintf(stderr, "[tmdb] pasted key: %s\n",
           checkSt == TK_KEPT  ? "kept"
           : checkSt == TK_BAD ? "refused by TMDB"
                               : "TMDB did not answer");
-  free(o);
+  free(a);
   return NULL;
+}
+static void cancel_nuvio_check(void) {
+  if (nvRequest) {
+    nvCheckGen++;
+    net_cancel(nvRequest);
+    nvRequest = 0;
+    memset(nvCandidate, 0, sizeof nvCandidate);
+  }
+  if (checkFromNuvio) {
+    checkFromNuvio = 0;
+    checkSt = TK_NONE;
+  }
 }
 
 /* ---- the work queue ------------------------------------------------------------------------------ */
@@ -268,6 +274,7 @@ typedef struct Job {
   struct Job *next;
   char type[8], id[16], lang[8], key[420];
   int light, anime, err; /* anime: an IMDb id of the AniList map: its logo may come in English (or as text) */
+  int fromNuvio;
   unsigned gen, keyGen;
   Loc *v;
   int none;
@@ -277,6 +284,10 @@ static void request_cache_key(char *out, size_t cap, unsigned keyGen, const char
   snprintf(out, cap, "tmdb:%u:%s", keyGen, path);
 }
 static cJSON *tmdb_get(const char *path, const Job *j, int *st) {
+  if (j->fromNuvio && j->keyGen != requestKeyGen) {
+    *st = -1; /* no follow-up details or season calls with a retired credential */
+    return NULL;
+  }
   char url[2048], hdr[480], cacheKey[512];
   call_url(path, j->key, url, sizeof url, hdr, sizeof hdr);
   request_cache_key(cacheKey, sizeof cacheKey, j->keyGen, path);
@@ -754,6 +765,13 @@ static void install(Job *j) {
     e->fullAsked = 0; /* a page's lookup still on its way keeps the page waiting */
 }
 static int inited;
+static void change_key(const char *k, int fromNuvio) {
+  memset(key, 0, sizeof key);
+  snprintf(key, sizeof key, "%s", k);
+  keyFromNuvio = fromNuvio;
+  requestKeyGen++;
+  resetReq = 1;
+}
 static void drain(void) {
   if (!inited)
     tmdb_init(); /* on first use: nothing to start at launch */
@@ -765,12 +783,12 @@ static void drain(void) {
   int kg = phoneKeyGen != seenKeyGen;
   if (kg) {
     seenKeyGen = phoneKeyGen;
-    snprintf(key, sizeof key, "%s", phoneKey);
-    snprintf(keySrc, sizeof keySrc, "%s", newSrc);
-    requestKeyGen++;
+    change_key(phoneKey, 0);
   }
   pthread_mutex_unlock(&mu);
-  if (kg || resetReq || strcmp(tabLang, i18n_lang())) {
+  if (kg)
+    cancel_nuvio_check();
+  if (resetReq || strcmp(tabLang, i18n_lang())) {
     resetReq = 0;
     snprintf(tabLang, sizeof tabLang, "%s", i18n_lang());
     reset();
@@ -816,6 +834,7 @@ static void enqueue(const char *type, const char *id, int light, int first) {
   j->anime = anime_id(id);
   j->gen = gen;
   j->keyGen = requestKeyGen;
+  j->fromNuvio = keyFromNuvio;
   pthread_mutex_lock(&mu);
   if (!workersOn) {
     workersOn = 1;
@@ -856,6 +875,14 @@ static void to_front(const char *id) { /* still waiting in the queue: ahead of t
   pthread_mutex_unlock(&mu);
 }
 
+/* Remember validation, never the imported secret. Reuse requires the profile's normal credentials pull
+   to return exactly the same key, so a restart needs no extra TMDB request. */
+static void validation_digest(const char *k, char hex[65]) {
+  unsigned char digest[32];
+  sbc_sha256(k, strlen(k), digest);
+  for (int i = 0; i < 32; i++)
+    snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+}
 void tmdb_init(void) {
   if (inited)
     return;
@@ -877,8 +904,19 @@ void tmdb_init(void) {
   if (key[0]) {
     char *sr = read_file(srcPath, NULL);
     if (sr) {
-      strip_ws(sr, keySrc, sizeof keySrc);
+      char src[8];
+      strip_ws(sr, src, sizeof src);
       free(sr);
+      if (!strcmp(src, "nuvio")) { /* an old device-wide import cannot authorize this profile */
+        if (key_ok(key) && !strcmp(store_get("acctKind", ""), "nuvio")) {
+          char hex[65];
+          validation_digest(key, hex);
+          store_set("nvTmdbValidated", hex);
+        }
+        memset(key, 0, sizeof key);
+        if (!remove(keyPath))
+          remove(srcPath);
+      }
     }
   }
   if (!key[0])
@@ -894,17 +932,78 @@ int tmdb_has_user_key(void) {
   drain();
   return key[0] && strcmp(key, builtin);
 }
+void tmdb_key_drop_nuvio(void) {
+  if (!inited)
+    tmdb_init();
+  cancel_nuvio_check();
+  if (keyFromNuvio)
+    change_key(builtin, 0);
+}
 void tmdb_key_clear(void) {
   if (!inited)
     tmdb_init();
+  cancel_nuvio_check();
   store_set("tmdbNoNuvio", "1"); /* (removed on purpose, the account's key or the user's own: the account's does not
                                     come in by itself; Settings > Keys can ask for it) */
-  remove(keyPath);
-  remove(srcPath);
-  keySrc[0] = 0;
-  snprintf(key, sizeof key, "%s", builtin);
-  requestKeyGen++;
-  resetReq = 1;
+  store_remove("nvTmdbValidated");
+  if (!remove(keyPath))
+    remove(srcPath);
+  change_key(builtin, 0);
+}
+static int manual_key_pending(void) {
+  if (!checkFromNuvio && checkSt == TK_CHECKING)
+    return 1;
+  pthread_mutex_lock(&mu);
+  int pending = phoneKeyGen != seenKeyGen;
+  pthread_mutex_unlock(&mu);
+  return pending;
+}
+/* Called by net_pump on the main thread, like profile changes. A retired check cannot publish a
+   key, write its validation digest or change the status of a more recent offer. */
+static void on_nuvio_check(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)body;
+  (void)len;
+  if ((uintptr_t)ud != nvCheckGen)
+    return;
+  nvRequest = 0;
+  if (manual_key_pending() || store_get("tmdbNoNuvio", NULL)) {
+    cancel_nuvio_check();
+  } else if (st == 200) {
+    char hex[65];
+    validation_digest(nvCandidate, hex);
+    store_set("nvTmdbValidated", hex);
+    change_key(nvCandidate, 1);
+    checkSt = TK_KEPT;
+  } else
+    checkSt = st == 401 || st == 404 ? TK_BAD : TK_NET;
+  memset(nvCandidate, 0, sizeof nvCandidate);
+}
+static int offer_nuvio(const char *c) {
+  if (store_get("tmdbNoNuvio", NULL) || (key[0] && strcmp(key, builtin) && !keyFromNuvio) || manual_key_pending())
+    return TKO_NOT_A_KEY;
+  if (nvRequest && !strcmp(c, nvCandidate))
+    return TKO_CHECKING;
+  tmdb_key_drop_nuvio(); /* a changed credential supersedes the previous one, even if it fails validation */
+  if (!key_ok(c))
+    return TKO_NOT_A_KEY;
+  char hex[65];
+  validation_digest(c, hex);
+  checkFromNuvio = 1;
+  if (!strcmp(hex, store_get("nvTmdbValidated", ""))) {
+    change_key(c, 1);
+    checkSt = TK_KEPT;
+    return TKO_SAME;
+  }
+  char url[2048], hdr[480];
+  call_url("/configuration", c, url, sizeof url, hdr, sizeof hdr);
+  nvRequest = net_get_hdr(url, hdr[0] ? hdr : NULL, on_nuvio_check, (void *)(uintptr_t)++nvCheckGen);
+  if (!nvRequest) {
+    checkSt = TK_NET;
+    return TKO_NOT_A_KEY;
+  }
+  snprintf(nvCandidate, sizeof nvCandidate, "%s", c);
+  checkSt = TK_CHECKING;
+  return TKO_CHECKING;
 }
 int tmdb_key_offer(const char *k, int fromNuvio) {
   if (!inited)
@@ -912,21 +1011,17 @@ int tmdb_key_offer(const char *k, int fromNuvio) {
   drain();
   char c[420];
   strip_ws(k ? k : "", c, sizeof c);
+  if (fromNuvio)
+    return key[0] && !strcmp(c, key) ? TKO_SAME : offer_nuvio(c);
   if (!key_ok(c))
     return TKO_NOT_A_KEY; /* (a clipboard holding something else: nothing changes, nothing is asked) */
-  if (!strcmp(c, key))
+  if (!keyFromNuvio && !strcmp(c, key))
     return TKO_SAME;
-  if (fromNuvio) { /* the account's key: only where the user has not added one of their own, and not after removing it
-                    */
-    if (store_get("tmdbNoNuvio", NULL) || (key[0] && strcmp(key, builtin) && strcmp(keySrc, "nuvio")))
-      return TKO_NOT_A_KEY;
-  } else
-    store_remove("tmdbNoNuvio");
-  Offer *o = calloc(1, sizeof *o);
+  cancel_nuvio_check();
+  store_remove("tmdbNoNuvio");
+  char *o = strdup(c);
   if (!o)
     return 0;
-  snprintf(o->k, sizeof o->k, "%s", c);
-  snprintf(o->src, sizeof o->src, "%s", fromNuvio ? "nuvio" : "");
   checkSt = TK_CHECKING;
   pthread_t t;
   if (pthread_create(&t, NULL, offer_thread, o)) {
@@ -943,7 +1038,7 @@ int tmdb_key_check_state(void) {
 }
 int tmdb_key_from_nuvio(void) {
   drain();
-  return key[0] && !strcmp(keySrc, "nuvio");
+  return keyFromNuvio;
 }
 int tmdb_builtin(void) {
   if (!inited)

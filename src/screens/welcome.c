@@ -5,8 +5,8 @@
      picture and shown in a rounded frame. The points are steps: the one in focus is lit and the picture plays it;
      OK goes down to the next point and, after the last, to the next page. The page on streams ends on the switch for
      the best stream: OK turns it on, the line is measured there and ticked off.
-   - The first start of a new version: one page, the version's news (assets/whatsnew.json) on the start side, a
-     message and the code to leave a tip on the other.
+   - The first start of a new version: its news (assets/whatsnew.json). Settings also shows earlier releases.
+     Up and Down scroll the list, and the title and controls stay put.
    Right goes to the next page, Left back to the page's first point (or the page before), Up / Down between points,
    Back closes it (Skip). The glows in the pictures are the app's own (ui/orbs.c) and feel what
    happens there, as the page's do. Seen once: guideSeen for the tour, whatsNewSeen for each version.
@@ -61,7 +61,7 @@
 #define SLIDE 64.0f
 #define MAXP 10
 #define MAXB 5
-#define MAXN 8
+#define LIST_BOTTOM (BOTY - 60.0f)
 #define NS 10
 /* the words: big and plain, to be read at a glance from the sofa */
 #define STEP_PX 26
@@ -72,7 +72,8 @@
 #define PO_PX 32
 #define PO_LH 42.0f
 #define CHIP 60.0f
-/* the version's items: the type a little smaller and closer when there are many (six fit above the keys) */
+/* Use the compact layout for long release notes. */
+#define NEWS_LINES 12
 #define NBIG (W.nnews <= 4)
 #define NT_PX (NBIG ? 34 : 30)
 #define NT_LH (NBIG ? 42.0f : 37.0f)
@@ -160,7 +161,8 @@ static int kst(int st) {
 }
 static int ykOff; /* the keys page's first step, when TMDB is built in: Trakt's */
 typedef struct {
-  char t[120], x[300];
+  char t[120], x[300], version[32];
+  float top, height;
   const char *ic;
   char icn[24];
   int nt, nx;
@@ -168,8 +170,10 @@ typedef struct {
 static struct {
   int open, closing, checked, tour, n, cur, step, from, fromStep, dir, pageSw, fromSignIn;
   Page p[MAXP];
-  char ver[32], short_ver[32];
-  News news[MAXN];
+  char ver[32];
+  News *news;
+  float newsHeight, newsView;
+  Tween newsY;
   int nnews;
   double pageAt, stepAt, fromAt;
   Timer1 in, out, sw;
@@ -1918,22 +1922,26 @@ static void measure(void) {
       p->nbl[b] =
           text_wrap_count(T(p->b[b]), COLW - CHIP - 24 - (p->ctl && b == p->nb - 1 ? 90 : 0), 3, PO_PX, 700, -0.2f);
   }
+  W.newsHeight = 0;
   for (int i = 0; i < W.nnews; i++) {
-    W.news[i].nt = text_wrap_count(T(W.news[i].t), COLW - CHIP - 24, 2, NT_PX, 800, -0.5f);
-    W.news[i].nx = W.news[i].x[0] ? text_wrap_count(T(W.news[i].x), COLW - CHIP - 24, 3, NX_PX, 500, 0) : 0;
+    News *nw = &W.news[i];
+    nw->nt = text_wrap_count(T(nw->t), COLW - CHIP - 24, NEWS_LINES, NT_PX, 800, -0.5f);
+    nw->nx = nw->x[0] ? text_wrap_count(T(nw->x), COLW - CHIP - 24, NEWS_LINES, NX_PX, 500, 0) : 0;
+    nw->top = W.newsHeight;
+    nw->height = fmaxf(CHIP, nw->nt * NT_LH + (nw->nx ? 6 + nw->nx * NX_LH : 0)) + NGAP;
+    if (nw->version[0])
+      nw->height += 8 + LE_LH + 28;
+    W.newsHeight += nw->height;
   }
+  tween_set(&W.newsY, 0);
 }
 static float point_h(const Page *p, int b) {
   float h = fmaxf(CHIP, p->nbl[b] * PO_LH);
   return p->ctl && b == p->nb - 1 ? fmaxf(h, CTL_H - 24) + 24 : h + 12;
 }
 static float words_h(const Page *p) {
-  if (p->pv == PV_NEWS) {
-    float h = p->nt * TI_LH + 8 + LE_LH + 28;
-    for (int i = 0; i < W.nnews; i++)
-      h += fmaxf(CHIP, W.news[i].nt * NT_LH + (W.news[i].nx ? 6 + W.news[i].nx * NX_LH : 0)) + NGAP;
-    return h;
-  }
+  if (p->pv == PV_NEWS)
+    return p->nt * TI_LH + 20 + W.newsHeight;
   float h = p->nt * TI_LH + (p->nl ? 20 + p->nl * LE_LH : 0) + 40;
   for (int b = 0; b < p->nb; b++)
     h += point_h(p, b) + PO_GAP;
@@ -1980,22 +1988,37 @@ static void words(int i, float a, float dx) {
   text_draw_wrapped(T(p->title), x, y, COLW, 2, TI_PX, 800, WHITE_A(255), -1.4f, al, TI_LH);
   y += p->nt * TI_LH;
   if (p->pv == PV_NEWS) {
-    text_draw(T1("Version {v}", "v", W.short_ver), x, y + 8, LE_PX, 500, WHITE_A(150), 0, COLW, al);
-    y += 8 + LE_LH + 28; /* which version this is, plainly under the title */
-    for (int k = 0; k < W.nnews; k++) {
-      float cx = rtl ? x - CHIP : x,
-            h = fmaxf(CHIP, W.news[k].nt * NT_LH + (W.news[k].nx ? 6 + W.news[k].nx * NX_LH : 0));
-      {
-        float is = 40;
-        icon_draw(W.news[k].ic, cx + (CHIP - is) / 2, y + 4 + NT_LH / 2 - is / 2, is, WHITE_A(228));
-      } /* the glyph alone, soft white, on its title's line (no tile, no ring) */
-      float tx = x + s * (CHIP + 24);
-      text_draw_wrapped(T(W.news[k].t), tx, y + 4, COLW - CHIP - 24, 2, NT_PX, 800, WHITE_A(255), -0.5f, al, NT_LH);
-      if (W.news[k].nx)
-        text_draw_wrapped(T(W.news[k].x), tx, y + 4 + W.news[k].nt * NT_LH + 6, COLW - CHIP - 24, 3, NX_PX, 500,
-                          WHITE_A(210), 0, al, NX_LH);
-      y += h + NGAP;
+    float left = rtl ? x - COLW : x;
+    y += 20;
+    W.newsView = LIST_BOTTOM - y;
+    float limit = W.newsHeight - W.newsView;
+    if (limit > 0) {
+      float bx = rtl ? left - 30 : left + COLW + 22;
+      float thumb = fmaxf(40, W.newsView * W.newsView / W.newsHeight);
+      gfx_rrect(bx, y, 8, W.newsView, 4, WHITE_A(38));
+      gfx_rrect(bx, y + (W.newsView - thumb) * W.newsY.v / limit, 8, thumb, 4, WHITE_A(176));
     }
+    gfx_clip_push(left - 4, y, COLW + 8, W.newsView);
+    float start = y - W.newsY.v;
+    for (int k = 0; k < W.nnews; k++) {
+      const News *nw = &W.news[k];
+      if (nw->top + nw->height <= W.newsY.v)
+        continue;
+      y = start + nw->top;
+      if (y >= LIST_BOTTOM)
+        break;
+      if (nw->version[0]) {
+        text_draw(T1("Version {v}", "v", nw->version), x, y + 8, LE_PX, 600, WHITE_A(180), 0, COLW, al);
+        y += 8 + LE_LH + 28;
+      }
+      float cx = rtl ? x - CHIP : x, tx = x + s * (CHIP + 24);
+      icon_draw(nw->ic, cx + (CHIP - 40) / 2, y + 4 + NT_LH / 2 - 20, 40, WHITE_A(228));
+      text_draw_wrapped(T(nw->t), tx, y + 4, COLW - CHIP - 24, NEWS_LINES, NT_PX, 800, WHITE_A(255), -0.5f, al, NT_LH);
+      if (nw->nx)
+        text_draw_wrapped(T(nw->x), tx, y + 4 + nw->nt * NT_LH + 6, COLW - CHIP - 24, NEWS_LINES, NX_PX, 500,
+                          WHITE_A(210), 0, al, NX_LH);
+    }
+    gfx_clip_pop();
   } else {
     if (p->nl) {
       y += 20;
@@ -2003,7 +2026,13 @@ static void words(int i, float a, float dx) {
       y += p->nl * LE_LH;
     }
     y += 40;
-    float fo = i == W.cur ? W.focus.v : 0; /* the point in focus: lit, its chip in the accent, a bar at its side */
+    /* Long translations can push the last step below the controls. Follow the highlight. */
+    float height = words_h(p) - p->nt * TI_LH - (p->nl ? 20 + p->nl * LE_LH : 0) - 40;
+    float room = LIST_BOTTOM - y;
+    gfx_clip_push((rtl ? x - COLW : x) - 12, y - 12, COLW + 24, room + 12);
+    float fo = i == W.cur ? W.focus.v : W.fromStep; /* the point in focus: lit, its chip in the accent, a bar at its side */
+    if (height > room && p->nb > 1)
+      y -= (height - room) * cl01(fo / (p->nb - 1));
     for (int b = 0; b < p->nb; b++) {
       float h = point_h(p, b), k = 1 - fabsf(b - fo);
       k = k < 0 ? 0 : k;
@@ -2027,6 +2056,7 @@ static void words(int i, float a, float dx) {
         ctl_switch(rtl ? x - COLW : x + COLW, y - 12, h, k, rtl);
       y += h + PO_GAP;
     }
+    gfx_clip_pop();
   }
   gfx_offset_pop();
   gfx_opacity_pop();
@@ -2131,9 +2161,23 @@ static int at_ctl(void) {
   const Page *p = &W.p[W.cur];
   return p->ctl && W.step == p->nb - 1;
 }
+static void click(int k, int unused);
 static void hints(float a) {
   int lastPage = W.cur == W.n - 1, last = lastPage && W.step >= W.p[W.cur].nb - 1, rtl = app_rtl(), ctl = at_ctl();
   uint32_t c = WHITE_A((int)(215 * a));
+  if (W.p[W.cur].pv == PV_NEWS && W.newsView > 0 && W.newsHeight > W.newsView) {
+    float x = rtl ? SB_W - MX - 38 : MX, dir = rtl ? -1 : 1;
+    for (int i = 0; i < 2; i++) {
+      int k = i ? K_DOWN : K_UP;
+      int enabled = i ? W.newsY.to < W.newsHeight - W.newsView : W.newsY.to > 0;
+      key_hint(x, BOTY, k, NULL, enabled ? c : WHITE_A(78), 0);
+      if (!W.closing)
+        hit_act(x - 10, BOTY - 33, 60, 66, click, k, 0);
+      x += dir * 62;
+    }
+    text_draw(T("Scroll"), rtl ? x + 38 : x, BOTY - text_line_height(26) / 2, 26, 600, c, 0, 380,
+              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  }
   const char *ok = at_keys()          ? (SB_WINDOWED && W.step + ykOff == 0 ? T("Add the key") : T("Show the code"))
                    : ctl && !best_on() ? (best_speed_busy() ? T("Measuring\xe2\x80\xa6") : T("Turn on"))
                    : last              ? T("Close")
@@ -2170,6 +2214,9 @@ static void hints(float a) {
 
 static void finish(void) {
   W.open = W.closing = 0;
+  free(W.news);
+  W.news = NULL;
+  W.nnews = 0;
   W.fromSignIn = 0;
   app_ambient_guide(0);
   if (app_overlay == &card)
@@ -2235,6 +2282,8 @@ static void go(int to, int step) {
   W.pageSw = to != W.cur;
   W.dir = to > W.cur || (to == W.cur && step > W.step) ? 1 : -1;
   if (W.pageSw) {
+    if (W.p[to].pv == PV_NEWS)
+      tween_set(&W.newsY, 0);
     tween_to(&W.dot, (float)to, GLIDE_DUR, GLIDE_EASE);
     tween_set(&W.focus, (float)step);
   } else
@@ -2290,10 +2339,29 @@ static void next(void) {
   else
     close_guide();
 }
+/* Use the target for repeats, so several wheel notches can arrive in a single frame. */
+static void scroll_news(int k) {
+  float at = W.newsY.to, limit = W.newsHeight - W.newsView;
+  if (limit <= 0 || W.newsView <= 0)
+    return;
+  int down = k == K_DOWN || k == K_CH_DOWN;
+  float step = W.newsView * 0.85f;
+  float to = down ? fminf(limit, at + step) : fmaxf(0, at - step);
+  if (k == K_UP || k == K_DOWN) {
+    for (int i = 0; i < W.nnews; i++) {
+      float top = W.news[i].top;
+      if ((down && top > at && top < to) || (!down && top < at && top > to))
+        to = top;
+    }
+  }
+  tween_to(&W.newsY, to, GLIDE_DUR, GLIDE_EASE);
+}
 static int key(int k) {
   if (W.closing)
     return 1;
-  if (k == K_OK)
+  if (W.p[W.cur].pv == PV_NEWS && (k == K_UP || k == K_DOWN || k == K_CH_UP || k == K_CH_DOWN))
+    scroll_news(k);
+  else if (k == K_OK)
     next();
   else if (k == K_DOWN) {
     if (W.step < W.p[W.cur].nb - 1)
@@ -2321,10 +2389,9 @@ static int key(int k) {
     close_guide(); /* Skip: the guide closes */
   return 1;
 }
-static void click(int a, int b) {
-  (void)a;
-  (void)b;
-  key(K_OK);
+static void click(int k, int unused) {
+  (void)unused;
+  key(k);
 }
 /* the page's animation goes on by itself from one point to the next (the list's highlight follows), never restarting */
 static void follow(void) {
@@ -2370,6 +2437,7 @@ static void tick(float dt) {
   timer_tick(&W.sw, dt);
   tween_tick(&W.dot, dt);
   tween_tick(&W.focus, dt);
+  tween_tick(&W.newsY, dt);
   nudge_tick(&W.nudge, dt);
   float want = best_on() ? 1 : 0;
   if (W.knob.to != want)
@@ -2414,7 +2482,7 @@ static void draw(void) {
   float ck = W.in.on ? ease_apply(EASE_OUT, (it - 0.25f) / 0.75f) : 1,
         co = W.closing ? 1 - ease_apply(EASE_OUT, ot / 0.45f) : 1, rise = 18 * (1 - ck) - 10 * (1 - co);
   if (!W.closing)
-    hit_act(0, 0, SB_W, SB_H, click, 0, 0);
+    hit_act(0, 0, SB_W, SB_H, click, K_OK, 0);
   gfx_opacity_push(base);
   if (W.fromSignIn)
     login_backdrop_draw(); /* straight from signing in: its very background, carrying on */
@@ -2460,7 +2528,9 @@ static void draw(void) {
   hints(1);
   gfx_opacity_pop();
 }
+#ifndef SB_NEWS_TEST
 static Screen card = { NULL, NULL, key, tick, draw, NULL, NULL, NULL };
+#endif
 int welcome_is_open(void) {
   return W.open;
 }
@@ -2572,36 +2642,10 @@ static int preload(void) {
   }
   return ready;
 }
-static int load(void) {
-  char p[1200];
-  snprintf(p, sizeof p, "%s/whatsnew.json", plat_asset_dir());
-  W.nnews = 0;
-  snprintf(W.ver, sizeof W.ver, "%s", update_current());
-  FILE *f = fopen(p, "rb");
-  if (!f)
-    return 0;
-  fseek(f, 0, SEEK_END);
-  long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  char *b = malloc((size_t)n + 1);
-  size_t got = fread(b, 1, (size_t)n, f);
-  b[got] = 0;
-  fclose(f);
-  cJSON *j = cJSON_Parse(b);
-  free(b);
-  if (!j)
-    return 0;
-  const cJSON *release = j, *entry, *history = js_arr(j, "releases");
-  cJSON_ArrayForEach(entry, history)
-    if (!strcmp(js_str(entry, "version", ""), update_current())) {
-      release = entry;
-      break;
-    }
-  snprintf(W.ver, sizeof W.ver, "%s", js_str(release, "version", update_current()));
+static void add_release(const cJSON *release) {
   const cJSON *it;
+  int first = W.nnews;
   cJSON_ArrayForEach(it, js_arr(release, "items")) {
-    if (W.nnews >= MAXN)
-      break;
     News *nw = &W.news[W.nnews];
     memset(nw, 0, sizeof *nw);
     if (cJSON_IsString(it))
@@ -2620,12 +2664,49 @@ static int load(void) {
     if (nw->t[0])
       W.nnews++;
   }
+  if (W.nnews > first)
+    snprintf(W.news[first].version, sizeof W.news[first].version, "%s", js_str(release, "version", W.ver));
+}
+/* The packaged release comes first. Load earlier entries only when explicitly opened from About. */
+static int load(int history) {
+  char p[1200];
+  snprintf(p, sizeof p, "%s/whatsnew.json", plat_asset_dir());
+  free(W.news);
+  W.news = NULL;
+  W.nnews = 0;
+  snprintf(W.ver, sizeof W.ver, "%s", update_current());
+  FILE *f = fopen(p, "rb");
+  if (!f)
+    return 0;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  char *b = n > 0 ? malloc((size_t)n + 1) : NULL;
+  if (!b) {
+    fclose(f);
+    return 0;
+  }
+  size_t got = fread(b, 1, (size_t)n, f);
+  b[got] = 0;
+  fclose(f);
+  cJSON *j = cJSON_Parse(b);
+  free(b);
+  if (!j)
+    return 0;
+  const cJSON *entry, *past = js_arr(j, "releases");
+  int current = !strcmp(js_str(j, "version", ""), W.ver);
+  size_t count = current ? cJSON_GetArraySize(js_arr(j, "items")) : 0;
+  cJSON_ArrayForEach(entry, past)
+    if (history || !strcmp(js_str(entry, "version", ""), W.ver))
+      count += cJSON_GetArraySize(js_arr(entry, "items"));
+  if (count && (W.news = calloc(count, sizeof *W.news))) {
+    if (current)
+      add_release(j);
+    cJSON_ArrayForEach(entry, past)
+      if (history || !strcmp(js_str(entry, "version", ""), W.ver))
+        add_release(entry);
+  }
   cJSON_Delete(j);
-  /* "1.0.0" reads as "1.0" */
-  snprintf(W.short_ver, sizeof W.short_ver, "%s", W.ver);
-  size_t L = strlen(W.short_ver);
-  if (L > 2 && !strcmp(W.short_ver + L - 2, ".0") && strchr(W.short_ver, '.') != W.short_ver + L - 2)
-    W.short_ver[L - 2] = 0;
   return W.nnews > 0;
 }
 /* the tour (tour 1) or the version's page, over whatever is on screen */
@@ -2703,8 +2784,7 @@ static void open_guide(int tour) {
     pg->pv = PV_NEWS;
     snprintf(pg->title, sizeof pg->title, "%s", "What\xe2\x80\x99s new");
   }
-  if (tour && W.n < MAXP &&
-      load()) { /* the first start: the version's news after the tour, the logs page staying last */
+  if (tour && W.n < MAXP && W.nnews) { /* the version's news after the tour, the logs page staying last */
     int at = W.n;
     if (at > 0 && W.p[at - 1].pv == PV_THANKS)
       at--;
@@ -2730,7 +2810,9 @@ static void open_guide(int tour) {
   W.open = 1;
   W.closing = 0;
   W.cur = W.from = W.step = W.fromStep = 0;
-  W.lg = 0;
+  W.lg = ~0u;
+  W.newsHeight = W.newsView = 0;
+  tween_set(&W.newsY, 0);
   W.pageAt = W.stepAt = app_now();
   W.sw.on = 0;
   tween_set(&W.dot, 0);
@@ -2754,7 +2836,7 @@ static int env_on(const char *k) {
 static int due = -1;
 static int is_due(void) {
   if (due < 0) {
-    int has = load();
+    int has = load(0);
     const char *seen = store_get("whatsNewSeen", "");
     due = getenv("SB_GUIDE") || getenv("SB_WHATSNEW") || (!store_get("guideSeen", NULL) && !seen[0]) ||
           (has && strcmp(seen, W.ver));
@@ -2788,7 +2870,7 @@ void welcome_tick(void) {
   W.checked = 1;
   if (getenv("SB_STRESS"))
     return;
-  int has = load(), forceG = env_on("SB_GUIDE"), forceW = env_on("SB_WHATSNEW");
+  int has = load(0), forceG = env_on("SB_GUIDE"), forceW = env_on("SB_WHATSNEW");
   const char *seen = store_get("whatsNewSeen", "");
   int first = !store_get("guideSeen", NULL) && !seen[0];
   if (forceG || (!forceW && first))
@@ -2804,7 +2886,7 @@ void welcome_open_now(void) {
   if (W.checked || W.open || getenv("SB_STRESS"))
     return;
   W.checked = 1;
-  int has = load();
+  int has = load(0);
   const char *seen = store_get("whatsNewSeen", "");
   int first = !store_get("guideSeen", NULL) && !seen[0];
   if (first)
@@ -2819,12 +2901,12 @@ void welcome_open_now(void) {
 void welcome_show_guide(void) {
   if (W.open && !W.closing)
     return;
-  load();
+  load(0);
   W.checked = 1;
   open_guide(1);
 }
 void welcome_show_whatsnew(void) {
-  if ((W.open && !W.closing) || !load())
+  if ((W.open && !W.closing) || !load(1))
     return;
   W.checked = 1;
   open_guide(0);
