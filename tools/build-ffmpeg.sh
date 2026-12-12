@@ -38,10 +38,10 @@ if [ "$(cat "$SRC/.sb-mov-patch" 2>/dev/null)" != "$(shasum "$MPATCH" | cut -c1-
 fi
 B="$W/build-$VERSION-$TARGET-cmaf"; P="$W/prefix-$VERSION-$TARGET-cmaf"; mkdir -p "$B"
 # What the converter needs and nothing more: the DTS decoder (the core only is decoded, never the lossless XLL
-# extension), TrueHD / MLP, the AC3 encoder, the Matroska and MP4 readers, the MPEG-TS and MP4 writers, the parsers and the
+# extension), TrueHD / MLP, FLAC, ALAC, Opus and Vorbis, the AC3 encoder, the Matroska and MP4 readers, the MPEG-TS and MP4 writers, the parsers and the
 # bitstream filters that turn Matroska's length-prefixed H.264 / HEVC into the start-code form MPEG-TS carries.
-COMPONENTS="--disable-everything --enable-decoder=dca,truehd,mlp --enable-encoder=ac3 --enable-demuxer=matroska,mov --enable-muxer=mpegts,adts,mp4 \
-  --enable-parser=dca,h264,hevc,ac3,aac,mlp --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,dca_core"
+COMPONENTS="--disable-everything --enable-decoder=dca,truehd,mlp,flac,alac,opus,vorbis --enable-encoder=ac3 --enable-demuxer=matroska,mov --enable-muxer=mpegts,adts,mp4 \
+  --enable-parser=dca,h264,hevc,ac3,aac,mlp,flac,opus,vorbis --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,dca_core"
 COMMON="--disable-autodetect --enable-zlib --disable-shared --enable-static --enable-pic --disable-programs --disable-doc --disable-debug \
   --disable-network --disable-avdevice --disable-avfilter --disable-swscale --disable-postproc --enable-avcodec --enable-avformat \
   --enable-avutil --enable-swresample --disable-iconv"

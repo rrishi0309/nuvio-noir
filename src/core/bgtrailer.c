@@ -34,7 +34,7 @@ static char tid[64], ttype[16];
    one (720p first, 1080p next, never 4K or HDR / Dolby Vision: the TV would switch its picture mode for a preview),
    done as soon as a 720p one is in or 0.7 s after the first answer. */
 /* quick: a short clip or trailer from IMDb (Preview on focus, the default): no addon is asked, its address is looked up
- * ahead (trailer.c), it plays from its first frame with its sound */
+ * ahead (trailer.c), it plays from its first frame at the chosen preview volume */
 #define QUICK_IDLE_S                                                                                                 \
   1.0f /* a second at rest on the card (was 0.40, the moment it had opened: scrolling a key every half second loaded \
           and dropped a trailer on nearly every card, about 13 ms a frame and 330 MB more memory on a 2 GB TV) */
@@ -82,18 +82,36 @@ static int ccNext; /* resolved links, an hour each */
                playing films */
 static double limitUntil;
 static double now_s(void);
-static const char *preview_mode(void) {
+/* Playback and For You both control the same previews. Switching them off must
+   also silence a previously saved trailer mode. Preserve that mode across toggles. */
+const char *bgt_preference(void) {
   const char *m = store_get("bgPreview", "");
-  if (!strcmp(m, "clip")) {
-    store_set("bgPreview", "imdb");
-    return "imdb";
-  } /* (2.0.0's default, saved by anyone who touched the row: on public addons it used up the requests needed to play.
-       Chosen again now, it is stored as "title") */
-  if (!strcmp(m, "title") && limitUntil > 0 && now_s() < limitUntil)
-    return "imdb";
-  if (m[0])
-    return m;
-  return strcmp(store_get("bgTrailer", bgt_default_on()), "false") ? "imdb" : "off";
+  if (!strcmp(store_get("bgTrailer", m[0] ? "true" : bgt_default_on()), "false") || !strcmp(m, "off"))
+    return "off";
+  /* Legacy "clip" used public addon requests. Only an explicit "title" opts in now. */
+  return !strcmp(m, "title") || !strcmp(m, "trailer") ? m : "imdb";
+}
+void bgt_set_preference(const char *key, const char *value) {
+  if (!strcmp(key, "bgPreview")) {
+    store_set("bgPreview", value);
+    store_set("bgTrailer", !strcmp(value, "off") ? "false" : "true");
+  } else if (!strcmp(key, "bgTrailer")) {
+    store_set("bgTrailer", value);
+    if (!strcmp(value, "true") && !strcmp(store_get("bgPreview", ""), "off"))
+      store_set("bgPreview", "imdb");
+  }
+}
+int bgt_volume(void) {
+  if (clip || !strcmp(bgt_preference(), "off"))
+    return 0;
+  const char *value = store_get("bgTrailerVol", BGT_VOLUME_DEFAULT);
+  char *end;
+  long pct = strtol(value, &end, 10);
+  return !*end && pct > 0 && pct <= 100 ? (int)pct : 0;
+}
+static const char *preview_mode(void) {
+  const char *m = bgt_preference();
+  return !strcmp(m, "title") && limitUntil > 0 && now_s() < limitUntil ? "imdb" : m;
 }
 void bgt_addons_limited(int index, const char *how) {
   double t = now_s();

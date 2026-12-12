@@ -6,7 +6,7 @@
 static cJSON *fixtureAddons;
 static double now;
 static unsigned scope = 1, issued, promoted;
-static int timedOut;
+static int timedOut, allowP2p;
 static struct {
   NetCb cb;
   void *ud;
@@ -17,7 +17,7 @@ double app_now(void) { return now; }
 unsigned store_stream_scope(void) { return scope; }
 cJSON *store_node(const char *key) { return !strcmp(key, "addons") ? fixtureAddons : NULL; }
 const char *store_get(const char *key, const char *fallback) {
-  return !strcmp(key, "prefStreamType") ? "debrid" : fallback;
+  return !allowP2p && !strcmp(key, "prefStreamType") ? "debrid" : fallback;
 }
 cJSON *store_branch(const char *key, int array) { return NULL; }
 int store_set_node(const char *key, cJSON *node) { abort(); }
@@ -77,7 +77,30 @@ static void finish(unsigned id, int status, const char *body) {
 }
 static unsigned request(Reader *r) { return sb_streams("series", "test:1:1", receive, done, r); }
 
+static void stream_inputs(void) {
+  Stream parsed;
+  allowP2p = 1;
+  cJSON *entry = cJSON_CreateObject();
+  cJSON_AddStringToObject(entry, "infoHash", "not-a-hash");
+  assert(!stream_parse(&parsed, entry, "Test", 0));
+  cJSON_DeleteItemFromObject(entry, "infoHash");
+  cJSON_AddStringToObject(entry, "infoHash", "0123456789abcdef0123456789abcdef01234567");
+  cJSON *index = cJSON_AddNumberToObject(entry, "fileIdx", 1e15);
+  assert(!stream_parse(&parsed, entry, "Test", 0));
+  cJSON_SetNumberValue(index, 7);
+  cJSON *trackers = cJSON_AddArrayToObject(entry, "sources");
+  char oversized[701] = "tracker:";
+  memset(oversized + 8, 'x', sizeof oversized - 9);
+  cJSON_AddItemToArray(trackers, cJSON_CreateString(oversized));
+  cJSON_AddItemToArray(trackers, cJSON_CreateString("tracker:https://fixture.invalid"));
+  assert(stream_parse(&parsed, entry, "Test", 0));
+  assert(!strcmp(parsed.url, "p2p://0123456789abcdef0123456789abcdef01234567/7?tr=https%3A%2F%2Ffixture.invalid"));
+  cJSON_Delete(entry);
+  allowP2p = 0;
+}
+
 int main(void) {
+  stream_inputs();
   fixtureAddons = cJSON_Parse("[{\"transportUrl\":\"https://fixture.invalid/manifest.json\","
                            "\"manifest\":{\"name\":\"Test\",\"types\":[\"series\"],\"resources\":[\"stream\"]}}]");
   assert(fixtureAddons);

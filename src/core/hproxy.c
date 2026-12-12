@@ -802,7 +802,8 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) |
              (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0) | (flags & HC_FMP4 ? SBD_FMP4 : 0) |
              (flags & HC_DVH1 ? SBD_DVH1 : 0) | (flags & HC_MUXED ? SBD_MUXED : 0) |
-             (flags & HC_SUPPLEMENTAL ? SBD_SUPPLEMENTAL : 0);
+             (flags & HC_SUPPLEMENTAL ? SBD_SUPPLEMENTAL : 0) | (flags & HC_AUTOAUDIO ? SBD_AUTOAUDIO : 0) |
+             (flags & HC_CONVERT_DTS ? SBD_CONVERT_DTS : 0) | (flags & HC_CONVERT_TRUEHD ? SBD_CONVERT_TRUEHD : 0);
   c->refs = 2;
   c->t0 = mono_s();
   pthread_mutex_init(&c->runMu, NULL);
@@ -849,6 +850,7 @@ int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *
       info->continuous = !c->info.indexed || c->continuous;
       info->dur = c->info.dur;
       info->outCh = c->info.outCh;
+      info->copiedAudio = c->info.copiedAudio;
       info->dvIn = c->info.dvIn;
       info->dvOut = c->info.dvOut;
       info->joc = c->info.joc;
@@ -1197,8 +1199,7 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
     if (r == 0 && (!chunk_out(fd, w.carry, w.cl) || !send_all(fd, "0\r\n\r\n", 5)))
       r = -2; /* (a run cut short ends without the final chunk: the player sees it incomplete) */
     c->rd.stop = &c->dead;
-    if (r == -1 && (c->flags & SBD_COPYAUDIO) && !c->stop &&
-        err[0]) { /* a mux or input error ended the copy before the segment was complete */
+    if (r == -1 && !c->stop && err[0]) { /* a mux or input error ended the segment early */
       pthread_mutex_lock(&mu);
       c->copyFailed = 1;
       snprintf(c->err, sizeof c->err, "%s", err);

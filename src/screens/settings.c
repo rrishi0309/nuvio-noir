@@ -109,8 +109,9 @@ static const Opt POSC[] = { { "original", "Original posters" }, { "wide", "Cropp
 #if SB_WINDOWED
 static const Opt UISC[] = { { "100", "100%" }, { "90", "90%" }, { "80", "80%" }, { "70", "70%" } };
 #endif
-static const Opt SVOL[] = { { "10", "10%" }, { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" },
-                            { "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
+static const Opt SVOL[] = { { "0", "Muted" }, { "5", "5%" },   { "10", "10%" }, { "20", "20%" },
+                            { "30", "30%" },  { "40", "40%" }, { "50", "50%" }, { "60", "60%" },
+                            { "70", "70%" },  { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
 static const Opt COMMON_LANGUAGES[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
                                  { "fre", "French" },   { "spa", "Spanish" },    { "ger", "German" },
                                  { "ita", "Italian" },  { "por", "Portuguese" }, { "pob", "Portuguese (Brazil)" }, { "rus", "Russian" },
@@ -1094,7 +1095,7 @@ static int rank_refresh(void) {
 }
 /* the rows of Playback, Preferences and Autoplay as shown (they come and go with the settings they depend on) */
 static void play_layout(void) {
-  int on = strcmp(store_get("bgTrailer", bgt_default_on()), "false") != 0, n = 0;
+  int on = strcmp(bgt_preference(), "off") != 0, n = 0;
   char held[sizeof playS[0].k] = ""; /* (the row the focus is on, kept when a row above it goes or comes back) */
   if (ncat > 0 && S.cat >= 0 && S.cat < ncat && cats[S.cat].opts == playS && S.idx >= 0 && S.idx < cats[S.cat].n)
     snprintf(held, sizeof held, "%s", playS[S.idx].k);
@@ -1289,7 +1290,7 @@ static void build(void) {
   set_s(&playBase[9], "bufferAhead", "Buffer ahead",
         "How much of the film is loaded ahead. Longer uses up to 1 or 2 GB of memory", BUFA, 3, "0");
   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
-  set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
+  set_s(&playBase[3], "bgTrailer", "Background previews", "Play clips or trailers while browsing", OO,
         2, bgt_default_on());
   set_s(&autoBase[AB_ON], "autoBest", "Play automatically", "", OO, 2, "false");
   set_s(&autoBase[AB_MODE], "autoBestMode", "Pick", BEST_FIRST_DS, BESTM, 2, "best");
@@ -1308,7 +1309,8 @@ static void build(void) {
         "Auto ranks Dolby Vision streams first. Prefer HDR10 ranks HDR10 ones first and leaves Blu-ray copies as "
         "they are",
         DVPM, 2, "auto");
-  set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, "70");
+  set_s(&playBase[6], "bgTrailerVol", "Preview volume", "Only affects clips and trailers while browsing",
+        SVOL, sizeof SVOL / sizeof SVOL[0], BGT_VOLUME_DEFAULT);
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
   set_s(&subsS[0], "subsProvider", "Preferred subtitle add-on",
@@ -1456,6 +1458,10 @@ static void build(void) {
   best_caps_probe(caps_known, NULL); /* (the Dolby Vision row, once the TV has said) */
 }
 static const char *cur_val(const Setting *o) {
+  if (!strcmp(o->k, "bgTrailer"))
+    return !strcmp(bgt_preference(), "off") ? "false" : "true";
+  if (!strcmp(o->k, "bgPreview"))
+    return bgt_preference();
   if (!strcmp(o->k, "__profcolor")) { /* the colour of the profile in use: kept with the profile, not in the settings */
     static char c[8];
     NvProfile p;
@@ -1695,8 +1701,16 @@ static void anime_tab_changed(void) {
     board_anime_off();
   }
 }
+static void save_pref(const char *k, const char *v) {
+  if (!strcmp(k, "bgTrailer") || !strcmp(k, "bgPreview"))
+    bgt_set_preference(k, v);
+  else
+    store_set(k, v);
+}
 int settings_apply_pref(const char *k, const char *v) {
-  if (!strcmp(store_get(k, ""), v))
+  const char *current = !strcmp(k, "bgTrailer") ? (!strcmp(bgt_preference(), "off") ? "false" : "true")
+                                               : store_get(k, "");
+  if (!strcmp(current, v))
     return 0;
   if (!strcmp(k, "autoBest") && !strcmp(v, "true") && !best_on()) {
     if (!best_speed_busy()) {
@@ -1722,7 +1736,7 @@ int settings_apply_pref(const char *k, const char *v) {
     }
     return 1;
   }
-  store_set(k, v);
+  save_pref(k, v);
   S.dirty = 1;
 #if SB_WINDOWED
   if (!strcmp(k, "uiScale")) {
@@ -1862,7 +1876,7 @@ static void set_val(Setting *o, const char *v, int dir) {
     }
     return;
   } /* the same place, in the new language */
-  store_set(o->k, v);
+  save_pref(o->k, v);
   S.dirty = 1;
   if (!strcmp(o->k, "catalogueTab"))
     catalogue_tab_changed();
@@ -1879,7 +1893,7 @@ static void set_val(Setting *o, const char *v, int dir) {
       !strcmp(o->k, "enableDefaultAudioTrack") || !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") ||
       !strcmp(o->k, "prefStreamType"))
     play_layout(); /* the ranking's rows and words come and go with the pick, the ranking and the audio language */
-  if (!strcmp(o->k, "bgTrailer"))
+  if (!strcmp(o->k, "bgTrailer") || !strcmp(o->k, "bgPreview"))
     play_layout(); /* its volume row comes and goes with it, right under it */
   if (!strcmp(o->k, "homeLayout"))
     recs_rows_again(); /* "Card opens after" is there only with the cinematic Home */

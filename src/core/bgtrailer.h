@@ -1,10 +1,12 @@
 /* The focused card's trailer, its decisions: after 3 s without a key on Home, Discover or the Library with a card
-   focused, the focused title's trailer (low quality, sound on) plays behind the art; any key stops it at
+   focused, the focused title's trailer (low quality, muted by default) plays behind the art; any key stops it at
    once. This module decides when to start and stop; the boards draw it and the player's video backend
    plays it (one hardware decoder: bgt_release_now() before the player loads anything). */
 #ifndef SB_BGTRAILER_H
 #define SB_BGTRAILER_H
 #include "core/stremio.h"
+
+#define BGT_VOLUME_DEFAULT "0"
 
 typedef enum {
   BGT_OFF = 0, /* nothing */
@@ -46,6 +48,9 @@ BgtState bgt_state(void);
 /* "true" or "false": whether previews are on for someone who never chose. A TV under 1200 MB has them off (a second
    decoder, big textures and the poster cache together run it out of memory); up to 2200 MB they start later */
 const char *bgt_default_on(void);
+const char *bgt_preference(void); /* the saved mode, including Playback's master switch */
+void bgt_set_preference(const char *key, const char *value);
+int bgt_volume(void); /* percent of the preview stream, never the TV's master volume */
 void bgt_addons_limited(int index, const char *how); /* an addon said its rate limit is reached: its previews pause, IMDb plays instead */
 int bgt_fast(void); /* the title or an IMDb clip: shown as soon as it plays steadily */
 int bgt_clip(void); /* what loads is the title itself (not a trailer): silent, started past the credits */

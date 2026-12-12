@@ -12,7 +12,7 @@
 /* ---- the stubbed reader: serves FILEB, counts strict reads, can refuse them ---- */
 static unsigned char *FILEB;
 static long FILEN;
-static int REFUSE_STRICT, STRICT_READS;
+static int REFUSE_STRICT, STRICT_READS, READS;
 static long long TOTAL_SKEW; /* the size the server reports, off by this (the file changed between reads) */
 struct NetRange {
   int strict;
@@ -30,6 +30,7 @@ int net_range_get(NetRange *r, const char *url, long long start, long len, unsig
                   long long *total, int *httpStatus, int timeoutMs) {
   (void)url;
   (void)timeoutMs;
+  READS++;
   *out = NULL;
   *got = 0;
   if (total)
@@ -230,13 +231,14 @@ static const char *kname(int k) {
   static const char *const n[] = { "PENDING", "UNKNOWN", "DIRECT", "CHAINED", "ABSENT" };
   return k >= 0 && k <= 4 ? n[k] : "?";
 }
-static void check(const char *name, int want, int ask, int p2p, int expectStrictReads) {
-  STRICT_READS = 0;
+static int check(const char *name, int want, int ask, int p2p, int expectStrictReads) {
+  READS = STRICT_READS = 0;
   MkvSession *s = mkv_open_index("http://test/file.mkv", 0, p2p, ask);
-  int k = MKV_IDX_PENDING;
+  int k = MKV_IDX_PENDING, kind = MKV_FILE_PENDING;
   for (double t0 = now_s(); now_s() - t0 < 10;) {
     k = mkv_index_kind(s);
-    if (k != MKV_IDX_PENDING)
+    kind = mkv_file_kind(s);
+    if (k != MKV_IDX_PENDING && kind != MKV_FILE_PENDING)
       break;
     struct timespec ts = { 0, 2000000 };
     nanosleep(&ts, NULL);
@@ -246,6 +248,19 @@ static void check(const char *name, int want, int ask, int p2p, int expectStrict
   printf("  %-58s %-8s %s\n", name, kname(k), ok ? "ok" : "FAIL");
   if (!ok) {
     printf("    wanted %s, %d strict read(s) (got %d)\n", kname(want), expectStrictReads, STRICT_READS);
+    fails++;
+  }
+  return kind;
+}
+
+static void check_head(const char *name, const char *head, long len, int want) {
+  free(FILEB);
+  FILEN = len;
+  FILEB = malloc(len);
+  memcpy(FILEB, head, len);
+  int kind = check(name, MKV_IDX_UNKNOWN, 1, 0, 0);
+  if (kind != want || READS != 1) {
+    printf("    FAIL: wanted file kind %d with one read, got %d with %d read(s)\n", want, kind, READS);
     fails++;
   }
 }
@@ -293,7 +308,10 @@ int main(int argc, char **argv) {
                  { E_CLUSTER, .pad = BIG },
                  { E_CUES } };
     build(p, 5);
-    check("Cues at the end, named by the first SeekHead", MKV_IDX_DIRECT, 1, 0, 0);
+    if (check("Cues at the end, named by the first SeekHead", MKV_IDX_DIRECT, 1, 0, 0) != MKV_FILE_MATROSKA) {
+      puts("    FAIL: Matroska head not recognized");
+      fails++;
+    }
   }
   { /* Jellyfin B: a second head at the end, the Cues still named by the first */
     Part p[] = { { E_SEEKHEAD, { { E_INFO, 1 }, { E_TRACKS, 2 }, { E_CUES, 4 }, { E_SEEKHEAD, 5 } }, 4 },
@@ -445,6 +463,19 @@ int main(int argc, char **argv) {
     memcpy(FILEB, "RIFF....AVI ", 12);
     check("not Matroska", MKV_IDX_UNKNOWN, 1, 0, 0);
   }
+  /* The stub always serves a .mkv URL. Only its bytes should decide. */
+#define HEAD(name, bytes, kind) check_head(name, bytes, sizeof(bytes) - 1, kind)
+  HEAD("MP4", "\0\0\0\030ftypisom\0\0\0\0isommp42", MKV_FILE_MP4);
+  HEAD("QuickTime", "\0\0\0\024ftypqt  \0\0\0\0qt  ", MKV_FILE_MP4);
+  HEAD("short header", "\0\0\0\020ftyp", MKV_FILE_UNKNOWN);
+  HEAD("truncated box", "\0\0\0\030ftypmp42\0\0\0\0", MKV_FILE_UNKNOWN);
+  HEAD("invalid box size", "\0\0\0\010ftypmp42\0\0\0\0", MKV_FILE_UNKNOWN);
+  HEAD("AVIF image", "\0\0\0\020ftypavif\0\0\0\0", MKV_FILE_UNKNOWN);
+  HEAD("EBML without segment or tracks", "\032\105\337\243\200", MKV_FILE_UNKNOWN);
+  HEAD("HLS", "#EXTM3U\n#EXTINF:9,\npart.ts", MKV_FILE_UNKNOWN);
+  HEAD("HTML", "<html><body>ftypisom</body></html>", MKV_FILE_UNKNOWN);
+  HEAD("JSON", "{\"error\":\"ftypmp42\"}", MKV_FILE_UNKNOWN);
+#undef HEAD
   free(FILEB);
   printf(fails ? "mkvidx: %d FAILED\n" : "mkvidx: all passed\n", fails);
   return fails != 0;

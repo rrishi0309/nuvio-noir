@@ -56,6 +56,8 @@ bash packaging/webos/pack.sh
 
 The package and its digest are in `dist/`. The IPK contains the compiled engine and converter from this checkout. To build only the app, run `tools/build.sh webos`.
 
+Rebuild the converter with the app when the converter API changes. For a local playback check on a Mac, run `tools/build-ffmpeg.sh mac`, then `bash tests/dts/compat.sh` and `bash tests/dts/cmaf.sh`. These checks generate short test files and require FFmpeg with libx264, libx265 and libopus, ffprobe and Python 3.
+
 ### Nuvio account configuration
 
 For a private build, place `NUVIO_SUPABASE_URL` and `NUVIO_SUPABASE_ANON_KEY` for Nuvio's account service in `~/origin-build/keys.env` or point `KEYS` to your private config file. The base also accepts `NUVIO_SUPABASE_FALLBACK_URL` and `DEVICE_LOGIN_WEB_BASE_URL` for Nuvio's fallback project and QR page. Only use configuration supplied for Nuvio's own projects. Keep keys, sessions and TV details outside Git. Keys in a private build are embedded in its binary.

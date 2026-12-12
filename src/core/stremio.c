@@ -36,7 +36,7 @@ static int libSyncing;
 static void streams_scope_moved(void);
 
 /* ---- small helpers ------------------------------------------------------------------------ */
-static void urlenc(const char *s, char *out, size_t cap) {
+static int urlenc(const char *s, char *out, size_t cap) {
   size_t o = 0;
   static const char *hex = "0123456789ABCDEF";
   for (; *s && o + 4 < cap; s++) {
@@ -51,6 +51,7 @@ static void urlenc(const char *s, char *out, size_t cap) {
     }
   }
   out[o] = 0;
+  return !*s;
 }
 static void now_iso(char *out, size_t cap) {
   time_t t = time(NULL);
@@ -3186,20 +3187,22 @@ static int stream_parse(Stream *o, const cJSON *s, const char *addon, int keepSu
   else if (yt && *yt)
     snprintf(o->url, sizeof o->url, "ytid:%s", yt); /* played through the trailers' YouTube path */
   else if (ih && *ih) {
-    int o2 = file >= 0 ? snprintf(o->url, sizeof o->url, "p2p://%s/%d?", ih, file)
-                                : snprintf(o->url, sizeof o->url, "p2p://%s/?", ih);
+    if (strlen(ih) != 40 || strspn(ih, "0123456789abcdefABCDEF") != 40 ||
+        (cJSON_IsNumber(fileIdx) && file < 0 && fileIdx->valuedouble != -1))
+      return 0;
+    size_t o2 = file >= 0 ? (size_t)snprintf(o->url, sizeof o->url, "p2p://%s/%d?", ih, file)
+                          : (size_t)snprintf(o->url, sizeof o->url, "p2p://%s/?", ih);
     const cJSON *src = js_arr(s, "sources"), *t;
     int nt = 0;
     if (src)
       cJSON_ArrayForEach(t, src) {
-        if (o2 < 0 || (size_t)o2 >= sizeof o->url)
-          break;
         if (nt >= 12 || !cJSON_IsString(t))
           continue;
         if (!strncmp(t->valuestring, "tracker:", 8)) {
           char e[512];
-          urlenc(t->valuestring + 8, e, sizeof e);
-          o2 += snprintf(o->url + o2, sizeof o->url - o2, "%str=%s", nt ? "&" : "", e);
+          if (!urlenc(t->valuestring + 8, e, sizeof e) || o2 + strlen(e) + 5 > sizeof o->url)
+            continue; /* don't truncate a tracker or lose a later one that would fit */
+          o2 += (size_t)snprintf(o->url + o2, sizeof o->url - o2, "%str=%s", nt ? "&" : "", e);
           nt++;
         }
       }

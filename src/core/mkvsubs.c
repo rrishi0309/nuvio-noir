@@ -17,6 +17,7 @@
 #define HEAD_BYTES (64 * 1024) /* first read: SeekHead, Info and Tracks live here */
 #define CUES_FIRST (256 * 1024) /* first read of the Cues; a 2 h film's index is ~100-400 KB */
 #define CUES_MAX (8 * 1024 * 1024)
+#define TRACKS_MAX (4 * 1024 * 1024) /* the track list (with its ASS style headers): a bigger one is not believed */
 #define BLOCK_BYTES 512 /* a BlockGroup header + one line of dialogue */
 #define MERGE_BYTES (256 * 1024) /* blocks this close in one Cluster share one Range */
 #define AHEAD_S 90.0
@@ -108,8 +109,8 @@ enum {
 /* ---- EBML ---- */
 typedef const unsigned char cu8;
 static int read_id(cu8 *b, long n, long o, unsigned *id) {
-  if (o >= n)
-    return 0;
+  if (o < 0 || o >= n)
+    return 0; /* (a negative place: a size from the file that did not fit a long) */
   unsigned c = b[o];
   int l = c & 0x80 ? 1 : c & 0x40 ? 2 : c & 0x20 ? 3 : c & 0x10 ? 4 : 0;
   if (!l || o + l > n)
@@ -121,7 +122,7 @@ static int read_id(cu8 *b, long n, long o, unsigned *id) {
   return l;
 }
 static int read_size(cu8 *b, long n, long o, long long *size) { /* size -1 = unknown (all ones) */
-  if (o >= n)
+  if (o < 0 || o >= n)
     return 0;
   unsigned c = b[o];
   int l = 1;
@@ -309,7 +310,7 @@ struct MkvSession {
   NetRange *net;
   double backoffUntil, backoffMs;
   int fails;
-  int haveFirst, firstDone;
+  int haveFirst, firstDone, mp4;
   int firstSt; /* the file's first read (the latest try until one answers 2xx): its HTTP status (0 no answer) */
   long long firstTotal;
   int hdrLen[13], hdrLenBest;
@@ -349,7 +350,14 @@ static void note_first(MkvSession *s, long long total, int status);
 /* reads exactly [start, start+len): some CDNs end a response early, so the rest is asked for while each follow-up
  * brings bytes (3 empty ones end it) */
 static int range_full(MkvSession *s, long long start, long len, unsigned char **out, long *got, long long *total) {
-  unsigned char *acc = malloc(len);
+  unsigned char *acc = len > 0 ? malloc(len) : NULL;
+  if (!acc) {
+    if (total)
+      *total = -1;
+    *out = NULL;
+    *got = 0;
+    return NR_NET;
+  } /* (nothing to ask for, or no memory for it: as an answer that brought nothing) */
   long have = 0;
   int empty = 0, err = NR_OK;
   long long tot = -1;
@@ -437,9 +445,10 @@ static int each_comp(void *c_, unsigned id, long d, long long sz, long at) {
     c->t->compAlgo = (int)read_uint(c->b, d, sz);
   else if (id == ID_COMPSETTINGS) {
     free(c->t->compSet);
-    c->t->compSet = malloc(sz);
-    memcpy(c->t->compSet, c->b + d, sz);
-    c->t->compSetLen = (long)sz;
+    c->t->compSet = malloc(sz ? sz : 1);
+    c->t->compSetLen = c->t->compSet ? (long)sz : 0; /* (no memory: no bytes to put back) */
+    if (c->t->compSetLen)
+      memcpy(c->t->compSet, c->b + d, sz);
   }
   return 0;
 }
@@ -520,9 +529,12 @@ static int each_track(void *c_, unsigned id, long d, long long sz, long at) {
   case ID_CODECPRIV:
     free(t->priv);
     t->priv = malloc(sz + 1);
-    memcpy(t->priv, c->b + d, sz);
-    t->priv[sz] = 0;
-    t->privLen = (long)sz;
+    t->privLen = 0;
+    if (t->priv) { /* (no memory: the track goes on without its private data, as one that has none) */
+      memcpy(t->priv, c->b + d, sz);
+      t->priv[sz] = 0;
+      t->privLen = (long)sz;
+    }
     break;
   case ID_LANG:
     read_str(c->b, d, sz, t->lang, sizeof t->lang);
@@ -708,9 +720,9 @@ static int seekhead_strict(cu8 *b, long n, long d, long long sz, const Info *i, 
   long long segLen = i->segEnd >= 0 ? i->segEnd - i->segStart : -1;
   if (i->size > 0 && (segLen < 0 || i->segStart + segLen > i->size))
     segLen = i->size - i->segStart;
+  if (sz < 0 || sz > n - d)
+    return 0; /* (tested before it is a long: a 32-bit long would cut a big size short) */
   long end = d + (long)sz;
-  if (sz < 0 || end > n)
-    return 0;
   for (long o = d; o < end;) {
     unsigned id;
     long long esz;
@@ -774,9 +786,9 @@ static int each_seekhead(void *c_, unsigned id, long d, long long sz, long at) {
   k.which = 0;
   k.pos = -1;
   each(c->b, c->n, d, d + (long)sz, each_seek, &k);
-  if (k.pos < 0)
-    return 0;
   Info *i = c->info;
+  if (k.pos < 0 || k.pos > LLONG_MAX - i->segStart || (i->size > 0 && i->segStart + k.pos >= i->size))
+    return 0; /* a place past the file's end (or past any file): not believed */
   long long abs = i->segStart + k.pos;
   if ((unsigned)k.which == ID_CUES)
     i->cuesPos = abs;
@@ -848,8 +860,8 @@ static int parse_head(Info *i, cu8 *b, long n) {
   if (!il || id != ID_EBML)
     return 0;
   int sl = read_size(b, n, il, &sz);
-  if (!sl || sz < 0)
-    return 0;
+  if (!sl || sz < 0 || sz > n - (il + sl))
+    return 0; /* (the EBML header lies inside the first read; tested before it is a long) */
   long o = il + sl + (long)sz;
   il = read_id(b, n, o, &id);
   if (!il || id != ID_SEGMENT)
@@ -884,6 +896,7 @@ typedef struct {
   ClusterT *cls;
   int ncls, capc;
   const unsigned char *want;
+  int oom; /* a list could not grow: the index is incomplete */
 } CueCtx;
 static int each_ctp(void *c_, unsigned id, long d, long long sz, long at) {
   CueCtx *q = c_;
@@ -893,8 +906,12 @@ static int each_ctp(void *c_, unsigned id, long d, long long sz, long at) {
   int k = q->np - 1;
   if (id == ID_CUETRACK)
     q->p[k].trk = (int)read_uint(q->c.b, d, sz);
-  else if (id == ID_CUECLUSTER)
-    q->p[k].cl = (long long)read_uint(q->c.b, d, sz);
+  else if (id == ID_CUECLUSTER) {
+    const Info *i = q->c.info;
+    unsigned long long u = read_uint(q->c.b, d, sz);
+    long long room = i->size > 0 ? i->size - i->segStart : LLONG_MAX - i->segStart;
+    q->p[k].cl = room > 0 && u < (unsigned long long)room ? (long long)u : -1; /* (a Cluster past the file's end: none) */
+  }
   else if (id == ID_CUEREL)
     q->p[k].rel = (long)read_uint(q->c.b, d, sz);
   else if (id == ID_CUEDUR)
@@ -933,8 +950,13 @@ static int each_cues(void *c_, unsigned id, long d, long long sz, long at) {
     if (q->p[j].cl >= 0) { /* every Cluster's time, for scan mode */
       if (!q->ncls || q->cls[q->ncls - 1].cl != q->c.info->segStart + q->p[j].cl) {
         if (q->ncls == q->capc) {
+          ClusterT *g = realloc(q->cls, (q->capc ? q->capc * 2 : 1024) * sizeof *q->cls);
+          if (!g) {
+            q->oom = 1;
+            return 1; /* (no memory: the walk stops, and load_cues drops the index) */
+          }
+          q->cls = g;
           q->capc = q->capc ? q->capc * 2 : 1024;
-          q->cls = realloc(q->cls, q->capc * sizeof *q->cls);
         }
         q->cls[q->ncls].cl = q->c.info->segStart + q->p[j].cl;
         q->cls[q->ncls].t = q->time * scale;
@@ -944,8 +966,13 @@ static int each_cues(void *c_, unsigned id, long d, long long sz, long at) {
     if (q->p[j].trk <= 0 || q->p[j].trk > 255 || !q->want[q->p[j].trk] || q->p[j].cl < 0)
       continue;
     if (q->npts == q->cap) {
+      Point *g = realloc(q->pts, (q->cap ? q->cap * 2 : 1024) * sizeof *q->pts);
+      if (!g) {
+        q->oom = 1;
+        return 1; /* (no memory: as above) */
+      }
+      q->pts = g;
       q->cap = q->cap ? q->cap * 2 : 1024;
-      q->pts = realloc(q->pts, q->cap * sizeof *q->pts);
     }
     Point *p = &q->pts[q->npts++];
     p->t = q->time * scale;
@@ -1016,6 +1043,11 @@ static int load_cues(MkvSession *s) {
   q.want = want;
   each(b, n, d, d + (long)sz, each_cues, &q);
   free(b);
+  if (q.oom) {
+    free(q.pts);
+    free(q.cls);
+    return 1; /* part of an index would hide the lines it lost behind "ready": none, so the scan reads them */
+  }
   qsort(q.pts, q.npts, sizeof *q.pts, cmp_pt);
   qsort(q.cls, q.ncls, sizeof *q.cls, cmp_cl);
   /* one entry per Cluster (the first time seen wins, as the points come in time order per Cluster) */
@@ -1377,9 +1409,14 @@ static int text_line(const char *payload, double s, double e, Line *out) {
 }
 
 /* ---- blocks ---- */
+#define PAYLOAD_MAX (1024 * 1024) /* one subtitle event unpacked: a bigger one is dropped as undecodable */
 static unsigned char *decode_payload(const Track *t, cu8 *data, long n, long *outLen) {
+  if (n < 0 || n > PAYLOAD_MAX)
+    return NULL;
   if (!t->hasComp) {
     unsigned char *c = malloc(n + 1);
+    if (!c)
+      return NULL;
     memcpy(c, data, n);
     c[n] = 0;
     *outLen = n;
@@ -1387,7 +1424,11 @@ static unsigned char *decode_payload(const Track *t, cu8 *data, long n, long *ou
   }
   if (t->compAlgo == 3) {
     long m = t->compSetLen + n;
+    if (m > PAYLOAD_MAX)
+      return NULL;
     unsigned char *c = malloc(m + 1);
+    if (!c)
+      return NULL;
     if (t->compSetLen)
       memcpy(c, t->compSet, t->compSetLen);
     memcpy(c + t->compSetLen, data, n);
@@ -1396,9 +1437,11 @@ static unsigned char *decode_payload(const Track *t, cu8 *data, long n, long *ou
     return c;
   } /* header stripping */
   if (t->compAlgo == 0) { /* zlib */
-    uLongf cap = (uLongf)(n * 8 + 1024);
-    for (int tries = 0; tries < 4; tries++, cap *= 4) {
+    uLongf cap = (uLongf)n * 8 + 1024 < PAYLOAD_MAX ? (uLongf)n * 8 + 1024 : PAYLOAD_MAX;
+    for (int tries = 0; tries < 4; tries++) {
       unsigned char *c = malloc(cap + 1);
+      if (!c)
+        break;
       uLongf got = cap;
       int r = uncompress(c, &got, data, (uLong)n);
       if (r == Z_OK) {
@@ -1407,8 +1450,9 @@ static unsigned char *decode_payload(const Track *t, cu8 *data, long n, long *ou
         return c;
       }
       free(c);
-      if (r != Z_BUF_ERROR)
+      if (r != Z_BUF_ERROR || cap >= PAYLOAD_MAX)
         break;
+      cap = cap * 4 < PAYLOAD_MAX ? cap * 4 : PAYLOAD_MAX;
     }
   }
   return NULL;
@@ -1463,9 +1507,9 @@ static int read_block(cu8 *b, long n, long o, int trackNum, Block *out) {
   if (bl < 0 || blN < 4)
     return 0;
   long long tn;
-  int tl = read_size(b, n, bl, &tn);
-  if (!tl || tn != trackNum)
-    return 0;
+  int tl = read_size(b, bl + blN < end ? bl + blN : end, bl, &tn); /* (read inside the Block itself) */
+  if (!tl || tn != trackNum || blN < tl + 3 || bl + tl + 3 > end)
+    return 0; /* the track number (1-8 bytes), the time (2) and the flags (1) must fit in the Block */
   int flags = b[bl + tl + 2];
   out->len = end - o;
   out->dur = v[2];
@@ -1625,8 +1669,11 @@ static int seen_has(MkvSession *s, long long k) {
 }
 static void seen_add(MkvSession *s, long long k) {
   if (s->nseen == s->capseen) {
+    long long *g = realloc(s->seen, (s->capseen ? s->capseen * 2 : 1024) * sizeof *s->seen);
+    if (!g)
+      return; /* (no memory: the line is not remembered, so a later read may add it again) */
+    s->seen = g;
     s->capseen = s->capseen ? s->capseen * 2 : 1024;
-    s->seen = realloc(s->seen, s->capseen * sizeof *s->seen);
   }
   s->seen[s->nseen++] = k;
 }
@@ -1958,8 +2005,11 @@ static void scanned_add(MkvSession *s, long long cl, double t) {
   if (scanned_has(s, cl))
     return;
   if (s->nscanned == s->capscanned) {
+    void *g = realloc(s->scanned, (s->capscanned ? s->capscanned * 2 : 512) * sizeof *s->scanned);
+    if (!g)
+      return; /* (no memory: the Cluster is not remembered, so it may be read again) */
+    s->scanned = g;
     s->capscanned = s->capscanned ? s->capscanned * 2 : 512;
-    s->scanned = realloc(s->scanned, s->capscanned * sizeof *s->scanned);
   }
   s->scanned[s->nscanned].cl = cl;
   s->scanned[s->nscanned].t = t;
@@ -2093,8 +2143,9 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
   long long start = s->cur.pos;
   long len = s->cur.need ? (long)s->cur.need : urgent ? SCAN_CHUNK_URGENT : SCAN_CHUNK;
   s->cur.need = 0;
-  if (i->size > 0 && start + len > i->size)
-    len = (long)(i->size - start);
+  if (i->size > 0 && len > i->size - start)
+    len = start < i->size ? (long)(i->size - start) : 0; /* (a cursor past the end, from a size the file declared: no
+                                                            gigabytes between them to narrow into a 32-bit long) */
   if (len <= 0) {
     s->cur.on = 0;
     s->hasScan = 0;
@@ -2126,10 +2177,8 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
     long d = o + hdr;
     if (!s->cur.inCl) {
       if (id == ID_CLUSTER && sz >= 0) {
-        if (scanned_has(s, abs)) {
-          o += (long)total;
-          continue;
-        } /* read before: skip it */
+        if (scanned_has(s, abs))
+          goto step; /* read before: skip it */
         s->cur.inCl = 1;
         s->cur.clStart = abs;
         s->cur.end = abs + total;
@@ -2143,8 +2192,7 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
         free(b);
         return NR_OK;
       } /* lost: locate again */
-      o += (long)total;
-      continue; /* Cues, Tags, Void... between Clusters */
+      goto step; /* Cues, Tags, Void... between Clusters */
     }
     if (sz < 0) {
       s->cur.on = 0;
@@ -2167,13 +2215,13 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
       TState *t = num > 0 ? ts_of(s, num) : NULL;
       if (t && t->scan) {
         if (o + total > n) {
-          if (total <= 1024 * 1024) {
+          if (total <= 1024 * 1024 && !(i->size > 0 && abs + total > i->size)) {
             s->cur.pos = abs;
             s->cur.need = total;
             free(b);
             return NR_OK;
           }
-        } /* a text block cut by the chunk: read exactly it next */
+        } /* a text block cut by the chunk: read exactly it next (not one the file's own end cuts: it never comes whole) */
         else {
           Block blk;
           if (read_block(b, n, o, num, &blk) && blk.payload && s->cur.raw >= 0) {
@@ -2200,9 +2248,18 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
         }
       }
     }
-    o += (long)total; /* a video/audio block running past the chunk is skipped: the next read starts after it */
+  step:
+    if (total >= n - o) {
+      s->cur.pos = abs + total;
+      free(b);
+      return NR_OK;
+    } /* to or past the chunk's end (a video/audio block running past it is skipped): the next read starts after it,
+         counted in 64 bits, as a 32-bit long could not hold the step */
+    o += (long)total;
   }
   s->cur.pos = start + o;
+  if (o < n && i->size > 0 && start + n >= i->size)
+    s->cur.pos = i->size; /* stopped at an element the file's own end cuts: it never comes whole, so the scan ends */
   free(b);
   return NR_OK;
 }
@@ -2234,6 +2291,21 @@ static void fallback(MkvSession *s, const char *why) {
   unlock(s);
   fprintf(stderr, "[mkv] no embedded subtitles from the file here (%s)\n", why);
 }
+/* Only a complete leading ftyp with a known movie brand. Image files (AVIF/HEIF) also use ftyp.
+   Do not infer the container from a URL, MIME type, or an arbitrary occurrence of "ftyp". */
+static int movie_ftyp(cu8 *b, long n) {
+  if (n < 16 || memcmp(b + 4, "ftyp", 4))
+    return 0;
+  unsigned long long size = read_uint(b, 0, 4);
+  if (size < 16 || size > (unsigned long long)n || size % 4)
+    return 0;
+  static const char *const brands[] = { "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42",
+                                        "avc1", "hvc1", "hev1", "M4V ", "qt  " };
+  for (size_t i = 0; i < sizeof brands / sizeof *brands; i++)
+    if (!memcmp(b + 8, brands[i], 4))
+      return 1;
+  return 0;
+}
 static int probe(MkvSession *s) {
   unsigned char *b;
   long n;
@@ -2245,6 +2317,11 @@ static int probe(MkvSession *s) {
   memset(i, 0, sizeof *i);
   i->size = total; /* (before the head: its SeekHeads are checked against it) */
   if (!parse_head(i, b, n)) {
+    if (movie_ftyp(b, n)) {
+      lock(s);
+      s->mp4 = 1;
+      unlock(s);
+    }
     free(b);
     return -1;
   }
@@ -2260,7 +2337,7 @@ static int probe(MkvSession *s) {
     unsigned id;
     long long sz;
     int il = read_id(b2, n2, 0, &id), sl = il ? read_size(b2, n2, il, &sz) : 0;
-    if (!il || id != ID_TRACKS || !sl || sz < 0) {
+    if (!il || id != ID_TRACKS || !sl || sz < 0 || sz > TRACKS_MAX) {
       free(b);
       free(b2);
       return -2;
@@ -2269,6 +2346,10 @@ static int probe(MkvSession *s) {
     if (d + sz > n2) {
       free(b2);
       e = range_full(s, i->tracksPos, d + (long)sz, &b2, &n2, NULL);
+      if (!e && n2 < d + sz) {
+        free(b2);
+        e = NR_NET;
+      } /* a short answer is not the whole track list */
       if (e) {
         free(b);
         return e;
@@ -2548,14 +2629,23 @@ static void *session_main(void *arg) {
     Track *t = &s->info.tr[k];
     if (t->type != 17 || !t->kind || s->nts >= 64)
       continue;
-    any = 1;
-    TState *x = &s->ts[s->nts++];
+    if (ts_of(s, t->num)) {
+      t->kind = 0; /* a TrackNumber used twice (never in a valid file): its points would be copied twice into s->all */
+      continue;
+    }
+    TState *x = &s->ts[s->nts];
     memset(x, 0, sizeof *x);
     x->tr = t;
     if (t->kind == 2) {
       x->hdr = malloc(sizeof *x->hdr);
+      if (!x->hdr) {
+        t->kind = 0; /* (no memory: this ASS track is left out, and not offered as text) */
+        continue;
+      }
       parse_ass_header(x->hdr, (const char *)t->priv);
     }
+    s->nts++;
+    any = 1;
   }
   if (s->wantN >= 0) {
     TState *w = ts_by_n(s, s->wantN);
@@ -2588,6 +2678,13 @@ static void *session_main(void *arg) {
   lock(s);
   s->nall = 0;
   s->all = malloc((s->info.npts + 1) * sizeof *s->all);
+  s->status = calloc(s->info.npts + 1, 1);
+  s->tries = calloc(s->info.npts + 1, 1);
+  if (!s->all || !s->status || !s->tries) {
+    unlock(s);
+    fallback(s, "nomem"); /* (an index too big for the memory left: freed with the session) */
+    goto out;
+  }
   for (int k = 0; k < s->nts; k++) {
     TState *t = &s->ts[k];
     int cnt = 0;
@@ -2607,8 +2704,6 @@ static void *session_main(void *arg) {
   free(s->info.pts);
   s->info.pts = NULL;
   s->info.npts = 0; /* each line knows its point now */
-  s->status = calloc(s->nall + 1, 1);
-  s->tries = calloc(s->nall + 1, 1);
   s->state = MKV_HARVESTING;
   s->prunedAt = mono();
   unlock(s);
@@ -2801,6 +2896,15 @@ int mkv_first_read(MkvSession *s, long long *size, int *status) {
   }
   unlock(s);
   return have;
+}
+int mkv_file_kind(MkvSession *s) {
+  if (!s)
+    return MKV_FILE_UNKNOWN;
+  lock(s);
+  int kind = s->listed ? MKV_FILE_MATROSKA : s->mp4 ? MKV_FILE_MP4
+                         : s->state == MKV_FALLBACK ? MKV_FILE_UNKNOWN : MKV_FILE_PENDING;
+  unlock(s);
+  return kind;
 }
 const char *mkv_error(MkvSession *s) {
   return s ? s->err : "none";

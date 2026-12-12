@@ -39,12 +39,18 @@ int main(int argc, char **argv) {
     return 1;
   }
   const sbd_api *A = ((const sbd_api *(*)(void))dlsym(h, "sbd_get"))();
+  if (A->api() != SBD_API_VERSION) {
+    fprintf(stderr, "Rebuild the converter with tools/build-ffmpeg.sh mac\n");
+    return 1;
+  }
   long rss0 = rss_kb();
   in = fopen(argv[2], "rb");
   fseeko(in, 0, SEEK_END);
   long long size = ftello(in);
   int fl = (getenv("NOINDEX") ? SBD_NOINDEX : 0) | (getenv("DV81") ? SBD_DV81 : 0) |
            (getenv("COPYAUDIO") ? SBD_COPYAUDIO : 0); /* (the modes, from the environment) */
+  if (getenv("AUTOAUDIO"))
+    fl |= SBD_AUTOAUDIO | SBD_CONVERT_DTS | SBD_CONVERT_TRUEHD;
   char err[200];
   SbdSrc *s = A->open(rd, NULL, size, getenv("AUDIO") ? atoi(getenv("AUDIO")) : -1, fl, 2.0, NULL, err, sizeof err);
   if (!s) {

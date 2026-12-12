@@ -89,7 +89,15 @@ build_one() {   # one target, or one CPU type of Android
   DEP_INC=""; BSUF=""; [ -n "${SB_ASAN:-}" ] && BSUF=-asan; MODULES_OFF=""; PLAT_SHARED=""   # PLAT_SHARED: a second source folder under src/platform that this target also compiles (Apple: apple)
   unset -f prepare_target 2>/dev/null || true
   source "$ROOT/tools/targets/$1.sh"
-  [ $CLEAN = 1 ] && rm -rf "$B"
+  if [ "$CLEAN" = 1 ]; then
+    if [ "$1" = webos ]; then
+      # pack.sh needs the independently built engine and converter in this directory.
+      rm -rf "$B/obj" "$B/tp"
+      rm -f "$B/stremioorigin" "$B/stremioorigin.dbg" "$B/sbkeys.h" "$B/diagbuild.h"
+    else
+      rm -rf "$B"
+    fi
+  fi
   [ $CLEAN_TP = 1 ] && rm -rf "$B/tp"
   mkdir -p "$B/tp/ass" "$B/obj"
   if declare -F prepare_target >/dev/null; then prepare_target; fi

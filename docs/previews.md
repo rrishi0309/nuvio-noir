@@ -1,6 +1,10 @@
 # Previews
 
-Rest on a card and a short clip plays, about a minute long, with sound. Clips and trailers come from IMDb, and a title with no clip plays its trailer. They ask your stream addons for nothing, so they work with any setup. Settings > For You > Preview on focus chooses what plays, or turns previews off.
+Rest on a card and a short clip plays for about a minute. Clips and trailers come from IMDb. A title with no clip plays its trailer. These previews work without stream addons.
+
+Previews start muted by default. **Settings → Playback → Preview volume** lets you turn on sound, starting at 5%. If you previously chose a volume, the app keeps it. This setting leaves movie sound and the TV volume alone.
+
+Use **Settings → For You → Preview on focus** to choose what plays. **Settings → Playback → Background previews** turns previews on or off.
 
 ## The title itself
 

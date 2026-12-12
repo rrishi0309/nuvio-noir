@@ -501,6 +501,7 @@ static struct {
     int warned;
     /* While converting, convOrd is the index among the original file's audio tracks. */
     int conv, convOrd, hevc, outCh;
+    int rescue; /* native startup already failed: never reload that file on a converter error */
     double convAt, convT0, okAt, deferUntil;
     int suspended;
     int nativeOrd; /* file track to select after returning to the original container, plus one */
@@ -867,6 +868,8 @@ static const char *fail_reason(void) {
   fprintf(stderr, "[player] failure: native %d, HTTP %d, P2P %d\n", atoi(tv), P.httpSt, P.isP2p);
   if (http && P.httpSt == 0)
     return T("The stream’s server didn’t answer");
+  if (http && P.httpSt == 400)
+    return T("The server rejected this request (HTTP 400). Try another source");
   if (http && (P.httpSt == 401 || P.httpSt == 403))
     return T("The stream’s server refused it: check your debrid account");
   if (http && (P.httpSt == 404 || P.httpSt == 410))
@@ -2361,6 +2364,9 @@ static int aud_kind(const char *codec) { /* the platform's "dts" and Matroska's 
 static int dts_allowed(int kind) {
   return kind == 2 || (kind == 1 && best_dts_mode() != 2);
 }
+static int extra_audio(const char *codec) {
+  return SB_WEBOS && !P.isP2p && !P.altTried && mkv_listed(mkv) && sb_audio_extra_decoder(codec);
+}
 static int aud_convert_needed(const char *codec) {
   int mode = best_dts_mode();
   return sound_codec_bad(sound_codec(codec), best_audio_passthrough(), mode, best_learned("dts") == 0,
@@ -2820,6 +2826,20 @@ static void audio_open_conversion(void) {
   }
   int flags =
       (mkv_has_index(mkv) == 0 ? HC_NOINDEX : 0) | (P.dts.dv == 7 ? HC_DV81 : 0) | (P.dts.copyA ? HC_COPYAUDIO : 0);
+  /* A TV that has already refused HEVC segments can still read continuous TS. */
+  if (P.dts.rescue && P.dts.hevc && best_learned("hlsHevcOk") == 0)
+    flags |= HC_CONTINUOUS;
+  if (P.dts.rescue && mkv_file_kind(mkv) == MKV_FILE_MP4) {
+    /* The TV can fail before it reports any audio, or omit a track. FFmpeg
+       knows the actual codec once it reads the sample table. */
+    unsigned pass = best_audio_passthrough();
+    int mode = best_dts_mode(), force = getenv("SB_DTS_CONVERT") != NULL;
+    flags |= HC_AUTOAUDIO;
+    if (sb_rescue_convert_audio("DTS", pass, mode, force))
+      flags |= HC_CONVERT_DTS;
+    if (sb_rescue_convert_audio("TRUEHD", pass, mode, force))
+      flags |= HC_CONVERT_TRUEHD;
+  }
   if (P.dts.fmp4) {
     flags |= HC_FMP4;
     if (P.dts.fmp4 == DV_DVH1)
@@ -2853,8 +2873,8 @@ static int audio_convert(int ord, int copy, int dv, const char *why) {
   if (ord < 0 || P.dts.fellBack || P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   char vc[32] = "";
-  if (P.r81.on)
-    dv = 0; /* (#81's stream copies the picture as it is) */
+  if (P.r81.on || P.dts.rescue)
+    dv = 0; /* copy the picture, no Dolby Vision retries */
   if (P.prompt.k == PR_DV_ATMOS)
     dismiss_prompt();
   int route = dv_route(), fmp4 = 0;
@@ -2869,13 +2889,13 @@ static int audio_convert(int ord, int copy, int dv, const char *why) {
                         ? strstr(vc, "HEVC") != NULL
                         : has_word(P.sname, "hevc") || has_word(P.sname, "x265") || has_word(P.sname, "h265"));
   /* (Convert in Settings tries the sound anyway; Auto and a sound copied for Dolby Vision keep the "no") */
-  int forced = hevc && best_learned("hlsHevcOk") == 0 && !P.r81.on && !fmp4;
+  int forced = hevc && best_learned("hlsHevcOk") == 0 && !P.r81.on && !P.dts.rescue && !fmp4;
   if (forced && !(dv && route != DV_AUTO) && (copy || best_dts_mode() != 1))
     return 0;
   if (P.r81.on)
     P.r81.paused = video_pause_intent();
   P.dts.forced = forced && mkv_has_index(mkv) == 1; /* (one stream, not segments: not what the "no" is about) */
-  P.dts.convAt = audio_position();
+  P.dts.convAt = P.dts.rescue && P.loadAt > 0 ? P.loadAt : audio_position();
   P.dts.conv = 1;
   P.dts.deferUntil = 0;
   P.dts.convOrd = ord;
@@ -2901,7 +2921,9 @@ static int audio_convert(int ord, int copy, int dv, const char *why) {
     pic = ", Dolby Vision 5";
   fprintf(stderr, "[dts] audio track %d %s (%s%s) at %.0f s\n", ord, copy ? "copied" : "converted", why, pic,
           P.dts.convAt);
-  if (!copy)
+  if (P.dts.rescue && !P.pictured)
+    toast(T("Trying compatibility playback…"), 3000, NULL);
+  else if (!copy)
     toast(T("Converting the sound for this TV…"), 4000, NULL);
   refresh_tray(3);
   return 1;
@@ -3130,7 +3152,8 @@ static void audio_file_select(int ord) {
   int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
   if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack &&
       (aud_convert_needed(a.file[ord].codec) ||
-       (j < 0 && dts_allowed(kind) && !sound_codec_passes(sound_codec(a.file[ord].codec), best_audio_passthrough())))) {
+       (j < 0 && (dts_allowed(kind) || extra_audio(a.file[ord].codec)) &&
+        !sound_codec_passes(sound_codec(a.file[ord].codec), best_audio_passthrough())))) {
     int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
     if (!P.dts.conv) { /* else the file's track the TV is playing now */
       prev = 0;
@@ -3147,7 +3170,7 @@ static void audio_file_select(int ord) {
   if (P.dts.conv) {
     if (aud_copyable(a.file[ord].codec) && audio_convert(ord, 1, P.dts.dv, "selected in Audio"))
       return;
-    if (P.r81.on) { /* (#81: the original stream can't play this file from here) */
+    if (P.r81.on || P.dts.rescue) { /* the original stream can't play this file from here */
       audio_unavailable();
       return;
     }
@@ -3283,6 +3306,14 @@ static void dv_immersive_tick(void) {
     dv_ask_preference();
 #endif
 }
+static void rescue_failed(void) {
+  fprintf(stderr, "[player] compatibility playback failed during %s\n", P.dts.conv == 1 ? "open" : "playback");
+  P.dts.priorProxy = dv_proxy_stats();
+  hls_conv_stop();
+  P.dts.conv = P.dts.copyA = 0;
+  P.dts.fellBack = 1;
+  fail(T("This TV couldn’t play this video. Try another source"));
+}
 /* While converting, every retry keeps the same source audio ordinal. */
 static void dts_conv_tick(void) {
   if (P.dts.conv == 1) {
@@ -3295,6 +3326,10 @@ static void dts_conv_tick(void) {
 #if SB_WEBOS || SB_PREVIEW
       P.diagError = DIAG_ERROR_TIMEOUT;
 #endif
+      if (P.dts.rescue) {
+        rescue_failed();
+        return;
+      }
       if (dv_retry_ts())
         return;
       if (P.dts.copyA && P.dts.dv) {
@@ -3319,6 +3354,10 @@ static void dts_conv_tick(void) {
 #if SB_WEBOS || SB_PREVIEW
       P.diagError = DIAG_ERROR_CONVERSION;
 #endif
+      if (P.dts.rescue) {
+        rescue_failed();
+        return;
+      }
       fprintf(stderr, "[dts] converter failed to open audio track %d\n", P.dts.convOrd);
       if (dv_retry_ts())
         return;
@@ -3336,6 +3375,7 @@ static void dts_conv_tick(void) {
       return;
     }
     P.dts.conv = 2;
+    P.dts.copyA = ci.copiedAudio;
     P.dts.joc = P.dts.jocNamed = P.dts.jocComplexity = 0;
     if (P.dts.copyA) {
       snprintf(P.dts.copiedCodec, sizeof P.dts.copiedCodec, "%s", ci.acodec);
@@ -3387,7 +3427,7 @@ static void dts_conv_tick(void) {
   if (P.dts.conv == 2 && video_state() == VID_PLAYING && video_live())
     P.dts.played = 1;
   char why[160];
-  if (P.dts.copyA && P.dts.dv && hls_conv_pack_failure(why, sizeof why)) {
+  if ((P.dts.rescue || (P.dts.copyA && P.dts.dv)) && hls_conv_pack_failure(why, sizeof why)) {
     dts_conv_failed(why, 0);
     return;
   }
@@ -3456,6 +3496,10 @@ static void dts_conv_failed(const char *why, int videoErr) {
   else
     P.diagError = DIAG_ERROR_CONVERSION;
 #endif
+  if (P.dts.rescue) {
+    rescue_failed();
+    return;
+  }
   if (P.r81.on) { /* (#81: no retry, no original stream) */
     r81_fail(why);
     return;
@@ -3527,6 +3571,11 @@ static void dts_tick(void) {
     dts_conv_tick();
     return;
   }
+  /* A startup error belongs to #81 and the bounded rescue below. A late track list mustn't
+     start a normal conversion that would send us back to the failed file. */
+  if (SB_WEBOS && !P.pictured && !P.isP2p && !P.altTried &&
+      (video_state() == VID_ERROR || P.r81.holding || P.r81.release))
+    return;
   if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
     return;
   AudioTracks a;
@@ -3588,8 +3637,9 @@ static void dts_tick(void) {
   }
   int hidden = ord >= 0 && j < 0 && (a.nNative || video_live() || unsup);
   int rejected = !P.dts.nativeOrd && unsup && (hidden || (j >= 0 && audio_native_current() == a.native[j].idx));
-  if (SB_HAS_DTS && !P.dts.fellBack && dts_allowed(kind) &&
-      (aud_convert_needed(codec) || (hidden && !pass) || rejected)) {
+  if (SB_HAS_DTS && !P.dts.fellBack &&
+      ((dts_allowed(kind) && (aud_convert_needed(codec) || (hidden && !pass) || rejected)) ||
+       (rejected && extra_audio(codec)))) {
     if (kind == 1 && !pass && !best_dts_mode() && rejected && dts_native_sure(&a, j) && dv_auto_learns())
       best_learn("dts", 0); /* (only the TV's own DTS track, surely the one playing, refused) */
     if (ord < 0 && !a.nFile) {
@@ -6927,6 +6977,64 @@ static int r81_tick(VidState vs) {
   P.r81.release = 1; /* (handled as any stream's error from here, even if the TV's state has moved on) */
   return 0;
 }
+/* Only the original file's probe can authorize this retry. The status request can finish
+   before the reader has identified the file, so share the existing four-second deadline. */
+static int startup_rescue(void) {
+#if SB_WEBOS
+  if (!mkv || !P.sizeAns || (P.httpSt != 200 && P.httpSt != 206) || !hls_conv_available())
+    return 0;
+  SbStartup p = { .pictured = P.pictured || video_live(), .trailer = P.isTrailer, .hls = P.isHls,
+                  .p2p = P.isP2p || sb_playback_p2p(&P.st), .alternate = P.altTried,
+                  .converted = P.dts.conv || P.dts.dvTried || P.dts.fellBack || P.dts.rescue,
+                  .seeking = P.seekT >= 0 || video_settling() || P.r81.armed || P.r81.holding ||
+                             P.r81.on || P.r81.release };
+  if (!sb_playback_rescue_candidate(p, P.url, video_error()))
+    return 0;
+  int file = mkv_file_kind(mkv);
+  if (file == MKV_FILE_PENDING)
+    return now_() - P.errAt < 4;
+  long long size;
+  if (!mkv_first_read(mkv, &size, &P.httpSt) || !sb_playback_rescue_file(P.httpSt, file))
+    return 0;
+
+  char vc[32];
+  if (file == MKV_FILE_MATROSKA &&
+      (!mkv_video_codec(mkv, vc, sizeof vc) || (strcmp(vc, "V_MPEG4/ISO/AVC") && strcmp(vc, "V_MPEGH/ISO/HEVC"))))
+    return 0;
+  /* For MP4/MOV keep the TV's inventory if present. Otherwise the converter validates
+     the first audio track and the H.264/HEVC picture before publishing a local URL. */
+  if (file == MKV_FILE_MP4)
+    P.dts.nOriginal = video_audio_tracks(P.dts.original, AUDIO_MAX);
+  AudioTracks a;
+  audio_read(&a);
+  int ord = 0, copy = 1;
+  if (a.nFile) {
+    ord = audio_file_current(&a);
+    if (ord < 0 || ord >= a.nFile)
+      ord = audio_file_default(&a);
+    const char *codec = a.file[ord].codec;
+    if (sb_rescue_convert_audio(codec, best_audio_passthrough(), best_dts_mode(), getenv("SB_DTS_CONVERT") != NULL))
+      copy = 0;
+    else if (file == MKV_FILE_MATROSKA && !aud_copyable(codec))
+      return 0;
+  } else if (file == MKV_FILE_MATROSKA)
+    return 0;
+  int native = diag_native_code();
+  P.dts.rescue = 1;
+  if (!audio_convert(ord, copy, 0, "native startup failed")) {
+    P.dts.rescue = 0;
+    return 0;
+  }
+  P.diagError = DIAG_ERROR_NATIVE;
+  P.diagVideoError = native;
+  P.diagFallback = "Compatibility stream";
+  fprintf(stderr, "[player] compatibility playback: native %d, HTTP %d, %s, audio %s\n", native, P.httpSt,
+          file == MKV_FILE_MP4 ? "MP4/MOV" : "Matroska", file == MKV_FILE_MP4 ? "auto" : copy ? "copied" : "converted");
+  return 1;
+#else
+  return 0;
+#endif
+}
 static void start_video(void) {
   if (stop_blocked_playback(P.url))
     return;
@@ -8469,6 +8577,14 @@ void player_tick(float dt) {
   if (P.dts.deferUntil)
     dts_defer_tick();
   vs = video_state(); /* (one snapshot for #81 and the error handling below) */
+  if (P.dts.rescue && P.dts.conv == 2 && !P.failed) {
+    unsigned gen;
+    if (vs == VID_ERROR || (video_take_load_error(&gen, NULL, 0) && gen == video_load_generation()) ||
+        (vs == VID_ENDED && !P.dts.played)) {
+      dts_conv_failed("compatibility stream failed", vs == VID_ERROR);
+      return;
+    }
+  }
   if (r81_tick(vs))
     return;
   if (vs == VID_ERROR && P.dts.nativeOrd)
@@ -8515,8 +8631,11 @@ void player_tick(float dt) {
         ask_status();
       } else
         status_wait();
-      if (!P.sizeTok || P.sizeAns)
+      if (!P.sizeTok || P.sizeAns) {
+        if (startup_rescue())
+          return;
         fail(fail_reason());
+      }
     }
   } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
   if (P.metaRetryAt && now_() >= P.metaRetryAt) {

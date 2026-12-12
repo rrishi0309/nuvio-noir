@@ -13,8 +13,8 @@ int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char 
    /h/<id>/index.m3u8 and /h/<id>/<n>.ts, or, for a file without a keyframe index, one stream
    /h/<id>/all.ts?t=<seconds>. One conversion at a time; calls for the main thread (the work is on threads) */
 typedef struct {
-  int indexed, continuous, outCh, dvIn, dvOut, joc; /* indexed: the converter found the file's index; continuous: served
-                                                  as one stream all.ts?t= (no index, or HC_CONTINUOUS) */
+  int indexed, continuous; /* a keyframe index, and whether served as one stream (no index or HC_CONTINUOUS) */
+  int outCh, dvIn, dvOut, joc, copiedAudio;
   double dur;
   char vcodec[16], acodec[16], path[96];
 } HlsConvInfo;
@@ -30,7 +30,10 @@ enum {
   HC_FMP4 = 16,
   HC_DVH1 = 32,
   HC_MUXED = 64,
-  HC_SUPPLEMENTAL = 128
+  HC_SUPPLEMENTAL = 128,
+  HC_AUTOAUDIO = 256,
+  HC_CONVERT_DTS = 512,
+  HC_CONVERT_TRUEHD = 1024
 }; /* the file is known to have no Cues; profile 7 as 8.1; the audio track as it is; one stream all.ts?t= even with an
       index (#81: the remux for MKVs LG's player cannot seek in; no HLS, so no HEVC-in-HLS question) */
 #if SB_HAS_DTS

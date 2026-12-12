@@ -10,6 +10,10 @@ case "$(uname -s)" in
   *) dead_strip=-Wl,--gc-sections ;;
 esac
 cc -std=c11 -D_GNU_SOURCE -DSB_WEBOS=1 -ffunction-sections -fdata-sections -pthread \
-  ${SB_ASAN:+-g -fsanitize=address,undefined} $(sdl2-config --cflags) -Isrc -Ithird_party/cjson \
+  ${SB_ASAN:+-g -fsanitize=address,undefined} $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" -Isrc -Ithird_party/cjson \
   tests/dts/audio_decl_test.c src/core/soundpath.c third_party/cjson/cJSON.c "$dead_strip" -lm -o "$T/audio_decl"
 "$T/audio_decl"
+cc -std=c11 -D_GNU_SOURCE -DSB_WEBOS=1 -ffunction-sections -fdata-sections \
+  ${SB_ASAN:+-g -fsanitize=address,undefined} $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" -Isrc -Ithird_party/cjson \
+  tests/dts/preview_test.c "$dead_strip" -lm -o "$T/preview"
+"$T/preview"

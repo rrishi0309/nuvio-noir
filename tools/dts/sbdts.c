@@ -1199,6 +1199,16 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
     snprintf(err, errn, "not a Dolby Vision profile 7 picture");
     goto fail;
   }
+  if ((flags & SBD_AUTOAUDIO) && !s->mp4) {
+    enum AVCodecID ac = A->codecpar->codec_id;
+    int convert = ac == AV_CODEC_ID_FLAC || ac == AV_CODEC_ID_ALAC || ac == AV_CODEC_ID_OPUS ||
+                  ac == AV_CODEC_ID_VORBIS || (ac == AV_CODEC_ID_DTS && (flags & SBD_CONVERT_DTS)) ||
+                  ((ac == AV_CODEC_ID_TRUEHD || ac == AV_CODEC_ID_MLP) && (flags & SBD_CONVERT_TRUEHD));
+    if (convert)
+      flags &= ~SBD_COPYAUDIO;
+    else
+      flags |= SBD_COPYAUDIO;
+  }
   if (flags & SBD_COPYAUDIO) { /* the track as it is: one the TS writer can carry */
     enum AVCodecID c = A->codecpar->codec_id;
     if (c != AV_CODEC_ID_AC3 && c != AV_CODEC_ID_EAC3 && c != AV_CODEC_ID_AAC && c != AV_CODEC_ID_DTS &&
@@ -1206,7 +1216,7 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
       snprintf(err, errn, "%s can't go in the stream as it is", avcodec_get_name(c));
       goto fail;
     }
-    s->copyA = 1;
+    s->info.copiedAudio = s->copyA = 1;
     s->info.outCh = A->codecpar->ch_layout.nb_channels;
     s->outRate = A->codecpar->sample_rate > 0 ? A->codecpar->sample_rate : 48000;
     s->pk = av_packet_alloc();
@@ -1223,15 +1233,19 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
     goto fail;
   }
   s->dec = avcodec_alloc_context3(dc);
-  avcodec_parameters_to_context(s->dec, A->codecpar);
+  if (!s->dec || avcodec_parameters_to_context(s->dec, A->codecpar) < 0) {
+    snprintf(err, errn, "cannot initialize the sound decoder");
+    goto fail;
+  }
   s->dec->pkt_timebase = s->atb;
   AVDictionary *o = NULL;
-  int six = A->codecpar->ch_layout.nb_channels >= 6 || A->codecpar->codec_id != AV_CODEC_ID_DTS ||
-            !A->codecpar->ch_layout.nb_channels;
+  int truehd = A->codecpar->codec_id == AV_CODEC_ID_TRUEHD || A->codecpar->codec_id == AV_CODEC_ID_MLP;
+  int six = A->codecpar->ch_layout.nb_channels >= 6 || truehd ||
+            (A->codecpar->codec_id == AV_CODEC_ID_DTS && !A->codecpar->ch_layout.nb_channels);
   if (A->codecpar->codec_id == AV_CODEC_ID_DTS)
     av_dict_set(&o, "core_only", "1",
                 0); /* the extension's lossless layers cost most of the CPU and AC3 can't carry them */
-  else
+  else if (truehd)
     av_dict_set(&o, "downmix", "5.1(side)", 0); /* TrueHD: its own 5.1 presentation, not the 7.1 / objects one */
   if ((r = avcodec_open2(s->dec, dc, &o)) < 0) {
     av_dict_free(&o);
@@ -1255,7 +1269,10 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
   }
 index:
   /* the keyframe index: Matroska reads its Cues on the first seek */
-  s->info.dur = s->ic->duration > 0 ? s->ic->duration / (double)AV_TIME_BASE : 0;
+  /* MOV often exposes duration only on the track until a full stream-info scan.
+     Its sample table already has all we need, including the keyframes. */
+  s->info.dur = s->ic->duration > 0 ? s->ic->duration / (double)AV_TIME_BASE
+                                    : V->duration > 0 ? V->duration * av_q2d(s->vtb) : 0;
   /* (Cues at the end are reached through the SeekHead; with none, Matroska's seek would read the whole file looking for
      keyframes: 12 MiB of reads at most, then the file counts as having no index; not tried at all when the caller has
      read the head already and found no Cues) */
@@ -1278,13 +1295,18 @@ index:
     qsort(kf, nk, sizeof *kf, cmp_d);
   int indexed =
       !over && nk >= 2 && kf[0] < 10 && s->info.dur > 0 && kf[nk - 1] >= s->info.dur - fmax(30, s->info.dur * 0.05);
-  s->seg = malloc((nk + 1) * sizeof *s->seg);
+  s->seg = malloc(((size_t)nk + 1) * sizeof *s->seg);
+  if (!s->seg) {
+    free(kf);
+    snprintf(err, errn, "out of memory");
+    goto fail;
+  }
   s->nseg = 0;
-  if (indexed && s->seg) {
+  if (indexed) {
     for (int i = 0; i < nk; i++)
       if (!s->nseg || kf[i] - s->seg[s->nseg - 1] >= segTarget - EPS)
         s->seg[s->nseg++] = kf[i];
-  } else if (s->seg) {
+  } else {
     s->seg[0] = 0;
     s->nseg = 1;
     indexed = 0;
@@ -1315,7 +1337,8 @@ index:
                s->info.outCh);
     else
       snprintf(s->info.path, sizeof s->info.path, "%s%s decoded, AC3 %s %d kb/s", pic,
-               A->codecpar->codec_id == AV_CODEC_ID_DTS ? "DTS core" : "TrueHD 5.1", s->info.outCh >= 6 ? "5.1" : "2.0",
+               A->codecpar->codec_id == AV_CODEC_ID_DTS ? "DTS core" : avcodec_get_name(A->codecpar->codec_id),
+               s->info.outCh >= 6 ? "5.1" : "2.0",
                s->info.outKbps);
   }
   double bits = s->info.dur > 0 && size > 0 ? 12.0 * size / s->info.dur : 40000000;
@@ -1460,7 +1483,9 @@ static int fresh(SbdSrc *s, double at, char *err, int errn) {
   int64_t ts = (int64_t)llround(at / av_q2d(s->vtb));
   if (V->start_time != AV_NOPTS_VALUE && ts < V->start_time)
     ts = V->start_time;
-  if (!s->info.indexed) {
+  /* Only Matroska has Clusters to search. MOV rejects byte seeks even at zero.
+     Short MP4 files with a single keyframe also take the continuous path. */
+  if (!s->info.indexed && strstr(s->ic->iformat->name, "matroska")) {
     if (locate(s, at) < 0) {
       snprintf(err, errn, "can't find %.0f s in the file", at);
       return -1;

@@ -114,6 +114,47 @@ static void playback_policy(void) {
   assert(sb_playback_allows(&inputs[1]) && sb_playback_allows(&inputs[5]));
 }
 
+static void startup_rescue(void) {
+  const char *url = "https://video.example.test/opaque";
+  SbStartup direct = { 0 };
+  assert(sb_playback_rescue_candidate(direct, url, "-1 "));
+  assert(sb_playback_rescue_candidate(direct, url, "201 unsupported video codec; 203 Codec"));
+  const char *errors[] = { "", "load failed", "no media service", "-1 Network", "301", "201 Codec; 302",
+                           "702 Resume error", "-1 ; 702", "107", "108", "400" };
+  for (size_t i = 0; i < sizeof errors / sizeof *errors; i++)
+    assert(!sb_playback_rescue_candidate(direct, url, errors[i]));
+  SbStartup blocked[] = { { .pictured = 1 }, { .trailer = 1 }, { .hls = 1 }, { .p2p = 1 },
+                          { .alternate = 1 }, { .converted = 1 }, { .seeking = 1 } };
+  for (size_t i = 0; i < sizeof blocked / sizeof *blocked; i++)
+    assert(!sb_playback_rescue_candidate(blocked[i], url, "-1"));
+  assert(!sb_playback_rescue_candidate(direct, "http://127.0.0.1:5000/stream/movie.mkv", "-1"));
+  assert(!sb_playback_rescue_candidate(direct, "file:///movie.mp4", "-1"));
+  assert(sb_playback_rescue_file(206, MKV_FILE_MATROSKA));
+  assert(sb_playback_rescue_file(206, MKV_FILE_MP4));
+  assert(!sb_playback_rescue_file(206, MKV_FILE_PENDING));
+  assert(!sb_playback_rescue_file(206, MKV_FILE_UNKNOWN));
+  int status[] = { 0, 200, 204, 302, 400, 403, 404, 429, 500 };
+  for (size_t i = 0; i < sizeof status / sizeof *status; i++)
+    assert(!sb_playback_rescue_file(status[i], MKV_FILE_MP4));
+}
+
+static void rescue_audio(void) {
+  const unsigned receiver = SOUND_PASS_DTS | SOUND_PASS_DTSHD | SOUND_PASS_TRUEHD;
+  assert(sb_rescue_convert_audio("A_FLAC", 0, 0, 0));
+  assert(sb_rescue_convert_audio("A_ALAC", receiver, 0, 0));
+  assert(sb_rescue_convert_audio("A_OPUS", 0, 0, 0));
+  assert(sb_rescue_convert_audio("A_VORBIS", 0, 0, 0));
+  assert(sb_audio_extra_decoder("opus") && !sb_audio_extra_decoder("A_OPUS_FAKE"));
+  assert(!sb_rescue_convert_audio("A_EAC3", 0, 1, 1));
+  assert(!sb_rescue_convert_audio("A_AAC", 0, 0, 0));
+  assert(!sb_rescue_convert_audio("A_DTS", receiver, 0, 0));
+  assert(!sb_rescue_convert_audio("A_TRUEHD", receiver, 0, 0));
+  assert(sb_rescue_convert_audio("A_TRUEHD", 0, 0, 0));
+  assert(sb_rescue_convert_audio("A_DTS", 0, 0, 0));
+  assert(sb_rescue_convert_audio("A_DTS", receiver, 1, 0)); /* Convert */
+  assert(!sb_rescue_convert_audio("A_DTS", 0, 2, 1)); /* Off */
+}
+
 static void resume_policy(void) {
   state = cJSON_Parse("{\"user\":{\"_id\":\"fixture-account\"},"
                      "\"addons\":[{\"manifest\":{\"name\":\"Fixture addon\"}}],"
@@ -155,6 +196,8 @@ static void engine_policy(void) {
 
 int main(void) {
   playback_policy();
+  startup_rescue();
+  rescue_audio();
   resume_policy();
   engine_policy();
   puts("playback policy tests passed");

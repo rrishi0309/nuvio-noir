@@ -4,8 +4,6 @@
 #include "screens/board.h"
 #include "core/app.h"
 #include "screens/cwmenu.h"
-#include <stdlib.h>
-#include "core/store.h"
 #include "core/bgtrailer.h"
 #include "core/trailer.h"
 #include "core/video.h"
@@ -64,13 +62,19 @@ static int card_place(void) {
           CD.h);
   return 1;
 }
+/* Never raise the confirmed silent pipeline unless the viewer opted into preview audio. */
+static void preview_volume(void) {
+  int pct = bgt_volume();
+  if (pct)
+    video_set_volume(pct, 1800);
+}
 static void h_load(const char *url, const char *mime, const char *titleId, void *ud) {
   (void)mime;
   (void)titleId;
   (void)ud;
   if (player_open())
     return;
-  fprintf(stderr, "[trailer] background %s\n", url);
+  fprintf(stderr, "[trailer] background preview\n");
   B.loadAt = 0;
   B.checkAt = 0;
   B.loadT = app_now();
@@ -249,8 +253,7 @@ played:
           B.pauseAt = 0;
           if (!bgt_clip()) {
             B.volGen = video_load_generation();
-            video_set_volume(atoi(store_get("bgTrailerVol", "70")),
-                             1800); /* the sound comes up softly to the chosen level */
+            preview_volume();
           }
           tween_set(&CD.a, 0);
           tween_to(&CD.a, 1, 0.35f, EASE_CSS_EASE);
@@ -262,7 +265,7 @@ played:
         vs == VID_PLAYING && video_live() && video_silent_ready()) { /* (a replacement pipeline starts silent: the sound
                                                                         comes up again once it plays) */
       B.volGen = video_load_generation();
-      video_set_volume(atoi(store_get("bgTrailerVol", "70")), 1800);
+      preview_volume();
     }
     if (CD.on && now - CD.at < 0.25 && (CD.x != CD.px || CD.y != CD.py || CD.w != CD.pw || CD.h != CD.ph))
       card_place(); /* the card moved under it */
@@ -285,7 +288,7 @@ played:
       B.held = 1;
     }
   } /* silent now: it stops */
-  if (CD.on && !B.endFade) {
+  if (B.own && !player_open() && CD.on && !B.endFade) {
     double d = video_duration(), p = video_time();
     if (d > 3 && p > d - 1.6) {
       B.endFade = 1;

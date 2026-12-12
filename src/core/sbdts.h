@@ -6,7 +6,7 @@
 #ifndef SB_DTS_H
 #define SB_DTS_H
 #include <stddef.h>
-#define SBD_API_VERSION 4
+#define SBD_API_VERSION 5
 #define SBD_NOINDEX 1
 #define SBD_DV81 \
   2 /* a Dolby Vision profile 7 picture goes out as profile 8.1: its enhancement layer dropped, each RPU rewritten */
@@ -15,6 +15,11 @@
 #define SBD_DVH1 16 /* fMP4 with dvh1 in place of dvhe */
 #define SBD_MUXED 32 /* fMP4 with both tracks in the same fragments */
 #define SBD_SUPPLEMENTAL 64 /* DV 8.1 as hvc1 with supplemental Dolby Vision signalling */
+/* A failed native MP4 load can leave no track list. Let the demuxer choose
+   copy vs AC3 from the actual codec, with the viewer's passthrough choices. */
+#define SBD_AUTOAUDIO 128
+#define SBD_CONVERT_DTS 256
+#define SBD_CONVERT_TRUEHD 512
 typedef struct SbdSrc SbdSrc;
 typedef int (*sbd_read)(void *ud, long long pos, unsigned char *buf,
                         int len); /* bytes read, 0 at the end, < 0 failed */
@@ -29,6 +34,7 @@ typedef struct {
   char videoCodec[64], audioCodec[16], videoRange[4], language[16];
   double fps; /* HLS CODECS values for fMP4 */
   char supplementalCodec[32];
+  int copiedAudio;
 } sbd_info;
 typedef struct {
   long long bytes;
