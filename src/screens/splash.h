@@ -1,5 +1,5 @@
 /* The start screen: obsidian-sapphire optical crystal N, refractive caustics, light sweep,
-   "Nuvio Noir" wordmark and "Built by Rishi Ramesh" credit, handing off seamlessly from the
+   "Nuvio Noir" wordmark and "Built by Rishi" credit, handing off seamlessly from the
    webOS system splash and dissolving smoothly into live Home underneath. Also exposes paths
    for the cohesive dark-cinema artwork under assets/art/. */
 #ifndef SB_SPLASH_H

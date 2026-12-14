@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.4.4](docs/releases/0.4.4.md)
 
 - The webOS Home screen now shows **Nuvio** so you can try saying **“Open Nuvio”**. Look for **Nuvio Noir** in Homebrew Channel as before.
 - If your addons return no streams, select **Try again** with OK or the pointer. You can stay on the episode while Noir checks again.

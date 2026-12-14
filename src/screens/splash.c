@@ -30,7 +30,7 @@ static int bgW, bgH, texTried;
 #define MIN_UP 0.9 /* the entrance fits inside this, so the app starts no later than it did */
 #define EXIT 0.55f /* smooth dolly-dissolve into live Home underneath */
 #define WORDMARK "Nuvio Noir"
-#define CREDIT "Built by Rishi Ramesh"
+#define CREDIT "Built by Rishi"
 
 /* Legacy wordmark vertical alignment constants (kept for login.c's splash_wordmark_draw). */
 #define O_R 0.356f
@@ -494,7 +494,7 @@ void splash_draw(void) {
     }
   }
 
-  /* ---- Layer 5: "Nuvio Noir" wordmark, glowing prism hairline, & "Built by Rishi Ramesh" ---- */
+  /* ---- Layer 5: "Nuvio Noir" wordmark, glowing prism hairline, & "Built by Rishi" ---- */
   float baseWordY = my + MARK_SIZE * 0.5f * sc + 42.0f * sc;
   int wordPx = fit_font_px(WORDMARK, (int)(76.0f * sc + 0.5f), 700, 2.4f * sc, SB_W * 0.80f, 28);
   int credPx = fit_font_px(CREDIT, (int)(25.0f * sc + 0.5f), 500, 3.0f * sc, SB_W * 0.82f, 14);

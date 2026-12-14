@@ -60,7 +60,7 @@ settings (the server address and app key Nuvio's own apps ship); every other key
 
 ## Brand Commitments
 
-- Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi Ramesh, on Better Stremio / Origin.
+- Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi, on Better Stremio / Origin.
 - Icon: "Refraction", a cobalt-glass N on a midnight tile. Master in `assets/brand/nuvio-noir-icon.svg`; every PNG
   comes from `tools/brand/render-icons.sh`. Logo and art: `docs/logo-pill.png`, `assets/logo.png`,
   `assets/splashicon.png`.

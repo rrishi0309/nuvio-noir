@@ -3048,7 +3048,7 @@ static void preview_about(float x, float y, float w) {
   text_draw("Nuvio Noir", tx, ty, 46, 800, WHITE_A(255), -0.8f, 0, al);
   ty += text_line_height(46) + 4;
   char vl[160];
-  snprintf(vl, sizeof vl, "%s  ·  Built by Rishi Ramesh",
+  snprintf(vl, sizeof vl, "%s  ·  Built by Rishi",
            T1("Version {v}", "v", update_current()[0] ? update_current() : "…"));
   text_draw(vl, tx, ty, 28, 500, WHITE_A(200), 0, 0, al);
   ty += text_line_height(28) + 14;

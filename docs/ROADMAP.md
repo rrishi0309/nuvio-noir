@@ -1,14 +1,8 @@
 # Roadmap
 
-The current public release is 0.4.3.
+See the [changelog](../CHANGELOG.md) for the latest release.
 
 Nuvio Noir is based on Better Stremio / Origin 3.1.0 and targets the LG C6 (webOS 26) with LG FlexConnect speakers. The [Dolby review](reviews/noir2-dolby-review-by-fable.md), [nuvio-native comparison](research/nuvio-native-vs-noir2.md) and [ecosystem scan](research/ecosystem-scan.md) explain the choices behind this plan.
-
-## In progress for 0.4.4
-
-- Keep phone setup keys out of URLs and save changes as soon as the app leaves the foreground.
-- Let viewers retry an empty stream list from the episode screen. Improve recovery when a converted stream stalls.
-- Shorten startup and redraw less often while the TV app is idle. Tune reads for high-bitrate streams while keeping the preferred Dolby route.
 
 ## Ways to help
 
@@ -36,6 +30,7 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
   - You can now use the remote to scroll through release history, open Filters from any catalog row and move between seasons. Closing Filters, This TV or Remote diagnostics restores navigation. Opening a result directly saves the search when history is enabled.
   - Noir respects subtitle delays and episode air times, recognizes more stylized source labels and shows the total jump after repeated seek taps.
   - Imported TMDB keys stay with the active profile. New progress from a phone can restore a title to Continue Watching, and Noir retries failed saves.
+- **[0.4.4](releases/0.4.4.md)** added Try again for empty stream lists and changed the webOS tile to Nuvio. The player protects your position when you switch apps during loading and can recover from repeated buffering. Phone setup keeps credentials out of URLs. Home can open before the TV sends its language settings and redraws less often when idle.
 
 ## Next C6 playback test
 
@@ -57,7 +52,7 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 
 ## Keeping up with Better Stremio
 
-See [what went into 0.4.3](research/upstream-0.4.3.md) and [which changes from Better Stremio 3.3.0 are in development](research/upstream-0.4.4.md).
+See [what went into 0.4.3](research/upstream-0.4.3.md) and [which changes from Better Stremio 3.3.0 went into 0.4.4](research/upstream-0.4.4.md).
 
 The `betterstremio` remote is read-only here. Merge each upstream release into a separate branch, preserve Noir's identity, privacy and Dolby changes, then run CI before merging into the main branch.
 

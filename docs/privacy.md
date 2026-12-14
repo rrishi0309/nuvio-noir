@@ -8,7 +8,7 @@ Use a network you trust. The links you scan on the TV use local HTTP, so the con
 
 On webOS, search, TMDB key entry, Trakt ID entry and collection import each have a separate link with a random token. A search link can only open the search page. Ask for a new link and the old one for that feature stops working. The Mac preview only accepts connections from a browser on the same Mac.
 
-In 0.4.3, a TMDB key or Trakt ID you enter on your phone can appear in the request URL. The development version sends it in the request body instead. Both versions use local HTTP.
+Starting with 0.4.4, your phone sends your TMDB key or Trakt ID in the request body. In 0.4.3, those details could appear in the URL. Both versions use local HTTP.
 
 **Share logs** and **This TV** each give you a link that expires after 15 minutes. The TV report stays separate from the logs you share. [Remote diagnostics](DIAGNOSTICS.md) is off by default. You can turn it on for two or eight hours. The diagnostics feed stays on your home network.
 

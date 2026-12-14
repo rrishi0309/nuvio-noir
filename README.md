@@ -4,7 +4,7 @@
 
 Nuvio Noir is a native LG webOS app for watching movies and shows with your Nuvio or Stremio account. Sign in, pick a profile and open a title to see the streams your addons offer. You'll need your own addons and sources. The app doesn't come with any movies or shows.
 
-Rishi Ramesh built Noir on [Better Stremio / Origin](https://github.com/betterstremio/origin) 3.1.0. The interface runs in C with SDL2 and GLES2. The TV handles playback.
+Rishi built Noir on [Better Stremio / Origin](https://github.com/betterstremio/origin) 3.1.0. The interface runs in C with SDL2 and GLES2. The TV handles playback.
 
 [Download the latest release](https://github.com/rrishi0309/nuvio-noir/releases) · [Changelog](CHANGELOG.md) · [Ask a question](https://github.com/rrishi0309/nuvio-noir/discussions)
 
@@ -18,7 +18,7 @@ On first launch, you can sign in to Nuvio from your phone or scan the QR code. C
 
 ### Open the app by voice
 
-Check the name on your TV's Home screen. The 0.4.3 release shows **Nuvio Noir**. Builds from the latest source use **Nuvio**. The Homebrew Channel listing stays **Nuvio Noir**.
+From 0.4.4 onward, the tile on your TV says **Nuvio**. Earlier versions show **Nuvio Noir**. In Homebrew Channel, look for **Nuvio Noir**.
 
 Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open Nuvio Noir”** to match the tile. With [hands-free control](https://www.lg.com/us/support/help-library/how-to-change-the-wakeup-word-on-your-lg-tv-CT10000018-20155410111858) enabled, try **“Hi LG, open Nuvio”** for the shorter name.
 

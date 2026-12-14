@@ -1,6 +1,6 @@
 # Changes from Better Stremio 3.3.0
 
-Noir 0.4.3 already shipped several [earlier fixes](upstream-0.4.3.md). For the next release, we adapted the following work by nesgarbo and the [Better Stremio contributors](https://github.com/betterstremio/origin/graphs/contributors) from [Origin 3.3.0](https://github.com/betterstremio/origin/releases/tag/v3.3.0). Both projects use [GPL-3.0](../../LICENSE).
+Noir 0.4.3 already shipped several [earlier fixes](upstream-0.4.3.md). For 0.4.4, we adapted the following work by nesgarbo and the [Better Stremio contributors](https://github.com/betterstremio/origin/graphs/contributors) from [Origin 3.3.0](https://github.com/betterstremio/origin/releases/tag/v3.3.0). Both projects use [GPL-3.0](../../LICENSE).
 
 ## Where Noir differs
 

@@ -13,7 +13,7 @@ Cinematic launch experience built around an obsidian-sapphire optical crystal **
 3. **Ignition & Optical Sweep (`t = 0.05..0.60 s`)** — [frame-02-sweep.png](frame-02-sweep.png):
    - An additive anamorphic prism light sweep (`sweep.jpg`) glides diagonally across the crystal **N** bevels while twin counter-drifting caustic layers (`caustics.jpg`) bloom behind the translucent glass and 18 deterministic optical bokeh motes drift upward in a single `P_ALPHA` batch.
 4. **Wordmark & Credit Reveal (`t = 0.24..0.88 s`)** — [frame-03-built-by.png](frame-03-built-by.png):
-   - **"Nuvio Noir"** glides in cleanly beneath the crystal **N**, anchored by an expanding icy-cobalt prism hairline rule and **"Built by Rishi Ramesh"** in understated editorial tracking.
+   - **"Nuvio Noir"** glides in cleanly beneath the crystal **N**, anchored by an expanding icy-cobalt prism hairline rule and **"Built by Rishi"** in understated editorial tracking.
    - All entrance choreography finishes inside `MIN_UP = 0.9 s` so startup is never slower than before; if Home is still loading (up to `cap = 2.5 s`), the caustics, motes, and a gentle bevel glint keep breathing smoothly.
 5. **Live-Home Exit (`EXIT = 0.55 s`)** — [frame-04-exit.png](frame-04-exit.png):
    - Keeps Home live underneath (`app_draw()` draws first; `app_reveal_start()` lifts Home's rows). Text fades cleanly first, the crystal **N** dollies forward (`1.04× → 1.37×`) and dissolves with a soft cobalt shimmer, and the dark obsidian veil fades smoothly into live Home.
@@ -64,6 +64,6 @@ commit `afaef96d` (`tools/brand/render.py`) if the layers need rebuilding. Don't
 - System launch splash: [webos-system-splash.png](webos-system-splash.png)
 - Frame 1 (start / Frame-0 handoff): [frame-01-start.png](frame-01-start.png)
 - Frame 2 (mid light sweep & caustics ignition): [frame-02-sweep.png](frame-02-sweep.png)
-- Frame 3 ("Built by Rishi Ramesh" hero reveal): [frame-03-built-by.png](frame-03-built-by.png)
+- Frame 3 ("Built by Rishi" hero reveal): [frame-03-built-by.png](frame-03-built-by.png)
 - Frame 4 (dissolve exit into live Home): [frame-04-exit.png](frame-04-exit.png)
 - Crystal N study (not adopted as the launcher icon): [icon-showcase.png](icon-showcase.png)

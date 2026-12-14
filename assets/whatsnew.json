@@ -1,43 +1,78 @@
 {
-  "version": "0.4.3",
+  "version": "0.4.4",
   "items": [
     {
       "icon": "g_spark",
-      "title": "Scroll through What’s new",
-      "text": "Press Up or Down, or turn the wheel on your remote. Open Settings › About to read older release notes."
+      "title": "Look for Nuvio on Home",
+      "text": "The TV tile now says Nuvio. Try saying “Open Nuvio” to your Magic Remote. In Homebrew Channel, the name is still Nuvio Noir."
     },
     {
-      "icon": "g_stack",
-      "title": "Open Filters from any row",
-      "text": "Press Blue in Discover or an addon catalogue. Press Back to cancel your changes and return to the same poster."
-    },
-    {
-      "icon": "nav_search",
-      "title": "Recent searches",
-      "text": "With search history on, opening a result saves the search to your profile."
-    },
-    {
-      "icon": "p_subs",
-      "title": "Subtitle timing",
-      "text": "If the source stops responding, Noir still applies your delay to subtitles it’s already loaded."
-    },
-    {
-      "icon": "p_aud",
-      "title": "Audio and video labels",
-      "text": "The player now reads more stylised labels for video formats, Atmos, commentary and audio description."
+      "icon": "p_src",
+      "title": "Try again",
+      "text": "If your addons find no streams, select Try again to refresh the list without leaving the episode."
     },
     {
       "icon": "g_sync",
-      "title": "Continue Watching",
-      "text": "If you keep watching on your phone, a removed title can return to Continue Watching and stay out of your Library."
+      "title": "Keep your place",
+      "text": "Switching apps while a video loads no longer replaces your saved position with the start of the video."
     },
     {
-      "icon": "wn_people",
-      "title": "TMDB keys by profile",
-      "text": "TMDB keys from Nuvio stay with their profiles. After a restart, Noir waits for your profile to sync before using its key."
+      "icon": "wn_av",
+      "title": "When a video keeps buffering",
+      "text": "If a converted video keeps buffering, Noir can switch back to the original file when your TV can play the audio."
+    },
+    {
+      "icon": "g_bolt",
+      "title": "Home and startup",
+      "text": "Home can open while the TV looks up your language. After 30 seconds without input, a still Home screen redraws less often."
+    },
+    {
+      "icon": "g_phone",
+      "title": "Phone setup",
+      "text": "Your TMDB key and Trakt ID stay out of the URL. Use a trusted network because the phone link still uses local HTTP."
     }
   ],
   "releases": [
+    {
+      "version": "0.4.3",
+      "items": [
+        {
+          "icon": "g_spark",
+          "title": "Scroll through What’s new",
+          "text": "Press Up or Down, or turn the wheel on your remote. Open Settings › About to read older release notes."
+        },
+        {
+          "icon": "g_stack",
+          "title": "Open Filters from any row",
+          "text": "Press Blue in Discover or an addon catalogue. Press Back to cancel your changes and return to the same poster."
+        },
+        {
+          "icon": "nav_search",
+          "title": "Recent searches",
+          "text": "With search history on, opening a result saves the search to your profile."
+        },
+        {
+          "icon": "p_subs",
+          "title": "Subtitle timing",
+          "text": "If the source stops responding, Noir still applies your delay to subtitles it’s already loaded."
+        },
+        {
+          "icon": "p_aud",
+          "title": "Audio and video labels",
+          "text": "The player now reads more stylised labels for video formats, Atmos, commentary and audio description."
+        },
+        {
+          "icon": "g_sync",
+          "title": "Continue Watching",
+          "text": "If you keep watching on your phone, a removed title can return to Continue Watching and stay out of your Library."
+        },
+        {
+          "icon": "wn_people",
+          "title": "TMDB keys by profile",
+          "text": "TMDB keys from Nuvio stay with their profiles. After a restart, Noir waits for your profile to sync before using its key."
+        }
+      ]
+    },
     {
       "version": "0.4.2",
       "items": [
