@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a problem with the TV app or Mac preview.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check existing issues first. This report is public. Remove tokens, QR codes, stream and addon URLs, account details, network addresses and device identifiers.
+  - type: input
+    id: version
+    attributes:
+      label: Nuvio Noir version
+      description: Find this in Settings → About, or give the commit for a development build.
+      placeholder: "0.4.3"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and software
+      description: Include the LG model and webOS version, or the Mac model and macOS version. Omit serial numbers.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start from a named screen and list the remote keys, wheel movements or clicks.
+      placeholder: |
+        1. Open Settings → About
+        2. Select What’s new
+        3. Press Down twice
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened?
+      description: Include any error text and how often the problem occurs.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional details
+      description: For playback, include video and audio formats, subtitle type and sound output if known. Only attach screenshots or short log excerpts after reviewing them for private information.

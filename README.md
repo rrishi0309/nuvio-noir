@@ -21,9 +21,15 @@ Releases include Nuvio sign-in: the app opens on Nuvio and offers phone or QR si
 - Press **Blue** on an addon shelf to browse it. In the catalogue or Discover, press **Blue** from any row to open Filters. Back discards pending changes and keeps your selection. The Mac preview maps Blue to F4.
 - In a show's episode row, press the arrow again at either end to cross into the adjacent season. Holding the arrow stops at the boundary.
 
+## Contribute
+
+Nuvio Noir is open source under [GPL-3.0](LICENSE). You can report a problem, suggest a feature, test a change on your TV or send a pull request. The host tests run without a TV or an account.
+
+[Contributor guide](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md) · [Report a bug](https://github.com/rrishi0309/nuvio-noir/issues/new?template=bug_report.yml) · [Request a feature](https://github.com/rrishi0309/nuvio-noir/issues/new?template=feature_request.yml) · [Discussions](https://github.com/rrishi0309/nuvio-noir/discussions)
+
 ## Building
 
-Run `tools/build.sh mac --run` for the Mac preview. Run `tools/build.sh webos` for the TV binary and `bash packaging/webos/pack.sh` to stage it with the native engine and converter. The Mac preview requires SDL2 and OpenGL. The TV build uses Zig and the openlgtv SDK. GitHub Actions runs the host tests and webOS build on branch pushes and pull requests. A matching `v*` tag publishes the IPK to GitHub Releases and the feed to Pages. [Build and release instructions](docs/building.md)
+Run `KEYS=/dev/null SB_SHOW=1 tools/build.sh mac --run` for the Mac preview. Run `tools/build.sh webos` for the TV binary and `bash packaging/webos/pack.sh` to stage it with the native engine and converter. The Mac preview requires SDL2 and OpenGL. The TV build uses Zig and the openlgtv SDK. GitHub Actions runs the host tests and webOS build on branch pushes and pull requests. A matching `v*` tag publishes the IPK to GitHub Releases and the feed to Pages. [Build and release instructions](docs/building.md)
 
 ## Privacy
 

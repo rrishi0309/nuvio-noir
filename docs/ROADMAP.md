@@ -4,6 +4,20 @@ Nuvio Noir is built on Better Stremio / Origin 3.1.0 for the LG C6 (webOS 26) wi
 for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
 [nuvio-native research](research/nuvio-native-vs-noir2.md) and [the ecosystem scan](research/ecosystem-scan.md).
 
+## In progress for 0.4.4
+
+- Keep phone setup keys out of URLs and save state promptly when the app leaves the foreground.
+- Retry an empty stream list from the episode and improve recovery when a converted stream stalls.
+- Reduce startup waits and idle drawing on TV. Tune high-bitrate reads without changing the preferred Dolby route.
+
+## Ways to help
+
+- Check focus and Back on a Magic Remote, particularly in Filters, What’s new and the source list.
+- Report clipped translations with the interface language, screen name and a redacted screenshot.
+- Compare direct and converted playback using the [TV checklist](DOLBY.md). Include the TV model, firmware and audio output.
+
+See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://github.com/rrishi0309/nuvio-noir/discussions/categories/ideas).
+
 ## Done
 - **0.2.0:**
   - the rebuild on Better Stremio;
@@ -46,7 +60,7 @@ for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
    - seeking and sync.
 2. Tune Auto from the results. Decide whether ATMOS must be declared, or whether the TV finds JOC by itself.
 3. Measure frame timing and memory on Home and in the player.
-4. Check 0.4.2 on the TV for sustained 60 Hz, Play latency, TMDB request counts, memory and FlexConnect output.
+4. Check the current release on the TV for sustained 60 Hz, Play latency, TMDB request counts, memory and FlexConnect output.
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
 
 ## 0.5.0

@@ -6,3 +6,8 @@ dist/
 /packaging/tizen/**/obj/
 __pycache__/
 *.pyc
+
+# Local configuration can contain account and build credentials.
+.env
+.env.local
+keys.env

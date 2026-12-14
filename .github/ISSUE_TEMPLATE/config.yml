@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Setup and troubleshooting questions
+    url: https://github.com/rrishi0309/nuvio-noir/discussions/categories/q-a
+    about: Ask other viewers and contributors for help.
+  - name: Ideas and design discussions
+    url: https://github.com/rrishi0309/nuvio-noir/discussions/categories/ideas
+    about: Discuss an idea before proposing a specific change.

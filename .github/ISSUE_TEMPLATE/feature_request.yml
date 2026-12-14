@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement to Nuvio Noir.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/rrishi0309/nuvio-noir/blob/main/docs/ROADMAP.md) for existing plans. Use [Ideas](https://github.com/rrishi0309/nuvio-noir/discussions/categories/ideas) for an open discussion.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the screen or playback situation and what makes it difficult today.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: How should it work?
+      description: If relevant, describe how a viewer would use this feature with a TV remote.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or examples
+      description: Share any workarounds or relevant public examples. Remove private links, credentials and personal information.
