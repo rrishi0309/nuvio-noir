@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The webOS Home screen now shows **Nuvio** so you can try saying **“Open Nuvio”**. Look for **Nuvio Noir** in Homebrew Channel as before.
 - If your addons return no streams, select **Try again** with OK or the pointer. You can stay on the episode while Noir checks again.
 - Leaving the app saves your progress right away. If you switch apps while a video is still loading, Noir keeps your previous position.
 - For high-bitrate video, the converter can open up to four connections when two can't keep up. If playback keeps stalling in the first five minutes, Noir can switch back to the original file when the TV can play its audio.

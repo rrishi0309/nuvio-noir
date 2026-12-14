@@ -16,6 +16,14 @@ For **Developer Mode**, download the ARM IPK from [Releases](https://github.com/
 
 On first launch, you can sign in to Nuvio from your phone or scan the QR code. Choose Stremio on the same screen if that's the account you use. Release builds include the public server address and app key used by Nuvio's own apps. No personal TMDB or Trakt keys ship with the app. [How sign-in is configured](docs/building.md#nuvio-account-configuration)
 
+### Open the app by voice
+
+Check the name on your TV's Home screen. The 0.4.3 release shows **Nuvio Noir**. Builds from the latest source use **Nuvio**. The Homebrew Channel listing stays **Nuvio Noir**.
+
+Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open Nuvio Noir”** to match the tile. With [hands-free control](https://www.lg.com/us/support/help-library/how-to-change-the-wakeup-word-on-your-lg-tv-CT10000018-20155410111858) enabled, try **“Hi LG, open Nuvio”** for the shorter name.
+
+LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the tile with the cobalt N.
+
 ## Remote shortcuts
 
 - **Dictate a search.** With your phone on the same network as the TV, open Search in Noir and scan the QR code under the keyboard. Tap the text box on your phone and use its keyboard microphone. Your search appears on the TV.
