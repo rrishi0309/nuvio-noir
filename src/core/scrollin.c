@@ -194,7 +194,8 @@ static int build_input(const char *s) {
   char buf[2048];
   snprintf(buf, sizeof buf, "%s", s);
   ph("INPUT", X_NONE);
-  for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+  char *tokenState = NULL;
+  for (char *t = strtok_r(buf, ",", &tokenState); t; t = strtok_r(NULL, ",", &tokenState)) {
     char k[24] = "", a[16] = "";
     int ms = 0;
     if (sscanf(t, "%d:%23[^:]:%15s", &ms, k, a) != 3 || !key_of(k))

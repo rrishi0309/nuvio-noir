@@ -190,6 +190,20 @@ int main(int argc, char **argv) {
   check_addon(argv[1], "/addon/partial-stall", 500, 0, 0, 0);
   check_addon(argv[1], "/addon/rate-limit", 3000, 0, 0, 429);
   check_addon(argv[1], "/addon/large", 3000, 1, 4, 0);
+  check_addon(argv[1], "/addon/oversize", 5000, 0, 0, 0);
+  char cache[1024];
+  snprintf(cache, sizeof cache, "%s/cache/sample", dataDir);
+  Answer disk = { 0 };
+  assert(net_file(cache, answer, &disk));
+  wait_answer(&disk, 404);
+  assert(!disk.bytes);
+  FILE *f = fopen(cache, "wb");
+  assert(f && fputs("{}", f) >= 0 && !fclose(f));
+  disk = (Answer){ 0 };
+  assert(net_file(cache, answer, &disk));
+  wait_answer(&disk, 200);
+  assert(disk.bytes == 2 && cJSON_IsObject(disk.json));
+  cJSON_Delete(disk.json);
   for (int i = 0; i < 8; i++)
     check_addon(argv[1], "/addon/keep-alive", 3000, 0, 0, 200);
   char url[256];

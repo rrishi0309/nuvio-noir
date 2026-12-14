@@ -1702,7 +1702,24 @@ static void anime_tab_changed(void) {
     board_anime_off();
   }
 }
+void settings_reload_language(const char *lang) {
+  i18n_init(plat_asset_dir(), lang);
+  text_set_rtl(i18n_rtl());
+  text_gc();
+  topnav_relayout();
+  app_refresh_boards();
+  if (SCR == SCR_SET) {
+    int c = S.cat, i = S.idx, z = S.zone;
+    enter(NULL);
+    S.cat = c;
+    S.idx = i;
+    S.zone = z == 2 ? 1 : z;
+    show_cat(c, 0);
+    S.enterAt = app_now() - 10;
+  }
+}
 static void save_pref(const char *k, const char *v) {
+  i18n_track_chosen(k);
   if (!strcmp(k, "bgTrailer") || !strcmp(k, "bgPreview"))
     bgt_set_preference(k, v);
   else
@@ -1711,8 +1728,10 @@ static void save_pref(const char *k, const char *v) {
 int settings_apply_pref(const char *k, const char *v) {
   const char *current = !strcmp(k, "bgTrailer") ? (!strcmp(bgt_preference(), "off") ? "false" : "true")
                                                : store_get(k, "");
-  if (!strcmp(current, v))
+  if (!strcmp(current, v)) {
+    i18n_track_chosen(k); /* a phone can choose the provisional default explicitly */
     return 0;
+  }
   if (!strcmp(k, "autoBest") && !strcmp(v, "true") && !best_on()) {
     if (!best_speed_busy()) {
       best_caps_probe(NULL, NULL);
@@ -1722,19 +1741,7 @@ int settings_apply_pref(const char *k, const char *v) {
   } /* (on only once this TV's line is measured, as here) */
   if (!strcmp(k, "uiLang")) {
     store_set("uiLang", v);
-    i18n_init(plat_asset_dir(), v);
-    text_set_rtl(i18n_rtl());
-    text_gc();
-    board_invalidate(); /* the whole app in the phone's language, at once */
-    if (SCR == SCR_SET) {
-      int c = S.cat, i = S.idx, z = S.zone;
-      enter(NULL);
-      S.cat = c;
-      S.idx = i;
-      S.zone = z == 2 ? 1 : z;
-      show_cat(c, 0);
-      S.enterAt = app_now() - 10;
-    }
+    settings_reload_language(v);
     return 1;
   }
   save_pref(k, v);
@@ -1863,17 +1870,7 @@ static void set_val(Setting *o, const char *v, int dir) {
   if (!strcmp(o->k, "uiLang")) {
     if (strcmp(v, store_get("uiLang", "auto"))) {
       store_set("uiLang", v);
-      i18n_init(plat_asset_dir(), v);
-      text_set_rtl(i18n_rtl());
-      text_gc();
-      board_invalidate();
-      int c = S.cat, i = S.idx, z = S.zone;
-      enter(NULL);
-      S.cat = c;
-      S.idx = i;
-      S.zone = z == 2 ? 1 : z;
-      show_cat(c, 0);
-      S.enterAt = app_now() - 10;
+      settings_reload_language(v);
     }
     return;
   } /* the same place, in the new language */
@@ -2548,7 +2545,7 @@ static int key(int k) {
       else if (!strcmp(op->k, "__tvreport"))
         tvreport_show();
       else if (!strcmp(op->k, "__report")) {
-        const char *url = "https://github.com/rrishi0309/nuvio-noir/issues";
+        const char *url = SB_REPORT_URL;
 #if SB_WINDOWED
         SDL_OpenURL(url);
 #else
@@ -3003,11 +3000,11 @@ static float about_hd(void) {
 static float about_h(void) {
   static float h;
   static unsigned ser = ~0u;
-  static const char *lang;
-  if (ser == update_serial() && lang == i18n_lang())
+  static unsigned langGen;
+  if (ser == update_serial() && langGen == i18n_gen())
     return h; /* measured once per change, not per frame */
   ser = update_serial();
-  lang = i18n_lang();
+  langGen = i18n_gen();
   int n = update_note_count();
   h = 28 + about_hd() + 14 + 30 * text_wrap_count(TMDB_ACK, CLW - 60, 3, 22, TEXT_READING, 0) + 28;
   if (n) {

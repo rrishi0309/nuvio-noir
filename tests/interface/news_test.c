@@ -48,6 +48,11 @@ int main(int argc, char **argv) {
   assert(load(1) && W.nnews > current && !strcmp(W.news[0].version, version));
   assert(W.news[current].version[0] && strcmp(W.news[current].version, version));
   check_scroll();
+  version = "0.4.1";
+  assert(load(0) && !strcmp(W.news[0].version, version));
+  current = W.nnews;
+  assert(load(1) && W.nnews > current && !strcmp(W.news[0].version, version));
+  assert(!strcmp(W.news[current].version, "0.4.0"));
   version = "0.4.0";
   assert(load(0) && W.nnews == 8 && !strcmp(W.news[0].version, version));
   check_scroll();

@@ -3,6 +3,33 @@
 #include "../../src/core/stremio.c"
 #include <assert.h>
 
+/* Run the TV sheet's key and pointer handlers without a display or a library. */
+#define SB_STREAMS_TEST 1
+static int watched;
+#define lib_toggle_watched(it, videos) ((void)(it), watched++)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "../../src/screens/streams.c"
+#pragma GCC diagnostic pop
+#undef lib_toggle_watched
+
+Screen *app_overlay;
+Uint32 SDL_GetTicks(void) { return 0; }
+int app_rtl(void) { return 0; }
+void app_refresh_boards(void) {}
+void app_occluder_drop(void) {}
+void nudge_start(Nudge *n, int k) {}
+void sglass_bake(SGlass *g, float x, float y, float w, float h) {}
+void audiolang_prefetch(const char *type, const char *id) {}
+void audiolang_langs(const char *type, const char *id, BestLangs *out) { *out = (BestLangs){0}; }
+unsigned audiolang_version(void) { return 0; }
+void best_only_langs_sig(char sig[96]) { sig[0] = 0; }
+int best_stream_hidden(const Stream *s) { return 0; }
+const TvCaps *best_caps(void) { return NULL; }
+double best_net_mbps(void) { return 0; }
+int best_dur(const cJSON *meta, const char *type) { return 45; }
+FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) { return (FmtFactsInput){ .durMin = durMin }; }
+
 static cJSON *fixtureAddons;
 static double now;
 static unsigned scope = 1, issued, promoted;
@@ -14,6 +41,7 @@ static struct {
 } wire[32];
 
 double app_now(void) { return now; }
+const char *nv_user_key(void) { return "fixture"; }
 unsigned store_stream_scope(void) { return scope; }
 cJSON *store_node(const char *key) { return !strcmp(key, "addons") ? fixtureAddons : NULL; }
 const char *store_get(const char *key, const char *fallback) {
@@ -24,6 +52,7 @@ int store_set_node(const char *key, cJSON *node) { abort(); }
 cJSON *anime_addons_merge(cJSON *a) { return a; }
 int anime_addon_is_local(const cJSON *a) { return 0; }
 const char *T(const char *s) { return s; }
+const char *T1(const char *s, const char *key, const char *value) { return s; }
 void bgt_addons_limited(int idx, const char *cause) {}
 unsigned net_addon_get(const char *url, int timeout, int bg, size_t max, NetCb cb, void *ud) {
   assert(!url[0] || !strncmp(url, "https://fixture.invalid/", 24));
@@ -76,6 +105,86 @@ static void finish(unsigned id, int status, const char *body) {
   wire[id].cb = NULL;
 }
 static unsigned request(Reader *r) { return sb_streams("series", "test:1:1", receive, done, r); }
+
+static void retry_empty(void) {
+  unsigned first = issued + 1;
+  sb_streams_warm("series", "test:1:1");
+  finish(first, 200, "{\"streams\":[]}");
+  streams_show("series", "test", "test:1:1", "Title", "Episode");
+  assert(issued == first + 1 && !wire[issued].timeout && !can_retry());
+  finish(issued, 0, NULL); /* the empty prefetched answer */
+  assert(can_retry());
+  streams_empty_note("Not aired");
+  key(K_OK);
+  retry_act(0, S.rev);
+  assert(!can_retry() && issued == first + 1);
+  streams_empty_note(NULL);
+  S.filter = 1;
+  key(K_OK);
+  assert(!can_retry() && issued == first + 1);
+  S.filter = -1;
+  ++scope;
+  retry_act(0, S.rev);
+  assert(!can_retry() && issued == first + 1);
+  --scope;
+  key(K_UP);
+  key(K_OK);
+  assert(watched == 1 && issued == first + 1);
+  key(K_DOWN);
+  int rev = S.rev;
+  key(K_OK);
+  assert(issued == first + 2 && !wire[issued].bg && wire[issued].timeout == 45000);
+  assert(S.loading && S.request && !can_retry() && !S.holding && S.spA.v == 1 && !S.msgA.v);
+  key(K_OK);
+  retry_act(0, S.rev);
+  assert(issued == first + 2);
+  finish(issued, 200, "{\"streams\":[]}");
+  assert(can_retry() && !S.request);
+  retry_act(0, rev); /* release from the old frame */
+  assert(issued == first + 2);
+  key(K_UP);
+  retry_focus(0, S.rev);
+  assert(S.zone == 0);
+  retry_act(0, S.rev);
+  assert(issued == first + 3 && wire[issued].timeout == 45000);
+  finish(issued, 200, fixture);
+  assert(S.n && !S.loading && !S.request && !can_retry() && !S.holding);
+  assert(!strcmp(S.vid, "test:1:1") && !strcmp(S.ep, "Episode"));
+
+  /* Simulate the language filter in the pure scoring build. OK must reveal the saved source. */
+  S.groups[1].tier[0] = BEST_TIER_HIDDEN;
+  derive(1);
+  count_redo();
+  render_chips();
+  rebuild();
+  assert(all_hidden() && !can_retry());
+  key(K_OK);
+  assert(S.showAll && S.n && issued == first + 3);
+
+  /* Retrying a different episode must leave the detail page's prefetch intact. */
+  sb_streams_warm("series", "test:1:1");
+  unsigned other = issued;
+  streams_show("series", "test", "test:1:2", "Title", "Episode 2");
+  finish(issued, 200, "{\"streams\":[]}");
+  key(K_OK);
+  assert(issued == other + 2 && S.request && S.loading && !wire[other].cancelled);
+  streams_close(1);
+  assert(wire[issued].cancelled && !can_retry());
+  finish(issued, 200, fixture);
+  assert(!S.n && !S.request && !S.loading);
+  finish(other, 200, fixture);
+  sb_streams_warm_clear();
+
+  char longId[128];
+  memset(longId, 'a', sizeof longId - 1);
+  longId[sizeof longId - 1] = 0;
+  streams_show("series", "test", longId, "Title", "Episode 3");
+  finish(issued, 200, "{\"streams\":[]}");
+  unsigned before = issued;
+  key(K_OK);
+  assert(!can_retry() && issued == before); /* never retry a different, truncated ID */
+  streams_close(1);
+}
 
 static void stream_inputs(void) {
   Stream parsed;
@@ -154,7 +263,8 @@ int main(void) {
   assert(wire[8].cancelled);
   finish(8, 200, fixture);
   assert(!cancelled.done && !cancelled.parts);
+  retry_empty();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
-  puts("Stream prefetch joins, completed reuse, timeout continuation and scope cancellation passed");
+  puts("Stream prefetch joins, completed reuse, timeout continuation, scope cancellation and empty retry passed");
 }

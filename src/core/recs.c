@@ -115,8 +115,11 @@ const char *recs_region(void) {
   if (r[0])
     return r;
   static char cc[4];
+#if !SB_WEBOS
+  /* webOS caches its own locale and can replace the SDL fallback after startup. */
   if (cc[0])
     return cc;
+#endif
 #if SB_WINDOWED
   {
     const char *c = plat_country();

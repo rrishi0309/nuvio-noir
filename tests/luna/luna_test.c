@@ -2,6 +2,7 @@
 #define SB_APP_ID "test.luna"
 #include "../../src/platform/webos/luna_webos.c"
 #include <assert.h>
+#include <stdatomic.h>
 
 struct LSHandle { int unused; };
 struct LSMessage { const char *payload; };
@@ -11,6 +12,8 @@ static LSFilterFunc subscriber, oneShot;
 static void *subContext, *shotContext;
 static pthread_t mainThread;
 static int delivered, sent, dispatchSubscription;
+static atomic_int waiting;
+static int holdReply; /* guarded by the adapter's callMu */
 
 Uint32 SDL_GetTicks(void) {
   struct timespec now;
@@ -23,6 +26,8 @@ static const char *payload(LSMessage *message) { return message->payload; }
 static bool subscribe(LSHandle *handle, const char *uri, const char *body, LSFilterFunc cb, void *user,
                       unsigned long *token, void *error) {
   (void)handle; (void)uri; (void)body; (void)error;
+  if (!strcmp(uri, "audio"))
+    holdReply = 0;
   subscriber = cb;
   subContext = user;
   *token = 1;
@@ -49,6 +54,10 @@ static int iterate(void *context, int block) {
     LSMessage message = { "subscription" };
     subscriber(bus, &message, subContext);
     return 1;
+  }
+  if (oneShot && holdReply) {
+    atomic_store(&waiting, 1);
+    return 0;
   }
   if (oneShot) {
     LSMessage message = { "reply" };
@@ -92,9 +101,20 @@ int main(void) {
   lsCall = subscribe;
   lsCallOne = call;
   gCtxIter = iterate;
+  /* The locale reply cannot arrive until the first frame subscribes to sound.
+     Holding callMu across the worker's wait would force a timeout here. */
+  pthread_t thread;
+  holdReply = 1;
+  assert(!pthread_create(&thread, NULL, worker, NULL));
+  while (!atomic_load(&waiting))
+    usleep(1000);
+  unsigned long audio = plat_luna_subscribe("audio", "{}", on_subscription, NULL);
+  assert(audio);
+  assert(!pthread_join(thread, NULL));
+  plat_luna_cancel(audio);
+
   unsigned long first = plat_luna_subscribe("subscribe", "{}", on_subscription, NULL);
   assert(first);
-  pthread_t thread;
   dispatchSubscription = 1;
   assert(!pthread_create(&thread, NULL, worker, NULL));
   assert(!pthread_join(thread, NULL));

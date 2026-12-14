@@ -58,9 +58,8 @@ void anime_addon_set(int v) {
   if (pending || anime_addon_ready())
     return;
   char p[1200];
-  if (cache_file(MAN_KEY, MAN_AGE, p, sizeof p))
-    pending = net_file(p, on_man_disk, NULL) != 0;
-  else
+  pending = cache_file(MAN_KEY, MAN_AGE, p, sizeof p) && net_file(p, on_man_disk, NULL);
+  if (!pending)
     pending = net_get(ANIME_KITSU_URL, on_man_net, NULL) != 0;
 }
 int anime_addon_ready(void) {

@@ -74,6 +74,7 @@ static struct {
   double t;
   char key[160];
   char type[16], id[64], vid[80], title[256], ep[400];
+  int requestTruncated;
   int filter, chipIdx;
   int chips[MAXG + 1];
   int nchips;
@@ -607,7 +608,11 @@ static void draw_pill(float px, float py, float w, float h, int focused, uint32_
 }
 static void draw(void);
 static int sheet_menu(void);
+#ifdef SB_STREAMS_TEST
+static Screen sheet; /* keep the renderer out of the offline request tests */
+#else
 static Screen sheet = { NULL, NULL, key, tick, draw, NULL, NULL, NULL, NULL, NULL, sheet_menu };
+#endif
 static float sheet_x(void) {
   return app_rtl() ? 0 : SB_W - SW;
 }
@@ -618,7 +623,9 @@ void streams_empty_note(const char *t) {
 void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *epLabel) {
   emptyNote[0] = 0;
   char k[160];
-  snprintf(k, sizeof k, "%d|%s|%s", sb_debrid_only(), type, vid);
+  int keyLen = snprintf(k, sizeof k, "%d|%s|%s", sb_debrid_only(), type, vid);
+  if (keyLen < 0 || (size_t)keyLen >= sizeof k)
+    k[0] = 0;
   float cur = S.closing ? S.out.v : S.open ? S.op.v : 0;
   S.open = 1;
   S.closing = 0;
@@ -643,7 +650,7 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   snprintf(S.ep, sizeof S.ep, "%s", epLabel ? epLabel : "");
   /* minimised and reopened: keep the results (and the focus) instead of asking every addon again */
   unsigned scope = store_stream_scope();
-  if (S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
+  if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
     for (int g = 0; g < S.ng; g++)
       S.groups[g].bestOk = 0; /* (what the TV plays or the settings may have changed since: scored again) */
     if (langs_refresh())
@@ -667,6 +674,7 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   snprintf(S.type, sizeof S.type, "%s", type);
   snprintf(S.id, sizeof S.id, "%s", id);
   snprintf(S.vid, sizeof S.vid, "%s", vid);
+  S.requestTruncated = strcmp(type, S.type) || strcmp(vid, S.vid);
   audiolang_prefetch(S.type, S.id);
   audiolang_langs(S.type, S.id, &S.langs);
   S.langVer = audiolang_version();
@@ -862,6 +870,29 @@ static void chip_go(int i) {
   S.enterAt = app_now();
   rebuild();
 }
+static int can_retry(void) {
+  /* Even language-hidden sources have a group. Leave those to "Show all sources". */
+  return S.open && !S.closing && !S.loading && !S.n && !S.ng && S.filter < 0 && !emptyNote[0] &&
+         !S.requestTruncated && S.scope == store_stream_scope();
+}
+static void retry_focus(int a, int rev) {
+  (void)a;
+  if (rev == S.rev && can_retry())
+    S.zone = 0;
+}
+static void retry_act(int a, int rev) {
+  (void)a;
+  if (rev != S.rev || !can_retry())
+    return;
+  S.zone = 0;
+  S.t = S.enterAt = app_now();
+  S.tok++;
+  S.rev++;
+  S.loading = 1;
+  tween_set(&S.msgA, 0);
+  tween_set(&S.spA, 1);
+  S.request = sb_streams_retry(S.type, S.vid, on_part, on_done, (void *)(uintptr_t)S.tok);
+}
 static void show_all_act(int a, int b) {
   (void)a;
   (void)b;
@@ -951,6 +982,8 @@ static int key(int k) {
     } /* a tap plays it, held: its details */
     else if (all_hidden())
       show_all();
+    else
+      retry_act(0, S.rev);
   } else if (k == K_LEFT && chip_cur() > 0)
     chip_go(chip_cur() - 1); /* the previous source; on "All", Left still closes the list */
   else if (k == K_LEFT || k == K_BACK)
@@ -1381,9 +1414,16 @@ static void draw(void) {
             px = rtl ? lx - w : lx;
       hit_act(px, py, w, th, show_all_act, 0, 0);
       draw_pill(px, py, w, th, S.zone != 2, WHITE_A(20), "eye", lb, rtl, al); /* (focused unless the Watched pill is) */
-    } else
+    } else {
       text_draw(m, rtl ? lx - 22 : lx + 22, 28 + 8 * (1 - S.msgA.v), 26, 400, WHITE_A((int)(199 * S.msgA.v)), 0,
                 LW - 44, al);
+      if (can_retry()) {
+        const char *lb = T("Try again");
+        float w = 46 + text_width(lb, 21, 600, 0) + 22, px = rtl ? lx - 22 - w : lx + 22;
+        hit_add(px, 80, w, 40, retry_focus, retry_act, 0, S.rev);
+        draw_pill(px, 80, w, 40, S.zone == 0, WHITE_A(20), "restart", lb, rtl, al);
+      }
+    }
   }
   if (S.phA.v > 0.001f) {
     gfx_opacity_push(S.phA.v); /* rows on their way: an addon's header and rows laid out as the real ones (their plates,

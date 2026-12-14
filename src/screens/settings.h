@@ -1,12 +1,14 @@
 #ifndef SB_SETTINGS_H
 #define SB_SETTINGS_H
 #include "core/app.h"
+#define SB_REPORT_URL "https://github.com/rrishi0309/nuvio-noir/issues/new?template=bug_report.yml"
 extern Screen setScreen;
 #if SB_PRECISE_POINTER_NAV
 void settings_pointer_wheel(float x, float y, float dy);
 #endif
 void settings_open_about(void);
 void settings_open_keys(void); /* Settings > Keys (the TMDB key, the Trakt id) */
+void settings_reload_language(const char *lang);
 int settings_apply_pref(
     const char *key,
     const char *value); /* a setting from outside (a phone): kept and applied as a change here is; 1 = it changed */

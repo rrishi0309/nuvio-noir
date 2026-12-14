@@ -2677,6 +2677,9 @@ int app_away_take_leave(void) {
 void app_away_tick(void) {
   if (app_away_take_leave() || (app_away() && !awayHandled)) {
     int stream = player_away();
+    /* The TV can terminate a background app without another tick. Include the progress just saved. */
+    if (!store_flush())
+      fprintf(stderr, "[life] away: the state could not be saved\n");
     btr_release();
     phone_peek_shut_now();
     saver_stop();

@@ -1,5 +1,6 @@
 #include <pthread.h>
 #include "core/i18n.h"
+#include "core/file_read.h"
 #include "core/store.h"
 #include "platform/plat.h"
 #include "cJSON.h"
@@ -33,6 +34,8 @@ static void index_build(void) {
   while (idxCap < n * 2)
     idxCap <<= 1;
   idx = calloc(idxCap, sizeof *idx);
+  if (!idx)
+    return;
   const cJSON *it;
   cJSON_ArrayForEach(it, dict)
     if (it->string) {
@@ -48,19 +51,6 @@ static const struct {
                   { "de", "Deutsch" }, { "it", "Italiano" }, { "pt", "Português" }, { "pt-BR", "Português (Brasil)" },
                   { "ru", "Русский" }, { "tr", "Türkçe" },   { "pl", "Polski" },    { "nl", "Nederlands" } };
 
-static char *read_all(const char *p) {
-  FILE *f = fopen(p, "rb");
-  if (!f)
-    return NULL;
-  fseek(f, 0, SEEK_END);
-  long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  char *b = malloc(n + 1);
-  size_t g = fread(b, 1, n, f);
-  b[g] = 0;
-  fclose(f);
-  return b;
-}
 static const char *lang_name(const char *code) {
   for (int i = 0; i < i18n_lang_count(); i++)
     if (!strcmp(languages[i].code, code))
@@ -94,19 +84,36 @@ const char *i18n_tv_lang(void) {
   tvLang[2] = 0;
   return tvLang;
 }
-/* first run: the subtitle and audio languages follow the TV's language too (only while never chosen: a choice
-   made in Settings is never overridden) */
-static void first_run_defaults(void) {
-  static int done;
-  if (done)
-    return;
-  done = 1;
-  if (!store_get("subsPtBrMigrated", NULL)) {
-    if (!strcmp(lang, "pt-BR") && !strcmp(store_get("subsLang", ""), "por"))
-      store_set("subsLang", "pob");
-    store_set("subsPtBrMigrated", "1");
+/* Only defaults seeded on this launch can follow a late TV answer. Keep the
+   literal we wrote, so other preference changes also win without a callback. */
+static int autoLang;
+typedef struct {
+  int eligible;
+  const char *written;
+} TrackDefault;
+static TrackDefault seedSub, seedAudio;
+void i18n_track_chosen(const char *key) {
+  if (!strcmp(key, "subsLang")) {
+    seedSub.eligible = 0;
+    if (!store_get("subsPtBrMigrated", NULL))
+      store_set("subsPtBrMigrated", "1");
   }
-  if (store_get("subsLang", NULL) && store_get("defaultAudioTrack", NULL))
+  if (!strcmp(key, "defaultAudioTrack"))
+    seedAudio.eligible = 0;
+}
+static void seed_track(const char *key, const char *value, TrackDefault *seed) {
+  if (!seed->eligible || !value)
+    return;
+  const char *cur = store_get(key, NULL);
+  if (seed->written ? !cur || strcmp(cur, seed->written) : cur != NULL) {
+    seed->eligible = 0;
+    return;
+  }
+  store_set(key, value);
+  seed->written = value;
+}
+static void track_defaults(const char *ui) {
+  if (!seedSub.eligible && !seedAudio.eligible)
     return;
   static const char *M[][2] = { { "en", "eng" }, { "ar", "ara" }, { "fr", "fre" }, { "es", "spa" }, { "de", "ger" },
                                 { "it", "ita" }, { "pt", "por" }, { "ru", "rus" }, { "tr", "tur" }, { "pl", "pol" },
@@ -116,18 +123,48 @@ static void first_run_defaults(void) {
   for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
     if (!strncmp(M[i][0], tv, 2))
       c = M[i][1];
-  const char *sub = !strcmp(lang, "pt-BR") || !strcmp(tv, "pt-BR") ? "pob" : c;
-  if (sub && !store_get("subsLang", NULL))
-    store_set("subsLang", sub);
-  if (c && !store_get("defaultAudioTrack", NULL))
-    store_set("defaultAudioTrack", c);
+  seed_track("subsLang", !strcmp(ui, "pt-BR") || !strcmp(tv, "pt-BR") ? "pob" : c, &seedSub);
+  seed_track("defaultAudioTrack", c, &seedAudio);
+}
+static void migrate_subtitles(const char *ui) {
+#if SB_WEBOS
+  if (autoLang && plat_locale_pending())
+    return;
+#endif
+  if (!store_get("subsPtBrMigrated", NULL)) {
+    if (!strcmp(ui, "pt-BR") && !strcmp(store_get("subsLang", ""), "por"))
+      store_set("subsLang", "pob");
+    store_set("subsPtBrMigrated", "1");
+  }
+}
+static void first_run_defaults(void) {
+  static int done;
+  if (done)
+    return;
+  done = 1;
+  migrate_subtitles(lang);
+  seedSub.eligible = !store_get("subsLang", NULL);
+  seedAudio.eligible = !store_get("defaultAudioTrack", NULL);
+  track_defaults(lang);
+}
+int i18n_refresh_tv_lang(void) {
+  char old[sizeof tvLang];
+  memcpy(old, tvLang, sizeof old);
+  tvLang[0] = 0;
+  const char *tv = i18n_tv_lang(); /* also saves the region for an explicit UI language */
+  const char *ui = autoLang ? (lang_name(tv) ? tv : "en") : lang;
+  migrate_subtitles(ui);
+  if (!strcmp(old, tv))
+    return 0;
+  track_defaults(ui);
+  return strcmp(lang, ui) != 0;
 }
 static unsigned langGen = 1;
 unsigned i18n_gen(void) {
   return langGen;
 }
 static void merge_strings(const char *path) {
-  char *text = read_all(path);
+  char *text = file_read_all(path, 2 * 1024 * 1024, NULL);
   if (!text)
     return;
   cJSON *part = cJSON_Parse(text);
@@ -165,6 +202,7 @@ static void load_strings(const char *dir, const char *code) {
 }
 static int init_(const char *assetDir, const char *want) {
   langGen++;
+  autoLang = !want || !strcmp(want, "auto");
   /* "auto" uses the platform language when supported, otherwise English. */
   if (want && brazilian_locale(want))
     snprintf(lang, sizeof lang, "%s", "pt-BR");

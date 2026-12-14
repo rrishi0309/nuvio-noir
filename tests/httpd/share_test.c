@@ -30,27 +30,92 @@ char *tvprobe_read(unsigned *revision, int *busy) {
   return strdup("report fixture");
 }
 
-static void request(const char *method, const char *url, const char *override, int status, const char *contains) {
+/* Send the header tail and any initial body bytes together, then the rest after parsing. */
+static const char *exchange(const char *method, const char *url, const char *override, const char *tail,
+                            const char *rest, size_t size, int status) {
   int sockets[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
   const char *target = strstr(url, "/t/");
   assert(target);
-  char req[1024], res[8192];
-  int length = snprintf(req, sizeof req, "%s %.*s%s HTTP/1.1\r\n\r\n", method,
-                        override ? 3 + PHONE_TOKEN_LEN : (int)strlen(target), target, override ? override : "");
+  char req[MAX_REQ];
+  static char res[8192];
+  int length = snprintf(req, sizeof req, "%s %.*s%s HTTP/1.1\r\n%s", method,
+                        override ? 3 + PHONE_TOKEN_LEN : (int)strlen(target), target, override ? override : "", tail);
+  assert(length > 0 && length < (int)sizeof req);
   assert(write(sockets[0], req, (size_t)length) == length);
   HttpRequest parsed = { .fd = sockets[1], .deadline = mono() + 1 };
   assert(read_headers(&parsed) == 1);
+  if (size)
+    assert(write(sockets[0], rest, size) == (ssize_t)size);
+  assert(!shutdown(sockets[0], SHUT_WR));
   handle(&parsed);
   close(sockets[1]);
-  ssize_t n = read(sockets[0], res, sizeof res - 1);
+  ssize_t n = recv(sockets[0], res, sizeof res - 1, MSG_WAITALL);
   assert(n > 0);
   res[n] = 0;
   int actual;
   assert(sscanf(res, "HTTP/1.1 %d", &actual) == 1 && actual == status);
+  close(sockets[0]);
+  return res;
+}
+
+static void request(const char *method, const char *url, const char *override, int status, const char *contains) {
+  const char *res = exchange(method, url, override, "\r\n", NULL, 0, status);
   if (contains)
     assert(strstr(res, contains));
-  close(sockets[0]);
+}
+static void post(const char *url, const char *path, const char *tail, int status) {
+  exchange("POST", url, path, tail, NULL, 0, status);
+}
+
+static int tmdbSaves, traktSaves;
+static int save_tmdb(const char *key) {
+  assert(!strcmp(key, "test+key"));
+  tmdbSaves++;
+  return 1;
+}
+static int save_trakt(const char *key) {
+  assert(!strcmp(key, "raw%2Bid"));
+  traktSaves++;
+  return 1;
+}
+static void phone_keys(const char *tmdb) {
+  char trakt[256];
+  assert(httpd_url("/trakt", trakt, sizeof trakt));
+  httpd_set_key_handler(save_tmdb);
+  httpd_set_trakt_handler(save_trakt);
+  for (int i = 0; i < 2; i++) {
+    const char *page = exchange("GET", i ? trakt : tmdb, NULL, "\r\n", NULL, 0, 200);
+    assert(strstr(page, "x.open(\"POST\",location.pathname+\"/set\")"));
+    assert(strstr(page, "x.send(k.value.trim())"));
+    assert(!strstr(page, "?key="));
+  }
+  unsigned opened = httpd_hits();
+  const char *valid = "Content-Length: 8\r\n\r\ntest+key";
+  post(tmdb, "/tmdb/set", valid, 204);
+  exchange("POST", trakt, "/trakt/set", "content-length:\t8 \r\n\r\nraw%", "2Bid", 4, 204);
+  request("GET", tmdb, "/tmdb/set?key=fixture", 404, NULL);
+  request("GET", trakt, "/trakt/set?key=fixture", 404, NULL);
+  post(tmdb, "/trakt/set", valid, 404);
+  post(trakt, "/tmdb/set", valid, 404);
+  post(tmdb, "/tmdb/set?key=fixture", valid, 400);
+  post(trakt, "/trakt/set?", valid, 400);
+  post(tmdb, "/tmdb/set", "\r\ntest+key", 400);
+  post(tmdb, "/tmdb/set", "Content-Length: 0\r\n\r\n", 400);
+  post(tmdb, "/tmdb/set", "Content-Length: 3\r\n\r\n   ", 400);
+  post(tmdb, "/tmdb/set", "Content-Length: 8\r\n\r\ntest", 400);
+  post(tmdb, "/tmdb/set", "Content-Length: 4\r\n\r\ntest+key", 400);
+  char oversized[1025];
+  memset(oversized, 'k', 1024);
+  oversized[1024] = 0;
+  char tail[1100];
+  snprintf(tail, sizeof tail, "Content-Length: 1024\r\n\r\n%s", oversized);
+  post(tmdb, "/tmdb/set", tail, 400);
+  post(tmdb, "/tmdb/set", "Content-Length: 9999999999999999999999999\r\n\r\n", 400);
+  exchange("POST", tmdb, "/tmdb/set", "Content-Length: 8\r\n\r\n", "test\0key", 8, 400);
+  shares[PHONE_TRAKT].deadline = mono() - 1;
+  post(trakt, "/trakt/set", valid, 404);
+  assert(tmdbSaves == 1 && traktSaves == 1 && opened == httpd_hits());
 }
 
 static void malformed_request(const char *wire, int result) {
@@ -115,12 +180,22 @@ int main(void) {
   assert(httpd_url("/tvprobe", report, sizeof report));
   assert(httpd_url("/tmdb", tmdb, sizeof tmdb));
   assert(httpd_url("/collections", collections, sizeof collections));
+  phone_keys(tmdb);
   request("GET", logs, NULL, 200, "log fixture");
   request("GET", logs, "/tvprobe", 404, NULL);
   request("GET", logs, "/tmdb/set?key=fixture", 404, NULL);
   request("POST", tmdb, "/collections/clear", 404, NULL);
+  const char export[] = "[{\"id\":\"1\",\"title\":\"Test\"}]";
+  char headers[64];
+  snprintf(headers, sizeof headers, "Content-Length: %zu\r\n\r\n", sizeof export - 1);
+  exchange("POST", collections, "/collections/set", headers, export, sizeof export - 1, 204);
+  char *pending = httpd_take_collections();
+  assert(pending && !strcmp(pending, export));
+  free(pending);
   request("POST", collections, "/collections/clear", 204, NULL);
-  free(httpd_take_collections());
+  pending = httpd_take_collections();
+  assert(pending && !*pending);
+  free(pending);
   assert(httpd_url("/logs", next, sizeof next) && strcmp(logs, next));
   request("GET", logs, NULL, 404, NULL);
   request("GET", next, NULL, 200, "log fixture");
@@ -130,6 +205,12 @@ int main(void) {
   malformed_request("GET / HTTP/1.1\r\nHost: fixture\r\n", 0);
   malformed_request("GET / HTTP/1.1extra\r\n\r\n", -1);
   malformed_request("GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", -1);
+  malformed_request("POST / HTTP/1.1\r\nContent-Length:\r\n\r\n", -1);
+  malformed_request("POST / HTTP/1.1\r\nContent-Length: \t \r\n\r\n", -1);
+  malformed_request("POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n", -1);
+  malformed_request("POST / HTTP/1.1\r\nContent-Length: +8\r\n\r\n", -1);
+  malformed_request("POST / HTTP/1.1\r\nContent-Length: 8junk\r\n\r\n", -1);
+  malformed_request("POST / HTTP/1.1\r\nContent-Length: 8\r\nTransfer-Encoding: chunked\r\n\r\n", -1);
   char oversized[MAX_REQ + 1];
   memset(oversized, 'a', MAX_REQ);
   oversized[MAX_REQ] = 0;
@@ -140,5 +221,5 @@ int main(void) {
   random_ok = 0;
   assert(!httpd_url("/logs", logs, sizeof logs) && !logs[0]);
   request("GET", next, NULL, 404, NULL);
-  puts("Phone share tokens, bounded headers and slow-client isolation passed");
+  puts("Phone share tokens, credential POSTs, collections, bounded headers and slow-client isolation passed");
 }

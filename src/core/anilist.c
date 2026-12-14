@@ -458,8 +458,8 @@ static void on_net(int status, const unsigned char *body, size_t len, void *ud) 
     char p[1100];
     j->stale = 1;
     cache_path(j, p, sizeof p);
-    net_file(p, on_file, j);
-    return;
+    if (net_file(p, on_file, j))
+      return;
   }
   job_fail(j);
 }
@@ -494,7 +494,8 @@ static void pump(void) {
     }
     al_requests++;
     stamps[nstamps++] = now;
-    net_post_hdr_t(AL_URL, j->body, "application/json", "Accept: application/json", 20000, on_net, j);
+    if (!net_post_hdr_t(AL_URL, j->body, "application/json", "Accept: application/json", 20000, on_net, j))
+      on_net(0, NULL, 0, j);
   }
 }
 static unsigned submit(Job *j, const char *query, const char *vars) {
@@ -507,11 +508,11 @@ static unsigned submit(Job *j, const char *query, const char *vars) {
   if (j->ttl > 0 && cache_age_ok(j, 0)) {
     char p[1100];
     cache_path(j, p, sizeof p);
-    net_file(p, on_file, j);
-  } else {
-    enqueue(j);
-    pump();
+    if (net_file(p, on_file, j))
+      return id;
   }
+  enqueue(j);
+  pump();
   return id;
 }
 static char *jstr(const char *s) { /* a JSON string with its quotes */

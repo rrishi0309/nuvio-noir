@@ -3,6 +3,7 @@
 #endif
 #include "platform/plat.h"
 #include "core/net.h"
+#include "core/file_read.h"
 #include "core/url.h"
 #include "core/tmdb_routes.h"
 #include "core/update.h"
@@ -199,7 +200,7 @@ typedef struct Req {
   int size;
   double total; /* net_size: only the headers are read (2: net_resolve, the final address kept) */
   int bg; /* the previews' lane */
-  size_t maxBody; /* 0: no limit; a longer answer fails the transfer */
+  size_t maxBody; /* 0 selects NET_BODY_MAX */
   int addon, retryTimedOut, addonTimedOut;
   unsigned long long retryAt; /* first attempt: reserve time to recover when no body starts */
   char *eff;
@@ -213,6 +214,7 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static Req *queue, *queueTail, *slowQ, *slowTail, *bgQ, *bgTail, *finished, *finishedTail, *fqueue, *fqueueTail;
 static Req *fileInflight;
+static int fileWorkerReady;
 static pthread_cond_t slowCv = PTHREAD_COND_INITIALIZER, bgCv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t fcv = PTHREAD_COND_INITIALIZER;
 static unsigned nextId = 1;
@@ -247,20 +249,26 @@ static int transfer_cancelled(const Req *r) {
   return r->id && !r->cacheKey && is_cancelled(r);
 }
 
+/* Bound the decoded response on memory-constrained TVs. Video and downloads
+   stream to their sinks separately and never pass through this buffer. */
+#define NET_BODY_MAX ((size_t)32 << 20)
 static size_t on_data(char *p, size_t s, size_t n, void *ud) {
   Req *r = ud;
+  if (!s || !n || n > SIZE_MAX / s)
+    return 0;
   size_t add = s * n;
   if (transfer_cancelled(r))
     return 0;
   if (r->manualGet && r->status >= 300 && r->status < 400)
     return add;
-  if (add > SIZE_MAX - r->len - 1)
-    return 0;
-  if (r->maxBody && (r->len > r->maxBody || add > r->maxBody - r->len))
+  size_t limit = r->maxBody ? r->maxBody : NET_BODY_MAX;
+  if (limit == SIZE_MAX)
+    limit--; /* room for the terminating NUL */
+  if (r->len > limit || add > limit - r->len)
     return 0;
   size_t need = r->len + add + 1;
   if (need > r->cap) {
-    size_t cap = need <= SIZE_MAX / 2 ? need * 2 : need;
+    size_t cap = need <= (limit + 1) / 2 ? need * 2 : limit + 1;
     unsigned char *body = realloc(r->body, cap);
     if (!body)
       return 0;
@@ -832,15 +840,15 @@ static void read_result(CURL *c, Req *r, CURLcode rc) {
     f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &e);
     free(r->body);
     r->body = (unsigned char *)strdup(e ? e : "");
-    r->len = strlen((char *)r->body);
-    r->status = (int)code;
+    r->len = r->body ? strlen((char *)r->body) : 0;
+    r->status = r->body ? (int)code : 0;
   } else if (r->size) {
     char t[32];
     int k = snprintf(t, sizeof t, "%.0f", r->total > 0 ? r->total : 0);
     free(r->body);
     r->body = (unsigned char *)strdup(t);
-    r->len = (size_t)k;
-    r->status = (int)code;
+    r->len = r->body ? (size_t)k : 0;
+    r->status = r->body ? (int)code : 0;
   } /* the server's answer even without a size (a 404 says why a film will not play); 0 = no answer */
   net_stats(c, rc, r->waitMs);
 }
@@ -1149,19 +1157,8 @@ static void *file_worker(void *arg) {
     fileInflight = r;
     pthread_mutex_unlock(&mu);
     if (!is_cancelled(r)) {
-      FILE *f = fopen(r->url, "rb");
-      r->status = 404;
-      if (f) {
-        fseek(f, 0, SEEK_END);
-        long n = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (n > 0 && (r->body = malloc((size_t)n + 1)) && fread(r->body, 1, (size_t)n, f) == (size_t)n) {
-          r->body[n] = 0;
-          r->len = (size_t)n;
-          r->status = 200;
-        }
-        fclose(f);
-      }
+      r->body = (unsigned char *)file_read_all(r->url, NET_BODY_MAX, &r->len);
+      r->status = r->len ? 200 : 404;
       parse_body(r);
     }
     pthread_mutex_lock(&mu);
@@ -1172,8 +1169,13 @@ static void *file_worker(void *arg) {
   return NULL;
 }
 unsigned net_file(const char *path, NetCb cb, void *ud) {
+  if (!fileWorkerReady)
+    return 0;
   Req *r = calloc(1, sizeof *r);
-  r->url = strdup(path);
+  if (!r || !(r->url = strdup(path))) {
+    free(r);
+    return 0;
+  }
   r->cb = cb;
   r->ud = ud;
   r->file = 1;
@@ -1544,8 +1546,10 @@ int net_init(const char *ca) {
       start_worker(i);
   {
     pthread_t t;
-    if (pthread_create(&t, NULL, file_worker, NULL) == 0)
+    if (pthread_create(&t, NULL, file_worker, NULL) == 0) {
       pthread_detach(t);
+      fileWorkerReady = 1;
+    }
   }
   return 1;
 }
@@ -2387,6 +2391,8 @@ NetRange *net_range_new(void) {
   if (!f_easy_init && !resolve())
     return NULL;
   NetRange *r = calloc(1, sizeof *r);
+  if (!r)
+    return NULL;
   r->c = f_easy_init();
   if (!r->c) {
     free(r);
@@ -2459,6 +2465,8 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   RangeCtx r;
   memset(&r, 0, sizeof r);
   r.buf = malloc(len);
+  if (!r.buf)
+    return NR_NET;
   r.len = len;
   r.total = -1;
   r.crStart = r.crEnd = -1;

@@ -48,6 +48,7 @@
 #include "ui/glass.h"
 #include "core/rating.h"
 #include "core/hproxy.h"
+#include "core/stallwatch.h"
 #include "core/addons.h"
 #include "core/subsync.h"
 #include "ui/asssubs.h"
@@ -515,6 +516,7 @@ static struct {
        the TV plays was found (1), the note that its sound can't play was shown (2). lateList: none was found before
        the TV listed its tracks: they are looked at again when it does */
     int forced, noAlt, lateList;
+    StallWatch sw;
   } dts;
   int audioFileListed, audioNativeCount, audioFilePick;
   int assPlain; /* styled subtitles were too slow here: plain for the rest of this film */
@@ -972,11 +974,16 @@ static int short_clip_undecided(void) {
 static int clip_suspect(void) {
   return short_clip() || short_clip_undecided();
 }
+/* A known duration during loading does not mean the clock has reached the saved place. */
+static int resume_pending(void) {
+  return !P.didResume || P.loadAt > 0;
+}
 static void save_progress(int push) {
   double d = dur();
-  if (P.dts.suspended || !P.id[0] || P.isTrailer || !strcmp(P.type, "tv") || d <= 0 || getenv("SB_PLAY_NOSAVE"))
+  if (P.dts.suspended || !P.id[0] || P.isTrailer || !strcmp(P.type, "tv") || !isfinite(d) || d <= 0 ||
+      getenv("SB_PLAY_NOSAVE"))
     return; /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
-  if (P.loadAt > 0)
+  if (resume_pending())
     return; /* the place asked isn't confirmed yet: the saved one stays */
   if (clip_suspect()) {
     P.lastSave = now_();
@@ -985,7 +992,7 @@ static void save_progress(int push) {
   if (!r81_place_sure())
     return; /* (#81: a seek is a reload; until the new stream's clock reports, the saved place stays) */
   double at = P.r81.on ? video_reported_time() : video_time();
-  if (P.r81.on && !(at >= 0))
+  if (!isfinite(at) || at < 0)
     return; /* (buffering: no clock this moment) */
   Item it = lib_item();
   int season = -1, episode = -1;
@@ -1050,6 +1057,11 @@ static void resume_say(double sec) {
   fmt_time(sec, ft, sizeof ft);
   snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft);
 }
+static void verify_target(double sec) {
+  P.loadAt = sec;
+  P.loadAtSeen = P.loadAtNext = 0;
+  P.loadAtTries = 0;
+}
 static void try_resume(void) {
   if (P.didResume || P.isTrailer)
     return;
@@ -1064,6 +1076,10 @@ static void try_resume(void) {
   if (sec <= 0)
     return;
   video_seek(sec);
+  if (SB_WEBOS) {
+    verify_target(sec);
+    P.loadAtNext = now_() + 5;
+  }
   if (fromLib)
     resume_say(sec);
 }
@@ -1086,7 +1102,8 @@ static void pl_load_resume(const char *u) {
   pl_buffer();
   if (!video_load_at(u, sec))
     return;
-  if (SB_WEBOS && !P.isP2p && !P.isHls && !P.isTrailer && !strncmp(u, "http", 4) && !strcmp(u, P.url)) {
+  if (SB_WEBOS && !P.dts.fellBack && !P.isP2p && !P.isHls && !P.isTrailer && !strncmp(u, "http", 4) &&
+      !strcmp(u, P.url)) {
     P.r81.armed = 1;
     P.r81.holding = 0;
     P.r81.gen = video_load_generation();
@@ -1094,10 +1111,7 @@ static void pl_load_resume(const char *u) {
     P.r81.t0 = now_();
   }
   P.didResume = 1;
-  P.loadAt = sec;
-  P.loadAtSeen = 0;
-  P.loadAtNext = 0;
-  P.loadAtTries = 0;
+  verify_target(sec);
   fprintf(stderr, "[player] loading at %.0f s: the resume place goes with the load\n", sec);
   if (fromLib)
     resume_say(sec);
@@ -1105,38 +1119,44 @@ static void pl_load_resume(const char *u) {
 /* The platform was asked to begin at P.loadAt: some TVs take the request and begin at 0 all the same. Its first
    position report says: before the place by more than a keyframe's worth (30 s, or half the place when that is less,
    so a 20 s place begun at 0 is caught), the jump as before, late (what try_resume would have done), checked again
-   5 s later and jumped once more if the TV still is not there. Given up 10 s after the first picture (a platform that
-   reports no position), the place counted as reached. A seek by the viewer drops the check (resume_drop). */
-static void resume_verify(void) {
+   5 s later and jumped once more if the TV still is not there. A platform with no clock gets 10 s.
+   Return 1 on a confirmed refusal, keeping the target for another source. A manual seek drops this check. */
+static int resume_verify(void) {
   if (P.loadAt <= 0 || !video_live())
-    return;
+    return 0;
   double dur = video_duration();
   if (video_start_dropped() || (dur > 0 && P.loadAt >= dur)) {
     P.loadAt = 0;
     resumeMsg[0] = 0;
     r81_retire();
-    return;
+    return 0;
   }
   if (!P.loadAtSeen)
     P.loadAtSeen = now_();
-  if (now_() < P.loadAtNext)
-    return;
+  if (now_() < P.loadAtNext || video_settling() || P.dts.nativeOrd)
+    return 0;
   double rep = video_reported_time();
-  if (rep < 0 && now_() - P.loadAtSeen < 10)
-    return;
+  if (rep < 0 && (now_() - P.loadAtSeen < 10 || (P.loadAtTries && now_() < P.loadAtNext + 5)))
+    return 0;
   double at = P.loadAt;
-  if (rep >= 0 && rep < at - fmin(30, at / 2) && P.loadAtTries < 2) {
+  if (rep < at - fmin(30, at / 2) && (rep >= 0 || P.loadAtTries)) {
+    if (P.loadAtTries >= 2) {
+      resumeMsg[0] = 0;
+      r81_retire();
+      return 1;
+    }
     P.loadAtTries++;
     P.loadAtNext = now_() + 5;
     fprintf(stderr, "[player] the TV began at %.0f s, not %.0f s: the jump, late\n", rep, at);
     video_seek(at);
-    return;
+    return 0;
   }
   double reached = rep >= 0 ? rep : at;
   if (P.lastPos < reached)
     P.lastPos = reached;
   P.loadAt = 0;
   r81_retire(); /* (#81: it began where asked) */
+  return 0;
 }
 static void resume_drop(void) {
   P.loadAt = 0;
@@ -1796,7 +1816,8 @@ static void load_ext_subs(int n) {
     int k = 0;
     char b[4096];
     snprintf(b, sizeof b, "%s", getenv("SB_PLAY_SUBS")); /* development: "url,url,..." as the external list */
-    for (char *u = strtok(b, ","); u && k < 16; u = strtok(NULL, ",")) {
+    char *tokenState = NULL;
+    for (char *u = strtok_r(b, ",", &tokenState); u && k < 16; u = strtok_r(NULL, ",", &tokenState)) {
       snprintf(l[k].lang, sizeof l[k].lang, "eng");
       snprintf(l[k].name, sizeof l[k].name, "English");
       snprintf(l[k].url, sizeof l[k].url, "%s", u);
@@ -2800,7 +2821,7 @@ static double audio_position(void) {
     return P.dts.convAt;
   if (video_has_media() && P.didResume) {
     double at = video_time();
-    if (P.loadAt > 0 && at < P.loadAt - 30)
+    if (P.loadAt > 0 && at < P.loadAt - fmin(30, P.loadAt / 2))
       at = P.loadAt; /* (asked at the load, the first position not reported yet: the place is the one asked) */
     return at > 0 ? at : -1;
   }
@@ -3035,7 +3056,12 @@ static void audio_restore_native(int ord, double at) {
   P.dts.nativeOrd = ord + 1;
   P.dts.nativeUntil = now_() + 20;
   audio_reload_at(at);
-  pl_load(P.url);
+  if (P.dts.fellBack) {
+    P.dts.pickAlt = !P.dts.copyA; /* recheck the TV's own list if it omits the expected companion track */
+    P.dts.pickAltAt = now_();
+    pl_load_resume(P.url); /* stall recovery: protect the position until the native load confirms it */
+  } else
+    pl_load(P.url);
   video_pause(); /* wait for the chosen track before resuming the original container */
   refresh_tray(3);
 }
@@ -3132,6 +3158,9 @@ static int audio_native_playable(const AudioTracks *a) {
   }
   return pick;
 }
+static int audio_file_rank(const AudioTracks *a, int i, unsigned pass, const char *const want[], int nw) {
+  return 8 * audio_language_rank(a->file[i].lang, want, nw) + 2 * audio_file_quality(a, i, pass) + a->file[i].def;
+}
 static int audio_file_playable(const AudioTracks *a) {
   const char *want[4];
   unsigned pass = best_audio_passthrough();
@@ -3142,7 +3171,7 @@ static int audio_file_playable(const AudioTracks *a) {
     const MkvAudio *track = &a->file[i];
     if (a->map[i] < 0 || !audio_fallback_codec(track->codec, pass) || (haveMain && !audio_file_main(a, i)))
       continue;
-    int rank = 8 * audio_language_rank(track->lang, want, nw) + 2 * audio_file_quality(a, i, pass) + track->def;
+    int rank = audio_file_rank(a, i, pass, want, nw);
     if (rank > score) {
       score = rank;
       pick = i;
@@ -3383,6 +3412,8 @@ static void dts_conv_tick(void) {
       return;
     }
     P.dts.conv = 2;
+    sw_reset(&P.dts.sw);
+    P.dts.sw.done = ci.dvIn == 5; /* profile 5 has no HDR10 base picture */
     P.dts.copyA = ci.copiedAudio;
     P.dts.joc = P.dts.jocNamed = P.dts.jocComplexity = 0;
     if (P.dts.copyA) {
@@ -3417,9 +3448,7 @@ static void dts_conv_tick(void) {
       pl_buffer();
       video_load_timed_at(url, ci.dur, P.dts.convAt, P.r81.paused);
       P.didResume = 1;
-      P.loadAt = P.dts.convAt;
-      P.loadAtSeen = P.loadAtNext = 0;
-      P.loadAtTries = 0;
+      verify_target(P.dts.convAt);
       fprintf(stderr, "[player] #81: one converted stream (picture copied, %s) from %.0f s\n",
               P.dts.copyA ? "sound copied" : "sound converted", P.dts.convAt);
     } else if (P.dts.indexed)
@@ -3554,6 +3583,62 @@ static void dts_conv_failed(const char *why, int videoErr) {
   if (P.dts.hevc && P.dts.indexed && !P.dts.played && !P.dts.dv && refused)
     best_learn("hlsHevcOk", 0);
   dts_fallback_native(1, at, why);
+}
+/* A stall is not a decoder failure. Keep the conversion if we cannot resume the original with a usable soundtrack.
+   The TV's current track list belongs to the converter, so choose an ordinal from the original file. */
+static int dts_stall_track(const AudioTracks *a) {
+  int ord = P.dts.convOrd;
+  if (ord < 0 || ord >= a->nFile)
+    return -1;
+  int mode = best_dts_mode();
+  int forceDts = mode == 1 || (mode != 2 && getenv("SB_DTS_CONVERT"));
+  if (forceDts && aud_kind(a->file[ord].codec) == 1)
+    return -1;
+  const TvCaps *c = best_caps();
+  unsigned pass = best_audio_passthrough();
+  const char *want[4];
+  int nw = want_order(want), pick = -1, score = -1;
+  for (int i = 0; i < a->nFile; ++i) {
+    if (P.dts.copyA ? i != ord : (i == ord || !audio_file_main(a, i)))
+      continue;
+    const char *codec = a->file[i].codec;
+    int kind = sound_codec(codec);
+    if (!aud_copyable(codec) || !audio_fallback_codec(codec, pass) || (forceDts && aud_kind(codec) == 1) ||
+        (c && ((kind == SOUND_AC3 && c->noac3) || (kind == SOUND_EAC3 && c->noeac3))))
+      continue;
+    if (P.dts.copyA || i + 1 == P.dts.prevPick)
+      return i;
+    int rank = audio_file_rank(a, i, pass, want, nw);
+    if (rank > score) {
+      score = rank;
+      pick = i;
+    }
+  }
+  return pick;
+}
+/* Only optional conversions can return to the original file. In particular, #81 and startup rescue already know
+   the TV could not play it. No stalls teach a codec lesson or trigger another converter attempt. */
+static int dts_stall_tick(VidState vs) {
+  if (P.dts.conv != 2 || P.dts.sw.done || P.failed || P.dts.fellBack || P.r81.on || P.dts.rescue ||
+      !P.dts.indexed || P.isP2p || P.altTried || P.dts.dv == 5 || P.dts.dvOut == 5)
+    return -1;
+  int excused = (vs != VID_PLAYING && vs != VID_BUFFERING) || !P.live || !P.didResume || P.loadAt > 0 ||
+                P.seekT >= 0 || video_settling() || video_pause_intent() || !video_live() || !video_clock_seen();
+  if (!sw_tick(&P.dts.sw, now_(), vs == VID_BUFFERING, excused))
+    return -1;
+  int index = mkv_index_kind(mkv);
+  if (P.dts.forced || index == MKV_IDX_CHAINED || index == MKV_IDX_ABSENT || !video_has_media() ||
+      (P.dts.dv && (!dv_auto_learns() || !strcmp(store_get("dvAtmosPreference", "auto"), "vision"))))
+    return -1;
+  AudioTracks a;
+  audio_read(&a);
+  int track = dts_stall_track(&a);
+  double at = audio_position();
+  if (track < 0 || !resume_sane(at))
+    return -1;
+  P.dts.fellBack = 1; /* also locks out conversion when the TV reports its native tracks late */
+  P.lastPos = at;
+  return track;
 }
 /* the TV's own DTS track is surely the one playing, so what it does says what the TV decodes: Origin picked it itself
    (what the TV first reports isn't reliable) and the file has no DTS or TrueHD track the TV leaves out of its list
@@ -6398,6 +6483,12 @@ static void ss_exit(void) {
   P.lastAct = now_();
 }
 static void try_next(void);
+/* Backgrounding can pause a new pipeline before its first picture. Keep the
+   native audio-selection gate intact until the requested track is ready. */
+static int loading_play_key(int k) {
+  return P.started && !P.live && !P.failed && !P.closing && !P.dts.nativeOrd &&
+         (k == K_PLAY || k == K_PLAYPAUSE || k == K_OK) && video_pause_intent();
+}
 void player_key(int k, int down) {
   if (!down || !P.open)
     return;
@@ -6420,8 +6511,8 @@ void player_key(int k, int down) {
     try_next();
     return;
   }
-  if (P.r81.on && P.started && !P.live && !P.failed && (k == K_PLAY || k == K_PLAYPAUSE) && video_pause_intent()) {
-    video_play(); /* (#81: the converted stream was loaded paused, as the film was) */
+  if (loading_play_key(k)) {
+    video_play();
     return;
   }
   if (!P.started || !P.live || P.failed) {
@@ -8496,7 +8587,7 @@ void player_tick(float dt) {
   if (P.started && now_() - P.posTick >= 1.0) {
     P.posTick = now_();
     double t = video_time(), b = video_buffered_end();
-    if (video_live() && !video_settling() && t >= 0)
+    if (!resume_pending() && video_live() && !video_settling() && isfinite(t) && t >= 0)
       P.lastPos = t;
     if (mkv)
       mkv_set_pos(mkv, t, b > t ? b - t : -1);
@@ -8546,6 +8637,14 @@ void player_tick(float dt) {
                     : P.dts.forced              ? "no picture after 15 s"
                                                 : "no picture after 25 s",
                     vs == VID_ERROR);
+    return;
+  }
+  int nativeTrack = dts_stall_tick(vs);
+  if (nativeTrack >= 0) {
+    fprintf(stderr, "[dts] %d stalls, %.1f s buffering: original stream at %.1f s, track %d\n",
+            P.dts.sw.nStalls, P.dts.sw.bufS, P.lastPos, nativeTrack);
+    toast(T("This film stalled when converted: playing the original stream"), 6000, NULL);
+    audio_restore_native(nativeTrack, P.lastPos);
     return;
   }
   /* While a conversion is waiting for the converter to open the file, its answer is read every frame: the converted
@@ -8654,7 +8753,10 @@ void player_tick(float dt) {
       auto_audio();
     }
   } /* the TV can list its tracks after the picture starts */
-  resume_verify();
+  if (resume_verify()) {
+    fail(T("This TV couldn’t play this video from the saved place"));
+    return;
+  }
   if (!P.live && !P.dts.nativeOrd && video_live()) {
     if (!P.liveT0) {
       P.liveT0 = now_();
@@ -9245,7 +9347,8 @@ static void draw_mkv_line(const MkvLine *l, float bx, float by, int px, int weig
   snprintf(buf, sizeof buf, "%s", l->t);
   char *lp[12];
   int n = 0;
-  for (char *c = strtok(buf, "\n"); c && n < 12; c = strtok(NULL, "\n"))
+  char *tokenState = NULL;
+  for (char *c = strtok_r(buf, "\n", &tokenState); c && n < 12; c = strtok_r(NULL, "\n", &tokenState))
     lp[n++] = c;
   int an = l->an ? l->an : 2;
   float y = an >= 7   ? by
@@ -9410,7 +9513,8 @@ static void draw_subs(void) {
     }
     SC.lines = 0;
     snprintf(SC.buf, sizeof SC.buf, "%s", all);
-    for (char *c = strtok(SC.buf, "\n"); c && SC.lines < 12; c = strtok(NULL, "\n"))
+    char *tokenState = NULL;
+    for (char *c = strtok_r(SC.buf, "\n", &tokenState); c && SC.lines < 12; c = strtok_r(NULL, "\n", &tokenState))
       SC.lp[SC.lines++] = c;
     SC.mw = 0;
     for (int i = 0; i < SC.lines; i++)

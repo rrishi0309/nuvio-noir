@@ -11,10 +11,9 @@ typedef void (*NetCb)(int status, const unsigned char *body, size_t len, void *u
 
 int net_init(const char *caBundlePath); /* caBundlePath may be NULL */
 unsigned net_get(const char *url, NetCb cb, void *ud);
-/* a file's size from one 1-byte range request (body = the byte count as text, status 0 when unknown); the body is never
- * read */
-unsigned net_file(const char *path, NetCb cb,
-                  void *ud); /* a local file read (and JSON parsed) off the drawing thread: 200 or 404 */
+/* Missing, empty or oversized files are a cache miss (404). A zero request ID means no callback was queued. */
+unsigned net_file(const char *path, NetCb cb, void *ud);
+/* A file's size from one 1-byte range request (body = the byte count as text, status 0 when unknown). */
 unsigned net_size(const char *url, NetCb cb, void *ud);
 /* a link's final address: its redirects followed with a 1-byte request (a debrid link is made on its first request:
    asked ahead, the player then gets an address that answers at once); body = that address, status = its answer */
@@ -27,7 +26,7 @@ unsigned net_get_bg_max(const char *url, int timeoutMs, size_t maxBody, NetCb cb
                         void *ud); /* an answer over maxBody bytes fails */
 unsigned net_get_hdr(const char *url, const char *extraHeader, NetCb cb, void *ud); /* several: one per line */
 /* Idempotent addon reads. One fresh HTTP/1.1 retry on a transient transfer failure, within the original timeout
-   (0 selects 20 seconds). bg selects the previews' lane; maxBody 0 leaves the answer size unrestricted. */
+   (0 selects 20 seconds). bg selects the previews' lane. maxBody 0 uses the 32 MiB decoded response limit. */
 unsigned net_addon_get(const char *url, int timeoutMs, int bg, size_t maxBody, NetCb cb, void *ud);
 int net_addon_timed_out(void); /* only during a net callback, excludes HTTP errors and cancellation */
 /* Share complete 200 JSON answers and in-flight reads. cacheKey identifies the API, credential version and full
