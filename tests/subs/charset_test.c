@@ -51,6 +51,20 @@ static void expect(const char *name, const char *got_, const char *want) {
   expect(name, open_file((const unsigned char *)(bytes), sizeof(bytes) - 1, 0, 1), want)
 
 int main(void) {
+  /* A malformed timing line must not discard the good cues after it. */
+  Cue *cues = NULL;
+  int n = subs_parse("99999999999999999999999:00:00 --> 00:05.000\nInvalid\n\n"
+                     "99999999:00:00 --> 99999999:00:01\nDistant\n\n"
+                     "01:02.125 --> 01:03.250 align:start\nShort form\n", &cues);
+  assert(n == 2 && cues[0].s == 62.125 && cues[0].e == 63.25 && cues[1].s == 99999999.0 * 3600);
+  subs_free(cues, n);
+  n = subs_parse("[Events]\nFormat: Start, End, Text\n"
+                 "Dialogue: 0:00:00.00,0:00:inf,Infinite\n"
+                 "Dialogue: 0:00:nan,0:00:03,Invalid\n"
+                 "Dialogue: 0:00:01,99999999999999999999999:00:00,Out of range\n"
+                 "Dialogue: 0:00:02.50,0:00:03.75,Valid\n", &cues);
+  assert(n == 1 && !strcmp(cues[0].t, "Valid") && cues[0].s == 2.5 && cues[0].e == 3.75);
+  subs_free(cues, n);
   /* Windows-1252 stays the default for a file that is not UTF: "Été" is not Cyrillic, "m³" is not Polish "mł" */
   LOAD_DEFAULT("default: cp1252 Ete", SRT("\xc9t\xe9"), "Été");
   LOAD_DEFAULT("default: cp1252 cubic metres", SRT("2 m\xb3 \xe0 5 m\xb3."), "2 m³ à 5 m³.");

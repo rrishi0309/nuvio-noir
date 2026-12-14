@@ -14,6 +14,21 @@ void pace_tag(int tag); /* 0..31 */
 void pace_tag_report(const char *const *names, int n); /* prints p50 / p95 / worst / late frames per tag */
 void pace_observe(void); /* SB_VSYNC=1: time the frames the driver paces */
 
+/* Only a settled TV Home can use the slower clock. Raw pointer/key events and
+   app actions (including a phone remote) both restart the idle interval. */
+enum { PACE_IDLE_SECONDS = 30, PACE_IDLE_MS = 33 };
+typedef struct {
+  double appIdle, inputIdle;
+  int home, overlay, moving, video, pictures, probing;
+} PaceHome;
+static inline int pace_home_idle(PaceHome h) {
+  return h.appIdle >= PACE_IDLE_SECONDS && h.inputIdle >= PACE_IDLE_SECONDS && h.home && !h.overlay &&
+         !h.moving && !h.video && !h.pictures && !h.probing;
+}
+static inline int pace_idle_wait_ms(unsigned workMs) {
+  return workMs < PACE_IDLE_MS ? PACE_IDLE_MS - (int)workMs : 0;
+}
+
 /* Ignore implausible intervals, including drivers that return immediately
    despite swap interval 1. The UI has a 60 Hz ceiling. */
 static inline int pace_refresh(float ms) {

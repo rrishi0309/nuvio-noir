@@ -1107,7 +1107,8 @@ static void parse_ass_header(AssHdr *h, const char *priv) {
       char *c = strchr(t, ':');
       nf = 0;
       if (c) {
-        char *tok = strtok(c + 1, ",");
+        char *tokenState = NULL;
+        char *tok = strtok_r(c + 1, ",", &tokenState);
         while (tok && nf < 24) {
           while (isspace((unsigned char)*tok))
             tok++;
@@ -1118,7 +1119,7 @@ static void parse_ass_header(AssHdr *h, const char *priv) {
           while (fl && isspace((unsigned char)fmt[nf][fl - 1]))
             fmt[nf][--fl] = 0;
           nf++;
-          tok = strtok(NULL, ",");
+          tok = strtok_r(NULL, ",", &tokenState);
         }
       }
     } else if (strstr(sec, "styles") && !strncasecmp(t, "Style", 5) && nf && h->nst < 48) {

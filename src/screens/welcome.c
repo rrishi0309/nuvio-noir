@@ -12,6 +12,7 @@
    happens there, as the page's do. Seen once: guideSeen for the tour, whatsNewSeen for each version.
    Development: SB_GUIDE=1 shows the tour, SB_WHATSNEW=1 the version's page, at every start. */
 #include "screens/welcome.h"
+#include "core/file_read.h"
 #include "screens/login.h"
 #include "screens/board.h"
 #include "screens/search.h"
@@ -2580,16 +2581,9 @@ static int wn_has(const cJSON *n) {
 static int guide_titles(Item *out, int max) {
   char p[1200];
   snprintf(p, sizeof p, "%s/guide/titles.json", plat_asset_dir());
-  FILE *f = fopen(p, "rb");
-  if (!f)
+  char *b = file_read_all(p, 2 * 1024 * 1024, NULL);
+  if (!b)
     return 0;
-  fseek(f, 0, SEEK_END);
-  long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  char *b = malloc((size_t)n + 1);
-  size_t got = fread(b, 1, (size_t)n, f);
-  b[got] = 0;
-  fclose(f);
   cJSON *j = cJSON_Parse(b);
   free(b);
   int k = 0;
@@ -2675,36 +2669,31 @@ static int load(int history) {
   W.news = NULL;
   W.nnews = 0;
   snprintf(W.ver, sizeof W.ver, "%s", update_current());
-  FILE *f = fopen(p, "rb");
-  if (!f)
+  char *b = file_read_all(p, 2 * 1024 * 1024, NULL);
+  if (!b)
     return 0;
-  fseek(f, 0, SEEK_END);
-  long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  char *b = n > 0 ? malloc((size_t)n + 1) : NULL;
-  if (!b) {
-    fclose(f);
-    return 0;
-  }
-  size_t got = fread(b, 1, (size_t)n, f);
-  b[got] = 0;
-  fclose(f);
   cJSON *j = cJSON_Parse(b);
   free(b);
   if (!j)
     return 0;
-  const cJSON *entry, *past = js_arr(j, "releases");
-  int current = !strcmp(js_str(j, "version", ""), W.ver);
-  size_t count = current ? cJSON_GetArraySize(js_arr(j, "items")) : 0;
-  cJSON_ArrayForEach(entry, past)
-    if (history || !strcmp(js_str(entry, "version", ""), W.ver))
-      count += cJSON_GetArraySize(js_arr(entry, "items"));
+  const cJSON *past = js_arr(j, "releases");
+  const cJSON *release = j, *older = past ? past->child : NULL;
+  if (strcmp(js_str(j, "version", ""), W.ver)) {
+    /* A preview can run against assets newer than its own binary. Skip newer notes. */
+    release = older;
+    while (release && strcmp(js_str(release, "version", ""), W.ver))
+      release = release->next;
+    older = release ? release->next : NULL;
+  }
+  if (!history)
+    older = NULL;
+  size_t count = release ? cJSON_GetArraySize(js_arr(release, "items")) : 0;
+  for (const cJSON *entry = older; entry; entry = entry->next)
+    count += cJSON_GetArraySize(js_arr(entry, "items"));
   if (count && (W.news = calloc(count, sizeof *W.news))) {
-    if (current)
-      add_release(j);
-    cJSON_ArrayForEach(entry, past)
-      if (history || !strcmp(js_str(entry, "version", ""), W.ver))
-        add_release(entry);
+    add_release(release);
+    for (const cJSON *entry = older; entry; entry = entry->next)
+      add_release(entry);
   }
   cJSON_Delete(j);
   return W.nnews > 0;

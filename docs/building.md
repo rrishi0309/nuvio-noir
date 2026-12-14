@@ -1,10 +1,10 @@
 # Build and install Nuvio Noir
 
-Run commands from the repository root. Toolchains and dependency sources live in `~/origin-build` by default. Set `ORIGIN_BUILD` to choose a different location.
+Run these commands from the repository root. The build scripts look for toolchains and dependency sources in `~/origin-build`. Set `ORIGIN_BUILD` to use a different directory.
 
 ## Mac preview
 
-On Apple Silicon, install Xcode Command Line Tools and build SDL2 2.32.10 as a static library. The preview uses OpenGL and AVFoundation.
+The Mac preview uses OpenGL and AVFoundation. On Apple Silicon, install the Xcode Command Line Tools and build SDL2 2.32.10 as a static library.
 
 ```bash
 xcode-select --install
@@ -24,17 +24,19 @@ mkdir -p "$ORIGIN_BUILD/src" "$ORIGIN_BUILD/mac/build-sdl2"
 SB_SHOW=1 tools/build.sh mac --run
 ```
 
-The preview binary is `build/desktop/stremioorigin`. Use arrow keys and Enter as the remote, and Escape for Back.
+The preview runs from `build/desktop/stremioorigin`. Use the arrow keys to move, Enter to select and Escape to go back.
 
 ## webOS ARMv7 package
 
-On a Mac, install `cmake`, `ninja`, `make`, `node`, `jq` and `python` with Homebrew. Put GNU Make on your path before building the converter:
+On an Apple Silicon Mac, use Homebrew to install `cmake`, `ninja`, `make`, `node`, `jq` and `python`. Put GNU Make first on your path before building the converter.
 
 ```bash
 export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
 ```
 
-On Ubuntu, use Node.js 24 and install `build-essential cmake ninja-build patch xz-utils curl git python3 jq perl`. Install Rust 1.95.0 with the `armv7-unknown-linux-gnueabi` target and install the webOS CLI:
+On x86-64 Ubuntu, use Node.js 24 and install `build-essential cmake ninja-build patch xz-utils curl git python3 jq perl`.
+
+On either system, make sure rustup is on your path. These commands install Rust 1.95.0 with the `armv7-unknown-linux-gnueabi` target, the webOS CLI, the cross compiler and the SDK. They then build the native libraries and package the app.
 
 ```bash
 export ORIGIN_BUILD="$HOME/origin-build"
@@ -54,21 +56,24 @@ tools/build-ffmpeg.sh webos
 bash packaging/webos/pack.sh
 ```
 
-The package and its digest are in `dist/`. The IPK contains the compiled engine and converter from this checkout. To build only the app, run `tools/build.sh webos`.
+You'll find the IPK and its SHA-256 checksum in `dist/`. The package includes the engine and converter you built from this checkout. Run `tools/build.sh webos` to build just the app. If the converter API changes, rebuild the converter along with the app.
 
-Rebuild the converter with the app when the converter API changes. For a local playback check on a Mac, run `tools/build-ffmpeg.sh mac`, then `bash tests/dts/compat.sh` and `bash tests/dts/cmaf.sh`. These checks generate short test files and require FFmpeg with libx264, libx265 and libopus, ffprobe and Python 3.
+To check playback on a Mac, run `tools/build-ffmpeg.sh mac`, then `bash tests/dts/compat.sh` and `bash tests/dts/cmaf.sh`. The tests generate short clips. They need FFmpeg with libx264, libx265 and libopus, plus ffprobe and Python 3.
 
 ### Nuvio account configuration
 
-For a private build, place `NUVIO_SUPABASE_URL` and `NUVIO_SUPABASE_ANON_KEY` for Nuvio's account service in `~/origin-build/keys.env` or point `KEYS` to your private config file. The base also accepts `NUVIO_SUPABASE_FALLBACK_URL` and `DEVICE_LOGIN_WEB_BASE_URL` for Nuvio's fallback project and QR page. Only use configuration supplied for Nuvio's own projects. Keep keys, sessions and TV details outside Git. Keys in a private build are embedded in its binary.
+To enable Nuvio sign-in for a private build, set `NUVIO_SUPABASE_URL` and `NUVIO_SUPABASE_ANON_KEY` in `~/origin-build/keys.env`, or point `KEYS` to your own private file. Use `NUVIO_SUPABASE_FALLBACK_URL` for the fallback project and `DEVICE_LOGIN_WEB_BASE_URL` for the QR sign-in page if needed.
 
-Use `KEYS=/dev/null` with `tools/build.sh` or `packaging/webos/pack.sh` for a key-free build. `tools/release.sh` builds with only the four Nuvio sign-in names from the file named by `RELEASE_KEYS` and drops every other key; `NO_NUVIO=1` makes a package without Nuvio sign-in. The release workflow reads that file from the repository secret `NUVIO_KEYS_ENV`.
+Use only settings supplied for Nuvio's own projects. **Any keys you include end up in the binary.** Keep keys, sessions and TV details out of Git. To build without embedded keys, set `KEYS=/dev/null` when running `tools/build.sh` or `packaging/webos/pack.sh`.
+
+For releases, `tools/release.sh` reads the file named by `RELEASE_KEYS`. It keeps only the four Nuvio sign-in settings above and drops all other keys. Set `NO_NUVIO=1` to package the app without Nuvio sign-in. The release workflow creates the settings file from the `NUVIO_KEYS_ENV` repository secret.
 
 ## Developer Mode
 
 1. Install **Developer Mode** from the LG Content Store. Sign in with an LG developer account, enable **Dev Mode Status** and restart the TV.
-2. Reopen Developer Mode, enable **Key Server**, and keep the TV's IP address and passphrase visible. Connect your computer to the same network. [LG Developer Mode guide](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app)
-3. Run the following with the webOS CLI on your path. For a downloaded IPK, point `IPK` to that file.
+2. Reopen Developer Mode and enable **Key Server**. Leave the TV's IP address and passphrase on screen. Connect your computer to the same network. See [LG's Developer Mode guide](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app) for help.
+3. If you downloaded an IPK, check its SHA-256 against the release checksum and set `IPK` to that file on the first line below.
+4. With the webOS CLI on your path, run these commands to pair with the TV, install the app and launch it. Enter the TV passphrase when prompted.
 
 ```bash
 IPK="dist/io.github.rrishi0309.nuvionoir_$(cat VERSION)_arm.ipk"
@@ -82,10 +87,18 @@ ares-launch --device nuvio-tv io.github.rrishi0309.nuvionoir
 
 ## Releases
 
-After building the two native libraries, run `RELEASE_KEYS=~/origin-build/keys.env tools/release.sh "$(cat VERSION)"` to make the release package in `dist/release/` and the Homebrew Channel feed in `dist/site/`. The feed and in-app updater read the same manifest and SHA-256. To publish, write `docs/releases/<version>.md` (it becomes the GitHub release notes), move the previous entry in `assets/whatsnew.json` into its `releases` list, add the new version and items at the top level, then update `VERSION` and `packaging/webos/appinfo.json`. Push a `v<version>` tag to start the release workflow.
+1. Write the GitHub release notes in `docs/releases/<version>.md`.
+2. In `assets/whatsnew.json`, move the previous entry into the `releases` list and put the new version and items at the top level.
+3. Update `VERSION` and `packaging/webos/appinfo.json` to the same version.
 
-The release workflow checks that the tag and webOS appinfo match `VERSION`. It attaches the IPK and digest to the GitHub Release, then deploys the feed to GitHub Pages. The webOS CLI can warn about `requiredACG`. Noir uses the base native manifest permissions and targets sideloading on webOS 26. [LG Access Control Group guide](https://webostv.developer.lge.com/develop/guides/acg-guide) The repository's Pages source is GitHub Actions, with the `github-pages` environment allowing `v*` tags.
+For a local release package, build both native libraries, then run `RELEASE_KEYS=~/origin-build/keys.env tools/release.sh "$(cat VERSION)"`. The script writes the release package to `dist/release/` and the Homebrew Channel feed to `dist/site/`. The feed and the in-app updater use the same manifest and SHA-256 checksum.
+
+Push a `v<version>` tag to publish. The workflow checks that the tag and webOS app version match `VERSION`, attaches the IPK and checksum to the GitHub Release, then deploys the feed to GitHub Pages. This repository uses GitHub Actions as its Pages source and allows `v*` tags in the `github-pages` environment.
+
+The webOS CLI may warn about a missing `requiredACG` field. Noir keeps the base app's native manifest permissions for sideloading on webOS 26. See [LG's Access Control Group guide](https://webostv.developer.lge.com/develop/guides/acg-guide) for details.
 
 ## Tests
 
-Run `SB_ASAN=1 bash tests/run-all.sh` on Ubuntu or macOS with a C compiler, Python 3, SDL2 headers, libcurl and zlib. Ensure `sdl2-config` and `curl-config` are on the path. On macOS the full suite runs with Homebrew SDL2. Use `tools/format.sh` for C formatting with clang-format 19.1.7.
+On Ubuntu or macOS, install a C compiler, Python 3, SDL2 headers, libcurl and zlib. On macOS, use Homebrew SDL2 for the full suite. Make sure `sdl2-config` and `curl-config` are on your path, then run `SB_ASAN=1 bash tests/run-all.sh`.
+
+To format C code, use `tools/format.sh` with clang-format 19.1.7.

@@ -624,10 +624,8 @@ void anime_meta_ask(const char *type, const char *id) {
   meta_new(id);
   char k[100], p[1200];
   meta_key(id, k, sizeof k);
-  if (cache_file(k, 7L * 86400L, p, sizeof p)) {
-    net_file(p, on_meta_disk, d);
+  if (cache_file(k, 7L * 86400L, p, sizeof p) && net_file(p, on_meta_disk, d))
     return;
-  }
   sb_meta(d->type, d->id, on_meta, d);
 }
 int anime_meta_get(const char *id, AnimeMeta *m) {

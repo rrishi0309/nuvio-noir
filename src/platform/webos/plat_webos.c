@@ -14,6 +14,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <time.h>
 
 static char assetDir[1024], dataDir[1024], devName[160];
 /* Which app is in front: SAM (getForegroundAppInfo, subscribed) decides when it answers. Measured on the C1
@@ -148,11 +150,114 @@ void plat_pre_init(const char *appId) {
   }
   snprintf(devName, sizeof devName, "LG webOS %s", rel);
 }
+/* Overlap the settings call with startup. Only the first read can wait, and only
+   for the remainder of the budget from window creation. Recommendations also
+   read the locale and must neither wait again nor consume the UI refresh. */
+#define LOC_WAIT_MS 400
+static pthread_mutex_t locMu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t locCv = PTHREAD_COND_INITIALIZER;
+static int locStarted, locDone, locFallbackUsed, locPending;
+static Uint32 locStart;
+static char *locReply;
+static char locAnswer[24], locFallback[24]; /* stable pointers, each buffer filled at most once */
+
+static void *locale_worker(void *arg) {
+  (void)arg;
+  char *r = plat_luna_call("luna://com.webos.settingsservice/getSystemSettings", "{\"keys\":[\"localeInfo\"]}", 1500);
+  pthread_mutex_lock(&locMu);
+  locReply = r;
+  locDone = 1;
+  pthread_cond_signal(&locCv);
+  pthread_mutex_unlock(&locMu);
+  return NULL;
+}
+static void locale_start(void) { /* locMu held */
+  if (locStarted)
+    return;
+  locStarted = 1;
+  locStart = SDL_GetTicks();
+  pthread_t t;
+  if (!pthread_create(&t, NULL, locale_worker, NULL))
+    pthread_detach(t);
+  else
+    locDone = 1;
+}
+static int locale_read_reply(void) { /* locMu held, consume once */
+  char *r = locReply;
+  if (!r)
+    return 0;
+  locReply = NULL;
+  cJSON *j = cJSON_Parse(r);
+  free(r);
+  cJSON *u = cJSON_GetObjectItemCaseSensitive(
+      cJSON_GetObjectItemCaseSensitive(
+          cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j, "settings"), "localeInfo"), "locales"),
+      "UI");
+  if (cJSON_IsString(u) && u->valuestring && strlen(u->valuestring) >= 2 && strlen(u->valuestring) < sizeof locAnswer)
+    snprintf(locAnswer, sizeof locAnswer, "%s", u->valuestring);
+  cJSON_Delete(j);
+  if (locAnswer[0])
+    fprintf(stderr, "[i18n] TV language from settings: %s\n", locAnswer);
+  return locAnswer[0] != 0;
+}
+const char *plat_ui_locale(void) {
+  pthread_mutex_lock(&locMu);
+  locale_start();
+  if (!locFallbackUsed && !locAnswer[0]) {
+    Uint32 elapsed = SDL_GetTicks() - locStart;
+    if (!locDone && elapsed < LOC_WAIT_MS) {
+      struct timespec ts;
+      clock_gettime(CLOCK_REALTIME, &ts);
+      ts.tv_nsec += (long)(LOC_WAIT_MS - elapsed) * 1000000L;
+      ts.tv_sec += ts.tv_nsec / 1000000000L;
+      ts.tv_nsec %= 1000000000L;
+      while (!locDone)
+        if (pthread_cond_timedwait(&locCv, &locMu, &ts))
+          break;
+    }
+    locale_read_reply();
+  }
+  if (!locAnswer[0] && !locFallbackUsed) {
+    locFallbackUsed = 1;
+    locPending = !locDone;
+    SDL_Locale *(*pref)(void) = NULL;
+    *(void **)(&pref) = dlsym(RTLD_DEFAULT, "SDL_GetPreferredLocales");
+    SDL_Locale *l = pref ? pref() : NULL;
+    if (l && l[0].language && strcmp(l[0].language, "C") && strcmp(l[0].language, "POSIX"))
+      snprintf(locFallback, sizeof locFallback, "%s%s%s", l[0].language, l[0].country ? "-" : "",
+               l[0].country ? l[0].country : "");
+    if (l)
+      SDL_free(l);
+    fprintf(stderr, "[i18n] TV language from SDL: %s\n", locFallback[0] ? locFallback : "(no answer)");
+  }
+  const char *loc = locAnswer[0] ? locAnswer : locFallback;
+  pthread_mutex_unlock(&locMu);
+  return loc[0] ? loc : NULL;
+}
+int plat_locale_pending(void) {
+  pthread_mutex_lock(&locMu);
+  int pending = locPending;
+  pthread_mutex_unlock(&locMu);
+  return pending;
+}
+int plat_take_locale_change(void) {
+  pthread_mutex_lock(&locMu);
+  int changed = locale_read_reply();
+  if (locDone && locPending) {
+    locPending = 0;
+    changed = 1; /* even a timeout finalizes the fallback for first-run migration */
+  }
+  pthread_mutex_unlock(&locMu);
+  return changed;
+}
 void plat_post_window(SDL_Window *w) {
   (void)w;
   foregroundSub = plat_luna_subscribe("luna://com.webos.applicationManager/getForegroundAppInfo",
                                       "{\"subscribe\":true}", on_foreground, NULL) != 0;
   fprintf(stderr, "[life] SAM foreground subscription: %s\n", foregroundSub ? "on" : "unavailable");
+  pthread_mutex_lock(&locMu);
+  locale_start();
+  pthread_mutex_unlock(&locMu);
 }
 /* The surface's own size, through libEGL opened by name (the link has only SDL2 and GLESv2; SDL has libEGL loaded
    already). The constants are EGL's: EGL_DRAW, EGL_HEIGHT, EGL_WIDTH. */
@@ -372,37 +477,6 @@ int plat_lifecycle(const SDL_Event *e) {
     return 1;
   }
   return 0;
-}
-/* Settings > Language "Auto": the TV's UI language, from its settings service, as the system apps read it */
-const char *plat_ui_locale(void) {
-  static char loc[24];
-  static int asked;
-  if (asked)
-    return loc[0] ? loc : NULL;
-  asked = 1;
-  char *r = plat_luna_call("luna://com.webos.settingsservice/getSystemSettings", "{\"keys\":[\"localeInfo\"]}", 1500);
-  cJSON *j = r ? cJSON_Parse(r) : NULL;
-  free(r);
-  cJSON *u = cJSON_GetObjectItemCaseSensitive(
-      cJSON_GetObjectItemCaseSensitive(
-          cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j, "settings"), "localeInfo"), "locales"),
-      "UI");
-  if (cJSON_IsString(u) && u->valuestring)
-    snprintf(loc, sizeof loc, "%s", u->valuestring);
-  cJSON_Delete(j);
-  if (!loc[0]) { /* refused or silent: what the TV's SDL reports, when it has the call (SDL 2.0.14 on) */
-    SDL_Locale *(*pref)(void) = NULL;
-    *(void **)(&pref) = dlsym(RTLD_DEFAULT, "SDL_GetPreferredLocales");
-    SDL_Locale *l = pref ? pref() : NULL;
-    if (l && l[0].language && strcmp(l[0].language, "C") && strcmp(l[0].language, "POSIX"))
-      snprintf(loc, sizeof loc, "%s%s%s", l[0].language, l[0].country ? "-" : "", l[0].country ? l[0].country : "");
-    if (l)
-      SDL_free(l);
-    if (loc[0])
-      fprintf(stderr, "[i18n] TV language from SDL: %s\n", loc);
-  }
-  fprintf(stderr, "[i18n] TV language: %s\n", loc[0] ? loc : "(no answer)");
-  return loc[0] ? loc : NULL;
 }
 /* the TV's SDL knows the panel without a system service (a refused systemproperty call leaves 4K sets at 1080p) */
 int plat_panel_lines(void) {

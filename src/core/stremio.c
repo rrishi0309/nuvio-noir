@@ -1615,10 +1615,9 @@ static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void 
      episodes), then the addons are asked anyway so the next visit is current */
   char ck[128], cp[1200];
   snprintf(ck, sizeof ck, "meta:%s", r->key);
-  if (!m && (!prefetch || cache_known(ck, 43200)) && cache_file(ck, 43200, cp, sizeof cp)) {
-    net_file(cp, on_meta_disk, r);
+  if (!m && (!prefetch || cache_known(ck, 43200)) && cache_file(ck, 43200, cp, sizeof cp) &&
+      net_file(cp, on_meta_disk, r))
     return;
-  }
   meta_go(r);
 }
 void sb_meta(const char *type, const char *id, void (*cb)(cJSON *, void *), void *ud) {
@@ -3763,6 +3762,12 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
 }
 unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud) {
   return sb_streams_ex(type, vid, part, done, NULL, ud);
+}
+unsigned sb_streams_retry(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud) {
+  /* Even a nonempty prefetched array may have produced zero playable streams. */
+  if (warm_matches(type, vid))
+    sb_streams_warm_clear();
+  return sb_streams(type, vid, part, done, ud);
 }
 static unsigned streams_req(const char *type, const char *vid, int only, StreamPartCb part, StreamDoneCb done,
                             StreamAnsCb ans, void *ud, int bg);

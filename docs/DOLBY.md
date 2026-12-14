@@ -8,19 +8,20 @@ expects it to read Dolby Vision from MKV.
 
 ## Direct observation on webOS 11.2.0
 
-A Direct profile 8.1 MKV with E-AC-3 showed Dolby Vision and **ATMOS** in
-both `audioInfo` (2.9 s) and `sourceInfo` (3.5 s) on the C6 with FlexConnect.
-Stats showed `declared=unavailable` because ACB was unavailable. The TV
-recognised immersive audio on its own. The independent JOC field remained
-unreported. This observation does not establish what a receiver rendered
-or guarantee detection with other tracks, containers or firmware.
+With FlexConnect on, the C6 played a profile 8.1 MKV with E-AC-3 in Direct
+mode. The TV reported Dolby Vision and **ATMOS** in both `audioInfo` (2.9 s)
+and `sourceInfo` (3.5 s). Stats showed `declared=unavailable` because ACB
+was unavailable. The TV recognised immersive audio on its own. The separate
+JOC field remained unreported. This test can't tell us what a receiver
+rendered or guarantee detection with other tracks, containers or firmware.
 
-Keep Direct for eligible files. There is no need to re-stream a working
-file just to obtain a declaration. The controls and playback badge use
-the current audio report. A filename, a source-wide capability, or a
-successful declaration alone cannot confirm what the selected track is
-playing. Leave Auto and the manual comparison modes available for other
-routes. Repeat after a language switch and wait for a fresh audio report.
+Keep Direct for eligible files. If a file already plays correctly, you
+don't need to re-stream it just to get a declaration. The controls and
+playback badge use the current audio report. The filename, the capabilities
+of the source as a whole or a successful declaration alone can't confirm
+what the selected track is playing. Leave Auto and the manual comparison
+modes available for other routes. After switching languages, wait for a
+fresh audio report and check again.
 
 ## One evening on the TV
 
@@ -39,8 +40,9 @@ routes. Repeat after a language switch and wait for a fresh audio report.
    or the route falls back, try **Re-stream (TS)** and the fMP4 variants
    (**dvh1**, **muxed audio**, **8.1 signalling**) on the same file.
 2. Use **Direct file** on the same profile 5 MKV or a profile 8 MKV with known
-   DD+ Atmos. Reopen it under each **Atmos declaration** setting in order
-   **Auto**, **Always for DD+**, **None**, **Don’t send the audio object**.
+   DD+ Atmos. Reopen the file for each **Atmos declaration** setting,
+   starting with **Auto**, then **Always for DD+**, **None** and finally
+   **Don’t send the audio object**.
    Record the speakers’ Atmos indicator and the Stats **declared** and
    **audioInfo** lines each time. Profile 8 always plays directly.
 3. On the route that showed both indicators, seek forward and back, compare
@@ -53,5 +55,5 @@ routes. Repeat after a language switch and wait for a fresh audio report.
    route and declaration to **Auto**, and replay the opening file.
 
 The host CMAF tests check Dolby configuration, JOC signalling, audio packet
-integrity, seek timing and empty audio fragments. The Dolby Vision badge, the
-speakers’ Atmos indicator, and playback timing still need the C6 test.
+integrity, seek timing and empty audio fragments. You still need to check the
+Dolby Vision badge, the speakers’ Atmos indicator and playback timing on the C6.

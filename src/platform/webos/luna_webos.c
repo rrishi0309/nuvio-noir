@@ -49,6 +49,9 @@ static void *ctx;
 static int broken;
 /* Every operation on the fallback handle and every dispatch of its private GLib context owns callMu. */
 static pthread_mutex_t callMu = PTHREAD_MUTEX_INITIALIZER;
+/* Serialize one-shot requests separately. The first frame subscribes to audio settings even
+   while the startup locale request is waiting for its reply. */
+static pthread_mutex_t syncMu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
   uintptr_t seq;
   char *payload;
@@ -172,6 +175,8 @@ static int h_call(const char *uri, const char *payload, int timeoutMs, char **ou
     if (pthread_cond_timedwait(&s->c, &s->m, &ts) == ETIMEDOUT)
       break;
   if (!s->done) {
+    /* The helper can still dispatch h_one. It owns the context until a late reply
+       arrives. A silent helper is disabled after this one timeout. */
     s->gone = 1;
     pthread_mutex_unlock(&s->m);
     return 0;
@@ -299,11 +304,15 @@ static char *own_call(const char *uri, const char *payload, int timeoutMs) {
     return NULL;
   }
   err_reset(&e);
-  /* only this thread runs the context: the reply is dispatched from here */
+  /* Leave the shared handle available between polls. The main pump can dispatch
+     on_reply too, under callMu. syncMu keeps the reply slot ours throughout. */
   Uint32 t0 = SDL_GetTicks();
   while (!reply.done && SDL_GetTicks() - t0 < (Uint32)timeoutMs)
-    if (!gCtxIter(ctx, 0))
+    if (!gCtxIter(ctx, 0)) {
+      pthread_mutex_unlock(&callMu);
       usleep(2000);
+      pthread_mutex_lock(&callMu);
+    }
   if (!reply.done) {
     fprintf(stderr, "[luna] %s: no answer in %d ms\n", uri, timeoutMs);
     reply.seq++;
@@ -322,7 +331,7 @@ static char *own_call(const char *uri, const char *payload, int timeoutMs) {
 
 /* one call at a time: the answer slot and the context are shared, and callers include worker threads */
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
-  pthread_mutex_lock(&callMu);
+  pthread_mutex_lock(&syncMu);
   char *r = NULL;
   Uint32 t0 = SDL_GetTicks();
   if (helpers()) {
@@ -334,7 +343,7 @@ char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
       pthread_mutex_unlock(&hMu);
     }
     if (st == 1 && !refused(r)) {
-      pthread_mutex_unlock(&callMu);
+      pthread_mutex_unlock(&syncMu);
       return r;
     }
     if (st == 1)
@@ -343,7 +352,9 @@ char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
   int left = timeoutMs - (int)(SDL_GetTicks() - t0);
   if (left < 500)
     left = 500;
+  pthread_mutex_lock(&callMu);
   char *o = own_call(uri, payload, left);
+  pthread_mutex_unlock(&callMu);
   if (o && refused(o))
     log_refused("own handle", uri);
   if (o && (!r || !refused(o))) {
@@ -351,7 +362,7 @@ char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
     r = o;
   } else
     free(o); /* the better of the two answers */
-  pthread_mutex_unlock(&callMu);
+  pthread_mutex_unlock(&syncMu);
   return r;
 }
 int plat_luna_send(const char *uri, const char *payload) {

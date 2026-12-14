@@ -1,60 +1,95 @@
 {
-  "version": "0.4.3",
+  "version": "0.4.4",
   "items": [
     {
       "icon": "g_spark",
-      "title": "Scroll through What’s new",
-      "text": "Use Up and Down or the remote wheel. In Settings › About, you can also read earlier releases."
+      "title": "Look for Nuvio on Home",
+      "text": "The TV tile now says Nuvio. Try saying “Open Nuvio” to your Magic Remote. In Homebrew Channel, the name is still Nuvio Noir."
     },
     {
-      "icon": "g_stack",
-      "title": "Filters from any row",
-      "text": "Press Blue in Discover or an addon catalogue to open Filters. Back cancels your changes and keeps your place."
-    },
-    {
-      "icon": "nav_search",
-      "title": "Find a search again",
-      "text": "Opening a result saves your search on this profile when recent searches are on."
-    },
-    {
-      "icon": "p_subs",
-      "title": "Keep delayed dialogue in sync",
-      "text": "Cached subtitles now respect your timing adjustment if the source stops responding."
-    },
-    {
-      "icon": "p_aud",
-      "title": "Clearer playback labels",
-      "text": "The player recognises stylised audio and video labels, including Atmos, commentary and audio description."
+      "icon": "p_src",
+      "title": "Try again",
+      "text": "If your addons find no streams, select Try again to refresh the list without leaving the episode."
     },
     {
       "icon": "g_sync",
-      "title": "Continue from your phone",
-      "text": "New phone progress can bring a removed title back to Continue Watching without adding it to your Library."
+      "title": "Keep your place",
+      "text": "Switching apps while a video loads no longer replaces your saved position with the start of the video."
     },
     {
-      "icon": "wn_people",
-      "title": "Separate TMDB keys",
-      "text": "A TMDB key from Nuvio stays with its profile. After restarting, Noir waits for that profile to sync before using the key."
+      "icon": "wn_av",
+      "title": "When a video keeps buffering",
+      "text": "If a converted video keeps buffering, Noir can switch back to the original file when your TV can play the audio."
+    },
+    {
+      "icon": "g_bolt",
+      "title": "Home and startup",
+      "text": "Home can open while the TV looks up your language. After 30 seconds without input, a still Home screen redraws less often."
+    },
+    {
+      "icon": "g_phone",
+      "title": "Phone setup",
+      "text": "Your TMDB key and Trakt ID stay out of the URL. Use a trusted network because the phone link still uses local HTTP."
     }
   ],
   "releases": [
+    {
+      "version": "0.4.3",
+      "items": [
+        {
+          "icon": "g_spark",
+          "title": "Scroll through What’s new",
+          "text": "Press Up or Down, or turn the wheel on your remote. Open Settings › About to read older release notes."
+        },
+        {
+          "icon": "g_stack",
+          "title": "Open Filters from any row",
+          "text": "Press Blue in Discover or an addon catalogue. Press Back to cancel your changes and return to the same poster."
+        },
+        {
+          "icon": "nav_search",
+          "title": "Recent searches",
+          "text": "With search history on, opening a result saves the search to your profile."
+        },
+        {
+          "icon": "p_subs",
+          "title": "Subtitle timing",
+          "text": "If the source stops responding, Noir still applies your delay to subtitles it’s already loaded."
+        },
+        {
+          "icon": "p_aud",
+          "title": "Audio and video labels",
+          "text": "The player now reads more stylised labels for video formats, Atmos, commentary and audio description."
+        },
+        {
+          "icon": "g_sync",
+          "title": "Continue Watching",
+          "text": "If you keep watching on your phone, a removed title can return to Continue Watching and stay out of your Library."
+        },
+        {
+          "icon": "wn_people",
+          "title": "TMDB keys by profile",
+          "text": "TMDB keys from Nuvio stay with their profiles. After a restart, Noir waits for your profile to sync before using its key."
+        }
+      ]
+    },
     {
       "version": "0.4.2",
       "items": [
         {
           "icon": "p_subs",
-          "title": "Subtitles through interruptions",
-          "text": "If the source stops responding, Noir keeps showing the lines it has. The controls show “TV subtitles” when webOS takes over."
+          "title": "Subtitles when a source stalls",
+          "text": "Noir keeps showing lines it’s already loaded. If webOS takes over, the controls show “TV subtitles”."
         },
         {
           "icon": "p_src",
           "title": "Resume from another source",
-          "text": "If a server rejects a saved link, automatic playback tries another source and keeps your place."
+          "text": "If a server rejects your saved link, automatic playback tries another source from the same spot."
         },
         {
           "icon": "info",
-          "title": "Time left at a glance",
-          "text": "Open the player controls to see the time remaining and when the video will finish."
+          "title": "When will it finish?",
+          "text": "Open the player controls to see how much time is left and when the video should end."
         }
       ]
     },
@@ -63,18 +98,18 @@
       "items": [
         {
           "icon": "wn_av",
-          "title": "Another way to start a movie",
-          "text": "If the TV cannot start a compatible MKV, MP4 or MOV file, Noir tries the same picture in a different container."
+          "title": "A second try for MKV, MP4 and MOV",
+          "text": "If your TV can’t start a compatible file, Noir tries a different container for the same video."
         },
         {
           "icon": "p_aud",
-          "title": "Check picture and sound",
-          "text": "The player shows the formats reported by webOS. Open the controls to check again after switching audio tracks."
+          "title": "Picture and sound formats",
+          "text": "The player shows the formats webOS detects. After switching audio tracks, open the controls to check again."
         },
         {
           "icon": "info",
-          "title": "Quieter previews",
-          "text": "Previews start muted unless you already chose a volume. Adjust it in Settings › Playback › Preview volume."
+          "title": "Previews are muted by default",
+          "text": "Noir keeps any volume you’ve already set. To change it, go to Settings › Playback › Preview volume."
         }
       ]
     },
@@ -83,43 +118,43 @@
       "items": [
         {
           "icon": "wn_av",
-          "title": "A better Dolby pick",
-          "text": "Noir looks for Dolby Vision with DD+ Atmos for TV speakers and FlexConnect. A File label shows formats the source advertises."
+          "title": "Dolby Vision and Atmos",
+          "text": "For TV speakers and FlexConnect, Noir looks for Dolby Vision with DD+ Atmos. The File label shows the formats the source lists."
         },
         {
           "icon": "g_bolt",
-          "title": "Debrid only, even on resume",
-          "text": "Debrid only blocks P2P playback. If a saved source is a torrent, choose a replacement and keep your place."
+          "title": "Resuming with Debrid only",
+          "text": "The Debrid only setting blocks P2P playback. If your saved source is a torrent, choose another source to keep your place."
         },
         {
           "icon": "p_src",
-          "title": "Less scrolling in Streams",
-          "text": "See cached releases and fewer duplicates in All. Hold OK for the original details. Sources in the player uses the same short labels."
+          "title": "Fewer duplicates in Streams",
+          "text": "The All tab shows cached releases and fewer duplicates. Hold OK for the original listing. The player’s Sources menu uses the same short labels."
         },
         {
           "icon": "p_aud",
-          "title": "See what the TV detects",
-          "text": "Check the playing audio track for Atmos. The controls and the status badge use the TV’s report."
+          "title": "Check for Atmos",
+          "text": "The controls and status badge show whether your TV detects Atmos on the current audio track."
         },
         {
           "icon": "wn_new",
-          "title": "A new look for Home",
-          "text": "Larger artwork, clearer titles and a brighter focus outline help you follow the remote across a shelf."
+          "title": "Larger artwork on Home",
+          "text": "Titles are easier to read. A brighter outline marks the current poster as you move along a row."
         },
         {
           "icon": "g_sync",
-          "title": "Less waiting on repeat visits",
-          "text": "Noir reuses recent title details and starts finding sources while it checks what the TV can play."
+          "title": "Faster return to a title",
+          "text": "Noir reuses recent title details and looks for sources while it checks what your TV can play."
         },
         {
           "icon": "g_spark",
-          "title": "Discover by score, genre or year",
-          "text": "Use Discover with your TMDB key. Set a minimum score, vote count or runtime. Noir remembers movie and TV filters separately."
+          "title": "Discover filters",
+          "text": "With a TMDB key, filter by genre or year and set a minimum score, vote count or runtime. Noir saves movie and TV filters separately."
         },
         {
           "icon": "wn_new",
-          "title": "Browse a shelf or revisit a search",
-          "text": "Press Blue on an addon shelf to browse and filter it. Recent searches stay on this profile. Remove one, clear them all or turn history off."
+          "title": "Addon shelves and recent searches",
+          "text": "Press Blue to browse and filter an addon shelf. Each profile has its own search history. Remove one search, clear the list or turn history off."
         }
       ]
     },
@@ -129,37 +164,37 @@
         {
           "icon": "wn_av",
           "title": "Best for this TV",
-          "text": "Find a source that fits your picture and sound setup, with the supported formats shown before you play."
+          "text": "Noir suggests a source for your TV and sound system. You can see supported formats before you press Play."
         },
         {
           "icon": "p_src",
           "title": "Sources by resolution",
-          "text": "Skim shorter rows grouped by resolution. Hold OK on a row to see its full details."
+          "text": "Sources now appear in shorter rows, grouped by resolution. Hold OK on a row for the full listing."
         },
         {
           "icon": "p_subs",
-          "title": "Clearer track menus",
-          "text": "See audio languages and commentary, and spot forced and SDH subtitles more easily."
+          "title": "Audio and subtitle menus",
+          "text": "Audio tracks show the language and flag commentary. Subtitle tracks now show forced and SDH labels."
         },
         {
           "icon": "g_bolt",
-          "title": "Faster Play",
-          "text": "Source lookups and skip times can start while you’re reading a title or choosing an episode."
+          "title": "Less waiting after you press Play",
+          "text": "While you read about a title or choose an episode, Noir can start looking up sources and skip times."
         },
         {
           "icon": "info",
           "title": "Playback diagnostics",
-          "text": "See the TV’s Dolby Vision report and the app’s Atmos declaration. Open Playback diagnostics for more detail."
+          "text": "See which Dolby Vision mode your TV reports and what Noir tells it about Atmos. Open Playback diagnostics for details."
         },
         {
           "icon": "g_sync",
           "title": "Nuvio sync status",
-          "text": "In Settings › Account, see when your library last synced, what’s waiting, and use Sync now to retry."
+          "text": "Settings › Account shows when your Library last synced and which changes are pending. Select Sync now to try again."
         },
         {
           "icon": "g_spark",
           "title": "OLED idle dim",
-          "text": "The interface dims and shifts during idle time. Change the delay in Settings › Appearance."
+          "text": "The interface dims and shifts when idle. Set the delay in Settings › Appearance."
         }
       ]
     },
@@ -169,42 +204,42 @@
         {
           "icon": "g_phone",
           "title": "Remote diagnostics",
-          "text": "Share live playback status and scrubbed logs with a watcher on your home network for 2 or 8 hours."
+          "text": "For 2 or 8 hours, a watcher on your home network can read live playback status and scrubbed logs."
         },
         {
           "icon": "wn_new",
           "title": "Nuvio Noir",
-          "text": "Better Stremio's look, rebuilt for the LG C6. A new icon, and a quiet interface with no clicks."
+          "text": "Noir uses Better Stremio’s interface, rebuilt for the LG C6 with a new icon and silent menus."
         },
         {
           "icon": "wn_people",
-          "title": "Nuvio first",
-          "text": "Sign in with your Nuvio account from your phone or a QR code. Stremio sign-in is still there."
+          "title": "Nuvio sign-in comes first",
+          "text": "Use your phone or scan the QR code to sign in with Nuvio. You can still sign in with Stremio."
         },
         {
           "icon": "wn_av",
           "title": "Dolby Vision + Atmos",
-          "text": "The TV is told when a track is DD+ Atmos, and Dolby Vision with Atmos ranks first. Settings › Audio › Sound system."
+          "text": "Noir ranks Dolby Vision with Atmos first and tells your TV when a track has DD+ Atmos. Choose your setup in Settings › Audio › Sound system."
         },
         {
           "icon": "g_sync",
-          "title": "Safer sync",
-          "text": "Phone removals win over TV edits that were already waiting. Save, replay or mark watched again on the TV to sync a new edit."
+          "title": "Removing titles on your phone",
+          "text": "Removing a title on your phone overrides pending TV edits. To sync a new edit on the TV, save it, replay it or mark it as watched again."
         },
         {
           "icon": "wn_people",
           "title": "Profile PINs",
-          "text": "Noir checks profile locks before opening Home. If the check fails, retry or select a profile to enter its PIN."
+          "text": "Noir checks profile locks before opening Home. If the check fails, try again or choose a profile and enter its PIN."
         },
         {
           "icon": "g_phone",
           "title": "Logs stay on your TV",
-          "text": "Share logs opens a temporary page on your home Wi-Fi. Nothing is uploaded."
+          "text": "Select Share logs to open a temporary page on your home Wi-Fi. Nothing is uploaded."
         },
         {
           "icon": "info",
           "title": "This TV",
-          "text": "Your display, sound and system support, in Settings › About."
+          "text": "Go to Settings › About › This TV to check your TV’s display, sound and system capabilities."
         }
       ]
     }

@@ -1,83 +1,61 @@
 # Roadmap
 
-Nuvio Noir is built on Better Stremio / Origin 3.1.0 for the LG C6 (webOS 26) with LG FlexConnect speakers. Sources
-for this plan: [the Dolby review](reviews/noir2-dolby-review-by-fable.md),
-[nuvio-native research](research/nuvio-native-vs-noir2.md) and [the ecosystem scan](research/ecosystem-scan.md).
+See the [changelog](../CHANGELOG.md) for the latest release.
 
-## In progress for 0.4.4
-
-- Keep phone setup keys out of URLs and save state promptly when the app leaves the foreground.
-- Retry an empty stream list from the episode and improve recovery when a converted stream stalls.
-- Reduce startup waits and idle drawing on TV. Tune high-bitrate reads without changing the preferred Dolby route.
+Nuvio Noir is based on Better Stremio / Origin 3.1.0 and targets the LG C6 (webOS 26) with LG FlexConnect speakers. The [Dolby review](reviews/noir2-dolby-review-by-fable.md), [nuvio-native comparison](research/nuvio-native-vs-noir2.md) and [ecosystem scan](research/ecosystem-scan.md) explain the choices behind this plan.
 
 ## Ways to help
 
-- Check focus and Back on a Magic Remote, particularly in Filters, What’s new and the source list.
-- Report clipped translations with the interface language, screen name and a redacted screenshot.
+- Check where focus lands as you navigate and press Back with a Magic Remote, especially in Filters, What’s new and the source list.
+- If a translation gets cut off, include the interface language, screen name and a screenshot with personal details removed.
 - Compare direct and converted playback using the [TV checklist](DOLBY.md). Include the TV model, firmware and audio output.
 
 See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://github.com/rrishi0309/nuvio-noir/discussions/categories/ideas).
 
 ## Done
-- **0.2.0:**
-  - the rebuild on Better Stremio;
-  - Nuvio sign-in first;
-  - the Dolby Vision + Atmos port, its review fixes, and the Sound system setting;
-  - safer Nuvio sync and decorated-label folding;
-  - local-only logs, This TV, no interface sounds and the new icon.
-- **0.2.1:** Remote diagnostics (off by default, `docs/DIAGNOSTICS.md`) and the fixes from both release reviews.
-- **0.3.0 interface pass:**
-  - Format badges, Best for this TV, and the sound and HDR setup summary.
-  - Sources grouped by resolution, clearer audio and subtitle pickers.
-  - Budgeted source and skip-time prefetch when opening a title or selecting an episode.
-  - Playback format reports and a shortcut to diagnostics.
-  - Per-profile library sync status and retry.
-  - Configurable OLED idle dim.
-- **0.4.0** (from the first C6 session):
-  - Debrid only enforced everywhere, including resume and next episode.
-  - Cross-addon dedupe, cached-first ranking and Dolby badges read from full addon listings.
-  - Addon read retry, TMDB request sharing, Play joining the in-flight lookup, and artwork memory limits.
-  - Native TMDB Discover, catalog filters and sorting, poster ratings, recommendation shelves and recent searches.
-  - TheIntroDB v4, the modern interface pass and the cinematic splash.
-- **0.4.1**
-  - One compatibility retry for readable MKV and MP4/MOV files that fail to start on webOS.
-  - MP4 duration and seeking fixes, safer MKV parsing and conversion for four more audio formats.
-  - Muted previews by default and a shared on/off setting across Playback and For You.
-- **0.4.2**
-  - Prioritize the selected subtitle track and keep cached lines after HTTP failures.
-  - Recover faster from rejected resume links and identify subtitles rendered by the TV.
-  - Show time remaining beside the finish time and AM/PM on the English clock.
-- **0.4.3**
-  - Scroll through release history, open Filters from any catalogue row, and move between seasons with the remote.
-  - Restore navigation after closing Filters, This TV or Remote diagnostics. Save direct searches when history is enabled.
-  - Respect subtitle delays, episode air times and stylised source labels. Keep repeated seek feedback stable.
-  - Isolate imported TMDB keys, restore Continue Watching after new phone progress, and retry failed state writes.
 
-## Then: the C6 session (needs the owner)
-1. Run the session in [DOLBY.md](DOLBY.md):
-   - Direct file vs fMP4 on a profile 5 DD+ Atmos file;
-   - each Atmos declaration setting;
-   - seeking and sync.
-2. Tune Auto from the results. Decide whether ATMOS must be declared, or whether the TV finds JOC by itself.
-3. Measure frame timing and memory on Home and in the player.
-4. Check the current release on the TV for sustained 60 Hz, Play latency, TMDB request counts, memory and FlexConnect output.
+- **0.2.0** rebuilt Noir on Better Stremio and put Nuvio sign-in first. It included the Dolby Vision and Atmos port, fixes from its review and the Sound system setting. We made Nuvio sync safer, normalized stylized source labels and kept logs on the TV. We also added This TV, removed interface sounds and changed the icon.
+- **0.2.1** added Remote diagnostics (off by default, see `docs/DIAGNOSTICS.md`) and fixes from both release reviews.
+- **0.3.0** updated the interface.
+  - Streams grouped sources by resolution and added format badges, Best for this TV and a sound and HDR summary. Audio and subtitle tracks became easier to identify.
+  - Noir started a limited number of source and skip-time lookups when you opened a title or selected an episode.
+  - The player added format reports and a diagnostics shortcut. Settings added per-profile library sync status and retry, plus an adjustable OLED dimming delay.
+- **0.4.0** followed the first C6 session.
+  - **Debrid only** applied everywhere, including resume and the next episode. Noir combined duplicates across addons, ranked cached sources first and read full addon listings for Dolby badges.
+  - Noir retried addon reads, shared TMDB requests and limited artwork memory use. Play reused any source lookup in progress.
+  - We added native TMDB Discover, catalog filters and sorting, poster ratings, recommendation shelves and recent searches. We also updated the interface, added the cinematic splash screen and switched to TheIntroDB v4.
+- **0.4.1** added one retry in a different container for readable MKV, MP4 or MOV files that failed to start on webOS. It fixed MP4 duration and seeking, made MKV parsing safer and added conversion for four more audio formats. Previews defaulted to muted, with one on/off setting for Playback and For You.
+- **0.4.2** prioritized the selected subtitle track, kept cached lines after HTTP failures and identified subtitles rendered by the TV. Noir recovered faster from rejected resume links. The player showed time remaining beside the finish time and added AM and PM to the English clock.
+- **0.4.3** improved remote navigation, playback and sync.
+  - You can now use the remote to scroll through release history, open Filters from any catalog row and move between seasons. Closing Filters, This TV or Remote diagnostics restores navigation. Opening a result directly saves the search when history is enabled.
+  - Noir respects subtitle delays and episode air times, recognizes more stylized source labels and shows the total jump after repeated seek taps.
+  - Imported TMDB keys stay with the active profile. New progress from a phone can restore a title to Continue Watching, and Noir retries failed saves.
+- **[0.4.4](releases/0.4.4.md)** added Try again for empty stream lists and changed the webOS tile to Nuvio. The player protects your position when you switch apps during loading and can recover from repeated buffering. Phone setup keeps credentials out of URLs. Home can open before the TV sends its language settings and redraws less often when idle.
+
+## Next C6 playback test
+
+1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.
+2. Use the results to tune Auto. Check whether the TV detects JOC on its own or needs an explicit ATMOS declaration.
+3. Measure frame timing and memory use on Home and in the player.
+4. Check whether the TV sustains 60 Hz while browsing and how quickly it responds to the first button press after Home has been idle for 30 seconds. Measure the delay after pressing Play, count TMDB requests and check memory use and FlexConnect output.
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
 
 ## 0.5.0
+
 - Show TMDB's approved logo beside the About acknowledgment.
-- Read the panel's real HDR mode and the FlexConnect readback, and compare them with the badge (if an app may read them).
-- Clear foreign Dolby Vision Level 5 offsets in the profile 7 conversion (dovi_tool's crop API).
-- Read `tv.model.edidType` as a DTS hint; actual playback still wins.
-- Minimal `requiredACG` declarations, tested in Developer Mode and through Homebrew Channel. LG makes them mandatory
-  from March 2027.
-- Magic Remote MR26 checks: pointer, wheel, Back, voice typing in the TV keyboard, and wake/resume.
-- Nuvio profiles: rename, delete and avatar from the TV, following Nuvio's own TV app.
+- If apps can read the panel's HDR mode and the FlexConnect output, compare both with the playback badge.
+- During profile 7 conversion, use dovi_tool's crop API to clear only Dolby Vision Level 5 offsets that no longer match the cropped picture.
+- Use `tv.model.edidType` as a hint for DTS support. Give actual playback results priority.
+- Declare only the groups Noir needs in `requiredACG` and test installs through Developer Mode and Homebrew Channel. LG plans to require the field for CLI packaging and Seller Lounge submissions in March 2027.
+- On the MR26 Magic Remote, test the pointer, wheel and Back button. Check voice typing on the TV keyboard and try waking the TV and resuming playback.
+- Let viewers rename and delete Nuvio profiles and change avatars on the TV, as in Nuvio's own TV app.
 
 ## Keeping up with Better Stremio
-- See the [December 12 upstream review](research/upstream-0.4.3.md) for the changes included in 0.4.3 and candidates for later testing.
-- The `betterstremio` remote is read-only here. Merge its releases on a branch, keep our identity, privacy and
-  Dolby changes, run CI, then merge.
+
+See [what went into 0.4.3](research/upstream-0.4.3.md) and [which changes from Better Stremio 3.3.0 went into 0.4.4](research/upstream-0.4.4.md).
+
+The `betterstremio` remote is read-only here. Merge each upstream release into a separate branch, preserve Noir's identity, privacy and Dolby changes, then run CI before merging into the main branch.
 
 ## Later, only if needed
-- A buffer-feed player that hands the TV's player elementary streams directly (as Kodi for webOS and nuvio-native
-  do). Weeks of device work, and not needed on webOS 26.
+
+Kodi for webOS and nuvio-native feed elementary streams directly to the TV's player. Adding this kind of buffer-based playback would take weeks of work on the TV. We don't need it on webOS 26.

@@ -19,6 +19,26 @@ int main(void) {
   assert(pace_missed(31, 20) == 1);
   assert(pace_missed(60, 20) == 2);
   assert(pace_missed(100, 0) == 0);
+  PaceHome home = { .home = 1, .appIdle = 30, .inputIdle = 30 };
+  assert(pace_home_idle(home));
+  home.appIdle = 29.99;
+  assert(!pace_home_idle(home));
+  home.appIdle = 45;
+  home.inputIdle = 0; /* pointer or key up between frames */
+  assert(!pace_home_idle(home));
+  home.inputIdle = 45;
+  home.home = 0;
+  assert(!pace_home_idle(home));
+  home.home = 1;
+  int *blockers[] = { &home.overlay, &home.moving, &home.video, &home.pictures, &home.probing };
+  for (unsigned i = 0; i < sizeof blockers / sizeof blockers[0]; i++) {
+    *blockers[i] = 1;
+    assert(!pace_home_idle(home));
+    *blockers[i] = 0;
+    assert(pace_home_idle(home));
+  }
+  assert(pace_idle_wait_ms(0) == 33 && pace_idle_wait_ms(17) == 16);
+  assert(!pace_idle_wait_ms(33) && !pace_idle_wait_ms(1000));
   assert(pace_for_video(60, 25) == 50);
   assert(pace_for_video(60, 50) == 50);
   assert(pace_for_video(60, 23.976f) == 60);

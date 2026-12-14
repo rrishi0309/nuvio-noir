@@ -195,6 +195,8 @@ void sb_streams_warm(const char *type, const char *vid);
 void sb_streams_warm_clear(void); /* leave the detail target; foreground readers keep their requests */
 unsigned sb_streams_warm_version(void);
 unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud);
+/* Explicit retry after an empty result: discard any prefetched answer for this video. */
+unsigned sb_streams_retry(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud);
 /* a preview's lookup: on the previews' own network lane, 5 s per addon, addons that keep failing left out for a while,
    and cancellable (the card left: what is still out stops) */
 int sb_stream_is_limit(const Stream *s); /* the entry is an addon saying its rate limit is reached */

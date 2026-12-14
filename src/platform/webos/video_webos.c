@@ -99,6 +99,8 @@ static struct {
   int clockSeen; /* #81: a position report came for this session (kept when buffering clears lastCT) */
   char err[160];
   double pos, dur, bufEnd, fps;
+  int timed;
+  double offset; /* this session's time base, independent of the next load being prepared */
   int w, h;
   long bits;
   char hdr[24], scan[24], codec[32];
@@ -130,9 +132,9 @@ static struct {
 static int winX, winY, winW = 1920, winH = 1080;
 static int cropSX = -1, cropSY, cropSW, cropSH, cropDX, cropDY, cropDW, cropDH;
 static int fbX, fbY, fbW, fbH, fbOn; /* video_crop_fallback: for the next video_set_crop only */
-static volatile int noCrop;
+static _Atomic int noCrop;
 static int surfW = 1920, surfH = 1080;
-/* the main thread's own (seek debounce, recovery) */
+/* Seek debounce and replies share mu with the position they describe. */
 static int seekWait;
 static Uint32 seekWaitAt; /* a seek sent, its seekDone not yet seen */
 static double seekTarget = -1;
@@ -643,7 +645,9 @@ static void media_load(const char *payload, unsigned sess) {
 }
 static void apply_plane(void) { /* the window or the crop, now (after the bind, or on the "playing" event) */
   if (expWin[0]) {
+    pthread_mutex_lock(&mu);
     SDL_Rect org = { 0, 0, S.w > 0 ? S.w : 1920, S.h > 0 ? S.h : 1080 };
+    pthread_mutex_unlock(&mu);
     if (cropSX >= 0 && sdlExpCrop) {
       SDL_Rect src = { cropSX, cropSY, cropSW, cropSH }, dst = to_surface(cropDX, cropDY, cropDW, cropDH);
       if (sdlExpCrop(expWin, &org, &src, &dst))
@@ -854,7 +858,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   if (strstr(p, "bufferRange")) {
     double e = num_of(p, "\"endTime\":");
     if (e >= 0)
-      S.bufEnd = e + (timed.on ? timed.off : 0);
+      S.bufEnd = e + S.offset;
   }
   if (strstr(p, "bufferingStart")) {
     if (S.st == VID_PLAYING || S.st == VID_LOADING)
@@ -892,6 +896,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   }
   if (strstr(p, "seekDone")) {
     seekRefusedTries = 0;
+    seekRetryAt = 0;
     seekWait = 0;
   }
   if (strstr(p, "errorText") && !strstr(p, "\"No Error\"")) {
@@ -930,11 +935,9 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     int wait =
         seekWait && SDL_GetTicks() - seekWaitAt < 8000; /* (a seek on its way: the old place may still be reported) */
     if (v >= 0 && seekTarget < 0 && !wait) {
-      v /= 1000.0;
+      v = v / 1000.0 + S.offset;
       if (hold && S.st != VID_BUFFERING && lastCT >= 0 && v - lastCT > 0.05 && v - lastCT < 2)
         hold = 0; /* the picture runs again (moving on as playback does, not a jump) */
-      if (timed.on)
-        v += timed.off;
       lastCT = v;
       S.clockSeen = 1;
       S.pos = v;
@@ -943,9 +946,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   }
   {
     double v = num_of(p, "\"duration\":");
-    if (timed.on)
-      S.dur = timed.dur;
-    else if (v > 0)
+    if (!S.timed && v > 0)
       S.dur = v / 1000.0;
   }
   pthread_mutex_unlock(&mu);
@@ -1118,7 +1119,7 @@ static void silent_ask(unsigned ses, const char *mid) {
 #define SS_REGISTER "luna://com.webos.service.tvpower/power/registerScreenSaverRequest"
 /* 1: the media handle may not reach the power service (a developer-mode role lets com.webos.media.client.*
    names talk to com.webos.media only): video_pump asks again through the app's own luna handle */
-static volatile int ssRefused;
+static _Atomic int ssRefused;
 static bool on_screensaver(LSHandle *h, LSMessage *m, void *u) {
   (void)h;
   (void)u;
@@ -1275,12 +1276,12 @@ static void stop_session(void) {
   S.atmosHint.idx = -1;
   S.dolby.sourceAt = S.dolby.audioAt = S.dolby.firstDolbyAt = -1;
   lastCT = -1;
-  pthread_mutex_unlock(&mu);
   seekTarget = -1;
   seekRefusedTries = 0;
   seekRetryAt = 0;
   seekWait = 0;
   hold = 0;
+  pthread_mutex_unlock(&mu);
   if (mid[0])
     media_unload(mid);
 }
@@ -1297,6 +1298,40 @@ static int take_silent_next(void) {
   silentNext = 0;
   pthread_mutex_unlock(&mu);
   return r;
+}
+/* The stream address can contain arbitrary playlist or add-on text. Encode every string and only send a
+   complete request, including when JSON escaping expands an address past the size of the URL buffer. */
+static char *load_json(void) {
+  char *out = NULL;
+  cJSON *root = cJSON_CreateObject();
+  cJSON *payload = cJSON_AddObjectToObject(root, "payload");
+  if (!payload)
+    goto done;
+  if (!strncmp(url, "http://127.0.0.1:", 17) && strstr(url, "/h/") &&
+      (strstr(url, "/master.m3u8") || (!acb && strstr(url, "/index.m3u8"))) &&
+      !cJSON_AddStringToObject(payload, "mediaTransportType", "HLS"))
+    goto done;
+  cJSON *opt = cJSON_AddObjectToObject(payload, "option");
+  if (!opt)
+    goto done;
+  if (loadStart > 0 && loadStart <= 7 * 86400.0) {
+    cJSON *tx = cJSON_AddObjectToObject(opt, "transmission");
+    cJSON *time = cJSON_AddObjectToObject(tx, "playTime");
+    if (!time || !cJSON_AddNumberToObject(time, "start", (long)(loadStart * 1000)))
+      goto done;
+    fprintf(stderr, "[video] load asks to start at %.0f s\n", loadStart);
+  }
+  if (!cJSON_AddTrueToObject(opt, "useSeekableRanges") || !cJSON_AddStringToObject(opt, "appId", SB_APP_ID))
+    goto done;
+  cJSON *buffer = cJSON_AddObjectToObject(opt, "bufferControl");
+  if (!buffer || !cJSON_AddFalseToObject(buffer, "userBufferCtrl") ||
+      !cJSON_AddStringToObject(opt, "windowId", expWin[0] ? expWin : "window_id_dummy") ||
+      !cJSON_AddStringToObject(root, "uri", url) || !cJSON_AddStringToObject(root, "type", "media"))
+    goto done;
+  out = cJSON_PrintUnformatted(root);
+done:
+  cJSON_Delete(root);
+  return out;
 }
 static void start_load(int requireMute) {
   if (!ready && !video_init(NULL)) {
@@ -1325,48 +1360,40 @@ static void start_load(int requireMute) {
   S.st = pauseWanted ? VID_PAUSED : VID_LOADING;
   S.curTxt = -1;
   if (timed.on) {
-    S.pos = timed.off;
+    S.timed = 1;
+    S.pos = S.offset = timed.off;
     S.dur = timed.dur;
   }
   pthread_mutex_unlock(&mu);
   unsigned mine = session;
   cropSX = -1;
   noCrop = 0;
-  char payload[8192 + 512];
-  const char *win = expWin[0] ? expWin : "window_id_dummy";
-  char startOpt[80] = "";
-  if (loadStart > 0 && loadStart <= 7 * 86400.0) {
-    snprintf(startOpt, sizeof startOpt, "\"transmission\":{\"playTime\":{\"start\":%ld}},", (long)(loadStart * 1000));
-    fprintf(stderr, "[video] load asks to start at %.0f s\n", loadStart);
-  }
-  const char *transport = "";
-  if (!strncmp(url, "http://127.0.0.1:", 17) && strstr(url, "/h/") &&
-      (strstr(url, "/master.m3u8") || (!acb && strstr(url, "/index.m3u8"))))
-    transport = "\"mediaTransportType\":\"HLS\",";
-  int n = snprintf(
-      payload, sizeof payload,
-      "{\"payload\":{%s\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\",\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"%s\",\"type\":\"media\"}",
-      transport, startOpt, SB_APP_ID, win, url);
-  if (n >= (int)sizeof payload) {
-    pthread_mutex_lock(&mu);
-    S.st = VID_ERROR;
-    S.error = 1;
-    snprintf(S.err, sizeof S.err, "address too long");
-    pthread_mutex_unlock(&mu);
+  char *payload = load_json();
+  if (!payload) {
+    load_failed(mine, "out of memory");
     return;
   }
   if (expWin[0])
     apply_plane(); /* the exported window gets its frame and place before the load */
   media_load(payload, mine);
+  cJSON_free(payload);
 }
 void video_buffer_ahead(int secs) { /* (this player buffers on its own) */
   (void)secs;
+}
+static void address_too_long(void) {
+  take_silent_next();
+  video_unload();
+  load_failed(session, "address too long");
 }
 void video_load(const char *u) {
   pauseWanted = 0;
   resume.on = 0;
   timed.on = 0;
-  snprintf(url, sizeof url, "%s", u ? u : "");
+  if ((size_t)snprintf(url, sizeof url, "%s", u ? u : "") >= sizeof url) {
+    address_too_long();
+    return;
+  }
   start_load(take_silent_next());
 }
 int video_load_at(const char *u, double sec) {
@@ -1395,8 +1422,11 @@ void video_load_timed_at(const char *base, double durSec, double start, int paus
   timed.on = 1;
   timed.off = start;
   timed.dur = durSec;
-  snprintf(timed.base, sizeof timed.base, "%s", base);
-  snprintf(url, sizeof url, "%s?t=%.3f", base, start);
+  if ((size_t)snprintf(timed.base, sizeof timed.base, "%s", base) >= sizeof timed.base ||
+      (size_t)snprintf(url, sizeof url, "%s?t=%.3f", base, start) >= sizeof url) {
+    address_too_long();
+    return;
+  }
   start_load(take_silent_next());
 }
 int video_take_load_error(unsigned *gen, char *txt, int cap) {
@@ -1507,24 +1537,47 @@ void video_pause(void) {
 }
 /* presses add up: the shown position moves at once, the pipeline gets one seek 350 ms after the last (four
    seeks in under a second were followed by a dead pipeline) */
-void video_seek(double sec) {
+static void schedule_seek(double sec, Uint32 delay) {
   if (sec < 0)
     sec = 0;
   pthread_mutex_lock(&mu);
   S.pos = sec;
   posAt = SDL_GetTicks() / 1000.0;
   hold_on();
-  pthread_mutex_unlock(&mu);
   seekTarget = sec;
-  seekAt = SDL_GetTicks() + 350;
+  seekAt = SDL_GetTicks() + delay;
+  seekRetryAt = 0;
+  seekRefusedTries = 0;
+  pthread_mutex_unlock(&mu);
+}
+void video_seek(double sec) {
+  schedule_seek(sec, 350);
 }
 void video_seek_now(double sec) {
-  video_seek(sec);
-  seekAt = SDL_GetTicks();
+  schedule_seek(sec, 0);
 }
-static void seek_now(double sec) {
+/* Claim the pending seek and arm its wait in one critical section. A clock event between those
+   steps would otherwise replace the requested position with the old one. */
+static void pump_seek(double sec) {
+  pthread_mutex_lock(&mu);
+  Uint32 now = SDL_GetTicks();
+  if (seekTarget >= 0) {
+    if (!SDL_TICKS_PASSED(now, seekAt)) {
+      pthread_mutex_unlock(&mu);
+      return;
+    }
+    sec = seekTarget;
+    seekTarget = -1;
+  } else if (sec < 0) {
+    if (!seekRetryAt || !SDL_TICKS_PASSED(now, seekRetryAt)) {
+      pthread_mutex_unlock(&mu);
+      return;
+    }
+    sec = pos_now();
+    fprintf(stderr, "[video] seek refused: again (%d)\n", seekRefusedTries);
+  }
+  seekRetryAt = 0;
   if (timed.on) { /* the stream starts again from there, with the tracks it had */
-    pthread_mutex_lock(&mu);
     int aud = S.curAud, txt = S.curTxt, requireMute = S.muteGate;
     resume.audioSelected = S.audioSelected;
     resume.atmosHint = S.atmosHint;
@@ -1541,9 +1594,8 @@ static void seek_now(double sec) {
     return;
   }
   seekWait = 1;
-  seekWaitAt = SDL_GetTicks();
+  seekWaitAt = now;
   char mid[64];
-  pthread_mutex_lock(&mu);
   snprintf(mid, sizeof mid, "%s", S.mediaId);
   pthread_mutex_unlock(&mu);
   if (!mid[0])
@@ -1594,7 +1646,11 @@ VidState video_state(void) {
   return s;
 }
 const char *video_error(void) {
-  return S.err;
+  static _Thread_local char copy[sizeof S.err];
+  pthread_mutex_lock(&mu);
+  snprintf(copy, sizeof copy, "%s", S.err);
+  pthread_mutex_unlock(&mu);
+  return copy;
 }
 int video_error_code(void) {
   pthread_mutex_lock(&mu);
@@ -1616,13 +1672,22 @@ int video_rate_supported(void) {
   return 0;
 }
 int video_settling(void) {
-  return seekTarget >= 0 || (seekWait && SDL_GetTicks() - seekWaitAt < 8000);
+  pthread_mutex_lock(&mu);
+  int settling = seekTarget >= 0 || (seekWait && SDL_GetTicks() - seekWaitAt < 8000);
+  pthread_mutex_unlock(&mu);
+  return settling;
 }
 int video_width(void) {
-  return S.w;
+  pthread_mutex_lock(&mu);
+  int w = S.w;
+  pthread_mutex_unlock(&mu);
+  return w;
 }
 int video_height(void) {
-  return S.h;
+  pthread_mutex_lock(&mu);
+  int h = S.h;
+  pthread_mutex_unlock(&mu);
+  return h;
 }
 float video_frame_rate(void) {
   pthread_mutex_lock(&mu);
@@ -1648,7 +1713,10 @@ void video_codec(char *out, int cap) {
   pthread_mutex_unlock(&mu);
 }
 int video_audio_unsupported(void) {
-  return S.audioUnsup;
+  pthread_mutex_lock(&mu);
+  int unsupported = S.audioUnsup;
+  pthread_mutex_unlock(&mu);
+  return unsupported;
 }
 int video_audio_tracks(VidTrack *out, int max) {
   pthread_mutex_lock(&mu);
@@ -1889,25 +1957,15 @@ void video_pump(void) {
   }
   if (txtPending != -2 && loaded && !resume.on)
     video_select_text(txtPending);
+  double resumeAt = -1;
   if (resume.on && loaded) { /* tracks first, then the position: a track change restarts the decode */
     resume.on = 0;
     if (resume.audioSelected)
       video_select_audio(resume.aud);
     if (resume.txt >= 0)
       video_select_text(resume.txt);
-    if (resume.at > 1) {
-      seek_now(resume.at);
-    }
+    if (resume.at > 1)
+      resumeAt = resume.at;
   }
-  if (seekTarget >= 0 && SDL_TICKS_PASSED(SDL_GetTicks(), seekAt)) {
-    double t = seekTarget;
-    seekTarget = -1;
-    seek_now(t);
-  }
-  if (seekRetryAt && SDL_TICKS_PASSED(SDL_GetTicks(), seekRetryAt)) {
-    seekRetryAt = 0;
-    double t = video_time();
-    fprintf(stderr, "[video] seek refused: again (%d)\n", seekRefusedTries);
-    seek_now(t);
-  }
+  pump_seek(resumeAt);
 }

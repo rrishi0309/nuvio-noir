@@ -4433,6 +4433,11 @@ static int first_cards(Board *b, int nrows) {
   }
   return seen && got >= want;
 }
+int board_home_still(void) {
+  const Board *b = &boards[0];
+  return SCR == SCR_HOME && b->built && b->n && !b->featAt && !b->heroPending && b->heroPhase == HP_IDLE &&
+         app_now() - b->billSwitch >= 0.45 && app_now() - b->remAt >= 0.45;
+}
 int board_home_ready(void) {
   Board *b = &boards[0];
   if (!first_cards(b, 2))

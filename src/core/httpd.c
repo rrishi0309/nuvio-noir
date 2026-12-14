@@ -27,7 +27,6 @@
 #define MSG_NOSIGNAL 0 /* the Mac: SO_NOSIGPIPE on each socket instead */
 #endif
 #define IDLE_SEC (15 * 60)
-#define COL_MAX (2 * 1024 * 1024) /* an export (the size of the largest seen is 185 KB) */
 #define MAX_REQ 4096 /* a request line and its headers; anything longer is not one of ours */
 #define MAX_CONN 8
 #define MAX_PENDING 24
@@ -60,8 +59,8 @@ static const struct {
   int post;
 } phoneActions[] = {
   { "/q", PHONE_SEARCH, 0 },
-  { "/tmdb/set", PHONE_TMDB, 0 },
-  { "/trakt/set", PHONE_TRAKT, 0 },
+  { "/tmdb/set", PHONE_TMDB, 1 },
+  { "/trakt/set", PHONE_TRAKT, 1 },
   { "/collections/set", PHONE_COLLECTIONS, 1 },
   { "/collections/clear", PHONE_COLLECTIONS, 1 },
 };
@@ -312,7 +311,7 @@ static void tmdb_page(Buf *b) {
   js(b, pt("Checking\xe2\x80\xa6"));
   b_s(b,
       ";var x=new XMLHttpRequest();"
-      "x.open(\"GET\",location.pathname+\"/set?key=\"+encodeURIComponent(k.value.trim()));x.onload=function(){s.textContent=x.status===204?");
+      "x.open(\"POST\",location.pathname+\"/set\");x.onload=function(){s.textContent=x.status===204?");
   js(b, pt("Saved. You can close this page."));
   b_s(b, ":x.status===503?");
   js(b, pt("TMDB didn\xe2\x80\x99t answer the TV. Its internet provider may block TMDB: try again in a moment, or set "
@@ -322,7 +321,7 @@ static void tmdb_page(Buf *b) {
   b_s(b, ";};"
          "x.onerror=function(){s.textContent=");
   js(b, pt("Can\xe2\x80\x99t reach the TV"));
-  b_s(b, ";};x.send();};</script></body></html>");
+  b_s(b, ";};x.send(k.value.trim());};</script></body></html>");
 }
 static void trakt_page(Buf *b) {
   head(b, pt("Ratings and reviews"));
@@ -351,7 +350,7 @@ static void trakt_page(Buf *b) {
   js(b, pt("Checking\xe2\x80\xa6"));
   b_s(b,
       ";var x=new XMLHttpRequest();"
-      "x.open(\"GET\",location.pathname+\"/set?key=\"+encodeURIComponent(k.value.trim()));x.onload=function(){s.textContent=x.status===204?");
+      "x.open(\"POST\",location.pathname+\"/set\");x.onload=function(){s.textContent=x.status===204?");
   js(b, pt("Saved. You can close this page."));
   b_s(b, ":x.status===503?");
   js(b, pt("The TV could not reach Trakt. Try again in a moment."));
@@ -362,7 +361,7 @@ static void trakt_page(Buf *b) {
   b_s(b, ";};"
          "x.onerror=function(){s.textContent=");
   js(b, pt("Can\xe2\x80\x99t reach the TV"));
-  b_s(b, ";};x.send();};</script></body></html>");
+  b_s(b, ";};x.send(k.value.trim());};</script></body></html>");
 }
 
 /* Collections: paste an export or pick its file; it is checked here, and the main thread takes it in */
@@ -430,8 +429,29 @@ static int wait_socket(int fd, short events, double deadline) {
       return 0;
   }
 }
-static void col_set(int fd, const char *got, size_t have, long want, const char *token, double deadline) {
-  if (want <= 0 || want > COL_MAX) {
+/* Finish a single text upload within the original request deadline, including bytes read with the headers. */
+static int read_body(const HttpRequest *request, char *out, size_t cap) {
+  if (request->contentLength <= 0 || (size_t)request->contentLength >= cap)
+    return 0;
+  size_t want = (size_t)request->contentLength, n = request->got - request->bodyAt;
+  if (n > want)
+    return 0;
+  memcpy(out, request->bytes + request->bodyAt, n);
+  while (n < want && wait_socket(request->fd, POLLIN, request->deadline)) {
+    ssize_t r = recv(request->fd, out + n, want - n, MSG_DONTWAIT);
+    if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+      continue;
+    if (r <= 0)
+      return 0;
+    n += (size_t)r;
+  }
+  out[n] = 0;
+  return n == want && !memchr(out, 0, n);
+}
+static void col_set(const HttpRequest *request, const char *token) {
+  int fd = request->fd;
+  long want = request->contentLength;
+  if (want <= 0 || want > COL_MAX_BYTES) {
     reply(fd, want > 0 ? 413 : 400, NULL, NULL, 0);
     return;
   }
@@ -440,21 +460,9 @@ static void col_set(int fd, const char *got, size_t have, long want, const char 
     reply(fd, 500, NULL, NULL, 0);
     return;
   }
-  size_t n = have > (size_t)want ? (size_t)want : have;
-  memcpy(t, got, n);
-  while (n < (size_t)want && wait_socket(fd, POLLIN, deadline)) {
-    ssize_t r = recv(fd, t + n, (size_t)want - n, MSG_DONTWAIT);
-    if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
-      continue;
-    if (r <= 0)
-      break;
-    n += (size_t)r;
-  }
-  t[n] = 0;
-  ColSet s;
-  int ok = n == (size_t)want && !memchr(t, 0, n) && !too_deep(t) && col_parse_text(t, &s) > 0;
-  if (ok)
-    col_free(&s);
+  ColSet s = { 0 };
+  int ok = read_body(request, t, (size_t)want + 1) && !too_deep(t) && col_parse_text(t, &s) > 0;
+  col_free(&s);
   if (!ok) {
     free(t);
     reply(fd, 400, NULL, NULL, 0);
@@ -610,7 +618,7 @@ static int parse_headers(HttpRequest *request, const char *end) {
         v++;
       const char *digit = v;
       for (; v < eol && *v >= '0' && *v <= '9'; v++)
-        if (request->contentLength <= COL_MAX)
+        if (request->contentLength <= COL_MAX_BYTES)
           request->contentLength = request->contentLength * 10 + *v - '0';
       if (v == digit)
         return 0;
@@ -717,8 +725,7 @@ static void handle(HttpRequest *request) {
   }
   pthread_mutex_unlock(&mu);
   if (!strcmp(rest, "/collections/set")) {
-    col_set(fd, req + request->bodyAt, request->got - request->bodyAt, request->contentLength, token,
-            request->deadline);
+    col_set(request, token);
     return;
   }
   if (!strcmp(rest, "/collections/clear")) {
@@ -735,14 +742,12 @@ static void handle(HttpRequest *request) {
     reply(fd, !allowed ? 404 : allocated ? 204 : 500, NULL, NULL, 0);
     return;
   }
-  if (strcmp(rest, "/q") && strcmp(rest, "/tmdb/set") && strcmp(rest, "/trakt/set")) {
-    pthread_mutex_lock(&mu);
-    hits++;
-    pthread_mutex_unlock(&mu);
-  } /* a code was opened */
-  if (!strcmp(rest, "/tmdb/set") || !strcmp(rest, "/trakt/set")) {
+  if (post && (purpose == PHONE_TMDB || purpose == PHONE_TRAKT)) {
     char key[1024];
-    qparam(q, "key", key, sizeof key);
+    if (q || !read_body(request, key, sizeof key) || !key[strspn(key, " \t\r\n\v\f")]) {
+      reply(fd, 400, NULL, NULL, 0);
+      return;
+    }
     pthread_mutex_lock(&mu);
     int allowed = phone_valid(purpose, token);
     int (*fn)(const char *) = purpose == PHONE_TMDB ? keyFn : traktFn;
@@ -767,6 +772,7 @@ static void handle(HttpRequest *request) {
   }
   Buf b = { 0 };
   pthread_mutex_lock(&mu);
+  hits++; /* a code was opened */
   if (!strcmp(rest, "/tmdb"))
     tmdb_page(&b);
   else if (!strcmp(rest, "/trakt"))

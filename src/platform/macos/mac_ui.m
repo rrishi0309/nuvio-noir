@@ -9,11 +9,11 @@
 #include <string.h>
 #include "platform/plat.h"
 #include "core/app.h"
+#include "screens/settings.h"
 #include "core/i18n.h"
 #include "ui/tedit.h"
 
 #define HELP_URL "https://github.com/rrishi0309/nuvio-noir"
-#define ISSUES_URL "https://github.com/rrishi0309/nuvio-noir/issues"
 
 static int queue[16], qn;
 static void push(int cmd) {
@@ -49,7 +49,7 @@ static NSString *S(const char *en) {
   plat_open_url(HELP_URL);
 }
 - (void)issue:(id)sender {
-  plat_open_url(ISSUES_URL);
+  plat_open_url(SB_REPORT_URL);
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
   if (item.action == @selector(settings:))

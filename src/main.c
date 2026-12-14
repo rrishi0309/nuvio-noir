@@ -305,6 +305,10 @@ static int vsyncOn
 #include "core/stremio.h"
 #include "core/sync.h"
 #include "screens/board.h"
+#if SB_WEBOS || SB_TPK || defined(__ANDROID__)
+#define SB_TV_IDLE 1
+#include "screens/saver.h"
+#endif
 #include "screens/login.h"
 #include "screens/detail.h"
 #include "screens/similar.h"
@@ -1080,8 +1084,13 @@ int main(int argc, char **argv) {
 #endif
   unsigned cancelEv = plat_touch_cancel_event();
 #if SB_TV_PACER
-  int sampling = 0, hzState = -1;
+  int sampling = 0, hzState = -1, curHz = 60;
   Uint32 hzNext = 0;
+#endif
+#if SB_TV_IDLE
+  const int allowIdle = !script && !shot && !stress_on() && !scrollin_on() && !fill_on() && !getenv("SB_BENCH") &&
+                        !getenv("SB_IDLE_OFF") && !getenv("SB_HZ") && !getenv("SB_PACE");
+  int tvIdle = 0;
 #endif
   const int presentLog = getenv("SB_PRESENT_LOG") != NULL;
   const double perfMs = presentLog ? 1000.0 / SDL_GetPerformanceFrequency() : 0;
@@ -1455,6 +1464,10 @@ int main(int argc, char **argv) {
       SDL_WaitEventTimeout(NULL, 75);
       continue;
     }
+#if SB_WEBOS
+    if (plat_take_locale_change() && i18n_refresh_tv_lang())
+      settings_reload_language("auto");
+#endif
 #if SB_WINDOWED
     if (plat_text_input() && !SDL_IsTextInputActive())
       SDL_StartTextInput(); /* (the sign-in page stops it when a field closes) */
@@ -1481,6 +1494,9 @@ int main(int argc, char **argv) {
 #endif
     Uint32 now = SDL_GetTicks();
     if (wasAway) {
+#if SB_TV_IDLE
+      inputAt = now / 1000.0;
+#endif
       resumeAt = now + 1000;
       wasAway = 0;
     }
@@ -1607,7 +1623,7 @@ int main(int argc, char **argv) {
     } /* development: play a stream straight away */
     /* a phone at rest (no finger, nothing scrolling or loading, no film, nothing pressed for 1.5 s): the screen keeps
        its last frame and the loop waits for input, drawing twice a second for what arrives by itself (a row, a picture
-       asked for by that draw brings the full rate back until it is in). A TV and a scripted run draw every frame */
+       asked for by that draw brings the full rate back until it is in). */
     int presentFrame = presentLog;
     if (form_touch() && !script && !shot) {
       static Uint32 lastDraw;
@@ -1628,6 +1644,9 @@ int main(int argc, char **argv) {
       }
       lastDraw = SDL_GetTicks();
     }
+#if SB_TV_IDLE
+    unsigned movesBefore = anim_moves;
+#endif
     Uint32 tCpu0 = SDL_GetTicks();
     text_frame_begin();
     app_tick(dt);
@@ -1748,6 +1767,28 @@ int main(int argc, char **argv) {
     if (glFinishDev)
       glFinish();
     Uint64 tG1 = SDL_GetPerformanceCounter();
+#if SB_TV_IDLE
+    /* Decide after tick and draw, when new animations and image requests are visible.
+       Leave pace_period() alone: trailers, slides and motion use the panel clock. */
+    int idle = 0;
+    if (allowIdle && !form_touch() && app_idle() >= PACE_IDLE_SECONDS && SCR == SCR_HOME) {
+      int q, waiting;
+      img_queue_stats(&q, &waiting);
+      BgtState bs = bgt_state();
+      PaceHome home = {
+        .appIdle = app_idle(), .inputIdle = nowUi - inputAt,
+        .home = app_splash_done && !app_away() && board_home_still(),
+        .overlay = app_overlay || saver_on() || profpanel_is_open(),
+        .moving = movesBefore != anim_moves || app_revealing() || app_ok_down() || (dim.shade > 0 && dim.shade < 0.62f),
+        .video = player_open() || video_state() != VID_IDLE || (bs != BGT_OFF && bs != BGT_GONE),
+        .pictures = q || waiting,
+#if SB_TV_PACER
+        .probing = sampling,
+#endif
+      };
+      idle = pace_home_idle(home);
+    }
+#endif
     if (presentFrame) {
       if (resumeAt && (Sint32)(now - resumeAt) >= 0)
         resumeAt = 0;
@@ -1766,6 +1807,10 @@ int main(int argc, char **argv) {
 #else
       if (!stress_on())
         period = 1000.0 / 60;
+#endif
+#if SB_TV_IDLE
+      if (idle)
+        period = PACE_IDLE_MS;
 #endif
       pace_present_begin(scene, clock, period);
     }
@@ -1789,7 +1834,7 @@ int main(int argc, char **argv) {
 #if SB_TV_PACER
     { /* Sample idle driver swaps alone. A trailer can leave the compositor at
          50 Hz after unload, so recheck a slow reading at a later quiet moment. */
-      static int hzTries, baseHz = 60, curHz = 60, follow, slowChecks;
+      static int hzTries, baseHz = 60, follow, slowChecks;
       static Uint64 hzLast;
       static float hzIv[60];
       static int hzN;
@@ -1931,6 +1976,25 @@ int main(int argc, char **argv) {
     accSwap += tSwap - tCpu1;
     accN++;
     Uint64 presentWait = presentFrame ? SDL_GetPerformanceCounter() : 0;
+#if SB_TV_IDLE
+#if SB_TV_PACER
+    if (sampling) /* a new probe may have started at this swap */
+      idle = 0;
+    if (tvIdle && !idle)
+      pace_set_hz(curHz); /* re-anchor the regular clock without counting the idle gap as a late frame */
+#endif
+    if (idle != tvIdle) {
+      tvIdle = idle;
+      fprintf(stderr, "[pace] %s\n", idle ? "Home idle, 33 ms frames" : "Home awake");
+    }
+    if (idle) {
+      /* Replace the regular wait. NULL leaves the waking event for SDL_PollEvent.
+         The next loop still runs every pump and takes dt from the last real frame. */
+      int ms = pace_idle_wait_ms(SDL_GetTicks() - tEv0);
+      if (ms)
+        SDL_WaitEventTimeout(NULL, ms);
+    } else
+#endif
 #if !SB_TV_PACER
     if (stress_on())
       pace_wait((double)(tSwap - tCpu0) + accPreFrame);

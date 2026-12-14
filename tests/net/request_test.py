@@ -1,5 +1,6 @@
 """Local transport failures and TMDB traffic counts through the production HTTP paths."""
 
+import gzip
 import json
 import os
 import socket
@@ -70,6 +71,14 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         elif path == "/addon/rate-limit":
             self.reply(429, b"{}")
+        elif path == "/addon/oversize":
+            # The limit applies after content decoding, regardless of wire length.
+            payload = gzip.compress(b"x" * (32 * 1024 * 1024 + 1), compresslevel=1)
+            self.send_response(200)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
         elif path.startswith("/addon/"):
             self.reply(200, whole)
         elif path == "/find/tt10001":
@@ -116,6 +125,8 @@ env = {**os.environ, "NO_PROXY": "*", "no_proxy": "*", "SB_TMDB": base}
 with tempfile.TemporaryDirectory() as folder:
     Path(folder, "tmdb.key").write_text(first_key)
     Path(folder, "cache").mkdir()
+    with Path(folder, "cache/sample").open("wb") as f:
+        f.truncate(32 * 1024 * 1024 + 1)
     subprocess.run([sys.argv[1], base, folder], env=env, check=True, timeout=20)
 with tempfile.TemporaryDirectory() as folder:
     Path(folder, "tmdb.key").write_text("fixture_legacy_key_12345")
@@ -132,6 +143,7 @@ assert seen == {
     ("/addon/partial-stall", "", ""): 1,
     ("/addon/rate-limit", "", ""): 1,
     ("/addon/large", "", ""): 1,
+    ("/addon/oversize", "", ""): 1,
     ("/addon/keep-alive", "", ""): 8,
     ("/account", "", ""): 1,
     ("/find/tt10001", "", first_key): 1,

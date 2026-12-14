@@ -41,7 +41,7 @@ def check(folder, groups):
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tree:
         info, = (m for m in tree.getmembers() if m.name.endswith("/appinfo.json"))
         stored = json.load(tree.extractfile(info))
-        for key in ("id", "version", "main", "requiredPermissions", "requiredACG"):
+        for key in ("id", "version", "title", "appDescription", "main", "requiredPermissions", "requiredACG"):
             if stored.get(key) != meta.get(key):
                 raise RuntimeError("IPK changed " + key)
     site = folder / "feed"

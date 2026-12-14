@@ -1,0 +1,205 @@
+/* Exercise the native backend with a fake Luna service and clock. No TV or SDK. */
+#include "../../src/platform/webos/video_webos.c"
+#include <assert.h>
+
+static Uint32 ticks = 1000;
+static cJSON *request;
+static int seeks, position;
+Uint32 SDL_GetTicks(void) {
+  return ticks;
+}
+const char *store_get(const char *key, const char *def) {
+  (void)key;
+  return def;
+}
+unsigned long plat_luna_subscribe(const char *uri, const char *payload, PlatLunaCb cb, void *ud) {
+  (void)uri;
+  (void)payload;
+  (void)cb;
+  (void)ud;
+  return 0;
+}
+int plat_luna_send(const char *uri, const char *payload) {
+  (void)uri;
+  (void)payload;
+  return 0;
+}
+static const char *message(LSMessage *m) {
+  return (const char *)m;
+}
+static bool capture(LSHandle *h, const char *uri, const char *data, LSFilterFunc cb, void *ctx, unsigned long *tok,
+                    void *err) {
+  (void)h;
+  (void)cb;
+  (void)ctx;
+  (void)tok;
+  (void)err;
+  cJSON *j = cJSON_ParseWithOpts(data, NULL, 1);
+  assert(j);
+  if (!strcmp(uri, "luna://com.webos.media/load")) {
+    assert(!request);
+    request = j;
+    return true;
+  }
+  if (!strcmp(uri, "luna://com.webos.media/seek")) {
+    seeks++;
+    position = (int)js_num(j, "position", -1);
+  }
+  cJSON_Delete(j);
+  return true;
+}
+static void check_load(const char *address, int hls, int startMs) {
+  /* Drain the real worker queue synchronously on the ACB path. */
+  if (acb) {
+    assert(acbHead && acbHead == acbTail && acbHead->kind == ACB_LOAD);
+    acb_run(acbHead);
+    acb_job_free(acbHead);
+    acbHead = acbTail = NULL;
+  }
+  assert(cJSON_GetArraySize(request) == 3);
+  assert(!strcmp(js_str(request, "uri", ""), address));
+  assert(!strcmp(js_str(request, "type", ""), "media"));
+  const cJSON *payload = js_obj(request, "payload"), *opt = js_obj(payload, "option");
+  assert(!strcmp(js_str(payload, "mediaTransportType", ""), hls ? "HLS" : ""));
+  assert(!strcmp(js_str(opt, "windowId", ""), acb ? "window_id_dummy" : expWin));
+  assert(!strcmp(js_str(opt, "appId", ""), SB_APP_ID));
+  assert(js_bool(opt, "useSeekableRanges", 0));
+  assert(!js_bool(js_obj(opt, "bufferControl"), "userBufferCtrl", 1));
+  const cJSON *tx = js_obj(opt, "transmission");
+  assert(startMs ? js_num(js_obj(tx, "playTime"), "start", -1) == startMs : !tx);
+  cJSON_Delete(request);
+  request = NULL;
+}
+static void loads(void) {
+  const char *master = "http://127.0.0.1:9000/h/abc/master.m3u8";
+  const char *index = "http://127.0.0.1:9000/h/abc/index.m3u8";
+  acb = acbStarted = 1;
+  video_load_at(master, 65.125);
+  check_load(master, 1, 65125);
+  video_load(index);
+  check_load(index, 0, 0);
+  acb = acbStarted = 0;
+  strcpy(expWin, "window-1");
+  video_load_at(index, 7 * 86400 + 1);
+  check_load(index, 1, 0);
+  const char *injected = "https://host/h/master.m3u8?x=\",\"type\":\"other\",\"uri\":\"replaced";
+  video_load(injected);
+  check_load(injected, 0, 0);
+  const char *special = "https://host/caf\xc3\xa9\\clip \"title\"\n\t\x01\x1f?x=%22&y=2";
+  strcpy(expWin, "quoted\"window");
+  video_load_at(special, 3.5);
+  check_load(special, 0, 3500);
+  char large[sizeof url + 1];
+  memset(large, 1, sizeof large);
+  large[sizeof url - 1] = 0;
+  video_load(large);
+  check_load(large, 0, 0);
+  large[sizeof url - 1] = 'x';
+  large[sizeof url] = 0;
+  video_load(large);
+  assert(!request && video_state() == VID_ERROR);
+  video_load_timed(large, 100);
+  assert(!request && video_state() == VID_ERROR);
+}
+static void event(const char *data) {
+  on_event(NULL, (LSMessage *)data, (void *)(uintptr_t)session);
+}
+static void callbacks(void) {
+  video_load("https://host/film");
+  check_load("https://host/film", 0, 0);
+  void *generation = (void *)(uintptr_t)session;
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"mock\"}", generation);
+  event("{\"videoInfo\":{\"width\":3840,\"height\":2160}}");
+  assert(video_width() == 3840 && video_height() == 2160);
+  event("{\"errorCode\":200,\"errorText\":\"audio\"}");
+  assert(video_audio_unsupported() && video_state() != VID_ERROR);
+  video_select_audio(2);
+  assert(!video_audio_unsupported() && video_audio_current() == 2);
+  video_seek(5);
+  video_seek(8);
+  event("{\"currentTime\":1000}");
+  video_pump();
+  assert(!seeks && video_settling() && video_time() == 8);
+  ticks += 350;
+  video_pump();
+  assert(seeks == 1 && position == 8000 && video_settling());
+  event("{\"errorCode\":108,\"errorText\":\"seek Failure\"}");
+  ticks += 800;
+  video_pump();
+  assert(seeks == 2 && position == 8000);
+  event("{\"errorCode\":108,\"errorText\":\"seek Failure\"}");
+  event("{\"seekDone\":true,\"currentTime\":8200}");
+  ticks += 1600;
+  video_pump();
+  assert(!video_settling() && seeks == 2 && video_reported_time() == 8.2);
+  event("{\"errorCode\":500,\"errorText\":\"pipeline is not running\"}");
+  video_pump();
+  check_load("https://host/film", 0, 0);
+  assert(!video_has_media() && !video_settling());
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"replacement\"}", (void *)(uintptr_t)session);
+  event("{\"loadCompleted\":true}");
+  video_pump();
+  assert(video_audio_current() == 2 && seeks == 3 && position == 8200 && video_settling());
+  event("{\"errorCode\":500,\"errorText\":\"Network\"}");
+  const char *first = video_error();
+  event("{\"errorCode\":501,\"errorText\":\"Codec\"}");
+  assert(!strcmp(first, "500 Network"));
+  assert(!strcmp(video_error(), "500 Network; 501 Codec"));
+
+  video_load_timed_at("http://host/local", 600, 31.5, 1);
+  check_load("http://host/local?t=31.500", 0, 0);
+  on_event(NULL, (LSMessage *)"{\"currentTime\":9000}", generation);
+  assert(video_reported_time() == -1 && video_pause_intent());
+  event("{\"currentTime\":500,\"duration\":2000,\"bufferRange\":{\"endTime\":10}}");
+  assert(video_reported_time() == 32 && video_duration() == 600 && video_buffered_end() == 41.5);
+  video_seek_now(44);
+  video_pump();
+  check_load("http://host/local?t=44.000", 0, 0);
+  assert(video_time() == 44 && video_pause_intent() && !video_settling());
+  event("{\"playing\":true,\"bufferingStart\":true}");
+  event("{\"bufferingEnd\":true,\"currentTime\":1000}");
+  event("{\"currentTime\":1500}");
+  ticks += 500;
+  assert(video_time() == 46); /* consecutive reports release the hold even with a nonzero time base */
+  video_unload();
+}
+/* Exercise the UI reads against real callback writes, also suitable for ThreadSanitizer. */
+static void *reports(void *unused) {
+  (void)unused;
+  for (int i = 0; i < 500; i++)
+    event("{\"currentTime\":500,\"seekDone\":true,\"videoInfo\":{\"width\":720,\"height\":480},"
+          "\"errorCode\":200,\"errorText\":\"audio\"}");
+  event("{\"errorCode\":502,\"errorText\":\"Network\"}");
+  return NULL;
+}
+static void concurrent_reads(void) {
+  video_load("https://host/test");
+  check_load("https://host/test", 0, 0);
+  pthread_t worker;
+  assert(!pthread_create(&worker, NULL, reports, NULL));
+  for (int i = 0; i < 500; i++) {
+    video_seek(i);
+    assert(video_settling());
+    int w = video_width(), h = video_height();
+    assert((!w || w == 720) && (!h || h == 480));
+    apply_plane();
+    if (video_audio_unsupported())
+      video_select_audio(0);
+    const char *err = video_error();
+    assert(!*err || !strcmp(err, "502 Network"));
+  }
+  assert(!pthread_join(worker, NULL));
+  assert(!strcmp(video_error(), "502 Network"));
+  video_unload();
+}
+int main(void) {
+  ready = 1;
+  bus = (LSHandle *)&ready;
+  lsCall = capture;
+  lsPayload = message;
+  loads();
+  callbacks();
+  concurrent_reads();
+  puts("webOS video loads and callbacks passed");
+  return 0;
+}

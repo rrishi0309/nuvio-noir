@@ -5,6 +5,7 @@
 #include "core/collections.h"
 extern Screen homeScreen, discScreen, libScreen, colScreen;
 int board_home_ready(void);
+int board_home_still(void); /* no pending spotlight slide, hero swap or billboard fade */
 int board_home_rows_ready(void); /* its first two rows have their cards (no billboard needed) */
 const void *board_focus_row(char *title,
                             size_t cap); /* the fast-scroll test: the focused row (NULL: none) and its title */

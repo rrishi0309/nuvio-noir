@@ -33,6 +33,9 @@ SCENES = {  # remote input, screenshot frame
     "whats-new": ("", 255),
     "whats-new-end": ("215:down,227:wheel -1,239:down,251:down,263:down,275:down,287:down", 345),
     "streams": ("170:ok", 365),
+    "streams-empty": ("170:ok", 365),
+    "streams-retry": ("170:ok,365:ok", 510),
+    "streams-click": ("170:ok,350:move 1095 430,365:click 1095 430", 510),
     "settings": ("150:red", 220),
     "profiles": ("", 220),
     "player": ("190:down", 222),
@@ -114,7 +117,14 @@ def serve():
                 elif "/meta/" in path:
                     result = {"meta": next((m for m in movies if m["id"] in path), movies[0])}
                 elif "/stream/" in path:
-                    result = {"streams": streams if "/north/" in path else streams[1:2] + streams[3:]}
+                    items = streams if "/north/" in path else streams[1:2] + streams[3:]
+                    if self.server.retry_scene:
+                        with self.server.count_lock:
+                            calls = self.server.stream_calls
+                            calls[path] = calls.get(path, 0) + 1
+                            if calls[path] == 1:
+                                items = []
+                    result = {"streams": items}
                 else:
                     self.send_error(404)
                     return
@@ -127,6 +137,9 @@ def serve():
                 self.wfile.write(data)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.retry_scene = False
+    server.count_lock = threading.Lock()
+    server.stream_calls = {}
     url = f"http://127.0.0.1:{server.server_port}"
     movies = [dict(id=f"sky{i}", type="movie", name=title, releaseInfo="2026", year=2026,
                    genres=["Adventure", "Sci-Fi"], runtime="128 min", imdbRating=f"{(8.3, 7.6, 8.1, 7.8, 8.7, 7.9, 8.2, 7.5, 8.4, 7.7)[i]:.1f}",
@@ -168,6 +181,8 @@ def main():
               f'(allow network-outbound (remote ip "localhost:{server.server_port}"))')
     for scene in args.scenes or SCENES:
         keys, frame = SCENES[scene]
+        server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click")
+        server.stream_calls.clear()
         with tempfile.TemporaryDirectory() as tmp:
             state = dict(guideSeen="1", whatsNewSeen=args.version, updAuto="false", addons=json.loads(json.dumps(addons)),
                          autoBest="false", accent="blue", soundSystem="speakers", uiLang="en",
@@ -197,7 +212,7 @@ def main():
                     {"name": "genre", "options": ["Adventure", "Comedy", "Drama", "Mystery"]}]
             if scene == "recent":
                 state["searchHistory"] = ["Arclight Bay", "The Violet Reach", "Vela Station"]
-            if scene in ("title", "streams"):
+            if scene in ("title", "streams") or server.retry_scene:
                 env["SB_OPEN"] = "stremio:///detail/movie/sky0"
             if scene in ("player", "sources", "audio", "subtitles"):
                 env.update(SB_PLAY_ID="sky0", SB_PLAY_FROM="North")
@@ -208,6 +223,9 @@ def main():
             subprocess.run(["/usr/bin/sandbox-exec", "-p", policy, "bash", "tools/shot.sh",
                             keys, str(frame), str(target)], env=env, cwd=ROOT, check=True)
             (args.out / target.name).write_bytes(target.read_bytes())
+            if server.retry_scene:
+                expected = 1 if scene == "streams-empty" else 2
+                assert sorted(server.stream_calls.values()) == [expected, expected], server.stream_calls
             print(scene, flush=True)
     server.shutdown()
 
