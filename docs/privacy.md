@@ -1,21 +1,27 @@
 # Privacy
 
-The [README privacy section](../README.md#privacy) lists Nuvio Noir's external services and what each is used for.
+Noir saves your session, logs and crash reports on your device. The [README](../README.md#privacy) lists the services Noir contacts when you sign in, browse or play something.
 
 ## Phone pages
 
-On webOS, search input, TMDB key entry, Trakt ID entry and collection import each use their own local HTTP link with a random token. **Share logs** and **This TV** issue separate links that expire after 15 minutes. Opening a new link for the same feature revokes the previous link. A link for one feature cannot open any other phone page. The **This TV** report stays outside the shared log bundle. The Mac preview's phone server listens on loopback so you can open its links in a browser on the same Mac.
+Use a network you trust. The links you scan on the TV use local HTTP, so the connection between your phone and the TV is unencrypted.
 
-**Remote diagnostics** is off by default. When enabled for two or eight hours, its diagnostics traffic stays on the home network. [Remote diagnostics guide](DIAGNOSTICS.md)
+On webOS, search, TMDB key entry, Trakt ID entry and collection import each have a separate link with a random token. A search link can only open the search page. Ask for a new link and the old one for that feature stops working. The Mac preview only accepts connections from a browser on the same Mac.
 
-Casting on LG and Android responds to compatible applications on the local network. The discovery reply includes device name and network information, app version and pairing state. A paired phone can see the current title and position and control playback. This network traffic stays between local devices.
+In 0.4.3, a TMDB key or Trakt ID you enter on your phone can appear in the request URL. The development version sends it in the request body instead. Both versions use local HTTP.
+
+**Share logs** and **This TV** each give you a link that expires after 15 minutes. The TV report stays separate from the logs you share. [Remote diagnostics](DIAGNOSTICS.md) is off by default. You can turn it on for two or eight hours. The diagnostics feed stays on your home network.
+
+When you cast on LG or Android, nearby apps on the same network can discover Noir. The reply includes the device name, network information, app version and pairing status. A paired phone can see what you're watching, read the playback position and control playback. These messages stay on your local network.
 
 ## Accounts and updates
 
-Nuvio Noir stores your session on the device. Signing out of Nuvio on the TV only ends the TV session. Signing in, using a locked profile, or syncing an account sends the information required by the selected service. A Nuvio sign-in can send the device's name and type to create the QR session. Account requests only go to the configured service endpoints. Nuvio addon failure logs include the hostname and HTTP status. A built-in subtitles request may send a video ID, size and hash, and an external addon can receive the file name as well.
+Signing out of Nuvio on the TV leaves your phone signed in. For sign-in, profile locks and sync, Noir sends account requests only to the configured service. Nuvio may need the device name and type to create a QR sign-in session. If a Nuvio addon request fails, Noir logs the host name and HTTP status.
 
-The automatic update check runs after startup and about every six hours while the app stays open. The release manifest and GitHub fallback receive ordinary connection and app-version information. They receive no account, device identifier or watch history. Downloading an update is a separate action and verifies the package's SHA-256 digest.
+When you look for subtitles, the built-in service may receive the video ID, file size and hash. External addons can also receive the file name.
+
+Noir checks for updates after startup and about every six hours while the app is open. The release server and GitHub fallback receive ordinary connection details and the app version. The request leaves out your account, device identifier and watch history. You choose when to download an update. Noir checks its SHA-256 digest before installing it.
 
 ## Crash information
 
-The app stores logs and crash details locally. **Report a problem** opens a plain link to this project's issues. It includes no device information or logs. On platforms that have their own crash reporter, OS settings govern what the OS sends.
+**Report a problem** opens the GitHub bug form. It leaves the logs and device details on your TV. You decide what to include. If your operating system has its own crash reporter, its settings control what it sends.

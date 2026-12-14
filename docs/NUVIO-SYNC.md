@@ -1,61 +1,79 @@
 # Nuvio account sync
 
-Each Nuvio profile has its own local copy. Noir pulls the profile list and PIN locks, addons, the Home catalog order, and the profile's saved TMDB credential. The TV verifies PINs with Nuvio. Add profiles in the Nuvio app on your phone.
-Both official clients save the whole profile list, so Noir leaves that write to the phone.
+Noir keeps a local copy of each Nuvio profile on the TV. It fetches the profile list and PIN locks, addons,
+the Home catalog order and the profile's saved TMDB credential from Nuvio.
+
+Add profiles in the Nuvio app on your phone. Both official clients save the whole profile list at once,
+so Noir leaves that job to the phone.
 [NuvioTV profile sync](https://github.com/NuvioMedia/NuvioTV/blob/c18ef0c6ea924409bbf91758072fd715185c06fc/app/src/main/java/com/nuvio/tv/core/sync/ProfileSyncService.kt#L70-L89) · [NuvioMobile profile repository](https://github.com/NuvioMedia/NuvioMobile/blob/d0241f2b5651b0dfd00f497f03a7faa158ba72ca/composeApp/src/commonMain/kotlin/com/nuvio/app/features/profiles/ProfileRepository.kt#L201-L221)
 
-At launch Noir checks profile locks before opening Home, even with Ask profile off. A locked profile requires its PIN.
-If the lookup fails, use Up to retry in the chooser or select a kept profile to enter its PIN. PIN verification needs
-a connection to Nuvio. The last known locks survive a restart. A PIN verified for a profile stays valid during that
-account session. If a fresh check finds a PIN on the active profile and it still needs verification, Noir closes
-playback and returns to the chooser.
+At launch, Noir checks profile locks before opening Home, even with Ask profile off. It remembers the last
+known locks across restarts. If the check fails, press Up in the chooser to retry or select a saved profile
+to enter its PIN.
 
-Signing out on the TV revokes only its own Nuvio session. Going Back from the sign-in profile chooser uses
-the same local sign-out. If the TV token has expired, the TV still clears its local credentials.
+To open a locked profile, the TV needs a connection to Nuvio to verify the PIN. Once verified, the PIN stays
+valid for that profile during the account session. If a later check finds that the active profile needs PIN
+verification, Noir stops playback and returns to the chooser.
 
-Noir uses a TMDB key from Nuvio only while that profile is open. The key stays in memory. A saved SHA-256
-digest lets Noir skip another validation request when the profile supplies the same key again. Signing out,
-changing profiles or services, or locking the profile drops the imported key and cancels any pending check.
-A successful sync with no TMDB key also drops it. A failed sync leaves the current key in place. Keys entered
-in Settings take priority and stay on the TV. Choosing to stop using the Nuvio key prevents automatic import.
+Signing out on the TV revokes only the TV's Nuvio session. Pressing Back in the profile chooser during
+sign-in also signs you out on the TV. The TV clears its local credentials even if its token has expired.
+
+TMDB keys you enter in Settings take priority and stay on the TV. Noir uses the TMDB key from a Nuvio
+profile only while that profile is open. It keeps the key in memory and saves a SHA-256 digest so it can
+skip another validation request when the profile supplies the same key again. If you choose to stop using
+the Nuvio key, Noir stops importing it automatically.
+
+When you sign out, change profiles or services, or lock the profile, Noir clears the imported key and
+cancels any pending check. A successful sync with no TMDB key also clears it. A failed sync leaves the
+current key in place.
 
 ## Shared data
 
-Noir pulls each profile's saved library, watch progress and watched marks before sending TV edits.
-It remembers the keys it has seen on the server, including confirmed TV writes, and keeps that history per profile.
-A pending TV edit can go up if its key is still present or if the title or episode is new to the server as far as
-the TV knows. When a complete pull omits a key the TV has seen, the phone's removal wins. Noir discards the TV
-edit and clears the matching saved title, resume position or watched mark locally. A save, replay or watched mark
-made after that deletion was applied is a new edit. The TV also keeps an acknowledged removal separate from
-a later TV re-add. Progress and watched edits use the episode's identity, so clearing one episode does not clear the others. Progress retains the server key and the
-season and episode numbers separately from the playback ID. Noir uses episode metadata for a new provider video.
-If it cannot establish a series video's episode coordinates, it keeps that position on the TV.
+Before sending TV edits, Noir fetches the profile's saved library, watch progress and watched marks.
+For each profile, it remembers which keys it has seen on the server, including keys from confirmed TV writes.
+Noir can send a pending edit if the key is still present or if the TV has never seen the title or episode
+on the server.
+
+If a complete download omits a key the TV has seen before, Noir treats it as a removal on the phone.
+It discards the pending TV edit and clears the matching saved title, resume position or watched mark on the TV.
+Once the TV has applied that removal, saving the title, replaying it or marking it watched counts as a new edit.
+If you add the item back on the TV, Noir keeps that edit separate from the acknowledged removal.
+
+Noir tracks progress and watched marks by episode, so clearing one episode leaves the others alone.
+For progress, it stores the server key and the season and episode numbers separately from the playback ID.
+When a provider supplies a new video, Noir uses its episode metadata. If it can't identify the season and
+episode of a series video, it keeps the resume position on the TV.
 [NuvioMobile progress identity](https://github.com/NuvioMedia/NuvioMobile/blob/d0241f2b5651b0dfd00f497f03a7faa158ba72ca/composeApp/src/commonMain/kotlin/com/nuvio/app/features/watchprogress/WatchProgressIdentity.kt#L6-L53)
 
-Noir gets a cursor before the first snapshot and replays changes after that cursor. Later syncs resume from the
-last applied cursor for each collection. A delete event can catch a phone removal that occurred while the
-snapshot was coming down. The official NuvioMobile adapters define the cursor and delta calls.
+Before downloading the first snapshot, Noir gets a cursor that marks its place in the server's change history.
+It then replays changes since that cursor, so it can catch a deletion you made on the phone during the download.
+Later syncs resume from the last cursor Noir applied for each collection. The official NuvioMobile adapters
+define the cursor and delta calls.
 [Library adapter, lines 38–66](https://github.com/NuvioMedia/NuvioMobile/blob/d0241f2b5651b0dfd00f497f03a7faa158ba72ca/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/sync/SupabaseLibrarySyncAdapter.kt#L38-L66) · [Progress adapter, lines 22–56](https://github.com/NuvioMedia/NuvioMobile/blob/d0241f2b5651b0dfd00f497f03a7faa158ba72ca/composeApp/src/commonMain/kotlin/com/nuvio/app/features/watching/sync/SupabaseProgressSyncAdapter.kt#L22-L56) · [Watched adapter, lines 22–53](https://github.com/NuvioMedia/NuvioMobile/blob/d0241f2b5651b0dfd00f497f03a7faa158ba72ca/composeApp/src/commonMain/kotlin/com/nuvio/app/features/watching/sync/SupabaseWatchedSyncAdapter.kt#L22-L53)
 
-A failed initial snapshot stops the sync. Incomplete delta history holds writes for its collection. If Noir reaches
-its delta page budget, it saves the cursor it reached and schedules another pull. Library snapshots use up to ten
-pages of 500 rows and watched snapshots use up to ten pages of 900. Their writes wait for a complete snapshot.
+A failed initial snapshot stops the sync. If the change history (delta) is incomplete for a collection,
+Noir waits to send edits for that collection. When it reaches the page limit for changes, it saves the current
+cursor and schedules another pull. Library snapshots use up to ten pages of 500 rows and watched snapshots use
+up to ten pages of 900. For both collections, Noir waits for a complete snapshot before sending edits.
 
-Progress starts with 200 rows. A full response triggers up to ten ordered pages of 200 rows. With a complete delta
-and a still-truncated snapshot, Noir checks timestamps and sends newer TV edits for exact matches. It also applies
-explicit progress deletes from the delta. Other absences stay pending until a complete read establishes which keys
-are missing. Progress paging depends on the server honoring the range requests. Older builds tracked library
-and watched keys only.
+Progress starts with 200 rows. A full response triggers up to ten ordered pages of 200 rows.
+Paging depends on the server honoring the range requests. If the snapshot is still incomplete but Noir has
+the full delta, it compares timestamps and sends newer TV edits for exact matches. It also applies explicit
+progress deletions from the delta. For other missing keys, Noir waits for a complete read to confirm they're
+gone. Older builds tracked library and watched keys only.
 
-After a title leaves Library, new playback on the phone can put it back in Continue Watching. The TV looks for
-a newer, positive position on a different video or at a different offset. This leaves the title out of Library,
-preserves the profile's Continue Watching dismissal rules and sends no edit to Nuvio.
+After you remove a title from Library, playing it again on your phone can put it back in Continue Watching.
+The TV looks for a newer position greater than zero, either on a different video or at a different offset.
+The title stays out of Library, the profile's Continue Watching dismissal rules still apply and the TV sends
+no edit to Nuvio.
 
-Only explicit TV edits go up. A TV removal needs a matching server row. For progress and watched marks,
-an equal or newer server timestamp wins. A phone library re-addition takes precedence over an older TV removal.
-Writes are per item in batches of 50 progress rows or 500 library and watched rows. Only the active profile
-can send a batch. Noir clears the sent edits after acknowledgement and starts with a fresh pull after a failure.
-It sends each batch to one endpoint.
+Noir sends only explicit TV edits. To send a removal, it needs a matching server row. For progress and watched
+marks, the server's version wins if its timestamp is equal to or newer than the TV's. If you add a title back
+to Library on your phone, that change takes precedence over an older removal on the TV.
 
-The RPCs take no conditional-write argument. Changes made after the final read and before the TV's write
-still depend on the server's conflict handling.
+Only the active profile can send a batch. Noir writes individual items in batches of 50 progress rows or
+500 library and watched rows. It sends each batch to one endpoint and clears the sent edits once the server
+acknowledges them. After a failure, Noir starts with a fresh pull.
+
+The RPCs take no conditional-write argument. If a change happens between the TV's final read and its write,
+the server decides how to handle the conflict.

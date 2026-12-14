@@ -1,0 +1,26 @@
+# Changelog
+
+## Unreleased
+
+- If your addons return no streams, select **Try again** with OK or the pointer. You can stay on the episode while Noir checks again.
+- Leaving the app saves your progress right away. If you switch apps while a video is still loading, Noir keeps your previous position.
+- For high-bitrate video, the converter can open up to four connections when two can't keep up. If playback keeps stalling in the first five minutes, Noir can switch back to the original file when the TV can play its audio.
+- Fixed a seek that could get stuck during conversion and a webOS playback error with stream addresses containing quotes or backslashes.
+- Noir can open Home while it waits for the TV's language settings. After 30 seconds without input, a still Home screen redraws less often.
+- Phone setup keeps your TMDB key and Trakt ID out of the URL. The phone connection still uses unencrypted HTTP. Use a network you trust.
+- Noir limits how much memory it uses for each addon response. It also checks for out-of-range timestamps in subtitle files.
+- **Report a problem** opens the new bug form. The [contributor guide](CONTRIBUTING.md) explains how to test a fix and send a pull request.
+
+See [what came from Better Stremio 3.3.0](docs/research/upstream-0.4.4.md).
+
+## Releases
+
+| Release notes | What changed |
+| --- | --- |
+| [0.4.3](docs/releases/0.4.3.md) | Scroll through What’s new, open Filters with Blue and move between seasons with the arrows. Imported TMDB keys now stay with the active profile. |
+| [0.4.2](docs/releases/0.4.2.md) | Cached subtitles keep working if the server stops responding. An expired stream link no longer costs you your place. |
+| [0.4.1](docs/releases/0.4.1.md) | If webOS can't start a file, Noir can try a different container. Trailers and previews start muted by default. |
+| [0.4.0](docs/releases/0.4.0.md) | Discover gained filters and sorting. **Debrid only** also applies when you resume a title or play the next episode. |
+| [0.3.0](docs/releases/0.3.0.md) | The stream list groups sources by resolution and highlights **Best for this TV**. |
+| [0.2.1](docs/releases/0.2.1.md) | Remote diagnostics became available on your home network. Signing out on the TV leaves your phone signed in. |
+| [0.2.0](docs/releases/0.2.0.md) | Noir moved to Better Stremio / Origin 3.1.0, put Nuvio sign-in first and added Dolby Vision and Atmos playback options. |
