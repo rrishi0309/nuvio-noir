@@ -47,6 +47,14 @@ int sb_stream_refresh(Stream *old, const Stream *fresh) {
                 strcmp(old->title, fresh->title) || strcmp(old->name, fresh->name) ||
                 strcmp(old->labelTitle, fresh->labelTitle) || strcmp(old->videoTrack, fresh->videoTrack) ||
                 strcmp(old->audioTrack, fresh->audioTrack) || strcmp(old->companionTrack, fresh->companionTrack);
+  if (fresh->editionLabel[0] && strcmp(fresh->editionLabel, old->editionLabel)) {
+    memcpy(old->editionLabel, fresh->editionLabel, sizeof old->editionLabel);
+    changed = 1;
+  }
+  if (fresh->uploadDay && fresh->uploadDay != old->uploadDay) {
+    old->uploadDay = fresh->uploadDay;
+    changed = 1;
+  }
   old->cache = fresh->cache;
   old->debridVerified = fresh->debridVerified;
   memcpy(old->title, fresh->title, sizeof old->title);

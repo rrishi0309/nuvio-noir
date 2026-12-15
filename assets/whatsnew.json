@@ -1,33 +1,63 @@
 {
-  "version": "0.4.5",
+  "version": "0.4.6",
   "items": [
     {
-      "icon": "lib_calendar",
-      "title": "See what airs next",
-      "text": "Open My List and select Release calendar, or press Yellow. Pick an episode to see its details."
+      "icon": "p_src",
+      "title": "Pick a different source",
+      "text": "Hold OK on a movie and select Choose source. During playback, open Sources to switch files at your current position."
     },
     {
-      "icon": "p_aud",
-      "title": "Your tracks for each series",
-      "text": "Choose audio or subtitles once. Noir remembers them for later episodes in this profile, even if you turn subtitles off."
+      "icon": "g_stack",
+      "title": "Find the cut you want",
+      "text": "Press Blue to filter by edition, Yellow to sort and Green to refresh. Pick a favourite under Settings → Preferences → Preferred edition."
     },
     {
       "icon": "wn_av",
-      "title": "See where you’re seeking",
-      "text": "Turn on Seek previews in Settings → Playback for thumbnails on supported videos. Previews use extra data."
+      "title": "Spot Dolby Vision and Atmos",
+      "text": "Press Red to show Dolby Vision, Atmos or both. Combine it with Blue to find a particular cut. The badges show what the addon lists."
     },
     {
-      "icon": "g_bolt",
-      "title": "Give slower addons time",
-      "text": "Under Settings → Autoplay, turn on Wait for all addons. Noir waits up to 30 seconds before choosing a stream."
+      "icon": "g_dpad",
+      "title": "A steadier pointer",
+      "text": "Open Settings → Appearance → Magic Remote pointer. Try Click only if the selection moves as you point across the screen."
     },
     {
-      "icon": "g_spark",
-      "title": "A new look for Nuvio",
-      "text": "Look for the new icon on your TV. The name on the Home screen is still Nuvio."
+      "icon": "nav_search",
+      "title": "Search with the LG keyboard",
+      "text": "Press OK in the search field. Use the microphone if the TV offers it. Press Yellow with the keyboard closed to use Noir’s keys."
     }
   ],
   "releases": [
+    {
+      "version": "0.4.5",
+      "items": [
+        {
+          "icon": "lib_calendar",
+          "title": "See what airs next",
+          "text": "Open My List and select Release calendar, or press Yellow. Pick an episode to see its details."
+        },
+        {
+          "icon": "p_aud",
+          "title": "Your tracks for each series",
+          "text": "Choose audio or subtitles once. Noir remembers them for later episodes in this profile, even if you turn subtitles off."
+        },
+        {
+          "icon": "wn_av",
+          "title": "See where you’re seeking",
+          "text": "Turn on Seek previews in Settings → Playback for thumbnails on supported videos. Previews use extra data."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Give slower addons time",
+          "text": "Under Settings → Autoplay, turn on Wait for all addons. Noir waits up to 30 seconds before choosing a stream."
+        },
+        {
+          "icon": "g_spark",
+          "title": "A new look for Nuvio",
+          "text": "Look for the new icon on your TV. The name on the Home screen is still Nuvio."
+        }
+      ]
+    },
     {
       "version": "0.4.4",
       "items": [

@@ -60,11 +60,28 @@ void best_speed_cancel(void); /* stops the downloads; cb is not called */
 int best_on(void); /* the setting */
 int best_first_on(void); /* Automatic pick (Settings > Playback) is "First in the addon's list" */
 
+/* Edition tags describe the supplied file. Neither a movie year nor its size implies a cut. */
+enum {
+  EDITION_IMAX = 1 << 0, EDITION_ENCORE = 1 << 1, EDITION_EXTENDED = 1 << 2, EDITION_DIRECTOR = 1 << 3,
+  EDITION_UNRATED = 1 << 4, EDITION_REMASTERED = 1 << 5, EDITION_FINAL = 1 << 6, EDITION_ULTIMATE = 1 << 7,
+  EDITION_SPECIAL = 1 << 8, EDITION_THEATRICAL = 1 << 9, EDITION_UNCUT = 1 << 10, EDITION_RESTORED = 1 << 11,
+  EDITION_OPEN_MATTE = 1 << 12, EDITION_COLLECTOR = 1 << 13, EDITION_ANNIVERSARY = 1 << 14
+};
+typedef struct {
+  unsigned bit;
+  const char *id, *label;
+} BestEdition;
+#define EDITION_COUNT 15
+extern const BestEdition best_editions[EDITION_COUNT];
+int best_edition_preference(const char *id);
+unsigned best_edition(const Stream *s);
+double best_size_mb(const Stream *s);
 /* ---- the score (pure: no state, unit-testable) ---- */
 typedef struct {
   const Stream *s;
   double sc, need, cap;
   int mute, res, weak, sized, tier, rank, place;
+  unsigned edition;
   StreamCache cache;
   char sum[192];
 } BestRate; /* mute: its text names only DTS / TrueHD and this TV can't decode it; res: the resolution read from its
@@ -106,7 +123,9 @@ typedef struct {
   int res;
   unsigned qmask;
   int stype;
+  int edition; /* 0 automatic, -1 no preference, otherwise one EDITION_* bit */
 } BestOrder;
+unsigned best_edition_mask(const BestOrder *o);
 #define BEST_Q_REMUX 1u
 #define BEST_Q_BLURAY 2u
 #define BEST_Q_WEB 4u

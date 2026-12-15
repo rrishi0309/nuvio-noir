@@ -9,6 +9,7 @@ static unsigned frame;
 static cJSON *settings;
 static const char *streamType = "both";
 static int waitAll, firstMode;
+static const char *editionId;
 static struct {
   StreamPartCb part;
   StreamDoneCb done;
@@ -34,6 +35,8 @@ const char *T1(const char *en, const char *k, const char *v) {
   return en;
 }
 const char *store_get(const char *key, const char *fallback) {
+  if (!strcmp(key, "prefEdition") && editionId)
+    return editionId;
   if (!strcmp(key, "autoBestWaitAll") && waitAll)
     return "true";
   if (!strcmp(key, "autoBestMode") && firstMode)
@@ -311,7 +314,30 @@ static void dolby_addon_flow(void) {
   assert(calls == 1 && strstr(lastTitle, "WEB-DL.DDP5.1.Atmos"));
 }
 
+static void edition_flow(void) {
+  for (int late = 0; late < 2; late++) {
+    start("100");
+    editionId = "extended";
+    assert(best_choose("movie", "title", 100, NULL, picked, NULL));
+    assert(F.ord.edition == EDITION_EXTENDED);
+    editionId = NULL; /* changing settings mid-request must not affect this pick */
+    offer();
+    now = 2;
+    tick();
+    assert(!calls);
+    if (late) {
+      offer_as("Movie Extended 1080p WEB-DL 4 GB", 1);
+      tick();
+      assert(calls == 1 && strstr(lastTitle, "Extended"));
+    } else {
+      now = 13;
+      tick();
+      assert(calls == 1 && !strstr(lastTitle, "Extended"));
+    }
+  }
+}
 int main(void) {
+  edition_flow();
   dolby_lessons();
   dolby_addon_flow();
   next_episode_flow();

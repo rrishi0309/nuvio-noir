@@ -9,6 +9,9 @@
 
 typedef struct {
   char name[256], badges[220], caption[176];
+  char size[24], bitrate[24], resolution[16];
+  unsigned edition;
+  int dv, atmos; /* advertised formats, not confirmation of the active playback route */
 } SourceLabel;
 
 /* Compact only a technical filename with a distinct trailing release
@@ -62,6 +65,12 @@ static inline void source_label(SourceLabel *row, const Stream *s, const FmtFact
   const char *name = *f.release ? f.release : *f.addon ? f.addon : s->name;
   if (!source_compact(&f, row->name, sizeof row->name))
     snprintf(row->name, sizeof row->name, "%.*s", (int)strcspn(name, "\r\n"), name);
+  snprintf(row->size, sizeof row->size, "%s", f.size);
+  snprintf(row->bitrate, sizeof row->bitrate, "%s", f.bitrate);
+  snprintf(row->resolution, sizeof row->resolution, "%.15s", f.res.state == FMT_EXACT ? f.res.text : "");
+  row->dv = !strncmp(f.labelRange, "DV", 2) || strstr(f.labelRange, "Dolby Vision") != NULL;
+  row->atmos = strstr(f.labelAudio, "Atmos") != NULL;
+  row->edition = best_edition(s);
   const char *addon = strcmp(row->name, f.addon) ? f.addon : "";
   snprintf(row->caption, sizeof row->caption, "%s%s%s%s%s", addon, *addon && *f.size ? " · " : "", f.size,
            (*addon || *f.size) && *f.languages ? " · " : "", f.languages);

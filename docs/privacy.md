@@ -10,6 +10,10 @@ Opening the release calendar can ask your metadata providers for missing episode
 
 Seek previews are off by default. If you turn them on, seeking or pointing at the timeline can request additional parts of the video from the stream host. The TV decodes each thumbnail locally and keeps it in memory.
 
+## Search on the TV
+
+When you open the LG keyboard, Noir shares the current query with it and receives text as you type. If the keyboard offers dictation, the TV handles voice input. Noir has no access to microphone audio through this feature. Your search addons receive the query as they do when you type.
+
 ## Phone pages
 
 Use a network you trust. The links you scan on the TV use local HTTP, so the connection between your phone and the TV is unencrypted.

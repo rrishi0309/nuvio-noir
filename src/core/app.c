@@ -20,8 +20,13 @@
 #include "ui/icon.h"
 #include "ui/palette.h"
 #include "screens/player.h"
+#include "screens/streams.h"
+#if SB_WEBOS
+#include "platform/webos/search_ime.h"
+#endif
 #include "screens/saver.h"
 #include "core/hit.h"
+#include "core/magicpointer.h"
 #include "core/nuvio.h"
 #include "core/prof.h"
 #include "screens/profiles.h"
@@ -1897,6 +1902,11 @@ static struct {
   int on;
   float x, y;
   Hit hv;
+#if SB_WEBOS || SB_PREVIEW
+  MagicMode mode;
+  MagicMotion motion;
+  Hit candidate;
+#endif
   int hasHv;
   float hx, hy;
   double movedAt;
@@ -1940,6 +1950,10 @@ int app_ptr_hovers(void (*focus)(int, int), int a) {
   return PTR.hasOver && PTR.over.focus == focus && PTR.over.a == a;
 } /* (last frame's rectangles) */
 static void ptr_show(void) {
+#if SB_WEBOS || SB_PREVIEW
+  if (PTR.mode == MAGIC_OFF)
+    return;
+#endif
   int was = PTR.arrowHid;
   PTR.arrowHid = 0;
   if (was)
@@ -1950,11 +1964,30 @@ static void ptr_show(void) {
   PTR.hasHv = 0;
 }
 static void ptr_hide(void) {
-  if (!PTR.on)
-    return;
-  PTR.on = 0;
-  PTR.hasHv = 0;
+  PTR.on = PTR.hasHv = PTR.dirty = PTR.hasOver = 0;
+#if SB_WEBOS || SB_PREVIEW
+  PTR.hold = 0;
+  PTR.motion.waiting = 0;
+#endif
 }
+#if SB_WEBOS || SB_PREVIEW
+static void pointer_preference(void) {
+  static unsigned serial;
+  if (serial == store_serial() || PTR.down)
+    return;
+  serial = store_serial();
+  MagicMode mode = magic_mode(store_get("magicPointer", "steady"));
+  if (mode == PTR.mode)
+    return;
+  int wasOff = PTR.mode == MAGIC_OFF;
+  ptr_hide();
+  PTR.hold = PTR.arrowHid = 0;
+  PTR.motion = (MagicMotion){0};
+  PTR.mode = mode;
+  if (mode == MAGIC_OFF || wasOff)
+    plat_cursor_visible(mode != MAGIC_OFF);
+}
+#endif
 static int ptr_tremor(double now) {
   if (!PTR.arrowHid)
     return 0;
@@ -2020,8 +2053,18 @@ static void ptr_frame(void) {
   if (!PTR.on || !PTR.dirty)
     return;
   PTR.dirty = 0;
+#if SB_WEBOS || SB_PREVIEW
+  if (PTR.mode == MAGIC_CLICK || PTR.mode == MAGIC_OFF)
+    return;
+#endif
   double now = NOW;
-  if (player_open()) {
+  if (player_open() && !streams_over_video()) {
+#if SB_WEBOS || SB_PREVIEW
+    if (PTR.motion.waiting) {
+      PTR.motion.waiting = 0;
+      return; /* a pending menu hover can't wake the playback controls */
+    }
+#endif
     extern void player_ptr(int type, float x, float y);
     player_ptr(0, PTR.x, PTR.y);
     return;
@@ -2037,12 +2080,26 @@ static void ptr_frame(void) {
   if (topNav.active && !(d && d->nav))
     ptr_nav_back();
 #endif
-  if (!d || !d->focus || (PTR.hasHv && hit_same(d, &PTR.hv)))
+  if (!d || !d->focus || (PTR.hasHv && hit_same(d, &PTR.hv))) {
+#if SB_WEBOS || SB_PREVIEW
+    PTR.motion.waiting = 0;
+#endif
     return;
+  }
+#if SB_WEBOS || SB_PREVIEW
+  if (!magic_hover(&PTR.motion, PTR.mode, hit_same(d, &PTR.candidate), now)) {
+    PTR.candidate = *d;
+    PTR.dirty = 1;
+    return;
+  }
+#endif
   if (PTR.movedAt && now - PTR.movedAt < PTR_SETTLE) {
     PTR.dirty = 1;
     return;
   } /* the page is still moving under the pointer */
+#if SB_WEBOS || SB_PREVIEW
+  PTR.motion.waiting = 0;
+#endif
   if (d->peek)
     return; /* only peeking: a click brings it in */
   PTR.hold = 1; /* (a TV's rows hold still under the pointer too: app_ptr_hold) */
@@ -2096,6 +2153,10 @@ void app_pointer_move(float x, float y) {
   if (x == PTR.x && y == PTR.y)
 #endif
     return;
+#if SB_WEBOS || SB_PREVIEW
+  if (!magic_move(&PTR.motion, PTR.mode, x, y))
+    return;
+#endif
   PTR.x = x;
   PTR.y = y;
   if (ptr_tremor(NOW))
@@ -2113,9 +2174,24 @@ void app_pointer_button(int down, float x, float y) {
   double now = NOW;
   PTR.x = x;
   PTR.y = y;
-  if (saver_on())
-    return; /* the screensaver covers the page: nothing under it is pressed */
+  if (saver_on()) {
+#if SB_WEBOS || SB_PREVIEW
+    if (down && PTR.mode == MAGIC_OFF) {
+      saver_stop();
+      idle_touch();
+      PTR.clickAt = now;
+      PTR.eatUp = 1;
+    }
+#endif
+    return; /* waking the screensaver mustn't press anything underneath it */
+  }
   if (down) {
+#if SB_WEBOS || SB_PREVIEW
+    PTR.dirty = PTR.motion.waiting = 0;
+    PTR.motion.x = x;
+    PTR.motion.y = y;
+    PTR.motion.anchored = 1;
+#endif
     ptr_show();
     idle_touch();
     if (PTR.okKeyAt && now - PTR.okKeyAt < PTR_DEDUPE) {
@@ -2123,8 +2199,16 @@ void app_pointer_button(int down, float x, float y) {
       return;
     } /* the OK key of this same press came first */
     PTR.clickAt = now;
+#if SB_WEBOS || SB_PREVIEW
+    if (PTR.mode == MAGIC_OFF) {
+      /* Some firmware sends a click alone, some also sends OK. Reuse normal OK deduplication. */
+      PTR.down = 1;
+      key_core(K_OK, 1, 0);
+      return;
+    }
+#endif
 #if SB_WINDOWED
-    if (player_open()) {
+    if (player_open() && !streams_over_video()) {
       const Hit *f = hit_at(x, y);
       if (f && f->act == fs_act) {
         PTR.down = 3;
@@ -2133,7 +2217,7 @@ void app_pointer_button(int down, float x, float y) {
       }
     } /* over a film: its corner's fullscreen button is the window's, not the player's */
 #endif
-    if (player_open()) {
+    if (player_open() && !streams_over_video()) {
       extern void player_ptr(int type, float x, float y);
       PTR.down = 2;
       player_ptr(1, x, y);
@@ -2251,7 +2335,7 @@ void app_pointer_wheel_at(float dx, float dy, float x, float y, int shift) {
   if ((!dx && !dy) || saver_on())
     return;
   lastIn = NOW;
-  if (player_open()) {
+  if (player_open() && !streams_over_video()) {
     extern void player_wheel(float dy);
     PTR.wheelAxis = 0;
     player_wheel(dy);
@@ -2280,7 +2364,7 @@ void app_pointer_wheel(float dx, float dy) {
   if (!dx && !dy)
     return;
   lastIn = now;
-  if (player_open()) {
+  if (player_open() && !streams_over_video()) {
     extern void player_wheel(float dy);
     player_wheel(dy);
     return;
@@ -2312,13 +2396,21 @@ void app_pointer_wheel(float dx, float dy) {
   if (now - PTR.wheelAt < PTR_WHEEL || (!dx && !dy))
     return;
   PTR.wheelAt = now;
+#if SB_WEBOS || SB_PREVIEW
+  if (PTR.mode != MAGIC_DIRECT) {
+    PTR.dirty = PTR.motion.waiting = PTR.hasHv = 0;
+    PTR.motion.x = PTR.x;
+    PTR.motion.y = PTR.y;
+    PTR.motion.anchored = 1;
+  }
+#endif
   wheel_step(dy > 0 ? K_UP : dy < 0 ? K_DOWN : dx > 0 ? K_RIGHT : K_LEFT);
 #endif
 #endif
 }
 /* a desktop's right button: the menu of the card under it (as holding OK on it), or Back where there is none */
 int app_pointer_menu(float x, float y) {
-  if (saver_on() || player_open())
+  if (saver_on() || (player_open() && !streams_over_video()))
     return 0;
   PTR.x = x;
   PTR.y = y;
@@ -2345,7 +2437,7 @@ int app_pointer_menu(float x, float y) {
 /* the keyboard's menu key (or Shift+F10): the focused card's menu */
 void app_menu_key(void) {
   Screen *sc = app_overlay ? app_overlay : screens[SCR];
-  if (saver_on() || player_open() || topNav.active || !sc)
+  if (saver_on() || (player_open() && !streams_over_video()) || topNav.active || !sc)
     return;
   idle_touch();
   if (sc->menu && sc->menu()) {
@@ -2364,6 +2456,12 @@ void app_pointer_system(int show) {
     ptr_hide();
     return;
   }
+#if SB_WEBOS || SB_PREVIEW
+  if (PTR.mode == MAGIC_OFF) {
+    plat_cursor_visible(0);
+    return;
+  }
+#endif
   if (PTR.arrowHid) {
     if (NOW - PTR.arrowAt < PTR_ARROW_WIN)
       plat_cursor_visible(0);
@@ -2450,12 +2548,23 @@ float app_hold_k(double at) {
 static void key_core(int k, int down, int repeat) {
   if (down) {
     keyHeld = repeat != 0;
+#if SB_WEBOS || SB_PREVIEW
+    PTR.dirty = PTR.motion.waiting = 0;
+#endif
     if (k != K_CURSOR_SHOW && k != K_CURSOR_HIDE)
       PTR.hold = 0;
   } /* a key moves the focus: the page follows it again */
   if (k == K_OK)
     okDown = down;
   if (player_open()) {
+    if (streams_over_video() && app_overlay && k != K_PLAY && k != K_PAUSE && k != K_PLAYPAUSE && k != K_STOP &&
+        k != K_EXIT) {
+      if (down && !(k == K_OK && repeat)) {
+        idle_touch();
+        app_overlay->key(app_mirror_key(k));
+      }
+      return;
+    }
     if (!(k == K_OK && repeat && down))
       player_key(k, down);
     return;
@@ -2637,6 +2746,9 @@ void app_cw_stale(void) {
   board_cw_stale();
 }
 void app_init(void) {
+#if SB_WEBOS || SB_PREVIEW
+  pointer_preference();
+#endif
   vig_tex(0);
   vig_tex(1); /* both shadings made at start: the first title page would make its own mid-zoom */
   topNav.want = -1;
@@ -2681,6 +2793,9 @@ int app_away_take_leave(void) {
 
 void app_away_tick(void) {
   if (app_away_take_leave() || (app_away() && !awayHandled)) {
+#if SB_WEBOS
+    webos_ime_close();
+#endif
     int stream = player_away();
     /* The TV can terminate a background app without another tick. Include the progress just saved. */
     if (!store_flush())
@@ -2707,6 +2822,9 @@ void app_tick(float dt) {
   DT = dt;
   NOW = SDL_GetTicks() / 1000.0;
   FRAME++;
+#if SB_WEBOS || SB_PREVIEW
+  pointer_preference();
+#endif
   ptr_frame();
   touch_tick();
   {
@@ -2768,6 +2886,11 @@ void app_tick(float dt) {
        and the canvas is the TV's (back upright after) */
   castlink_tick(dt); /* (a phone drives the film too: before the app rests under it) */
   player_tick(dt);
+  if (player_open() && streams_over_video() && app_overlay) {
+    if (app_overlay->tick)
+      app_overlay->tick(dt);
+    return;
+  }
   if (player_open() && player_cover() >= 0.999f)
     return; /* the app rests while the film plays (not while the player fades over it or away from it) */
   if (screens[SCR] && screens[SCR]->tick)
@@ -2957,7 +3080,7 @@ void app_draw(void) {
   occH = occNH;
   occNOn = 0; /* (last frame's still panel) */
   {
-    const Hit *o = PTR.on && !player_open() ? hit_at(PTR.x, PTR.y) : NULL;
+    const Hit *o = PTR.on && (!player_open() || streams_over_video()) ? hit_at(PTR.x, PTR.y) : NULL;
     PTR.hasOver = o != NULL;
     if (o)
       PTR.over = *o;
@@ -2979,6 +3102,8 @@ void app_draw(void) {
     player_draw();
     sx_layer(0);
     sx_flush();
+    if (streams_over_video() && app_overlay && app_overlay->draw)
+      app_overlay->draw();
     toast_draw();
     saver_draw();
     return;

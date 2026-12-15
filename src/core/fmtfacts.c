@@ -340,8 +340,9 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   snprintf(out->codec, sizeof out->codec, "%s", tags.codec);
   snprintf(out->languages, sizeof out->languages, "%s", tags.langs);
   snprintf(out->addon, sizeof out->addon, "%s", s->addon);
-  if (tags.sizeMB >= 1024)
-    snprintf(out->size, sizeof out->size, "%.1f GB", tags.sizeMB / 1024);
+  double unit = s->size > 0 && s->size < 1e14 ? 1000 : 1024;
+  if (tags.sizeMB >= unit)
+    snprintf(out->size, sizeof out->size, "%.1f GB", tags.sizeMB / unit);
   else if (tags.sizeMB > 0)
     snprintf(out->size, sizeof out->size, "%.0f MB", tags.sizeMB);
   double need = tags.sizeMB > 0 && in->durMin > 0 ? tags.sizeMB * 8 / (in->durMin * 60) : 0;
@@ -432,9 +433,14 @@ const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInpu
       preferred[nDolby++] = s;
   }
   BestRate baseRate, dolbyRate;
-  const Stream *best = best_pick_l(eligible, count, in->durMin, in->caps, in->mbps, &baseRate, langs);
-  const Stream *dolby = best_pick_l(preferred, nDolby, in->durMin, in->caps, in->mbps, &dolbyRate, langs);
-  if (dolby && (!best || !best_rate_fits(&baseRate) || best_rate_fits(&dolbyRate)))
+  BestOrder order;
+  best_order_load(&order);
+  const Stream *best = best_pick_o(eligible, count, in->durMin, in->caps, in->mbps, &baseRate, langs, &order);
+  const Stream *dolby = best_pick_o(preferred, nDolby, in->durMin, in->caps, in->mbps, &dolbyRate, langs, &order);
+  /* A playable special edition chosen by the ranking should stay visible at the top. */
+  int edition = best && (baseRate.edition & best_edition_mask(&order)) &&
+                !baseRate.weak && !baseRate.mute && best_rate_fits(&baseRate);
+  if (dolby && !edition && (!best || !best_rate_fits(&baseRate) || best_rate_fits(&dolbyRate)))
     best = dolby;
   free(eligible);
   return best;

@@ -1,0 +1,237 @@
+/* LG's text_model protocol is optional. SDL already owns and pumps the Wayland connection.
+   Use that display and its focused surface, never dispatch or block on a second event loop. */
+#include "platform/webos/search_ime.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#ifndef SB_IME_TEST
+#include <SDL2/SDL.h>
+/* The cross SDK's dummy SDL configuration hides this public member of the fixed-size WMInfo union. */
+#ifndef SDL_VIDEO_DRIVER_WAYLAND
+#define SDL_VIDEO_DRIVER_WAYLAND 1
+#endif
+#include <SDL2/SDL_syswm.h>
+#include <dlfcn.h>
+#include <wayland-text-client-protocol.h>
+#endif
+
+static struct {
+  int active, visible, changed, result;
+  double opened;
+  char text[41];
+} input;
+
+static void insert_text(const char *s) {
+  size_t n = strlen(input.text), room = sizeof input.text - 1 - n;
+  size_t len = 0;
+  while (len < room && (unsigned char)s[len] >= 32 && s[len] != 127)
+    len++;
+  while (len && ((unsigned char)s[len] & 0xc0) == 0x80)
+    len--;
+  if (len) {
+    memcpy(input.text + n, s, len);
+    input.text[n + len] = 0;
+    input.changed = 1;
+  }
+}
+/* text_model reports UTF-8 byte offsets relative to the cursor at the end of our search box. */
+static void erase_text(int32_t index, uint32_t length) {
+  int n = (int)strlen(input.text);
+  if (index >= 0 || index < -n || !length)
+    return;
+  int start = n + index;
+  int end = length >= (unsigned)-index ? n : start + (int)length;
+  while (start && ((unsigned char)input.text[start] & 0xc0) == 0x80)
+    start--;
+  while (end < n && ((unsigned char)input.text[end] & 0xc0) == 0x80)
+    end++;
+  memmove(input.text + start, input.text + end, n - end + 1);
+  input.changed = 1;
+}
+static void ime_key(uint32_t sym) {
+  if (sym == 0xff08) /* Backspace */
+    erase_text(-1, 1);
+  else if (sym == 0xff0d || sym == 0xff8d)
+    input.result = IME_SUBMIT;
+  else if (sym == 0xff1b || sym == 0x1008ff26)
+    input.result = IME_DISMISSED;
+}
+
+#ifndef SB_IME_TEST
+/* Resolve both libraries lazily. Firmware without these extensions must still launch. */
+static struct {
+  __typeof__(&wl_proxy_marshal_constructor) create;
+  __typeof__(&wl_proxy_marshal) send;
+  __typeof__(&wl_proxy_add_dispatcher) dispatch;
+  __typeof__(&wl_proxy_destroy) destroy;
+  const struct wl_interface *registryType, *seatType, *factoryType, *modelType;
+  struct wl_proxy *display, *surface, *registry, *factory, *seat, *model;
+  uint32_t seatId, factoryId, serial;
+  int loaded, activated;
+} wl;
+
+static int load_protocol(void) {
+  if (wl.loaded)
+    return wl.loaded > 0;
+  wl.loaded = -1;
+  void *client = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
+  void *webos = dlopen("libwayland-webos-client.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (!client || !webos)
+    return 0;
+  *(void **)(&wl.create) = dlsym(client, "wl_proxy_marshal_constructor");
+  *(void **)(&wl.send) = dlsym(client, "wl_proxy_marshal");
+  *(void **)(&wl.dispatch) = dlsym(client, "wl_proxy_add_dispatcher");
+  *(void **)(&wl.destroy) = dlsym(client, "wl_proxy_destroy");
+  wl.registryType = dlsym(client, "wl_registry_interface");
+  wl.seatType = dlsym(client, "wl_seat_interface");
+  wl.factoryType = dlsym(webos, "text_model_factory_interface");
+  wl.modelType = dlsym(webos, "text_model_interface");
+  if (!wl.create || !wl.send || !wl.dispatch || !wl.destroy || !wl.registryType || !wl.seatType ||
+      !wl.factoryType || !wl.modelType || wl.modelType->method_count <= TEXT_MODEL_HIDE_INPUT_PANEL)
+    return 0;
+  wl.loaded = 1;
+  return 1;
+}
+static void surrounding(void) {
+  uint32_t n = (uint32_t)strlen(input.text);
+  wl.send(wl.model, TEXT_MODEL_SET_SURROUNDING_TEXT, input.text, n, n);
+  wl.send(wl.model, TEXT_MODEL_COMMIT);
+}
+static int event(const void *data, void *target, uint32_t op, const struct wl_message *msg, union wl_argument *args);
+static void activate(void) {
+  if (!input.active || input.result || wl.model || !wl.seat || !wl.factory)
+    return;
+  wl.model = wl.create(wl.factory, TEXT_MODEL_FACTORY_CREATE_TEXT_MODEL, wl.modelType, NULL);
+  if (!wl.model || wl.dispatch(wl.model, event, NULL, NULL)) {
+    input.result = IME_UNAVAILABLE;
+    return;
+  }
+  wl.send(wl.model, TEXT_MODEL_ACTIVATE, ++wl.serial, wl.seat, wl.surface);
+  wl.activated = 1;
+}
+static struct wl_proxy *bind_global(uint32_t name, const struct wl_interface *type) {
+  struct wl_proxy *proxy = wl.create(wl.registry, WL_REGISTRY_BIND, type, name, type->name, 1u, NULL);
+  if (proxy && wl.dispatch(proxy, event, NULL, NULL)) {
+    wl.destroy(proxy);
+    return NULL;
+  }
+  return proxy;
+}
+static void close_panel(void) {
+  if (wl.model) {
+    if (wl.activated && wl.seat) {
+      wl.send(wl.model, TEXT_MODEL_HIDE_INPUT_PANEL);
+      wl.send(wl.model, TEXT_MODEL_DEACTIVATE, wl.seat);
+    }
+    wl.destroy(wl.model);
+    wl.model = NULL;
+    wl.activated = 0;
+  }
+}
+static int event(const void *data, void *target, uint32_t op, const struct wl_message *msg, union wl_argument *args) {
+  (void)data;
+  if (target == wl.registry) {
+    if (op == 0 && args[2].u) {
+      if (!wl.seat && !strcmp(args[1].s, "wl_seat"))
+        wl.seat = bind_global(wl.seatId = args[0].u, wl.seatType);
+      if (!wl.factory && !strcmp(args[1].s, "text_model_factory"))
+        wl.factory = bind_global(wl.factoryId = args[0].u, wl.factoryType);
+      activate();
+    } else if (op == 1 && (args[0].u == wl.seatId || args[0].u == wl.factoryId)) {
+      close_panel();
+      struct wl_proxy **lost = args[0].u == wl.seatId ? &wl.seat : &wl.factory;
+      if (*lost)
+        wl.destroy(*lost);
+      *lost = NULL;
+      if (input.active)
+        input.result = IME_UNAVAILABLE;
+    }
+    return 0;
+  }
+  if (target != wl.model || !input.active || input.result)
+    return 0;
+  if (!strcmp(msg->name, "enter")) {
+    wl.send(wl.model, TEXT_MODEL_SET_CONTENT_TYPE, TEXT_MODEL_CONTENT_HINT_DEFAULT, TEXT_MODEL_CONTENT_PURPOSE_NORMAL);
+    if (wl.modelType->method_count > TEXT_MODEL_SET_ENTER_KEY_TYPE &&
+        !strcmp(wl.modelType->methods[TEXT_MODEL_SET_ENTER_KEY_TYPE].name, "set_enter_key_type"))
+      wl.send(wl.model, TEXT_MODEL_SET_ENTER_KEY_TYPE, TEXT_MODEL_ENTER_KEY_TYPE_SEARCH);
+    surrounding();
+    wl.send(wl.model, TEXT_MODEL_SHOW_INPUT_PANEL);
+  } else if (!strcmp(msg->name, "input_panel_state")) {
+    if (args[0].u)
+      input.visible = 1;
+    else if (input.visible)
+      input.result = IME_DISMISSED;
+  } else if (!strcmp(msg->name, "leave")) {
+    wl.activated = 0;
+    input.result = IME_DISMISSED;
+  } else if (!strcmp(msg->name, "commit_string") && args[1].s) {
+    input.visible = 1;
+    insert_text(args[1].s);
+    surrounding();
+  } else if (!strcmp(msg->name, "delete_surrounding_text")) {
+    erase_text(args[1].i, args[2].u);
+    surrounding();
+  } else if (!strcmp(msg->name, "keysym") && args[3].u) {
+    ime_key(args[2].u);
+    if (input.changed)
+      surrounding();
+  }
+  return 0;
+}
+static int show_panel(void) {
+  SDL_Window *window = SDL_GetKeyboardFocus();
+  SDL_SysWMinfo info = {0};
+  SDL_VERSION(&info.version);
+  if (!window || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WAYLAND ||
+      !info.info.wl.display || !info.info.wl.surface || !load_protocol())
+    return 0;
+  if (wl.display && wl.display != (struct wl_proxy *)info.info.wl.display)
+    return 0;
+  wl.display = (struct wl_proxy *)info.info.wl.display;
+  wl.surface = (struct wl_proxy *)info.info.wl.surface;
+  if (!wl.registry) {
+    wl.registry = wl.create(wl.display, WL_DISPLAY_GET_REGISTRY, wl.registryType, NULL);
+    if (!wl.registry || wl.dispatch(wl.registry, event, NULL, NULL)) {
+      if (wl.registry)
+        wl.destroy(wl.registry);
+      wl.registry = NULL;
+      return 0;
+    }
+  }
+  activate(); /* On the first request, registry callbacks finish activation asynchronously. */
+  return 1;
+}
+#endif
+
+int webos_ime_active(void) {
+  return input.active;
+}
+void webos_ime_close(void) {
+  close_panel();
+  memset(&input, 0, sizeof input);
+}
+int webos_ime_open(const char *query, double now) {
+  webos_ime_close();
+  input.active = 1;
+  input.opened = now;
+  insert_text(query);
+  input.changed = 0;
+  if (show_panel())
+    return 1;
+  webos_ime_close();
+  return 0;
+}
+int webos_ime_poll(char out[41], double now) {
+  if (!input.active)
+    return IME_WAIT;
+  if (!input.result && !input.visible && now - input.opened > 1.8)
+    input.result = IME_UNAVAILABLE;
+  int result = input.result ? input.result : input.changed ? IME_CHANGED : IME_WAIT;
+  if (result)
+    memcpy(out, input.text, sizeof input.text);
+  input.changed = 0;
+  if (input.result)
+    webos_ime_close();
+  return result;
+}

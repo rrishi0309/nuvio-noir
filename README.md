@@ -27,10 +27,25 @@ LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-rem
 ## Remote shortcuts
 
 - **Check upcoming episodes.** In My List, press Yellow or select **Release calendar** above the filters. Left and Right change the month. Up and Down select an episode. Press OK to open its details or Green to return to this month.
-- **Dictate a search.** With your phone on the same network as the TV, open Search in Noir and scan the QR code under the keyboard. Tap the text box on your phone and use its keyboard microphone. Your search appears on the TV.
+- **Change the source.** Hold OK on a movie or a Continue Watching episode, then select **Choose source**. During playback, open **Sources** to change files at the current position. Different cuts may put the same scene at different times.
+- **Dictate a search.** Highlight the search field and press OK. If the LG keyboard offers a microphone, select it to speak. Press Yellow with the keyboard closed to switch to Noir’s keys. You can also scan the QR code from a phone on the same network and use the phone keyboard’s microphone.
+- **Adjust the pointer.** Go to **Settings → Appearance → Magic Remote pointer**. **Steady** ignores small movements and waits briefly before moving focus. **Click only** lets you point and click without changing focus as you pass over other titles. **Off** keeps the arrow keys, OK and the wheel. **Immediate** restores the original response.
 - **Browse an addon.** Press Blue on its shelf. Once you're in the catalogue or Discover, Blue opens Filters from any row. Back discards your edits and returns to the poster you were on. Use F4 in the Mac preview.
 - **Change seasons.** At the last episode, press Right again to go to the next season. At the first episode, press Left to go back a season. Holding the arrow stops at the end of the row. The directions reverse in right-to-left layouts.
 - **Read older release notes.** Go to Settings → About and press Up from the first option to reach What’s new. Scroll with Up, Down or the wheel. Channel Up and Channel Down move a page at a time.
+
+## Choosing a source
+
+Move through the list to compare file size, picture format and sound. Hold OK on a file to read the full addon description. The outline and badges for Dolby Vision and Atmos stay visible when you move to another row.
+
+- **Yellow** cycles through quality, largest first, smallest first and, when an addon supplies upload dates, newest first. Undated files come last in date order.
+- **Blue** cycles through the editions in the list, such as IMAX, Encore, Director’s cut and Remastered.
+- **Red** filters for Dolby Vision, Dolby Atmos or both. You can combine it with Blue. To clear a filter, cycle back to **All formats** or **All editions**.
+- **Green** asks your addons for a fresh list.
+
+With picture ranking, go to **Settings → Preferences → Preferred edition** to pick a favourite. **Auto** favours compatible IMAX and Encore files at the same resolution. Choose **No preference** to ignore edition labels when ranking. A newer upload can break a tie.
+
+Noir reads the filename, description and any edition label the addon supplies. For example, a file marked “Director’s Cut Remastered” shows up under both filters. If a cut has its own catalogue entry, open that entry to see its files.
 
 ## Picture and sound
 
@@ -40,7 +55,7 @@ To see a thumbnail while you move along the timeline, turn on **Settings → Pla
 
 If your preferred addon often finishes last, turn on **Settings → Autoplay → Play automatically**, then **Wait for all addons**. Noir waits for the last reply or 30 seconds, whichever comes first.
 
-A release name can say Atmos even when the TV plays a different audio track. Hold OK on a source to read the full listing. Once playback starts, open the player controls to see what webOS reports for the track you're actually hearing.
+An addon can list Atmos even when the TV plays a different audio track. Once playback starts, open the player controls to see what webOS reports for the track you're actually hearing.
 
 Much of the Dolby Vision and Dolby Atmos work targets the LG C6 with LG FlexConnect speakers. Some combinations still need a check on that setup. See [what the C6 reports](docs/C6-CAPABILITIES.md) and [how to test a file](docs/DOLBY.md).
 

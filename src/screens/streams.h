@@ -1,6 +1,11 @@
-/* The streams sheet: slides in from the right over the title page. */
+/* The same source list appears over a title and over TV playback. */
 #ifndef SB_STREAMS_H
 #define SB_STREAMS_H
+#include "core/stremio.h"
+typedef void (*StreamPick)(const Stream *stream, const char *vid);
+void streams_in_video(const char *type, const char *id, const char *vid, const char *title, const char *episode,
+                      const Stream *playing, StreamPick pick);
+int streams_over_video(void);
 void streams_empty_note(const char *text); /* after streams_show: the words instead of "No streams found." */
 void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *epLabel);
 void streams_close(int instant);

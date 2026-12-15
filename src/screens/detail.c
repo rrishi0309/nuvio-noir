@@ -1405,7 +1405,9 @@ static void render(void) {
   } else {
     char vid[80];
     snprintf(vid, sizeof vid, "%s", D.p.it.videoId);
-    int oe = D.p.openStreams && D.p.reopenStreams && vid[0];
+    int oe = D.p.openStreams && D.p.reopenStreams;
+    if (!vid[0] || !strcmp(vid, ID()))
+      snprintf(vid, sizeof vid, "%s", film_vid());
     D.p.openStreams = 0;
     paint(); /* (Play is the way in, the best stream on or off) */
     if (oe)

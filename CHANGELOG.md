@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.6](docs/releases/0.4.6.md)
+
+- Hold OK on a movie or a Continue Watching episode to open **Choose source**. The same picker is available during playback, with the current file marked **Now playing**.
+- Press Blue to filter by edition and Red to narrow the results to Dolby Vision, Atmos or both. Yellow sorts by quality, file size or upload date.
+- Set a favourite cut under **Settings → Preferences → Preferred edition**. Noir recognises 15 edition labels and keeps room for different cuts in long lists.
+- A late addon reply can no longer change which file you’re pressing OK on.
+- Search tries the LG keyboard first. If the TV can’t open it, Noir’s keyboard takes over.
+- The Magic Remote pointer now ignores small movements by default. In **Settings → Appearance**, you can also turn off hover, disable the pointer or restore the original response.
+
 ## [0.4.5](docs/releases/0.4.5.md)
 
 - Open **Release calendar** from My List to see when episodes air. Press OK on a listing to open that episode without playing it.

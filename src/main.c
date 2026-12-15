@@ -1143,7 +1143,10 @@ int main(int argc, char **argv) {
                   e.type == SDL_WINDOWEVENT ? e.window.event : 0);
       if (app_away() && e.type != SDL_QUIT)
         continue; /* lifecycle return was already reflected by the event watch; do not let queued input start playback */
-      if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_MOUSEMOTION ||
+      if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP ||
+#if !SB_WEBOS
+          e.type == SDL_MOUSEMOTION ||
+#endif
           e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL ||
           e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP)
         inputAt = SDL_GetTicks() / 1000.0;
