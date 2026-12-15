@@ -373,7 +373,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "graphite", "Graphite" } };
 #define NCAT 13
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
-enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_SERIES, PB_FORGET, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
+enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_SERIES, PB_FORGET, PB_RES, PB_EDITION, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
@@ -1133,6 +1133,8 @@ static void play_layout(void) {
   if (lw && !rank_custom())
     prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
   for (int i = PB_ORIG; i < PB_N; i++) {
+    if (i == PB_EDITION && rank_by_lang())
+      continue;
     if (i == PB_FORGET && !cJSON_GetArraySize(store_node("seriesTrackPrefs")))
       continue;
     prefS[np++] = prefBase[i];
@@ -1400,6 +1402,11 @@ static void build(void) {
   set_act(&prefBase[PB_FORGET], "__forgetSeriesTracks", "Clear saved tracks",
           "Forget audio and subtitle choices for all series in this profile.");
   set_s(&prefBase[PB_RES], "prefRes", "Resolution", "The highest picture autoplay picks", RESO, 4, "auto");
+  static Opt editions[EDITION_COUNT + 2] = { { "auto", "Auto (IMAX or Encore)" }, { "none", "No preference" } };
+  for (int i = 0; i < EDITION_COUNT; i++)
+    editions[i + 2] = (Opt){ best_editions[i].id, best_editions[i].label };
+  set_s(&prefBase[PB_EDITION], "prefEdition", "Preferred edition",
+        "At the same resolution, prefer this edition when it plays smoothly.", editions, EDITION_COUNT + 2, "auto");
   set_s(&prefBase[PB_QUAL], "prefQuality", "Source quality",
         "Unticked types are only played when nothing else is found", QUALO, 4, QUAL_ALL);
   set_s(&prefBase[PB_TYPE], "prefStreamType", "Stream type",
@@ -1981,8 +1988,8 @@ static float right_w(const Setting *o,
 static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
-         !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") || !strcmp(o->k, "magicPointer") ||
-         !strcmp(o->k, "rememberSeriesTracks") || !strcmp(o->k, "__forgetSeriesTracks") ||
+         !strcmp(o->k, "prefEdition") || !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") ||
+         !strcmp(o->k, "magicPointer") || !strcmp(o->k, "rememberSeriesTracks") || !strcmp(o->k, "__forgetSeriesTracks") ||
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
          !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") || !strcmp(o->k, "__nvSync") ||
          !strncmp(o->k, "__tmdb", 6);

@@ -88,7 +88,56 @@ static void order(const char *list, const char *exp) {
   } else
     printf("ok   parse \"%s\"\n", list ? list : "(null)");
 }
+static void editions(void) {
+  const struct { const char *label; unsigned tags; } labels[] = {
+    { "Film (1982) {edition-Final Cut} [4K Remastered]", EDITION_FINAL | EDITION_REMASTERED },
+    { "Film (2020) - Directors Cut.mp4", EDITION_DIRECTOR },
+    { "Film.Director's.Cut.IMAX.Enhanced", EDITION_DIRECTOR | EDITION_IMAX },
+    { "Movie.Extended-Unrated.Open.Matte.1080p", EDITION_EXTENDED | EDITION_UNRATED | EDITION_OPEN_MATTE },
+    { "Film.ULTIMATE_EDITION.Uncut.mkv", EDITION_ULTIMATE | EDITION_UNCUT },
+    { "Film (1979) - Theatrical Cut [Restored]", EDITION_THEATRICAL | EDITION_RESTORED },
+    { "Film.Collector’s.Edition.Special.Edition", EDITION_COLLECTOR | EDITION_SPECIAL },
+    { "Film.25th.Anniversary.Edition.Encore", EDITION_ANNIVERSARY | EDITION_ENCORE },
+    { "Uncut Gems (2019) 2160p", 0 }, { "Uncut Gems", 0 }, { "The.Final.Cut.2004.1080p", 0 },
+    { "Encore (2019) WEB-DL", 0 }, { "Special.Agent.Ultimate.Warrior.DC.SE.TC", 0 },
+    { "Movie.Non-IMAX.Not.Remastered.NO_ENCORE_EXTENDED", EDITION_EXTENDED },
+  };
+  for (size_t i = 0; i < sizeof labels / sizeof labels[0]; i++) {
+    Stream s = mk("A", labels[i].label, 12, 0);
+    want(labels[i].label, best_edition(&s), labels[i].tags);
+  }
+  Stream split = mk("Cut", "Film Final", 12, 0);
+  want("tags cannot span separate fields", best_edition(&split), 0);
+  for (int i = 0; i < EDITION_COUNT; i++)
+    want(best_editions[i].label, best_edition_preference(best_editions[i].id), best_editions[i].bit);
+  Stream files[] = { mk("A", "Film 2160p IMAX WEB-DL English", 18, 0),
+                     mk("B", "Film 2160p Special Edition WEB-DL English", 18, 0) };
+  const Stream *list[] = { files, files + 1 };
+  BestLangs langs = { "eng", "", "" };
+  BestOrder o = { .picture = 1, .edition = best_edition_preference("special") };
+  BestRate rate;
+  want("explicit edition beats default", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[1], 1);
+  best_set_dv_prefer(1);
+  strcpy(files[0].videoTrack, "HDR10");
+  strcpy(files[1].videoTrack, "HDR10");
+  want("preferred cut among HDR10 files", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[1], 1);
+  strcpy(files[1].videoTrack, "DV");
+  want("explicit HDR10 preference wins", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[0], 1);
+  best_set_dv_prefer(0);
+  files[0].videoTrack[0] = files[1].videoTrack[0] = 0;
+  files[1].size = 350e9;
+  want("connection limit still wins", best_pick_o(list, 2, 100, &TV4K, 30, &rate, &langs, &o) == list[0], 1);
+  files[1] = mk("B", "Film 2160p Special Edition WEB-DL Portuguese", 18, 0);
+  want("language still wins", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[0], 1);
+  files[1] = mk("B", "Film 2160p WEB-DL English", 18, 0);
+  files[1].uploadDay = 20261201;
+  o.edition = best_edition_preference("none");
+  want("preference off", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[1], 1);
+  o.edition = best_edition_preference("unknown");
+  want("unknown preference defaults to auto", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[0], 1);
+}
 int main(void) {
+  editions();
   {
     Stream movie[] = { mk("A", "Movie 2160p WEB-DL Dolby Vision EAC3 Atmos English", 18, 0),
                        mk("B", "Movie.IMAX.Enhanced.2160p.WEB-DL.English", 15, 0) };

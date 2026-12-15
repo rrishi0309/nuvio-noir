@@ -433,10 +433,12 @@ const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInpu
       preferred[nDolby++] = s;
   }
   BestRate baseRate, dolbyRate;
-  const Stream *best = best_pick_l(eligible, count, in->durMin, in->caps, in->mbps, &baseRate, langs);
-  const Stream *dolby = best_pick_l(preferred, nDolby, in->durMin, in->caps, in->mbps, &dolbyRate, langs);
+  BestOrder order;
+  best_order_load(&order);
+  const Stream *best = best_pick_o(eligible, count, in->durMin, in->caps, in->mbps, &baseRate, langs, &order);
+  const Stream *dolby = best_pick_o(preferred, nDolby, in->durMin, in->caps, in->mbps, &dolbyRate, langs, &order);
   /* A playable special edition chosen by the ranking should stay visible at the top. */
-  int edition = best && (baseRate.edition & (EDITION_IMAX | EDITION_ENCORE)) &&
+  int edition = best && (baseRate.edition & best_edition_mask(&order)) &&
                 !baseRate.weak && !baseRate.mute && best_rate_fits(&baseRate);
   if (dolby && !edition && (!best || !best_rate_fits(&baseRate) || best_rate_fits(&dolbyRate)))
     best = dolby;

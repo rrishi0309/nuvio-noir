@@ -361,6 +361,12 @@ int main(void) {
   assert(fmtfacts_pick(list, 3, &in, NULL, 0) == &sharp);
   strcpy(sharp.filename, "Movie.IMAX.2160p.mkv");
   assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &sharp);
+  BestOrder order = { .picture = 1, .edition = EDITION_DIRECTOR };
+  best_set_order(&order);
+  assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &dolby);
+  strcpy(sharp.filename, "Film (2024) - Director's Cut.mkv");
+  assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &sharp);
+  best_set_order(NULL);
   sharp.filename[0] = 0;
   dolby.cache = STREAM_CACHE_PENDING;
   assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &sharp);

@@ -24,5 +24,21 @@
   "Steady": "Dengeli",
   "Click only": "Yalnızca tıkla",
   "Immediate": "Anında",
-  "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.": "Dengeli mod küçük hareketleri yok sayar. Yalnızca tıkla modunda üzerine gelmek seçimi değiştirmez. Kapalıyken OK ve tekerlek çalışır."
+  "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.": "Dengeli mod küçük hareketleri yok sayar. Yalnızca tıkla modunda üzerine gelmek seçimi değiştirmez. Kapalıyken OK ve tekerlek çalışır.",
+  "All formats": "Tüm biçimler",
+  "Preferred edition": "Tercih edilen sürüm",
+  "Auto (IMAX or Encore)": "Otomatik (IMAX veya Encore)",
+  "No preference": "Tercih yok",
+  "At the same resolution, prefer this edition when it plays smoothly.": "Çözünürlükler aynıysa ve akıcı oynatılabiliyorsa bu sürümü seç.",
+  "Unrated": "Derecelendirilmemiş",
+  "Remastered": "Yeniden düzenlenmiş",
+  "Final cut": "Son kurgu",
+  "Ultimate edition": "Nihai sürüm",
+  "Special edition": "Özel sürüm",
+  "Theatrical cut": "Sinema sürümü",
+  "Uncut": "Kesintisiz",
+  "Restored": "Restore edilmiş",
+  "Open matte": "Open matte",
+  "Collector’s edition": "Koleksiyon sürümü",
+  "Anniversary edition": "Yıl dönümü sürümü"
 }

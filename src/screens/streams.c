@@ -43,9 +43,14 @@
 enum { R_PLAIN, R_RESUME, R_BEST };
 enum { SORT_QUALITY, SORT_LARGE, SORT_SMALL, SORT_NEW };
 static const char *const orderNames[] = { "Quality", "Largest first", "Smallest first", "Newest first" };
-static const char *const editionNames[] = { "All editions", "IMAX", "Encore", "Extended", "Director’s cut" };
+enum { CTRL_SORT, CTRL_EDITION, CTRL_FORMAT, CTRL_REFRESH, CTRL_COUNT };
+enum { FILTER_DV = 1, FILTER_ATMOS = 2 };
+static const char *const formatNames[] = { "All formats", "Dolby Vision", "Dolby Atmos", "DV + Atmos" };
+static const char *edition_name(int index) {
+  return index ? best_editions[index - 1].label : "All editions";
+}
 static unsigned edition_bit(int index) {
-  return index ? 1u << (index - 1) : 0;
+  return index ? best_editions[index - 1].bit : 0;
 }
 #define SRC_MAX 40 /* streams kept per addon (the most it can show) */
 typedef struct {
@@ -65,6 +70,8 @@ typedef struct {
   int nsrc, nextOrd;
   signed char tier[SRC_MAX];
   int sord[SRC_MAX], iord[SRC_MAX];
+  unsigned editions[SRC_MAX];
+  unsigned char formats[SRC_MAX];
 } Group;
 static struct {
   StreamPick pick; /* while choosing over live video, use the player's position-preserving switch */
@@ -84,8 +91,8 @@ static struct {
   char type[16], id[64], vid[80], title[256], ep[400];
   int requestTruncated;
   int filter, chipIdx;
-  int sort, dates, edition, control;
-  unsigned editions;
+  int sort, dates, edition, format, control;
+  unsigned editions, formats, preferred;
   int chips[MAXG + 1];
   int nchips;
   QT chipsX;
@@ -204,7 +211,7 @@ static double sort_key(const Stream *s) {
   if (S.sort == SORT_NEW)
     return s->uploadDay ? -s->uploadDay : 1e12;
   if (S.sort == SORT_QUALITY)
-    return source_quality(s) * 2 + !(best_edition(s) & (EDITION_IMAX | EDITION_ENCORE));
+    return source_quality(s) * 2 + !(best_edition(s) & S.preferred);
   double mb = best_size_mb(s);
   return !mb ? 1e12 : S.sort == SORT_SMALL ? mb : -mb;
 }
@@ -265,32 +272,59 @@ static void rebuild(void) {
   }
   best_stream_duplicates(releases, nr, duplicate);
   int total = 0;
-  S.editions = 0;
   S.dates = 0;
   for (int i = 0; i < nr; i++) {
     const Stream *s = releases[i];
     if (!s || duplicate[i] || (S.pick && !s->url[0]))
       continue;
     total++;
-    S.editions |= best_edition(s);
     S.dates |= s->uploadDay > 0;
   }
   if (S.total != total)
     S.chipsLaid = 0;
   S.total = total;
-  if (S.filter >= 0)
-    memset(duplicate, 0, sizeof duplicate); /* provider tabs keep their own complete lists */
-  if (S.control == 1 && !S.editions)
-    S.control = 0;
-  if (S.edition && !(S.editions & edition_bit(S.edition)))
-    S.edition = 0;
   if (S.sort == SORT_NEW && !S.dates)
     S.sort = SORT_QUALITY;
-  for (int i = 0; i < nr; i++) {
-    const Stream *s = releases[i];
-    if (!s ? S.edition || S.sort : (S.edition && !(best_edition(s) & edition_bit(S.edition))) ||
-                                    (S.pick && !s->url[0]))
-      duplicate[i] = 1;
+  if (S.filter >= 0)
+    memset(duplicate, 0, sizeof duplicate); /* provider tabs keep their own complete lists */
+  /* Only offer combinations present in this tab. A DV + Atmos file is eligible for
+     both individual filters too. Re-evaluate if a later reply replaces a row. */
+  unsigned tags[4] = { 0 }, formats = 0;
+  for (int g = 0; g < S.ng; g++) {
+    Group *group = &S.groups[g];
+    if (S.filter >= 0 && S.filter != g)
+      continue;
+    for (int j = 0; j < group->n; j++) {
+      int i = offset[g] + j;
+      if (!releases[i] || duplicate[i] || (S.pick && !releases[i]->url[0]))
+        continue;
+      for (int f = 0; f < 4; f++)
+        if ((group->formats[j] & f) == f) {
+          tags[f] |= group->editions[j];
+          formats |= 1u << f;
+        }
+    }
+  }
+  if (!(formats & (1u << S.format)))
+    S.format = 0;
+  S.editions = tags[S.format];
+  if (!(S.editions & edition_bit(S.edition)))
+    S.edition = 0;
+  S.formats = 0;
+  for (int f = 1; f < 4; f++)
+    if (!S.edition || (tags[f] & edition_bit(S.edition)))
+      S.formats |= formats & (1u << f);
+  if ((S.control == CTRL_EDITION && !S.editions) || (S.control == CTRL_FORMAT && !S.formats))
+    S.control = CTRL_SORT;
+  for (int g = 0; g < S.ng; g++) {
+    Group *group = &S.groups[g];
+    for (int j = 0; j < group->n; j++) {
+      int i = offset[g] + j;
+      if (!releases[i] ? S.edition || S.format || S.sort :
+          (S.edition && !(group->editions[j] & edition_bit(S.edition))) ||
+          (group->formats[j] & S.format) != S.format || (S.pick && !releases[i]->url[0]))
+        duplicate[i] = 1;
+    }
   }
   for (int g = 0; g < S.ng; g++) {
     available[g] = S.groups[g].n;
@@ -363,7 +397,7 @@ static void rebuild(void) {
       n++;
     }
   } /* rows new to the list fade in (never pop) */
-  if (S.filter < 0 && n && !S.edition && !S.sort) {
+  if (S.filter < 0 && n && !S.edition && !S.format && !S.sort) {
     /* every stream that came, not only the rows shown: each addon's own best, then the best of those (the same
        pick: the overall best is also the best of its addon, and the order stays the addons' order) */
     const Stream *list[MAXG];
@@ -562,6 +596,11 @@ static void derive(int gIdx) {
   for (int i = 0; i < k; i++) {
     g->items[i] = g->src[ord[i]];
     g->iord[i] = g->sord[ord[i]];
+    g->editions[i] = best_edition(&g->items[i]);
+    StreamFormat fmt;
+    best_stream_format(&g->items[i], &fmt);
+    g->formats[i] = (!strncmp(fmt.hdr, "DV", 2) ? FILTER_DV : 0) |
+                    (strstr(fmt.audio, "Atmos") ? FILTER_ATMOS : 0);
   }
   g->n = k;
   g->bestOk = 0;
@@ -757,6 +796,9 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   tween_to(&S.x, 0, 0.26f, EASE_CSS_EASEOUT);
   snprintf(S.title, sizeof S.title, "%s", title ? title : "");
   snprintf(S.ep, sizeof S.ep, "%s", epLabel ? epLabel : "");
+  BestOrder order;
+  best_order_load(&order);
+  S.preferred = best_edition_mask(&order);
   /* minimised and reopened: keep the results (and the focus) instead of asking every addon again */
   unsigned scope = store_stream_scope();
   if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
@@ -766,7 +808,7 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
       count_redo();
     /* Always open the player picker on the actual file, even after a filtered selection. */
     if (pick) {
-      S.n = S.idx = S.chipIdx = S.edition = S.control = S.sort = S.fixOn = 0;
+      S.n = S.idx = S.chipIdx = S.edition = S.format = S.control = S.sort = S.fixOn = 0;
       S.filter = -1;
       qt_set(&S.listY, 0);
       qt_set(&S.chipsX, 0);
@@ -794,7 +836,7 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.nseen = 0;
   S.bestShown = 0;
   S.showAll = 0;
-  S.sort = S.edition = S.control = 0;
+  S.sort = S.edition = S.format = S.control = 0;
   best_only_langs_sig(S.onlySig);
   groups_clear();
   snprintf(S.type, sizeof S.type, "%s", type);
@@ -1016,7 +1058,7 @@ static int chip_cur(void) {
 static void chip_go(int i) {
   S.chipIdx = i;
   S.filter = S.chips[i];
-  S.edition = 0;
+  S.edition = S.format = 0;
   S.idx = 0;
   S.n = 0; /* (no focused row to find again: the new list starts at its first one) */
   qt_set(&S.listY, 0);
@@ -1054,16 +1096,20 @@ static void show_all_act(int a, int b) {
 static void control_act(int which, int rev) {
   if (rev != S.rev || !S.open || S.info || S.holding)
     return;
-  if (which == 0)
+  if (which == CTRL_SORT)
     S.sort = (S.sort + 1) % (S.dates ? 4 : 3);
-  else if (which == 1) {
+  else if (which == CTRL_EDITION) {
     if (!S.editions)
       return;
     do {
-      S.edition = (S.edition + 1) % 5;
+      S.edition = (S.edition + 1) % (EDITION_COUNT + 1);
     } while (S.edition && !(S.editions & edition_bit(S.edition)));
-    S.filter = -1;
-    S.chipIdx = 0;
+  } else if (which == CTRL_FORMAT) {
+    if (!S.formats)
+      return;
+    do {
+      S.format = (S.format + 1) % 4;
+    } while (S.format && !(S.formats & (1u << S.format)));
   } else {
     if (S.loading || S.requestTruncated || emptyNote[0] || S.scope != store_stream_scope())
       return;
@@ -1075,7 +1121,7 @@ static void control_act(int which, int rev) {
     }
     S.ng = S.groups[0].items ? 1 : 0;
     S.filter = -1;
-    S.edition = S.chipIdx = S.nseen = S.fixOn = S.bestShown = 0;
+    S.edition = S.format = S.chipIdx = S.nseen = S.fixOn = S.bestShown = 0;
     S.loading = 1;
     S.t = app_now();
     S.tok++;
@@ -1086,7 +1132,7 @@ static void control_act(int which, int rev) {
   S.enterAt = app_now();
   qt_set(&S.listY, 0);
   rebuild();
-  if (which == 2)
+  if (which == CTRL_REFRESH)
     S.request = sb_streams_retry(S.type, S.vid, on_part, on_done, (void *)(uintptr_t)S.tok);
 }
 static void control_focus(int which, int rev) {
@@ -1101,8 +1147,9 @@ static int key(int k) {
       S.holding = 0;
     return 1;
   }
-  if (S.n && !S.info && (k == K_YELLOW || k == K_BLUE || k == K_GREEN) && !emptyNote[0]) {
-    control_act(k == K_YELLOW ? 0 : k == K_BLUE ? 1 : 2, S.rev);
+  if (S.n && !S.info && (k == K_YELLOW || k == K_BLUE || k == K_RED || k == K_GREEN) && !emptyNote[0]) {
+    control_act(k == K_YELLOW ? CTRL_SORT : k == K_BLUE ? CTRL_EDITION :
+                k == K_RED ? CTRL_FORMAT : CTRL_REFRESH, S.rev);
     return 1;
   }
   if (S.zone == 3) {
@@ -1114,10 +1161,15 @@ static int key(int k) {
       S.zone = 0;
     else if (k == K_BACK)
       streams_close(0);
-    else if (k == K_RIGHT && S.control < 2)
-      S.control += S.control == 0 && !S.editions ? 2 : 1;
-    else if (k == K_LEFT && S.control > 0)
-      S.control -= S.control == 2 && !S.editions ? 2 : 1;
+    else if (k == K_RIGHT || k == K_LEFT) {
+      int step = k == K_RIGHT ? 1 : -1;
+      for (int i = S.control + step; i >= 0 && i < CTRL_COUNT; i += step) {
+        if ((i == CTRL_EDITION && !S.editions) || (i == CTRL_FORMAT && !S.formats))
+          continue;
+        S.control = i;
+        break;
+      }
+    }
     return 1;
   }
   if (S.zone == 2) { /* the Watched pill */
@@ -1264,9 +1316,9 @@ static void prepend_label(char *label, size_t cap, const char *prefix) {
   label[keep ? n + gap + keep : n] = 0;
 }
 static void row_prefixes(SourceLabel *row, int uploadDay) {
-  for (int j = 4; j >= 1; j--)
+  for (int j = EDITION_COUNT; j >= 1; j--)
     if (row->edition & edition_bit(j))
-      prepend_label(row->badges, sizeof row->badges, T(editionNames[j]));
+      prepend_label(row->badges, sizeof row->badges, T(edition_name(j)));
   if (uploadDay) {
     char date[16];
     snprintf(date, sizeof date, "%04d-%02d-%02d", uploadDay / 10000, uploadDay / 100 % 100, uploadDay % 100);
@@ -1660,13 +1712,17 @@ static void inspector(int rtl) {
   }
 }
 static void controls(float x0, int rtl) {
-  const uint32_t dots[] = { RGB(255, 205, 72), RGB(95, 168, 255), RGB(97, 215, 166) };
-  const char *labels[] = { T(orderNames[S.sort]), T(editionNames[S.edition]), T("Refresh") };
-  const float widths[] = { 318, 326, LW - 668 };
+  const uint32_t dots[] = { RGB(255, 205, 72), RGB(95, 168, 255), RGB(255, 103, 112), RGB(97, 215, 166) };
+  const char *labels[] = { T(orderNames[S.sort]), T(edition_name(S.edition)), T(formatNames[S.format]), T("Refresh") };
+  const float widths[] = { 230, 282, 220, LW - 768 };
+  const float withoutFormat[] = { 318, 326, 0, LW - 668 };
   float pos = 0;
-  for (int i = 0; i < 3; i++) {
-    float w = widths[i], x = rtl ? x0 + LW - pos - w : x0 + pos, y = 217;
-    int enabled = i == 0 || (i == 1 ? !!S.editions : !S.loading && !S.requestTruncated);
+  for (int i = 0; i < CTRL_COUNT; i++) {
+    float w = S.formats ? widths[i] : withoutFormat[i];
+    if (!w)
+      continue;
+    float x = rtl ? x0 + LW - pos - w : x0 + pos, y = 217;
+    int enabled = i == CTRL_EDITION ? !!S.editions : i != CTRL_REFRESH || (!S.loading && !S.requestTruncated);
     int f = S.zone == 3 && S.control == i;
     if (S.open && enabled)
       hit_add(x, y, w, 52, control_focus, control_act, i, S.rev);
@@ -1675,8 +1731,11 @@ static void controls(float x0, int rtl) {
     else
       lglass_shell(x, y, w, 52, 26, WHITE_A(13), enabled ? .80f : .35f);
     gfx_circle(rtl ? x + w - 27 : x + 27, y + 26, 7, col_alpha(dots[i], enabled ? 1 : .4f));
-    text_draw(labels[i], rtl ? x + w - 46 : x + 46, y + (52 - text_line_height(23)) / 2,
-              23, 600, f ? ACC_FG : WHITE_A(enabled ? 238 : 140), 0, w - 64, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    int px = 23;
+    while (px > 18 && text_width(labels[i], px, 600, 0) > w - 56)
+      px--;
+    text_draw(labels[i], rtl ? x + w - 42 : x + 42, y + (52 - text_line_height(px)) / 2,
+              px, 600, f ? ACC_FG : WHITE_A(enabled ? 238 : 140), 0, w - 56, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
     pos += w + 12;
   }
 }

@@ -3353,6 +3353,7 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   copy_str(out->audioTrack, sizeof out->audioTrack, js_str(s, "audioTrack", ""));
   copy_str(out->companionTrack, sizeof out->companionTrack, js_str(s, "companionTrack", ""));
   out->size = sane_size(js_num(s, "size", 0));
+  copy_str(out->editionLabel, sizeof out->editionLabel, js_str(s, "editionLabel", ""));
   double day = js_num(s, "uploadDay", 0);
   if (day >= 19700101 && day <= 99991231)
     out->uploadDay = (int)day;
@@ -3394,6 +3395,8 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
     cJSON_AddStringToObject(o, "companionTrack", s->companionTrack);
   if (s->size > 0)
     cJSON_AddNumberToObject(o, "size", s->size);
+  if (s->editionLabel[0])
+    cJSON_AddStringToObject(o, "editionLabel", s->editionLabel);
   if (s->uploadDay)
     cJSON_AddNumberToObject(o, "uploadDay", s->uploadDay);
 }
@@ -3438,11 +3441,27 @@ static void resume_refresh(const char *vid, const StreamGroup *g) {
    Reserve at most eight tail slots, keeping the provider's first 32 playable results intact. */
 static int display_streams(const cJSON *arr, const char *addon, Stream *items, int cap, int subs, int filtered) {
   const cJSON *entry;
-  int n = 0, extra = 0, slot = cap - 1;
+  int n = 0, extra = 0;
+  unsigned seen = 0, preferred = 0, protected = 0;
   Stream tail;
   cJSON_ArrayForEach(entry, arr) {
-    if (n == cap && (++extra > 256 || slot < 32))
-      break;
+    if (n == cap) {
+      if (cap != 40 || ++extra > 256)
+        break;
+      if (extra == 1) {
+        BestOrder order;
+        best_order_load(&order);
+        preferred = best_edition_mask(&order);
+        for (int i = 0; i < cap; i++) {
+          unsigned tags = best_edition(&items[i]);
+          if (!tags || best_stream_cache(&items[i], NULL, 0) == STREAM_CACHE_PENDING)
+            continue;
+          if (i >= 32 && (tags & ~seen))
+            protected |= 1u << (i - 32);
+          seen |= tags;
+        }
+      }
+    }
     Stream *s = n < cap ? &items[n] : &tail;
     if (!stream_parse(s, entry, addon, n < cap && subs) || (filtered && best_stream_hidden(s)))
       continue;
@@ -3450,15 +3469,25 @@ static int display_streams(const cJSON *arr, const char *addon, Stream *items, i
       n++;
       continue;
     }
-    if (!best_edition(s) || best_stream_cache(s, NULL, 0) == STREAM_CACHE_PENDING)
+    unsigned tags = best_edition(s);
+    if (!(tags & ~seen) || best_stream_cache(s, NULL, 0) == STREAM_CACHE_PENDING)
       continue;
-    while (slot >= 32 && best_edition(&items[slot]))
+    /* Reserve one row per new edition. A late preferred cut can displace a non-preferred one. */
+    int slot = cap - 1;
+    while (slot >= 32 && (protected & (1u << (slot - 32))))
       slot--;
-    if (slot >= 32) {
-      if (subs && s->nsubs)
-        stream_subs_keep(s->url[0] ? s->url : s->ext, js_arr(entry, "subtitles"), addon);
-      items[slot--] = *s;
+    if (slot < 32 && (tags & preferred & ~seen)) {
+      slot = cap - 1;
+      while (slot >= 32 && (best_edition(&items[slot]) & preferred))
+        slot--;
     }
+    if (slot < 32)
+      continue;
+    if (subs && s->nsubs)
+      stream_subs_keep(s->url[0] ? s->url : s->ext, js_arr(entry, "subtitles"), addon);
+    items[slot] = *s;
+    protected |= 1u << (slot - 32);
+    seen |= tags;
   }
   return n;
 }

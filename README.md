@@ -39,10 +39,13 @@ LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-rem
 Move through the list to compare file size, picture format and sound. Hold OK on a file to read the full addon description. The outline and badges for Dolby Vision and Atmos stay visible when you move to another row.
 
 - **Yellow** cycles through quality, largest first, smallest first and, when an addon supplies upload dates, newest first. Undated files come last in date order.
-- **Blue** switches between the editions found in the results, including IMAX, Encore, Extended and Director’s cut. A separate catalogue entry may have different files.
+- **Blue** cycles through the editions in the list, such as IMAX, Encore, Director’s cut and Remastered.
+- **Red** filters for Dolby Vision, Dolby Atmos or both. You can combine it with Blue. To clear a filter, cycle back to **All formats** or **All editions**.
 - **Green** asks your addons for a fresh list.
 
-With the default picture ranking, Noir gives compatible IMAX and Encore files a preference at the same resolution. A newer upload can break a tie. The year in a movie title says nothing about when a file was uploaded.
+With picture ranking, go to **Settings → Preferences → Preferred edition** to pick a favourite. **Auto** favours compatible IMAX and Encore files at the same resolution. Choose **No preference** to ignore edition labels when ranking. A newer upload can break a tie.
+
+Noir reads the filename, description and any edition label the addon supplies. For example, a file marked “Director’s Cut Remastered” shows up under both filters. If a cut has its own catalogue entry, open that entry to see its files.
 
 ## Picture and sound
 

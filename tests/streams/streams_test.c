@@ -265,6 +265,23 @@ static void picker(void) {
   FmtFactsInput setup = fmtfacts_setup(50, "");
   source_label(&row, &current, &setup, 0);
   assert(row.dv && row.atmos && !strcmp(row.size, "7.0 GB"));
+  key(K_RED);
+  assert(S.n == 1 && S.format == FILTER_DV && S.editions == EDITION_IMAX);
+  key(K_RED);
+  assert(S.n == 1 && S.format == FILTER_ATMOS);
+  key(K_RED);
+  assert(S.n == 1 && S.format == (FILTER_DV | FILTER_ATMOS));
+  key(K_BLUE);
+  assert(S.n == 1 && S.edition && S.format == 3);
+  key(K_BLUE);
+  assert(S.n == 1 && !S.edition && S.format == 3);
+  key(K_RED);
+  assert(!S.format && S.n == 3);
+  S.zone = 3;
+  key(K_RIGHT);
+  key(K_RIGHT);
+  assert(S.control == CTRL_FORMAT);
+  key(K_DOWN);
   assert(best_size_mb(&(Stream){.title = "7.0 GB"}) == best_size_mb(&current));
   key(K_YELLOW);
   assert(S.sort == SORT_LARGE && S.n == 3 && S.items[0]->size == 7e9 && !S.items[2]->size);
@@ -277,6 +294,8 @@ static void picker(void) {
   assert(S.n == 1 && best_edition(S.items[0]) == EDITION_IMAX);
   key(K_BLUE);
   assert(S.n == 1 && best_edition(S.items[0]) == EDITION_ENCORE);
+  key(K_RED);
+  assert(!S.formats && !S.format && S.n == 1);
   streams_close(1);
   unsigned before = issued;
   streams_in_video("series", "test", "test:1:7", "Title", "", &current, switched);
@@ -311,6 +330,20 @@ static void picker(void) {
   assert(S.holding && S.idx != 0 && !strcmp(S.items[S.idx]->url, "https://fixture.invalid/early"));
   streams_close(1);
 
+  cJSON *meta = cJSON_Parse("{\"url\":\"https://fixture.invalid/edition\","
+                            "\"streamData\":{\"parsedFile\":{\"edition\":\"Final Cut\"}}}");
+  Stream structured;
+  assert(stream_parse(&structured, meta, "Test", 0));
+  assert(best_edition(&structured) == EDITION_FINAL);
+  cJSON_Delete(meta);
+  record = cJSON_CreateObject();
+  stream_to_saved(&structured, record);
+  stream_from_saved(&saved, record);
+  assert(best_edition(&saved) == EDITION_FINAL);
+  strcpy(structured.editionLabel, "Theatrical Cut");
+  assert(sb_stream_refresh(&saved, &structured) && best_edition(&saved) == EDITION_THEATRICAL);
+  cJSON_Delete(record);
+
   cJSON *arr = cJSON_CreateArray();
   for (int i = 0; i < 47; i++) {
     cJSON *item = cJSON_CreateObject();
@@ -321,6 +354,27 @@ static void picker(void) {
   Stream *items = calloc(40, sizeof *items);
   assert(items && display_streams(arr, "Test", items, 40, 1, 0) == 40);
   assert(best_edition(&items[39]) == EDITION_ENCORE && !best_edition(items));
+  for (int i = 0; i < 32; i++) {
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "url", "https://fixture.invalid/file");
+    cJSON_AddStringToObject(item, "title", i == 31 ? "IMAX" : "Remastered");
+    cJSON_AddItemToArray(arr, item);
+  }
+  assert(display_streams(arr, "Test", items, 40, 1, 0) == 40);
+  assert(!best_edition(&items[31]) && best_edition(&items[39]) == EDITION_ENCORE);
+  assert(best_edition(&items[38]) == EDITION_REMASTERED && best_edition(&items[37]) == EDITION_IMAX);
+  const char *more[] = { "Unrated", "Open Matte", "Theatrical", "Special Edition", "Uncut", "Extended" };
+  for (size_t i = 0; i < sizeof more / sizeof *more; i++) {
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "url", "https://fixture.invalid/file");
+    cJSON_AddStringToObject(item, "title", more[i]);
+    cJSON_AddItemToArray(arr, item);
+  }
+  BestOrder order = { .picture = 1, .edition = EDITION_EXTENDED };
+  best_set_order(&order);
+  assert(display_streams(arr, "Test", items, 40, 1, 0) == 40);
+  assert(!best_edition(&items[31]) && best_edition(&items[39]) == EDITION_EXTENDED);
+  best_set_order(NULL);
   free(items);
   cJSON_Delete(arr);
 }

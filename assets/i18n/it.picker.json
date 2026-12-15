@@ -24,5 +24,21 @@
   "Steady": "Stabile",
   "Click only": "Solo clic",
   "Immediate": "Immediato",
-  "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.": "Stabile ignora i piccoli movimenti. Solo clic disattiva la selezione al passaggio. Con il puntatore spento, OK e rotella restano attivi."
+  "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.": "Stabile ignora i piccoli movimenti. Solo clic disattiva la selezione al passaggio. Con il puntatore spento, OK e rotella restano attivi.",
+  "All formats": "Tutti i formati",
+  "Preferred edition": "Edizione preferita",
+  "Auto (IMAX or Encore)": "Auto (IMAX o Encore)",
+  "No preference": "Nessuna preferenza",
+  "At the same resolution, prefer this edition when it plays smoothly.": "A parità di risoluzione, preferisci questa edizione se la riproduzione è fluida.",
+  "Unrated": "Non classificata",
+  "Remastered": "Rimasterizzata",
+  "Final cut": "Montaggio finale",
+  "Ultimate edition": "Edizione definitiva",
+  "Special edition": "Edizione speciale",
+  "Theatrical cut": "Versione cinema",
+  "Uncut": "Senza tagli",
+  "Restored": "Restaurata",
+  "Open matte": "Open matte",
+  "Collector’s edition": "Da collezione",
+  "Anniversary edition": "Edizione anniversario"
 }

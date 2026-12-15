@@ -104,6 +104,8 @@ void addon_stream_labels(const cJSON *entry, Stream *out) {
   snprintf(out->title, sizeof out->title, "%s", *description ? description : title);
   snprintf(out->labelTitle, sizeof out->labelTitle, "%s", *description && strcmp(description, title) ? title : "");
   snprintf(out->filename, sizeof out->filename, "%s", *file ? file : js_str(entry, "filename", ""));
+  const char *edition = js_str(parsed, "edition", js_str(hints, "edition", js_str(entry, "edition", "")));
+  snprintf(out->editionLabel, sizeof out->editionLabel, "%s", edition);
   out->uploadDay = upload_day(entry, hints);
   media_fields(entry, hints, out);
 }

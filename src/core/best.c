@@ -1024,26 +1024,126 @@ const char *best_source_of(const char *label) {
   static const char *const N[] = { "", "HDTV", "WEB", "Blu-ray", "REMUX" };
   return N[quality_rank(t)];
 }
+const BestEdition best_editions[EDITION_COUNT] = {
+  { EDITION_IMAX, "imax", "IMAX" },
+  { EDITION_ENCORE, "encore", "Encore" },
+  { EDITION_EXTENDED, "extended", "Extended" },
+  { EDITION_DIRECTOR, "director", "Director’s cut" },
+  { EDITION_UNRATED, "unrated", "Unrated" },
+  { EDITION_REMASTERED, "remastered", "Remastered" },
+  { EDITION_FINAL, "final", "Final cut" },
+  { EDITION_ULTIMATE, "ultimate", "Ultimate edition" },
+  { EDITION_SPECIAL, "special", "Special edition" },
+  { EDITION_THEATRICAL, "theatrical", "Theatrical cut" },
+  { EDITION_UNCUT, "uncut", "Uncut" },
+  { EDITION_RESTORED, "restored", "Restored" },
+  { EDITION_OPEN_MATTE, "openmatte", "Open matte" },
+  { EDITION_COLLECTOR, "collector", "Collector’s edition" },
+  { EDITION_ANNIVERSARY, "anniversary", "Anniversary edition" },
+};
+int best_edition_preference(const char *id) {
+  if (!strcmp(id, "none"))
+    return -1;
+  for (int i = 0; i < EDITION_COUNT; i++)
+    if (!strcmp(id, best_editions[i].id))
+      return (int)best_editions[i].bit;
+  return 0;
+}
+unsigned best_edition_mask(const BestOrder *o) {
+  if (!o)
+    return EDITION_IMAX | EDITION_ENCORE;
+  if (!o->picture || o->edition < 0)
+    return 0;
+  return o->edition ? (unsigned)o->edition : EDITION_IMAX | EDITION_ENCORE;
+}
+
+static int edition_token(const char *p, const char *token) {
+  size_t n = strlen(token);
+  return !strncmp(p, token, n) && (!p[n] || p[n] == ' ');
+}
+/* Parse each field on its own. Keep the title before a release year out of the tag search,
+   but accept explicit {edition-...} tags and technical labels even when they precede a year. */
+static unsigned edition_field(const char *field) {
+  if (!*field)
+    return 0;
+  char text[sizeof((Stream *)0)->title];
+  best_fold_label(field, text, sizeof text);
+  char *w = text;
+  for (const char *p = text; *p; p++) {
+    if (*p == '\'')
+      continue;
+    if (!strncmp(p, "’", 3)) {
+      p += 2;
+      continue;
+    }
+    if (isalnum((unsigned char)*p))
+      *w++ = *p;
+    else if (w > text && w[-1] != ' ')
+      *w++ = ' ';
+  }
+  *w = 0;
+  unsigned tags = 0;
+  int technical = 0;
+  const char *prev = "";
+  for (char *word = text; *word;) {
+    char *next = strchr(word, ' ');
+    if (next)
+      *next++ = 0;
+    else
+      next = word + strlen(word);
+    if (!technical && strlen(word) == 4 && (!strncmp(word, "19", 2) || !strncmp(word, "20", 2)) &&
+        isdigit((unsigned char)word[2]) && isdigit((unsigned char)word[3])) {
+      tags = 0;
+      technical = 1;
+    }
+    if (!strcmp(word, "edition") || !strcmp(word, "4k") || !strcmp(word, "2160p") ||
+        !strcmp(word, "1080p") || !strcmp(word, "720p"))
+      technical = 1;
+    int edition = edition_token(next, "edition"), cut = edition_token(next, "cut");
+    if (strcmp(prev, "non") && strcmp(prev, "no") && strcmp(prev, "not")) {
+      if (!strcmp(word, "imax") || !strcmp(word, "imaxenhanced"))
+        tags |= EDITION_IMAX;
+      else if (!strcmp(word, "encore"))
+        tags |= EDITION_ENCORE;
+      else if (!strcmp(word, "extended") || !strcmp(word, "extendedcut"))
+        tags |= EDITION_EXTENDED;
+      else if (((!strcmp(word, "directors") || !strcmp(word, "director")) && cut) || !strcmp(word, "directorscut"))
+        tags |= EDITION_DIRECTOR;
+      else if (!strcmp(word, "unrated"))
+        tags |= EDITION_UNRATED;
+      else if (!strcmp(word, "remastered") || !strcmp(word, "remaster"))
+        tags |= EDITION_REMASTERED;
+      else if ((!strcmp(word, "final") && cut) || !strcmp(word, "finalcut"))
+        tags |= EDITION_FINAL;
+      else if (!strcmp(word, "ultimate") && (edition || cut))
+        tags |= EDITION_ULTIMATE;
+      else if (!strcmp(word, "special") && edition)
+        tags |= EDITION_SPECIAL;
+      else if (!strcmp(word, "theatrical"))
+        tags |= EDITION_THEATRICAL;
+      else if (!strcmp(word, "uncut") && (word != text || !isalpha((unsigned char)*next) || edition || cut))
+        tags |= EDITION_UNCUT;
+      else if (!strcmp(word, "restored") || !strcmp(word, "restoration"))
+        tags |= EDITION_RESTORED;
+      else if (!strcmp(word, "openmatte") || (!strcmp(word, "open") && edition_token(next, "matte")))
+        tags |= EDITION_OPEN_MATTE;
+      else if ((!strcmp(word, "collectors") || !strcmp(word, "collector")) && edition)
+        tags |= EDITION_COLLECTOR;
+      else if (!strcmp(word, "anniversary") && edition)
+        tags |= EDITION_ANNIVERSARY;
+    }
+    prev = word;
+    word = next;
+  }
+  return tags;
+}
 unsigned best_edition(const Stream *s) {
-  char raw[sizeof s->filename + sizeof s->title + sizeof s->labelTitle + sizeof s->name], text[sizeof raw];
   const char *file = s->filename;
   for (const char *p = file; *p; p++)
     if (*p == '/' || *p == '\\')
       file = p + 1;
-  snprintf(raw, sizeof raw, "%s %s %s %s", file, s->title, s->labelTitle, s->name);
-  best_fold_label(raw, text, sizeof text);
-  blank(text, "._-[]()");
-  unsigned tags = 0;
-  if ((has_word(text, "imax") || has_word(text, "imaxenhanced")) && !has_word(text, "non imax") &&
-      !has_word(text, "no imax") && !has_word(text, "not imax") && !has_word(text, "non imaxenhanced"))
-    tags |= EDITION_IMAX;
-  if (has_word(text, "encore") && !has_word(text, "non encore"))
-    tags |= EDITION_ENCORE;
-  if (has_word(text, "extended"))
-    tags |= EDITION_EXTENDED;
-  if (has_word(text, "directors cut") || has_word(text, "director’s cut") || has_word(text, "director's cut"))
-    tags |= EDITION_DIRECTOR;
-  return tags;
+  return edition_field(file) | edition_field(s->title) | edition_field(s->labelTitle) |
+         edition_field(s->name) | edition_field(s->editionLabel);
 }
 
 double best_size_mb(const Stream *s) {
@@ -1277,10 +1377,14 @@ static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, 
 }
 /* At equal resolution, outweigh the normal Dolby, sound and bitrate bonuses only on
    a compatible, direct file in the requested language. Keep custom ranking unchanged. */
-static int edition_bonus(const BestRate *r) {
-  if (r->weak || r->mute || is_p2p(r->s) || !(r->edition & (EDITION_IMAX | EDITION_ENCORE)))
+static int edition_bonus(const BestRate *r, const BestOrder *ord) {
+  if (r->weak || r->mute || is_p2p(r->s) || !(r->edition & best_edition_mask(ord)))
     return 0;
-  return r->tier <= 0 ? 180 : r->tier == 2 ? 28 : 0;
+  /* Keep the explicit HDR10 bonus ahead of editions, but still break ties
+     between two HDR10 releases in favour of the requested cut. */
+  if (r->tier <= 0)
+    return best_dv_prefer() ? 28 : 180;
+  return r->tier == 2 ? 28 : 0;
 }
 static int better_rate(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
@@ -1301,9 +1405,9 @@ static int better_rate(const BestRate *candidate, const BestRate *best, const Be
   /* A late reply must give the same winner as a single combined list, including when
      one provider supplies no dates. A newer upload wins a tie between comparable files. */
   double a = candidate->sc, b = best->sc;
-  if (fits && !best_dv_prefer()) {
-    a += edition_bonus(candidate);
-    b += edition_bonus(best);
+  if (fits) {
+    a += edition_bonus(candidate, ord);
+    b += edition_bonus(best, ord);
   }
   if (a != b)
     return a > b;
@@ -2113,6 +2217,7 @@ int best_dts_mode(void) {
 #ifndef SB_BEST_PURE
 /* the preferences from the store into o (best_order_for cleared them) */
 static void best_prefs_read(BestOrder *o) {
+  o->edition = best_edition_preference(store_get("prefEdition", "auto"));
   const char *pr = store_get("prefRes", "auto");
   o->res = !strcmp(pr, "2160") ? 2160 : !strcmp(pr, "1080") ? 1080 : !strcmp(pr, "720") ? 720 : 0;
   const char *pt = store_get("prefStreamType", "both");
@@ -2945,6 +3050,8 @@ static void decide(int force) {
     r = F.rank;
     b = r.s;
     if (early) {
+      if (b && F.ord.picture && F.ord.edition > 0 && !strcmp(F.type, "movie") && !(r.edition & F.ord.edition))
+        return; /* give later addons a chance within the usual timeout */
       if (!F.durKnown || !ideal_ord(&r, c, mbps, &F.langs, &F.ord) || !order_allows_early(&F.ord))
         return;
       fprintf(stderr, "[best] early pick after %.1f s, %d streams so far\n", el, F.n);

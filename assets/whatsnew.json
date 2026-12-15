@@ -9,12 +9,12 @@
     {
       "icon": "g_stack",
       "title": "Find the cut you want",
-      "text": "Press Blue to filter by edition, Yellow to sort and Green to refresh. Newest first appears when addons supply upload dates."
+      "text": "Press Blue to filter by edition, Yellow to sort and Green to refresh. Pick a favourite under Settings → Preferences → Preferred edition."
     },
     {
       "icon": "wn_av",
       "title": "Spot Dolby Vision and Atmos",
-      "text": "Look for the outlined rows. The badges show what the addon lists. Check the player to see what the TV is playing."
+      "text": "Press Red to show Dolby Vision, Atmos or both. Combine it with Blue to find a particular cut. The badges show what the addon lists."
     },
     {
       "icon": "g_dpad",
