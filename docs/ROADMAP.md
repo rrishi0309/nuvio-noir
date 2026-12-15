@@ -32,6 +32,8 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
   - Imported TMDB keys stay with the active profile. New progress from a phone can restore a title to Continue Watching, and Noir retries failed saves.
 - **[0.4.4](releases/0.4.4.md)** added Try again for empty stream lists and changed the webOS tile to Nuvio. The player protects your position when you switch apps during loading and can recover from repeated buffering. Phone setup keeps credentials out of URLs. Home can open before the TV sends its language settings and redraws less often when idle.
 
+- **[0.4.5](releases/0.4.5.md)** adds a release calendar in My List, per-series track choices, seek thumbnails and an option to wait for slower addons. The startup screen and launcher now share the same icon.
+
 ## Next C6 playback test
 
 1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.
@@ -39,6 +41,7 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 3. Measure frame timing and memory use on Home and in the player.
 4. Check whether the TV sustains 60 Hz while browsing and how quickly it responds to the first button press after Home has been idle for 30 seconds. Measure the delay after pressing Play, count TMDB requests and check memory use and FlexConnect output.
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
+6. Compare seeking with thumbnails on and off on a high-bitrate MKV. Check memory use and listen for audio dropouts. Change episodes and confirm the player selects the right languages even if the track order changes.
 
 ## 0.5.0
 

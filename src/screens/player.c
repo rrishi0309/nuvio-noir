@@ -17,10 +17,12 @@
 #include "core/diag.h"
 #include "core/fmtfacts.h"
 #include "core/trackorder.h"
+#include "core/seriesprefs.h"
 #include "core/net.h"
 #include "core/prefetch.h"
 #include "core/playpolicy.h"
 #include "core/reltime.h"
+#include "core/seekpreview.h"
 #include "core/store.h"
 #include "core/subs.h"
 #include "core/video.h"
@@ -472,6 +474,7 @@ static struct {
   double subDelay;
   VidTrack emb[EMB_MAX];
   int nEmb;
+  SeriesPrefs seriesPrefs;
   int subAutoReady;
   enum { SUB_SEARCH, SUB_INTERIM, SUB_AUTO_PICKED, SUB_MANUAL } subMode;
   unsigned subReq;
@@ -1302,6 +1305,16 @@ static int emb_flags(int i) {
   const VidTrack *t = &P.emb[i];
   return track_subtitle_flags(t->name) | (t->forced ? TRACK_FORCED : 0) | (embSdh[i] ? TRACK_SDH : 0);
 }
+static int emb_pref_flags(int i) {
+  return emb_flags(i) | (strcasestr(P.emb[i].name, "commentary") ? SERIES_SUB_COMMENTARY : 0);
+}
+static int ext_pref_flags(const SubEntry *e) {
+  return track_subtitle_flags(e->label) | track_subtitle_flags(e->rel) |
+         (strcasestr(e->label, "commentary") || strcasestr(e->rel, "commentary") ? SERIES_SUB_COMMENTARY : 0);
+}
+static int ext_pref_kind(int list, const SubEntry *e) {
+  return list == 1 ? SERIES_SUB_BUILTIN : e->from == SUB_STREAM ? SERIES_SUB_STREAM : SERIES_SUB_ADDON;
+}
 static void emb_language(int i, char *out, size_t cap) {
   const VidTrack *t = &P.emb[i];
   const char *ln = lang_name(t->lang);
@@ -1352,6 +1365,7 @@ static int tv_has_text(int n) {
   return 0;
 }
 static void subs_off(void) {
+  seriesprefs_sub(&P.seriesPrefs, SERIES_SUB_OFF, NULL, 0, NULL);
   P.subMode = SUB_MANUAL;
   sync_stop(0);
   snprintf(P.curSub, sizeof P.curSub, "off");
@@ -1437,6 +1451,8 @@ static int sub_row(int list, const SubEntry *l, int n) {
 }
 static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   const char *u = e->url;
+  if (!automatic)
+    seriesprefs_sub(&P.seriesPrefs, ext_pref_kind(list, e), e->lang, ext_pref_flags(e), e->addon);
   P.subMode = automatic ? SUB_AUTO_PICKED : SUB_MANUAL;
   sync_stop(0);
   snprintf(P.curSub, sizeof P.curSub, "ext:%s", u);
@@ -1492,6 +1508,15 @@ static void set_emb_sub(int n, int mode) {
     fprintf(stderr, "[subs] chose embedded #%d: drawn by the TV\n", n);
   }
   refresh_tray(4);
+}
+/* Only the tray and remote make a new choice. Decoder recovery can reopen a manual track. */
+static void choose_emb_sub(int n) {
+  for (int i = 0; i < P.nEmb; i++)
+    if (P.emb[i].idx == n) {
+      seriesprefs_sub(&P.seriesPrefs, SERIES_SUB_EMBEDDED, P.emb[i].lang, emb_pref_flags(i), NULL);
+      set_emb_sub(n, SUB_MANUAL);
+      return;
+    }
 }
 /* the reader's progress for the chosen embedded track, a few times a second: ready (the TV lets go if it was drawing
    meanwhile), still reading (a plain text track goes to the TV after 6 s, when the TV lists it), or given up (the TV
@@ -1590,13 +1615,57 @@ static void ass_sync(void) {
                SUB_SIZES[size_idx()] / 100.0f, (float)SUBPOS_PCT[pos_idx()]);
 }
 static void sync_auto_arm(void);
-static int auto_candidate(const SubEntry *e, const char *lang) {
-  if (strcmp(e->lang, lang))
-    return 0;
+static int auto_available(const SubEntry *e) {
   for (FailedSub *bad = failedSubs; bad; bad = bad->next)
-    if (!strcmp(e->url,bad->url))
+    if (!strcmp(e->url, bad->url))
       return 0;
   return 1;
+}
+static int auto_candidate(const SubEntry *e, const char *lang) {
+  return !strcmp(e->lang, lang) && auto_available(e) &&
+         (!*P.seriesPrefs.sub || !(ext_pref_flags(e) & (TRACK_FORCED | SERIES_SUB_COMMENTARY)));
+}
+/* The two providers and the file can arrive in any order. Don't settle for a different provider or
+   a different track type while the chosen one can still arrive. Reuse the player's bounded wait. */
+enum { SUB_WAIT = -2, SUB_OFF = -1, SUB_DEFAULT = 0, SUB_BUILTIN = 1, SUB_ADDONS = 2, SUB_EMBEDDED = 3 };
+static int series_sub_pick(int *at) {
+  const SeriesPrefs *p = &P.seriesPrefs;
+  if (p->kind == SERIES_SUB_OFF)
+    return SUB_OFF;
+  if (!*p->sub)
+    return SUB_DEFAULT;
+  int best = 0, list = SUB_DEFAULT;
+  for (int i = 0; i < P.nEmb; i++) {
+    int rank = seriesprefs_sub_rank(p, SERIES_SUB_EMBEDDED, P.emb[i].lang, emb_pref_flags(i), NULL);
+    if (rank > best) {
+      best = rank;
+      list = SUB_EMBEDDED;
+      *at = i;
+      if (best == SERIES_SUB_EXACT)
+        return list;
+    }
+  }
+  for (int l = SUB_BUILTIN; l <= SUB_ADDONS; l++) {
+    const SubEntry *entries = l == SUB_BUILTIN ? P.ext : P.adx;
+    int n = l == SUB_BUILTIN ? P.nExt : P.nAdx;
+    for (int i = 0; i < n; i++) {
+      const SubEntry *e = &entries[i];
+      int rank = seriesprefs_sub_rank(p, ext_pref_kind(l, e), e->lang, ext_pref_flags(e), e->addon);
+      if (rank > best && auto_available(e)) {
+        best = rank;
+        list = l;
+        *at = i;
+        if (best == SERIES_SUB_EXACT)
+          return list;
+      }
+    }
+  }
+  if (!P.embWaitOver && (!P.embKnown || (P.adxLoading && !P.adxRetryAt) || (P.extLoading && !P.extRetryAt))) {
+    if (!P.embWaitAt)
+      P.embWaitAt = now_() + 8;
+    return SUB_WAIT;
+  }
+  return list;
 }
 static void auto_external(int list, const SubEntry *e, const char *why) {
   fprintf(stderr, "[subs] auto: selected external track\n");
@@ -1619,6 +1688,18 @@ static int auto_preferred(const char *w) {
 static void auto_sub(void) {
   if (!P.subAutoReady || P.subMode == SUB_MANUAL || P.subMode == SUB_AUTO_PICKED || P.isTrailer)
     return;
+  if (P.subMode == SUB_SEARCH) {
+    int at = 0, list = series_sub_pick(&at);
+    if (list == SUB_OFF) {
+      P.subMode = SUB_AUTO_PICKED;
+      video_select_text(-1);
+    } else if (list == SUB_EMBEDDED)
+      set_emb_sub(P.emb[at].idx, SUB_AUTO_PICKED);
+    else if (list == SUB_BUILTIN || list == SUB_ADDONS)
+      auto_external(list, list == SUB_BUILTIN ? &P.ext[at] : &P.adx[at], "series choice");
+    if (list != SUB_DEFAULT)
+      return;
+  }
   const char *want = want_sub();
   if (!*want)
     return;
@@ -1631,7 +1712,9 @@ static void auto_sub(void) {
       return;
     int em = -1;
     for (int j = 0; j < P.nEmb; j++)
-      if (lang_match(P.emb[j].lang, w) && (em < 0 || (P.emb[em].forced && !P.emb[j].forced)))
+      if (lang_match(P.emb[j].lang, w) &&
+          (!*P.seriesPrefs.sub || !(emb_pref_flags(j) & (TRACK_FORCED | SERIES_SUB_COMMENTARY))) &&
+          (em < 0 || (P.emb[em].forced && !P.emb[j].forced)))
         em = j;
     if (em >= 0) {
       int interim = P.adxUsePreference && !fileFirst && (P.adxPreferredPending || P.adxRetryAt);
@@ -2512,6 +2595,21 @@ static int audio_file_main(const AudioTracks *a, int i) {
   int j = a->map[i];
   return aud_main_name(a->file[i].name) && (j < 0 || aud_main_name(a->native[j].name));
 }
+static int audio_commentary(const char *name) {
+  char label[128];
+  best_fold_label(name, label, sizeof label);
+  return strstr(label, "comment") != NULL || has_word(label, "director");
+}
+static int audio_role(const MkvAudio *f, const VidTrack *v) {
+  if ((f && audio_commentary(f->name)) || (v && audio_commentary(v->name)))
+    return SERIES_COMMENTARY;
+  if ((f && !aud_main_name(f->name)) || (v && !aud_main_name(v->name)))
+    return SERIES_DESCRIPTION;
+  return SERIES_MAIN;
+}
+static const char *audio_choice_lang(const MkvAudio *f, const VidTrack *v) {
+  return f && subs_lang_name(f->lang) ? f->lang : v ? v->lang : "";
+}
 static int audio_file_quality(const AudioTracks *a, int i, unsigned pass) {
   const MkvAudio *track = &a->file[i];
   int j = a->map[i], codec = sound_codec(track->codec);
@@ -2530,9 +2628,43 @@ static int audio_language_rank(const char *lang, const char *const want[], int n
       return 4 - i;
   return 0;
 }
+/* Return a position in this file's list (or the native list when that's all we have). A remembered
+   language doesn't authorize a conversion or identify a decoder index. Leave both to dts_tick. */
+static int series_audio_pick(const AudioTracks *a) {
+  const SeriesPrefs *p = &P.seriesPrefs;
+  if (!*p->audio || P.isTrailer || P.dts.fellBack)
+    return -1;
+  unsigned pass = best_audio_passthrough();
+  int best = -1, pick = -1;
+  for (int i = 0; i < (a->nFile ? a->nFile : a->nNative); i++) {
+    const MkvAudio *f = a->nFile ? &a->file[i] : NULL;
+    const VidTrack *v = !f ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
+    const char *lang = audio_choice_lang(f, v);
+    int exact = lang_match(lang, p->audio);
+    if ((!exact && !lang_match(lang, subs_lang_fallback(p->audio))) || audio_role(f, v) != p->role)
+      continue;
+    const char *codec = f ? f->codec : v->codec;
+    int hidden = !v && a->nNative;
+    int convert = hidden || aud_convert_needed(codec);
+    if (convert && (!f || !SB_HAS_DTS || SB_WINDOWED || P.isHls || !dts_allowed(aud_kind(codec)) ||
+                    (hidden && sound_codec_passes(sound_codec(codec), pass))))
+      continue;
+    int quality = f ? audio_file_quality(a, i, pass) : sound_atmos_priority(sound_codec(codec), v->atmos, pass, 0);
+    /* Prefer exact language, then direct playback, then playable Atmos and the file's default. */
+    int score = 16 * exact + 8 * !convert + 2 * quality + (f && f->def);
+    if (score > best) {
+      best = score;
+      pick = i;
+    }
+  }
+  return pick;
+}
 static int audio_file_default(const AudioTracks *a) {
   if (!a->nFile)
     return 0;
+  int remembered = series_audio_pick(a);
+  if (remembered >= 0)
+    return remembered;
   const char *want[4];
   int nw = want_order(want);
   int haveMain = 0, pick = 0, score = -1;
@@ -2681,22 +2813,32 @@ static void aud_label(const VidTrack *t, char *out, size_t cap) {
   aud_format(t->codec, t->channels, out, cap);
 }
 static void auto_audio(void) {
-  if (P.autoAudDone || P.dts.conv || P.dts.nativeOrd || P.dts.pickAlt || /* (after a fallback dts_tick chooses) */
-      strcmp(store_get("enableDefaultAudioTrack", "true"), "true"))
+  if (P.autoAudDone || P.dts.conv || P.dts.nativeOrd || P.dts.pickAlt)
+    return; /* after a fallback dts_tick chooses */
+  if (!*P.seriesPrefs.audio && strcmp(store_get("enableDefaultAudioTrack", "true"), "true"))
     return;
   if (!SB_WINDOWED && (video_audio_unsupported() || (mkv && (mkv_listed(mkv) || mkv_state(mkv) != MKV_FALLBACK))))
     return; /* dts_tick uses the file's tracks, including any the TV omits */
   const char *want[4];
   int nw = want_order(want);
+  if (!nw && !*P.seriesPrefs.audio)
+    return;
+  AudioTracks a;
+  a.nFile = 0;
+  VidTrack *ts = a.native;
+  int n = a.nNative = video_audio_tracks(ts, AUDIO_MAX);
+  int remembered = series_audio_pick(&a);
+  if (remembered >= 0) {
+    set_audio(ts[remembered].idx, -1);
+    return;
+  }
   if (!nw)
     return;
-  VidTrack ts[AUDIO_MAX];
-  int n = video_audio_tracks(ts, AUDIO_MAX);
   unsigned pass = best_audio_passthrough();
   for (int k = 0; k < nw; k++) {
     int pick = -1, hi = -1;
     for (int i = 0; i < n; i++)
-      if (lang_match(ts[i].lang, want[k])) {
+      if (lang_match(ts[i].lang, want[k]) && (!*P.seriesPrefs.audio || aud_main_name(ts[i].name))) {
         int quality = sound_atmos_priority(sound_codec(ts[i].codec), ts[i].atmos, pass, 0);
         if (quality > hi) {
           hi = quality;
@@ -2709,7 +2851,7 @@ static void auto_audio(void) {
     }
   }
   for (int i = 0; SB_WINDOWED && i < n; i++)
-    if (lang_match(ts[i].lang, "eng")) {
+    if (lang_match(ts[i].lang, "eng") && (!*P.seriesPrefs.audio || aud_main_name(ts[i].name))) {
       set_audio(ts[i].idx, -1);
       return;
     }
@@ -3179,12 +3321,20 @@ static int audio_file_playable(const AudioTracks *a) {
   }
   return pick;
 }
+static void remember_audio(const MkvAudio *f, const VidTrack *v) {
+  seriesprefs_audio(&P.seriesPrefs, audio_choice_lang(f, v), audio_role(f, v));
+}
 static void audio_file_select(int ord) {
   AudioTracks a;
   audio_read(&a);
-  if (ord < 0 || ord >= a.nFile || (P.dts.conv && ord == P.dts.convOrd))
+  if (ord < 0 || ord >= a.nFile)
     return;
   int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
+  const VidTrack *v = j >= 0 ? &a.native[j] : NULL;
+  if (P.dts.conv && ord == P.dts.convOrd) {
+    remember_audio(&a.file[ord], v);
+    return;
+  }
   if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack &&
       (aud_convert_needed(a.file[ord].codec) ||
        (j < 0 && (dts_allowed(kind) || extra_audio(a.file[ord].codec)) &&
@@ -3196,25 +3346,26 @@ static void audio_file_select(int ord) {
         if (a.map[i] >= 0 && a.native[a.map[i]].idx == sel)
           prev = i + 1;
     }
-    if (audio_convert(ord, 0, P.dts.dv ? P.dts.dv : dv7_wanted(), "selected in Audio"))
-      P.dts.prevPick = prev;
-    else
+    if (!audio_convert(ord, 0, P.dts.dv ? P.dts.dv : dv7_wanted(), "selected in Audio")) {
       audio_unavailable(); /* not converted: what plays stays */
-    return;
-  }
-  if (P.dts.conv) {
-    if (aud_copyable(a.file[ord].codec) && audio_convert(ord, 1, P.dts.dv, "selected in Audio"))
-      return;
-    if (P.r81.on || P.dts.rescue) { /* the original stream can't play this file from here */
-      audio_unavailable();
       return;
     }
-    audio_restore_native(ord, audio_position());
+    P.dts.prevPick = prev;
+  } else if (P.dts.conv) {
+    if (!aud_copyable(a.file[ord].codec) || !audio_convert(ord, 1, P.dts.dv, "selected in Audio")) {
+      if (P.r81.on || P.dts.rescue) { /* the original stream can't play this file from here */
+        audio_unavailable();
+        return;
+      }
+      audio_restore_native(ord, audio_position());
+    }
   } else if (j >= 0) {
     set_audio(a.native[j].idx, ord);
   } else {
     audio_unavailable();
+    return;
   }
+  remember_audio(&a.file[ord], v);
 }
 static void audio_select(int id) {
   if (id >= FILE_AUDIO_ID) {
@@ -3225,6 +3376,7 @@ static void audio_select(int id) {
     for (int i = 0; i < n; i++)
       if (tracks[i].idx == id) {
         set_audio(id, -1);
+        remember_audio(NULL, &tracks[i]);
         return;
       }
   }
@@ -3241,11 +3393,6 @@ static void audio_id(int key, char *out, size_t cap) {
   else
     snprintf(out, cap, "%d", key);
 }
-static int audio_commentary(const char *name) {
-  char label[128];
-  best_fold_label(name, label, sizeof label);
-  return strstr(label, "commentary") != NULL || !strcmp(label, "director");
-}
 static TrackOrder audio_order_key(const AudioTracks *a, int i, const char *const want[], int nw) {
   const MkvAudio *f = a->nFile ? &a->file[i] : NULL;
   const VidTrack *v = !f ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
@@ -3256,9 +3403,7 @@ static TrackOrder audio_order_key(const AudioTracks *a, int i, const char *const
                   aud_atmos_named(name);
   int atmos = immersive && (codec == SOUND_EAC3 ||
                             (codec == SOUND_TRUEHD && sound_codec_passes(codec, best_audio_passthrough())));
-  int commentary = audio_commentary(name) || (v && audio_commentary(v->name));
-  int main = f ? audio_file_main(a, i) : aud_main_name(name);
-  return (TrackOrder){ .role = commentary ? 2 : !main, .language = audio_language_rank(lang, want, nw),
+  return (TrackOrder){ .role = audio_role(f, v), .language = audio_language_rank(lang, want, nw),
                        .atmos = atmos };
 }
 static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char *detail, size_t detailCap) {
@@ -4483,6 +4628,9 @@ static void seek_by(int dir) {
 static void commit_seek(void) {
   if (P.seekT < 0)
     return;
+#if SB_SEEK_PREVIEW
+  seek_preview_clear();
+#endif
   double t = P.seekT, was = tlog() ? video_time() : 0;
   P.seekT = -1;
   resume_drop();
@@ -4495,6 +4643,9 @@ static void commit_seek(void) {
   P.seekTxtUntil = now_() + 0.9;
 }
 static void cancel_seek(void) {
+#if SB_SEEK_PREVIEW
+  seek_preview_clear();
+#endif
   P.seekT = -1;
   P.skm = 0;
   P.skOn = 0;
@@ -6132,7 +6283,7 @@ static void choose(TItem *it) {
     else if (!strcmp(it->u, "off"))
       subs_off();
     else if (!strncmp(it->u, "emb:", 4))
-      set_emb_sub(it->i, SUB_MANUAL);
+      choose_emb_sub(it->i);
     else if (it->tool) {
       if (strcmp(it->u, "sync")) {
         TM.vkC = P.tray.c;
@@ -7127,6 +7278,7 @@ static void start_video(void) {
   read_source_format();
   P.started = 1;
   P.isTrailer = !strcmp(P.type, "other");
+  seriesprefs_load(&P.seriesPrefs, P.type, P.id, P.vid);
   P.isHls = strstr(P.url, ".m3u8") != NULL;
   best_caps_probe(NULL, NULL); /* (once: kept) */
   if (dts_defer_wanted() || dv7_defer_wanted())
@@ -7289,6 +7441,9 @@ static void hand_draw(void) {
     gfx_image(handSnap.tex, 0, 0, SB_W, SB_H, 0, WHITE_A((int)(255 * handA.v + .5f)), 0, 1, 1, 0);
 }
 static void prepare(const char *vid, double startAt, int keepSubs) {
+#if SB_SEEK_PREVIEW
+  seek_preview_clear(); /* Even the outgoing player's transition snapshot must omit the thumbnail. */
+#endif
   double requested = now_();
   resumeMsg[0] = 0;
   loadGen++;
@@ -7898,7 +8053,7 @@ void player_cast_track(const char *kind, const char *id, int ms) {
     if (!strcmp(id, "off"))
       subs_off();
     else if (!strncmp(id, "emb:", 4))
-      set_emb_sub(atoi(id + 4), SUB_MANUAL);
+      choose_emb_sub(atoi(id + 4));
     else if (!strncmp(id, "ext1:", 5) || !strncmp(id, "ext2:", 5)) {
       int li = id[3] - '0', k = atoi(id + 5);
       const SubEntry *l = li == 1 ? P.ext : P.adx;
@@ -7935,6 +8090,9 @@ int player_cast_state(double *pos, double *du, char *title, int cap) {
   return vs == VID_ENDED ? 4 : vs == VID_ERROR ? 5 : paused() ? 3 : vs == VID_LOADING || vs == VID_BUFFERING ? 1 : 2;
 }
 static void finish_close(int refresh) {
+#if SB_SEEK_PREVIEW
+  seek_preview_clear(); /* Profile lock also closes the player directly. */
+#endif
   shuffle_clear();
   sync_stop(0);
   gfx_target_free(&handSnap);
@@ -8018,6 +8176,9 @@ static void close_player(int goNext, int goSim) {
     bestTok = 0;
   }
   P.closing = 1;
+#if SB_SEEK_PREVIEW
+  seek_preview_clear();
+#endif
   if (form_touch()) {
     player_touch_cancel();
     ph_gest_restore();
@@ -8495,7 +8656,39 @@ static void foc_update(void) {
 }
 static void vol_tick(void);
 static void vol_draw(void);
+#if SB_SEEK_PREVIEW
+/* A preview follows the viewer's target. It never moves the playhead or changes the seek timer. */
+static double preview_time(void) {
+  if ((P.seekT < 0 && (!P.hvOn || !P.osd)) || !P.open || !P.started || !P.live || P.closing || P.failed ||
+      P.ssOn || P.mode > 1 || P.isTrailer || P.isHls || P.isP2p || P.dts.conv || P.altTried || !strcmp(P.type, "tv") ||
+      strcmp(store_get("seekPreviews", "false"), "true") || sb_playback_p2p(&P.st) || strcasestr(P.url, ".m3u8") ||
+      strcasestr(P.url, ".mpd") || form_touch())
+    return -1;
+  VidState state = video_state();
+  if (state != VID_PLAYING && state != VID_PAUSED)
+    return -1;
+  return P.seekT >= 0 ? P.seekT : P.hvP * dur();
+}
+static void preview_draw(float x, float bottom) {
+  double t = preview_time();
+  if (t < 0)
+    return;
+  unsigned tex = seek_preview(P.url, t);
+  if (!tex)
+    return;
+  float w = fminf(224, fminf(SB_W - 24, (bottom - 12) * 16 / 9)), h = w * 9 / 16;
+  if (w < 48)
+    return;
+  x = fmaxf(12, fminf(x - w / 2, SB_W - 12 - w));
+  gfx_rrect(x - 2, bottom - h - 2, w + 4, h + 4, 10, RGBA(12, 12, 18, 230u));
+  gfx_image(tex, x, bottom - h, w, h, 8, WHITE_A(255u), 0, 0, 1, 1);
+}
+#endif
 void player_tick(float dt) {
+#if SB_SEEK_PREVIEW
+  if (preview_time() < 0)
+    seek_preview_clear();
+#endif
   if (P.altAudioP2p && sb_debrid_only()) {
     P.altAudioP2p = 0;
     tizen_audio_source_stop();
@@ -9958,6 +10151,10 @@ static void draw_osd(void) {
         gfx_circle(kx, trkC, 9, WHITE_A(255));
       gfx_opacity_pop();
     }
+#if SB_SEEK_PREVIEW
+    if (d > 0 && (P.seekT >= 0 || P.hvOn))
+      preview_draw(P.seekT >= 0 ? kx : tx + tw * P.hvP, ty - 92);
+#endif
     if (P.hvA.v > 0.001f && d > 0) {
       char ht[16];
       fmt_time(P.hvP * d, ht, sizeof ht);

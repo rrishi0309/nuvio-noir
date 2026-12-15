@@ -291,19 +291,25 @@ static void build_seasons(void) {
   D.epIdx = 0;
   build_eps();
 }
-static int select_episode(const char *vid, int focus) {
-  for (int s = 0; s < D.nseasons; s++)
-    for (int e = 0; e < D.seasons[s].neps; e++)
-      if (!strcmp(js_str(D.seasons[s].eps[e], "id", ""), vid)) {
-        if (s != D.seasonIdx || D.eps != D.seasons[s].eps) {
-          D.seasonIdx = s;
-          build_eps();
-        }
-        D.epIdx = e;
-        if (focus)
-          D.zone = 2;
-        return 1;
+static int select_episode(const char *vid, int season, int episode, int focus) {
+  /* The calendar and the title page can receive different providers' video IDs. */
+  for (int s = 0; s < D.nseasons; s++) {
+    if (!vid && D.seasons[s].n != season)
+      continue;
+    for (int e = 0; e < D.seasons[s].neps; e++) {
+      const cJSON *v = D.seasons[s].eps[e];
+      if (vid ? strcmp(js_str(v, "id", ""), vid) != 0 : js_num(v, "episode", js_num(v, "number", 0)) != episode)
+        continue;
+      if (s != D.seasonIdx || D.eps != D.seasons[s].eps) {
+        D.seasonIdx = s;
+        build_eps();
       }
+      D.epIdx = e;
+      if (focus)
+        D.zone = 2;
+      return 1;
+    }
+  }
   return 0;
 }
 static int unreleased(const cJSON *v) {
@@ -1351,6 +1357,16 @@ static void render(void) {
     build_seasons();
   int snap = app_now() - D.openAt < 3;
   if (is_series()) {
+    if (D.p.focusSeason > 0 && D.p.focusEpisode > 0) {
+      int found = select_episode(NULL, D.p.focusSeason, D.p.focusEpisode, 1);
+      D.p.focusSeason = D.p.focusEpisode = 0;
+      if (found) {
+        tween_set(&D.epsX, episode_offset());
+        collapse(2, 1);
+        paint();
+        return;
+      }
+    }
     const char *av = D.p.it.videoId[0] && strcmp(D.p.it.videoId, ID()) ? D.p.it.videoId : NULL;
     if (!av) {
       cJSON *lib = lib_get(ID());
@@ -1373,7 +1389,7 @@ static void render(void) {
     if (av) {
       char vid[80];
       snprintf(vid, sizeof vid, "%s", av);
-      if (select_episode(vid, oe)) {
+      if (select_episode(vid, 0, 0, oe)) {
         tween_set(&D.epsX, episode_offset());
         if (oe && snap) {
           D.col = -1;

@@ -20,6 +20,7 @@
 #include "core/json.h"
 #include "core/addons.h"
 #include "core/best.h"
+#include "core/seekpreview.h"
 #include "core/subs.h"
 #include "ui/glass.h"
 #include "ui/gfx.h"
@@ -372,8 +373,8 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "graphite", "Graphite" } };
 #define NCAT 13
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
-enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
-enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
+enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_SERIES, PB_FORGET, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
+enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 /* the addons' switches, and the "Sync addons now" row before them. It was 40, so an account with more than 39 addons
@@ -385,7 +386,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[13], playS[13];
+static Setting playBase[14], playS[14];
 static Setting subsS[15];
 static Setting audS[5];
 static Setting lookS[9];
@@ -1102,6 +1103,10 @@ static void play_layout(void) {
   rank_refresh();
   for (int i = 0; i < 4; i++) {
     playS[n++] = playBase[i];
+#if SB_SEEK_PREVIEW
+    if (i == 0 && seek_preview_available())
+      playS[n++] = playBase[13];
+#endif
     if (i == 1)
       playS[n++] = playBase[8]; /* skip intro by itself: beside the next episode's */
 #if SB_WINDOWED
@@ -1127,11 +1132,15 @@ static void play_layout(void) {
   prefS[np++] = prefBase[PB_LANG];
   if (lw && !rank_custom())
     prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
-  for (int i = PB_ORIG; i < PB_N; i++)
+  for (int i = PB_ORIG; i < PB_N; i++) {
+    if (i == PB_FORGET && !cJSON_GetArraySize(store_node("seriesTrackPrefs")))
+      continue;
     prefS[np++] = prefBase[i];
+  }
   autoS[na++] = autoBase[AB_ON]; /* the best stream first */
   if (best_on()) {
     autoS[na++] = autoBase[AB_MODE]; /* how it is picked, right under it while it is on */
+    autoS[na++] = autoBase[AB_WAIT];
     if (strcmp(store_get("autoBestMode", "best"), "first")) { /* its ranking, only for the app's own pick */
       if (lw && rank_by_lang())
         autoS[na++] = autoBase[AB_NOLANG];
@@ -1281,8 +1290,20 @@ static void prof_remove_confirm(int id) {
                      "account and the other profiles are not touched."),
                    T("Remove"), T("Cancel"), prof_remove_asked, (void *)(intptr_t)id);
 }
+static void forget_series_tracks(int yes, void *ud) {
+  if (yes && store_scope_serial() == (unsigned)(uintptr_t)ud) {
+    store_remove("seriesTrackPrefs");
+    play_layout();
+    S.dirty = 1;
+    toast(T("Saved tracks cleared"), 2000, NULL);
+  }
+}
 static void build(void) {
   set_s(&playBase[0], "seekStep", "Seek step", "How far Left / Right jumps in the player", SEEK, 5, "10");
+#if SB_SEEK_PREVIEW
+  set_s(&playBase[13], "seekPreviews", "Seek previews",
+        "Show a thumbnail while seeking. Uses extra data on supported streams.", OO, 2, "false");
+#endif
   set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
         "true");
   set_s(&playBase[8], "autoSkipIntro", "Skip intros by themselves",
@@ -1295,6 +1316,9 @@ static void build(void) {
   set_s(&autoBase[AB_ON], "autoBest", "Play automatically", "", OO, 2, "false");
   set_s(&autoBase[AB_MODE], "autoBestMode", "Pick", BEST_FIRST_DS, BESTM, 2, "best");
   autoBase[AB_MODE].sub = 1; /* (right under the best stream's switch while it is on: play_layout) */
+  set_s(&autoBase[AB_WAIT], "autoBestWaitAll", "Wait for all addons",
+        "Wait up to 30 seconds for every addon before choosing a stream.", OO, 2, "false");
+  autoBase[AB_WAIT].sub = 1;
   set_s(&autoBase[AB_NOLANG], "autoBestNoLang", "No stream in the language", "", NOLANGM, 2, "play");
   autoBase[AB_NOLANG].sub = 1;
   set_s(&autoBase[AB_ORDER], "autoBestOrder", "Advanced ranking", "Choose what matters most, in order", ORDC_OPTS, 1,
@@ -1371,6 +1395,10 @@ static void build(void) {
         "A title in the language it was made in when a stream has it. Otherwise the default language", OO, 2, "false");
   set_s(&prefBase[PB_SUBS], "subsLang", "Subtitles", "Chosen by itself when a film starts", COMMON_LANGUAGES,
         sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
+  set_s(&prefBase[PB_SERIES], "rememberSeriesTracks", "Remember tracks by series",
+        "Use your audio and subtitle choices for the next episode.", OO, 2, "true");
+  set_act(&prefBase[PB_FORGET], "__forgetSeriesTracks", "Clear saved tracks",
+          "Forget audio and subtitle choices for all series in this profile.");
   set_s(&prefBase[PB_RES], "prefRes", "Resolution", "The highest picture autoplay picks", RESO, 4, "auto");
   set_s(&prefBase[PB_QUAL], "prefQuality", "Source quality",
         "Unticked types are only played when nothing else is found", QUALO, 4, QUAL_ALL);
@@ -1945,6 +1973,8 @@ static float right_w(const Setting *o,
 static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
+         !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") ||
+         !strcmp(o->k, "rememberSeriesTracks") || !strcmp(o->k, "__forgetSeriesTracks") ||
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
          !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") || !strcmp(o->k, "__nvSync") ||
          !strncmp(o->k, "__tmdb", 6);
@@ -2454,6 +2484,11 @@ static int key(int k) {
     if (op->info)
       return 1;
     if (op->action) {
+      if (!strcmp(op->k, "__forgetSeriesTracks")) {
+        confirm_show(T("Clear saved tracks?"), T("Forget audio and subtitle choices for all series in this profile."),
+                     T("Clear"), T("Cancel"), forget_series_tracks, (void *)(uintptr_t)store_scope_serial());
+        return 1;
+      }
       if (!strcmp(op->k, "__coll")) {
         coll_card();
         return 1;
@@ -3892,6 +3927,8 @@ static void draw(void) {
     }
     gfx_offset_pop();
     gfx_opacity_pop();
+    if ((rtl ? x : SB_W - x) > WX + 200)
+      version_footer(WX + 20, cy + fy, fa);
   }
 #endif
 }

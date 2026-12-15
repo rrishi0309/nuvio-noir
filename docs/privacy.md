@@ -2,6 +2,14 @@
 
 Noir saves your session, logs and crash reports on your device. The [README](../README.md#privacy) lists the services Noir contacts when you sign in, browse or play something.
 
+## Episodes and playback
+
+Noir keeps audio and subtitle choices for up to 100 series per profile on this device. **Settings → Preferences → Clear saved tracks** removes those choices. To stop saving new choices, turn off **Remember tracks by series**.
+
+Opening the release calendar can ask your metadata providers for missing episode lists. The calendar uses the same providers as the series page.
+
+Seek previews are off by default. If you turn them on, seeking or pointing at the timeline can request additional parts of the video from the stream host. The TV decodes each thumbnail locally and keeps it in memory.
+
 ## Phone pages
 
 Use a network you trust. The links you scan on the TV use local HTTP, so the connection between your phone and the TV is unencrypted.

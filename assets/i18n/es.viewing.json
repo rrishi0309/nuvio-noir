@@ -1,0 +1,18 @@
+{
+ "Release calendar": "Calendario de estrenos",
+ "Save a series to see its release dates.": "Guarda una serie para ver cuándo se estrenan sus episodios.",
+ "Checking release dates…": "Consultando fechas de estreno…",
+ "No known releases this month.": "No se conocen fechas de estreno para este mes.",
+ "Some release dates may be missing.": "Puede que falten algunas fechas de estreno.",
+ "Scroll": "Desplazarse",
+ "Seek previews": "Vista previa al avanzar o retroceder",
+ "Show a thumbnail while seeking. Uses extra data on supported streams.": "Muestra una miniatura al avanzar o retroceder. Consume más datos en los streams compatibles.",
+ "Remember tracks by series": "Recordar audio y subtítulos por serie",
+ "Use your audio and subtitle choices for the next episode.": "Mantiene el audio y los subtítulos elegidos para el siguiente episodio.",
+ "Clear saved tracks": "Borrar preferencias por serie",
+ "Forget audio and subtitle choices for all series in this profile.": "Borra las preferencias de audio y subtítulos de todas las series de este perfil.",
+ "Clear saved tracks?": "¿Borrar las preferencias por serie?",
+ "Saved tracks cleared": "Se han borrado las preferencias por serie",
+ "Wait for all addons": "Esperar a todos los complementos",
+ "Wait up to 30 seconds for every addon before choosing a stream.": "Espera hasta 30 segundos a que respondan todos los complementos antes de elegir un stream."
+}

@@ -27,7 +27,10 @@ int main(void) {
                        "{\"season\":1,\"episode\":2,\"id\":\"middle\"}]}");
   assert(D.meta);
   build_seasons();
-  D.zone = 2;
+  assert(select_episode(NULL, 7, 4, 1) && D.zone == 2);
+  assert(!strcmp(js_str(D.eps[D.epIdx], "id", ""), "only"));
+  assert(!select_episode(NULL, 7, 8, 1));
+  assert(select_episode("first", 0, 0, 1));
   arrow(K_LEFT, 0, 0, "first");
   arrow(K_RIGHT, 0, 1, "middle");
   arrow(K_RIGHT, 1, 1, "last");

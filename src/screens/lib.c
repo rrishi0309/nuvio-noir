@@ -3,6 +3,7 @@
    pill with its name and count, the current category stays open on a quiet surface, the sort always shows its
    order), and a grid of large posters under them, the focused row on top. */
 #include "screens/board.h"
+#include "screens/calendar.h"
 #include "screens/lib.h"
 #include "core/keys.h"
 #include "core/i18n.h"
@@ -73,7 +74,7 @@ static struct {
   int *items;
   int n;
   int counts[NF];
-  int zone; /* 0 the rail, 1 the grid */
+  int zone; /* 0 the rail, 1 the grid, 2 the calendar button */
   int tab, ri, idx;
   /* the rail: each button glides to its place, its label fades in as it opens; three pills (current, sort, focus) */
   float lw[NB];
@@ -388,8 +389,10 @@ int lib_warm(void) {
   return ok && sb_meta_cached(o->it.type, o->it.id) != NULL;
 }
 void lib_from_bar(void) {
-  L.zone = 0;
-  L.ri = L.tab;
+  if (L.zone != 2) {
+    L.zone = 0;
+    L.ri = L.tab;
+  }
   paint();
 }
 static const Item *focused(void) {
@@ -397,6 +400,21 @@ static const Item *focused(void) {
   return o ? &o->it : NULL;
 }
 static int key(int k) {
+  if (k == K_YELLOW || (L.zone == 2 && k == K_OK)) {
+    calendar_show();
+    return 1;
+  }
+  if (L.zone == 2) {
+    if (k == K_BACK)
+      return 0;
+    if (k == K_UP)
+      topnav_focus();
+    if (k == K_DOWN) {
+      L.zone = 0;
+      paint();
+    }
+    return 1;
+  }
   if (L.zone == 0) {
     if (k == K_RIGHT) {
       if (L.ri < NB - 1)
@@ -415,7 +433,7 @@ static int key(int k) {
       render();
     } /* a filter applies as the focus lands on it */
     else if (k == K_UP) {
-      topnav_focus();
+      L.zone = 2;
       rail_paint(0);
       return 1;
     } else if (k == K_OK && L.ri == NB - 1) {
@@ -554,7 +572,7 @@ static void tick(float dt) {
         }
       }
     free(was);
-    if (!L.n) {
+    if (!L.n && L.zone == 1) {
       L.zone = 0;
       L.ri = L.tab;
     }
@@ -583,6 +601,15 @@ static void tick(float dt) {
 static float col_x(int c) {
   float x = GRID_X + c * LSTEP;
   return app_rtl() ? SB_W - x - LW : x;
+}
+static void calendar_focus(int i, int b) {
+  (void)i;
+  (void)b;
+  topnav_leave();
+  if (L.zone != 2) {
+    L.zone = 2;
+    paint();
+  }
 }
 /* the pointer: on a category or the sort, on a poster */
 static void rail_focus(int i, int b) {
@@ -638,6 +665,15 @@ static void draw(void) {
   float hx = rtl ? SB_W - 48 : 48;
   /* the page's name, as Netflix's My List: no backdrop, no title's details over the grid */
   text_draw(T("My List"), hx, 118, 44, 600, WHITE_A(255), -0.4f, 0, al);
+  const char *cal = T("Release calendar");
+  float cw = 24 + 30 + 12 + text_width(cal, 26, 500, 0) + 24;
+  float cx = rtl ? RAIL_X : SB_W - RAIL_X - cw;
+  int active = L.zone == 2 && !topNav.active;
+  uint32_t ink = active ? RGB(0x14, 0x14, 0x14) : WHITE_A(240);
+  gfx_rrect(cx, 116, cw, PILL_H, PILL_H / 2, active ? WHITE_A(245) : WHITE_A(32));
+  icon_draw("lib_calendar", rtl ? cx + cw - 54 : cx + 24, 131, 30, ink);
+  text_draw(cal, rtl ? cx + cw - 66 : cx + 66, 146 - text_line_height(26) / 2, 26, 500, ink, 0, 0, al);
+  hit_add(cx, 116, cw, PILL_H, calendar_focus, NULL, 0, 0);
   /* the rail: pills under the buttons */
   float nx = L.zone == 0 ? nudge_x(&L.nudge) : 0, ny = L.zone == 0 ? nudge_y(&L.nudge) : 0;
 #define RX(px, w) (rtl ? SB_W - RAIL_X - (px) - (w) : RAIL_X + (px))

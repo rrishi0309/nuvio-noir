@@ -876,6 +876,8 @@ static void draw(void) {
       float ww = splash_wordmark_width(48);
       gfx_opacity_push(k1);
       splash_wordmark_draw(rtl ? SB_W - 96 - ww : 96, 72, 48, WHITE_A(255));
+      if (L.osk.a.v < 0.01f)
+        version_footer(96, SB_H - 64, 1);
       gfx_opacity_pop();
     }
     /* QR half */

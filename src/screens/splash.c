@@ -4,6 +4,7 @@
 #include "core/form.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
+#include "ui/widgets.h"
 #include "platform/plat.h"
 #include "screens/login.h"
 #include "screens/welcome.h"
@@ -14,8 +15,8 @@
 #include <string.h>
 #include <math.h>
 
-/* Optical Refraction splash: Frame 0 pixel-matches assets/splash/webos-splash.png so webOS hands off
-   with zero flash or jump; precomputed Nano Banana 3 art layers animate cheaply in GLES2 (transforms,
+/* Noir Fold splash: Frame 0 pixel-matches assets/splash/webos-splash.png so webOS hands off
+   with zero flash or jump; precomputed cinema layers animate smoothly in GLES2 (transforms,
    alpha, additive blends) with zero per-frame allocations, and every texture is freed on exit. */
 
 static int on, waitHome, gone, frames, calm;
@@ -37,45 +38,13 @@ static int bgW, bgH, texTried;
 #define O_MID 0.354f
 
 /* Frame-0 geometry constants (mirrored verbatim in tools/brand/render.py for webos-splash.png). */
-#define MARK_Y_FRAC (430.0f / 1080.0f)
-#define MARK_SIZE 356.0f
-#define CAUSTIC_W 1280.0f
-#define CAUSTIC_H 720.0f
-#define FRAME0_CAUSTIC_A 0.14f
-#define FRAME0_MARK_A 0.92f
+#define MARK_Y_FRAC (428.0f / 1080.0f)
+#define MARK_SIZE 320.0f
+#define AURA_W 1360.0f
+#define AURA_H 765.0f
+#define FRAME0_AURA_A 0.24f
+#define FRAME0_MARK_A 0.96f
 #define BG_FALLBACK RGB(7, 8, 13)
-
-/* Deterministic optical dust / bokeh motes (zero per-frame allocations, single additive batch). */
-typedef struct {
-  float x, y;     /* base offset from (cx, my) in 1080p layout units */
-  float r;        /* radius in layout units */
-  float vy;       /* upward drift speed (units/sec) */
-  float vx;       /* gentle horizontal sway amplitude */
-  float phase;    /* twinkle / sway phase */
-  float peak;     /* peak opacity */
-  int icy;        /* 1 = icy white-blue, 0 = electric cobalt */
-} Mote;
-
-static const Mote MOTES[] = {
-  { -318.0f,  102.0f,  6.5f, 26.0f, 12.0f, 0.4f, 0.56f, 1 },
-  { -238.0f,  -78.0f, 11.5f, 19.0f,  9.0f, 1.3f, 0.34f, 0 },
-  { -176.0f,  148.0f,  5.0f, 32.0f, 14.0f, 2.2f, 0.62f, 1 },
-  { -144.0f, -152.0f,  9.5f, 22.0f,  8.0f, 0.9f, 0.40f, 0 },
-  {  -82.0f,  176.0f,  5.5f, 28.0f, 10.0f, 3.1f, 0.50f, 1 },
-  {  -38.0f, -198.0f, 12.0f, 17.0f, 11.0f, 1.8f, 0.32f, 0 },
-  {   28.0f,  158.0f,  4.8f, 34.0f, 13.0f, 4.0f, 0.58f, 1 },
-  {   94.0f, -162.0f,  9.0f, 23.0f,  9.0f, 2.6f, 0.42f, 0 },
-  {  152.0f,  118.0f, 11.0f, 21.0f, 12.0f, 0.7f, 0.36f, 0 },
-  {  208.0f,  -92.0f,  6.0f, 29.0f, 10.0f, 3.5f, 0.58f, 1 },
-  {  272.0f,   72.0f, 10.0f, 24.0f, 15.0f, 1.5f, 0.38f, 0 },
-  {  332.0f,  -38.0f,  5.2f, 31.0f,  8.0f, 4.7f, 0.54f, 1 },
-  { -370.0f,  -22.0f,  8.5f, 20.0f, 11.0f, 2.9f, 0.30f, 0 },
-  {  378.0f,  134.0f,  7.5f, 25.0f,  9.0f, 0.2f, 0.34f, 0 },
-  { -114.0f,   28.0f,  4.5f, 36.0f,  7.0f, 5.1f, 0.66f, 1 },
-  {  120.0f,  -18.0f,  4.5f, 35.0f,  7.0f, 3.9f, 0.64f, 1 },
-  {  -26.0f,   78.0f,  6.5f, 27.0f,  6.0f, 1.1f, 0.42f, 0 },
-  {   56.0f,  -68.0f,  5.0f, 30.0f,  8.0f, 4.4f, 0.58f, 1 },
-};
 
 /* ---- bundled dark-cinema artwork API ------------------------------------------------------- */
 static const char *const ART_REL[SB_ART_N] = {
@@ -365,84 +334,51 @@ void splash_draw(void) {
   float cx = SB_W * 0.5f;
   float my = SB_H * MARK_Y_FRAC;
 
-  /* ---- timing envelopes (all choreography completes cleanly inside MIN_UP = 0.9 s) ---- */
-  float awake = ease_apply(EASE_OUT, clampf(t / 0.52f, 0.0f, 1.0f));
-  float wordK = ease_apply(EASE_SNAP, clampf((t - 0.24f) / 0.44f, 0.0f, 1.0f));
-  float ruleK = ease_apply(EASE_OUT, clampf((t - 0.36f) / 0.38f, 0.0f, 1.0f));
-  float credK = ease_apply(EASE_OUT, clampf((t - 0.44f) / 0.40f, 0.0f, 1.0f));
-  float moteK = ease_apply(EASE_OUT, clampf((t - 0.06f) / 0.46f, 0.0f, 1.0f));
+  /* ---- timing envelopes (calm choreography completing cleanly inside MIN_UP = 0.9 s) ---- */
+  float awake = ease_apply(EASE_OUT, clampf(t / 0.56f, 0.0f, 1.0f));
+  float wordK = ease_apply(EASE_OUT, clampf((t - 0.20f) / 0.48f, 0.0f, 1.0f));
+  float ruleK = ease_apply(EASE_OUT, clampf((t - 0.30f) / 0.40f, 0.0f, 1.0f));
+  float credK = ease_apply(EASE_OUT, clampf((t - 0.38f) / 0.40f, 0.0f, 1.0f));
 
-  /* Exit envelopes: text dissolves first, crystal dollies forward and melts, dark veil opens to live Home. */
+  /* Exit envelopes: typography dissolves first, emblem gently lifts and melts, obsidian veil opens to live Home. */
   float exitEase = ease_apply(EASE_CSS_IO, clampf(x, 0.0f, 1.0f));
-  float bgFade = x <= 0.0f ? 1.0f : 1.0f - ease_apply(EASE_CSS_IO, clampf((x - 0.08f) / 0.92f, 0.0f, 1.0f));
-  float bgZoom = 1.0f + 0.06f * exitEase;
-  float textFade = x <= 0.0f ? 1.0f : 1.0f - ease_apply(EASE_OUT, clampf(x / 0.36f, 0.0f, 1.0f));
-  float markFade = x <= 0.0f ? 1.0f : 1.0f - ease_apply(EASE_IN_OUT, clampf(x / 0.62f, 0.0f, 1.0f));
+  float bgFade = x <= 0.0f ? 1.0f : 1.0f - ease_apply(EASE_CSS_IO, clampf((x - 0.06f) / 0.94f, 0.0f, 1.0f));
+  float bgZoom = 1.0f + 0.03f * exitEase;
+  float textFade = x <= 0.0f ? 1.0f : 1.0f - ease_apply(EASE_OUT, clampf(x / 0.38f, 0.0f, 1.0f));
+  float markFade = x <= 0.0f ? 1.0f : 1.0f - ease_apply(EASE_IN_OUT, clampf(x / 0.64f, 0.0f, 1.0f));
   float lightFade = x <= 0.0f ? 1.0f : 1.0f - ease_apply(EASE_OUT, clampf(x / 0.78f, 0.0f, 1.0f));
 
-  /* ---- Layer 1: Obsidian cinema chamber backdrop ---- */
+  /* ---- Layer 1: Obsidian cinema stage backdrop ---- */
   draw_cover_bg(bgFade, bgZoom);
 
-  /* ---- Layer 2: Additive refractive caustics & cobalt optical bloom behind the crystal N ---- */
-  float breathe = sinf(t * 2.1f);
-  float cScale1 = (1.0f + 0.09f * awake + 0.015f * breathe) * (1.0f + 0.38f * exitEase);
-  float cAlpha1 = (FRAME0_CAUSTIC_A + 0.34f * awake + 0.045f * breathe) * lightFade;
-  float cScale2 = (1.18f + 0.07f * awake - 0.02f * cosf(t * 1.6f)) * (1.0f + 0.48f * exitEase);
-  float cAlpha2 = (0.17f * awake) * lightFade;
-  /* Keeps Frame 0 (awake == 0) pixel-matched to webos-splash.png, lifting slightly as the wordmark appears below. */
-  float cyCaust = my - 14.0f * sc * awake;
+  /* ---- Layer 2: Restrained sapphire-indigo optical aura cradling the N mark (zero strobing) ---- */
+  float calmBreath = sinf(t * 0.95f) * awake;
+  float aScale = (1.0f + 0.07f * awake + 0.012f * calmBreath) * (1.0f + 0.16f * exitEase);
+  float aAlpha = (FRAME0_AURA_A + 0.22f * awake + 0.025f * calmBreath) * lightFade;
+  /* Keeps Frame 0 (awake == 0) pixel-matched to webos-splash.png, rising slightly as typography settles below. */
+  float cyAura = my - 8.0f * sc * awake;
 
   blend_additive(1);
-  if (texCaustics) {
-    if (cAlpha1 > 0.002f) {
-      float cw = CAUSTIC_W * sc * cScale1;
-      float ch = CAUSTIC_H * sc * cScale1;
-      gfx_image(texCaustics, cx - cw * 0.5f, cyCaust - ch * 0.5f, cw, ch, 0,
-                col_alpha(WHITE_A(255), clampf(cAlpha1, 0.0f, 1.0f)), 0, 0, 1, 1);
-    }
-    if (cAlpha2 > 0.002f) {
-      float cw = CAUSTIC_W * sc * cScale2;
-      float ch = CAUSTIC_H * sc * cScale2;
-      float dx = 28.0f * sc * sinf(t * 1.15f);
-      float dy = 14.0f * sc * cosf(t * 0.9f);
-      /* Horizontal UV flip gives natural optical interference without a second texture. */
-      gfx_image(texCaustics, cx - cw * 0.5f + dx, cyCaust - ch * 0.5f + dy, cw, ch, 0,
-                col_alpha(RGB(145, 195, 255), clampf(cAlpha2, 0.0f, 1.0f)), 1, 0, 0, 1);
-    }
+  if (texCaustics && aAlpha > 0.002f) {
+    float aw = AURA_W * sc * aScale;
+    float ah = AURA_H * sc * aScale;
+    gfx_image(texCaustics, cx - aw * 0.5f, cyAura - ah * 0.5f, aw, ah, 0,
+              col_alpha(WHITE_A(255), clampf(aAlpha, 0.0f, 1.0f)), 0, 0, 1, 1);
   }
 
-  /* Soft deep-cobalt optical core aura cradling the crystal N. */
+  /* Subtle ambient indigo cradle glow that warms gently after Frame 0. */
   {
-    float haloA = (0.30f * awake + 0.08f * sinf(t * 2.6f) * awake) * lightFade;
+    float haloA = (0.14f * awake + 0.018f * calmBreath) * lightFade;
     if (haloA > 0.002f) {
-      float hr = 320.0f * sc * (1.0f + 0.25f * exitEase);
+      float hr = 280.0f * sc * (1.0f + 0.14f * exitEase);
       gfx_alpha_tex(gfx_radial_tex(), cx - hr, my - hr, hr * 2.0f, hr * 2.0f,
-                    col_alpha(RGB(44, 102, 255), clampf(haloA, 0.0f, 1.0f)));
-    }
-  }
-
-  /* Floating optical dust / bokeh motes (18 quads, 1 additive batch). */
-  if (moteK > 0.002f && lightFade > 0.002f) {
-    GLuint rad = gfx_radial_tex();
-    int nm = (int)(sizeof MOTES / sizeof MOTES[0]);
-    for (int i = 0; i < nm; i++) {
-      const Mote *m = &MOTES[i];
-      float tw = 0.55f + 0.45f * sinf(t * 3.1f + m->phase);
-      float a = m->peak * tw * moteK * lightFade;
-      if (a <= 0.004f)
-        continue;
-      float drift = fmodf(t * m->vy, 240.0f);
-      float px = cx + (m->x + m->vx * sinf(t * 1.3f + m->phase)) * sc * (1.0f + 0.35f * exitEase);
-      float py = my + (m->y - drift) * sc * (1.0f + 0.22f * exitEase);
-      float r = m->r * sc * (0.85f + 0.25f * tw);
-      uint32_t c = m->icy ? RGB(224, 240, 255) : RGB(86, 144, 255);
-      gfx_alpha_tex(rad, px - r, py - r, r * 2.0f, r * 2.0f, col_alpha(c, a));
+                    col_alpha(RGB(78, 122, 245), clampf(haloA, 0.0f, 1.0f)));
     }
   }
   blend_additive(0);
 
-  /* ---- Layer 3: Sculpted obsidian-sapphire optical crystal N ---- */
-  float markScale = (1.0f + 0.04f * awake) * (1.0f + 0.32f * exitEase);
+  /* ---- Layer 3: Architectural brushed-silver & sapphire N mark ---- */
+  float markScale = (1.0f + 0.02f * awake) * (1.0f + 0.09f * exitEase);
   float markAlpha = (FRAME0_MARK_A + (1.0f - FRAME0_MARK_A) * awake) * markFade;
   if (markAlpha > 0.002f) {
     float ms = MARK_SIZE * sc * markScale;
@@ -451,81 +387,71 @@ void splash_draw(void) {
                 col_alpha(WHITE_A(255), clampf(markAlpha, 0.0f, 1.0f)), 0, 0, 1, 1);
     } else {
       /* Fallback if assets are absent (e.g. stripped test environment). */
-      gfx_circle(cx, my, ms * 0.32f, col_alpha(RGB(74, 114, 251), markAlpha));
+      gfx_circle(cx, my, ms * 0.30f, col_alpha(RGB(104, 140, 245), markAlpha));
     }
   }
 
-  /* ---- Layer 4: Anamorphic optical light sweep & bevel glint over the glass N ---- */
+  /* ---- Layer 4: Single silky diagonal studio light sheen across the N fold (never repeats/strobes) ---- */
   blend_additive(1);
   if (texSweep && lightFade > 0.002f) {
-    /* Primary ignition sweep across the diagonal cobalt crystal prism (t = 0.05..0.60 s). */
-    float swP = clampf((t - 0.05f) / 0.55f, 0.0f, 1.0f);
+    float swP = clampf((t - 0.08f) / 0.56f, 0.0f, 1.0f);
     if (swP > 0.0f && swP < 1.0f) {
       float sp = ease_apply(EASE_IN_OUT, swP);
       float env = sinf(swP * 3.14159265f);
       float env2 = env * env;
-      float swS = 540.0f * sc * (0.94f + 0.14f * env);
-      float sx = cx + lerpf(-165.0f, 175.0f, sp) * sc;
-      float sy = my + lerpf(108.0f, -112.0f, sp) * sc;
+      float swS = 420.0f * sc * (0.96f + 0.08f * env);
+      float sx = cx + lerpf(-124.0f, 128.0f, sp) * sc;
+      float sy = my + lerpf(84.0f, -86.0f, sp) * sc;
       gfx_image(texSweep, sx - swS * 0.5f, sy - swS * 0.5f, swS, swS, 0,
-                col_alpha(WHITE_A(255), clampf(0.95f * env2 * lightFade, 0.0f, 1.0f)), 0, 0, 1, 1);
+                col_alpha(WHITE_A(255), clampf(0.38f * env2 * lightFade, 0.0f, 1.0f)), 0, 0, 1, 1);
     }
-
-    /* Resting / exit specular glint kissing the upper prism bevel (keeps hold alive if Home loads slowly). */
-    float holdCycle = t > 0.55f ? fmodf(t - 0.55f, 1.65f) : -1.0f;
-    float glintA = 0.0f;
-    float glintPos = 0.5f;
     if (x > 0.0f) {
-      /* Brief luminous prism pulse as the camera glides through the crystal into Home. */
       float exPulse = sinf(clampf(x / 0.65f, 0.0f, 1.0f) * 3.14159265f);
-      glintA = 0.58f * exPulse * lightFade;
-      glintPos = 0.5f + 0.25f * exitEase;
-    } else if (holdCycle >= 0.0f && holdCycle < 0.85f) {
-      float u = holdCycle / 0.85f;
-      glintA = 0.28f * sinf(u * 3.14159265f);
-      glintPos = u;
-    }
-    if (glintA > 0.004f) {
-      float gs = 340.0f * sc * (1.0f + 0.35f * exitEase);
-      float gx = cx + lerpf(-72.0f, 92.0f, glintPos) * sc;
-      float gy = my + lerpf(44.0f, -68.0f, glintPos) * sc;
-      gfx_image(texSweep, gx - gs * 0.5f, gy - gs * 0.5f, gs, gs, 0,
-                col_alpha(RGB(190, 224, 255), clampf(glintA, 0.0f, 1.0f)), 0, 0, 1, 1);
+      float glintA = 0.18f * exPulse * lightFade;
+      if (glintA > 0.004f) {
+        float gs = 300.0f * sc * (1.0f + 0.14f * exitEase);
+        float gx = cx + 22.0f * sc * exitEase;
+        float gy = my - 18.0f * sc * exitEase;
+        gfx_image(texSweep, gx - gs * 0.5f, gy - gs * 0.5f, gs, gs, 0,
+                  col_alpha(RGB(205, 224, 255), clampf(glintA, 0.0f, 1.0f)), 0, 0, 1, 1);
+      }
     }
   }
 
-  /* ---- Layer 5: "Nuvio Noir" wordmark, glowing prism hairline, & "Built by Rishi" ---- */
-  float baseWordY = my + MARK_SIZE * 0.5f * sc + 42.0f * sc;
-  int wordPx = fit_font_px(WORDMARK, (int)(76.0f * sc + 0.5f), 700, 2.4f * sc, SB_W * 0.80f, 28);
-  int credPx = fit_font_px(CREDIT, (int)(25.0f * sc + 0.5f), 500, 3.0f * sc, SB_W * 0.82f, 14);
+  /* ---- Layer 5: "Nuvio Noir" wordmark, refined silver-indigo hairline, & "Built by Rishi" ---- */
+  float baseWordY = my + MARK_SIZE * 0.5f * sc + 30.0f * sc;
+  int wordPx = fit_font_px(WORDMARK, (int)(68.0f * sc + 0.5f), 700, 1.8f * sc, SB_W * 0.80f, 28);
+  int credPx = fit_font_px(CREDIT, (int)(23.0f * sc + 0.5f), 500, 2.8f * sc, SB_W * 0.82f, 14);
   float wordLH = (float)text_line_height(wordPx);
-  float exitDrop = 16.0f * sc * ease_apply(EASE_IN_OUT, clampf(x / 0.36f, 0.0f, 1.0f));
+  float exitDrop = 10.0f * sc * ease_apply(EASE_IN_OUT, clampf(x / 0.38f, 0.0f, 1.0f));
 
-  /* Subtle horizontal cobalt ambient shelf glow behind the wordmark. */
+  /* Quiet ambient shelf glow behind the wordmark. */
   if (wordK * textFade > 0.004f) {
-    float gw = 640.0f * sc;
-    float gh = 130.0f * sc;
+    float gw = 560.0f * sc;
+    float gh = 110.0f * sc;
     float gy = baseWordY + wordLH * 0.5f + exitDrop;
     gfx_alpha_tex(gfx_radial_tex(), cx - gw * 0.5f, gy - gh * 0.5f, gw, gh,
-                  col_alpha(RGB(56, 114, 255), 0.20f * wordK * textFade));
+                  col_alpha(RGB(78, 122, 240), 0.12f * wordK * textFade));
   }
 
-  /* Expanding icy-cobalt hairline rule between wordmark and signature credit. */
-  float ruleY = baseWordY + wordLH + 22.0f * sc + exitDrop;
+  /* Expanding whisper-thin luminous hairline between wordmark and signature credit. */
+  float ruleY = baseWordY + wordLH + 20.0f * sc + exitDrop;
   if (ruleK * textFade > 0.004f) {
-    draw_prism_rule(cx, ruleY, 118.0f * sc * ruleK, 1.0f * sc > 0.75f ? 1.0f * sc : 0.75f, 0.78f * ruleK * textFade);
+    draw_prism_rule(cx, ruleY, 92.0f * sc * ruleK, 0.85f * sc > 0.70f ? 0.85f * sc : 0.70f, 0.58f * ruleK * textFade);
   }
   blend_additive(0);
 
   if (wordK * textFade > 0.004f) {
-    float wy = baseWordY + 18.0f * sc * (1.0f - wordK) + exitDrop;
-    text_draw(WORDMARK, cx, wy, wordPx, 700, col_alpha(RGB(246, 249, 255), wordK * textFade), 2.4f * sc, 0,
+    float wy = baseWordY + 12.0f * sc * (1.0f - wordK) + exitDrop;
+    text_draw(WORDMARK, cx, wy, wordPx, 700, col_alpha(RGB(245, 248, 254), wordK * textFade), 1.8f * sc, 0,
               ALIGN_CENTER);
   }
 
   if (credK * textFade > 0.004f) {
-    float cyText = ruleY + 24.0f * sc + 12.0f * sc * (1.0f - credK);
-    text_draw(CREDIT, cx, cyText, credPx, 500, col_alpha(RGB(196, 212, 240), 0.88f * credK * textFade), 3.0f * sc, 0,
+    float cyText = ruleY + 22.0f * sc + 8.0f * sc * (1.0f - credK);
+    text_draw(CREDIT, cx, cyText, credPx, 500, col_alpha(RGB(180, 196, 222), 0.85f * credK * textFade), 2.8f * sc, 0,
               ALIGN_CENTER);
+    if (!form_touch())
+      version_footer(96, SB_H - 64, credK * textFade);
   }
 }

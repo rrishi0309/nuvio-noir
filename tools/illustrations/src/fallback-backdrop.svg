@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <!-- Softly lit dark graphite hero ground: serene left & bottom, gently lifted upper-right -->
+    <linearGradient id="heroBase" x1="0" y1="720" x2="1280" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#101216"/>
+      <stop offset="48%" stop-color="#13161d"/>
+      <stop offset="100%" stop-color="#1a2232"/>
+    </linearGradient>
+
+    <!-- Full-canvas userSpaceOnUse radial washes with elliptical gradientTransform:
+         completely edge-free atmospheric studio lighting in every SVG rasterizer. -->
+    <radialGradient id="heroBloom" cx="0" cy="0" r="440" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(995 190) rotate(-18) scale(1.55 1.00)">
+      <stop offset="0%" stop-color="#4d73b0" stop-opacity="0.50"/>
+      <stop offset="25%" stop-color="#3e5f94" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#2b436b" stop-opacity="0.16"/>
+      <stop offset="78%" stop-color="#1c2c47" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#13161e" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="upperMidMist" cx="0" cy="0" r="300" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(740 120) rotate(-10) scale(1.65 0.96)">
+      <stop offset="0%" stop-color="#3f5f94" stop-opacity="0.30"/>
+      <stop offset="30%" stop-color="#2e4770" stop-opacity="0.16"/>
+      <stop offset="62%" stop-color="#1e2e4c" stop-opacity="0.045"/>
+      <stop offset="100%" stop-color="#12141a" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="diagonalSweep" cx="0" cy="0" r="275" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(1035 235) rotate(-30) scale(2.35 0.84)">
+      <stop offset="0%" stop-color="#628bcc" stop-opacity="0.34"/>
+      <stop offset="26%" stop-color="#476ba6" stop-opacity="0.21"/>
+      <stop offset="54%" stop-color="#2d4670" stop-opacity="0.085"/>
+      <stop offset="80%" stop-color="#1b2b45" stop-opacity="0.015"/>
+      <stop offset="100%" stop-color="#12151c" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="airHighlight" cx="0" cy="0" r="195" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(1115 110) rotate(-26) scale(2.10 0.85)">
+      <stop offset="0%" stop-color="#9cbef2" stop-opacity="0.22"/>
+      <stop offset="28%" stop-color="#7096d1" stop-opacity="0.115"/>
+      <stop offset="60%" stop-color="#45669e" stop-opacity="0.032"/>
+      <stop offset="100%" stop-color="#161d2b" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Quiet deep-graphite contour sculpting depth beneath the diagonal cool-blue wash -->
+    <radialGradient id="depthPocket" cx="0" cy="0" r="250" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(935 480) rotate(-24) scale(1.95 0.88)">
+      <stop offset="0%" stop-color="#0e1015" stop-opacity="0.42"/>
+      <stop offset="46%" stop-color="#101217" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#111318" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Safe-area left & bottom graphite grounding for hero typography and content shelf -->
+    <linearGradient id="leftSafeVeil" x1="0" y1="0" x2="1280" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111216" stop-opacity="0.88"/>
+      <stop offset="30%" stop-color="#111216" stop-opacity="0.58"/>
+      <stop offset="58%" stop-color="#111318" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#111318" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="bottomSafeFade" x1="0" y1="375" x2="0" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111216" stop-opacity="0"/>
+      <stop offset="62%" stop-color="#111216" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#111216" stop-opacity="0.92"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="720" fill="url(#heroBase)"/>
+  <rect width="1280" height="720" fill="url(#heroBloom)"/>
+  <rect width="1280" height="720" fill="url(#upperMidMist)"/>
+  <rect width="1280" height="720" fill="url(#diagonalSweep)"/>
+  <rect width="1280" height="720" fill="url(#airHighlight)"/>
+  <rect width="1280" height="720" fill="url(#depthPocket)"/>
+  <rect width="1280" height="720" fill="url(#leftSafeVeil)"/>
+  <rect width="1280" height="720" fill="url(#bottomSafeFade)"/>
+</svg>

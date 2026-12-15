@@ -44,6 +44,7 @@ typedef struct {
   Item it;
   int openStreams;
   int reopenStreams;
+  int focusSeason, focusEpisode; /* calendar selection, without a request to play */
 } DetailParams;
 
 extern Scr SCR;

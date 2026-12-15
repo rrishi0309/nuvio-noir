@@ -61,9 +61,9 @@ settings (the server address and app key Nuvio's own apps ship); every other key
 ## Brand Commitments
 
 - Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi, on Better Stremio / Origin.
-- Icon: "Refraction", a cobalt-glass N on a midnight tile. Master in `assets/brand/nuvio-noir-icon.svg`; every PNG
-  comes from `tools/brand/render-icons.sh`. Logo and art: `docs/logo-pill.png`, `assets/logo.png`,
-  `assets/splashicon.png`.
+- The launcher and startup screen share a silver and blue N on a dark tile. The master is
+  `assets/brand/nuvio-noir-icon.svg`. Run `tools/brand/render-icons.sh` to rebuild the icons and startup artwork.
+  See the [artwork guide](docs/design/splash/README.md) for the other screens.
 - Every public page carries the notice that Nuvio, Stremio, Dolby and LG are the names of their owners and that the
   project is independent and unofficial. No Nuvio, Stremio, Dolby or LG logos.
 - Look: dark and cinematic, near-black surfaces (#121214), restrained colour, one cobalt accent family.

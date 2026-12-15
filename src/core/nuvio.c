@@ -313,7 +313,7 @@ const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
-  "discoverMovie", "discoverTV",
+  "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
                                       "nvLastSync", "nvLastSyncError", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
                                       "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats", "nvTmdbValidated" };
 /* (For You's languages are each profile's own: one watches Hindi and Malayalam, another Tamil. The ones chosen before
@@ -362,7 +362,7 @@ static const char *const ACCT_KEYS[] = {
   "authKey",         "user",        "addons",     "lib",        "streams",  "recsDismissed",
   "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV", "nvLastSync", "nvLastSyncError", "nvSyncState", "spProfiles", "spProfile",
-  "nvTmdbValidated"
+  "nvTmdbValidated", "seriesTrackPrefs", "rememberSeriesTracks"
 }; /* (a Stremio account's profiles go with it) */
 #define NACCT ((int)(sizeof ACCT_KEYS / sizeof *ACCT_KEYS))
 static int stremio_file(void) {

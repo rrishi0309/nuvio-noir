@@ -1,7 +1,5 @@
-/* The start screen: obsidian-sapphire optical crystal N, refractive caustics, light sweep,
-   "Nuvio Noir" wordmark and "Built by Rishi" credit, handing off seamlessly from the
-   webOS system splash and dissolving smoothly into live Home underneath. Also exposes paths
-   for the cohesive dark-cinema artwork under assets/art/. */
+/* The webOS launch image and the first rendered frame share the same N.
+   The wordmark, credit and installed version fade in before Home appears. */
 #ifndef SB_SPLASH_H
 #define SB_SPLASH_H
 #include <stddef.h>

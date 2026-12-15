@@ -8,6 +8,7 @@ static int calls;
 static unsigned frame;
 static cJSON *settings;
 static const char *streamType = "both";
+static int waitAll, firstMode;
 static struct {
   StreamPartCb part;
   StreamDoneCb done;
@@ -33,6 +34,10 @@ const char *T1(const char *en, const char *k, const char *v) {
   return en;
 }
 const char *store_get(const char *key, const char *fallback) {
+  if (!strcmp(key, "autoBestWaitAll") && waitAll)
+    return "true";
+  if (!strcmp(key, "autoBestMode") && firstMode)
+    return "first";
   if (!strcmp(key, "netMbps"))
     return speed;
   if (!strcmp(key, "prefStreamType"))
@@ -139,7 +144,7 @@ static void offer_as(const char *title, int gi) {
   g.n = 1;
   snprintf(g.items->url, sizeof g.items->url, "https://example.test/stream%d", gi);
   snprintf(g.items->title, sizeof g.items->title, "%s", title);
-  on_part(&g, gi, (void *)(uintptr_t)1);
+  on_part(&g, gi, (void *)(uintptr_t)F.tok);
 }
 static void offer_p2p(const char *title, int gi) {
   StreamGroup g = { 0 };
@@ -209,6 +214,42 @@ static void next_episode_flow(void) {
   streamType = "both";
 }
 
+static void wait_for_all_addons(void) {
+  waitAll = 1;
+  start("100");
+  assert(best_choose("movie", "title", 100, NULL, picked, NULL));
+  offer_as("First 720p WEB-DL 2 GB", 0);
+  now = 13;
+  tick();
+  assert(!calls && !nothing);
+  offer_as("Late 1080p WEB-DL 4 GB", 1);
+  assert(!calls);
+  lookup.done(2, lookup.ud);
+  assert(calls == 1 && strstr(lastTitle, "Late"));
+
+  start("100");
+  firstMode = 1;
+  assert(best_choose("movie", "title", 100, NULL, picked, NULL));
+  offer();
+  assert(!calls);
+  now = 30.2;
+  tick(); /* A silent addon cannot hold playback indefinitely. */
+  assert(calls == 1);
+  lookup.done(1, lookup.ud);
+  assert(calls == 1);
+  firstMode = 0;
+
+  start("100");
+  unsigned tok = best_choose_preferred("movie", "title", 100, NULL, picked, NULL, prefer_episode);
+  assert(tok);
+  offer_as("Season pack 1080p WEB-DL 4 GB", 0);
+  assert(!calls);
+  best_choose_cancel(tok);
+  lookup.done(1, lookup.ud);
+  assert(!calls && !nothing);
+  waitAll = 0;
+}
+
 static void lookup_during_caps_probe(void) {
   start("100");
   capsKnown = 0;
@@ -274,6 +315,7 @@ int main(void) {
   dolby_lessons();
   dolby_addon_flow();
   next_episode_flow();
+  wait_for_all_addons();
   lookup_during_caps_probe();
   start("0");
   offer();

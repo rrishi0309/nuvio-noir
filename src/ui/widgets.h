@@ -83,6 +83,7 @@ void focus_tick(FocusPop *f, float dt);
 /* whether a move should restart its ring's landing pop: not for held keys or quick successive presses (the pop
    starts dim and large: restarted on every step it hid the ring); *last = when the previous move came */
 int focus_pops(double *last);
+void version_footer(float inset, float cy, float alpha);
 float key_hint(float x, float y, int key, const char *label, uint32_t col,
                int alignRight); /* a remote key (K_OK, K_BACK, K_UP / K_DOWN, K_LEFT / K_RIGHT, K_RED, K_GREEN) as on
                                    the remote, then its words; y the middle */

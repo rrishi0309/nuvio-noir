@@ -1,38 +1,68 @@
 {
-  "version": "0.4.4",
+  "version": "0.4.5",
   "items": [
     {
-      "icon": "g_spark",
-      "title": "Look for Nuvio on Home",
-      "text": "The TV tile now says Nuvio. Try saying “Open Nuvio” to your Magic Remote. In Homebrew Channel, the name is still Nuvio Noir."
+      "icon": "lib_calendar",
+      "title": "See what airs next",
+      "text": "Open My List and select Release calendar, or press Yellow. Pick an episode to see its details."
     },
     {
-      "icon": "p_src",
-      "title": "Try again",
-      "text": "If your addons find no streams, select Try again to refresh the list without leaving the episode."
-    },
-    {
-      "icon": "g_sync",
-      "title": "Keep your place",
-      "text": "Switching apps while a video loads no longer replaces your saved position with the start of the video."
+      "icon": "p_aud",
+      "title": "Your tracks for each series",
+      "text": "Choose audio or subtitles once. Noir remembers them for later episodes in this profile, even if you turn subtitles off."
     },
     {
       "icon": "wn_av",
-      "title": "When a video keeps buffering",
-      "text": "If a converted video keeps buffering, Noir can switch back to the original file when your TV can play the audio."
+      "title": "See where you’re seeking",
+      "text": "Turn on Seek previews in Settings → Playback for thumbnails on supported videos. Previews use extra data."
     },
     {
       "icon": "g_bolt",
-      "title": "Home and startup",
-      "text": "Home can open while the TV looks up your language. After 30 seconds without input, a still Home screen redraws less often."
+      "title": "Give slower addons time",
+      "text": "Under Settings → Autoplay, turn on Wait for all addons. Noir waits up to 30 seconds before choosing a stream."
     },
     {
-      "icon": "g_phone",
-      "title": "Phone setup",
-      "text": "Your TMDB key and Trakt ID stay out of the URL. Use a trusted network because the phone link still uses local HTTP."
+      "icon": "g_spark",
+      "title": "A new look for Nuvio",
+      "text": "Look for the new icon on your TV. The name on the Home screen is still Nuvio."
     }
   ],
   "releases": [
+    {
+      "version": "0.4.4",
+      "items": [
+        {
+          "icon": "g_spark",
+          "title": "Look for Nuvio on Home",
+          "text": "The TV tile now says Nuvio. Try saying “Open Nuvio” to your Magic Remote. In Homebrew Channel, the name is still Nuvio Noir."
+        },
+        {
+          "icon": "p_src",
+          "title": "Try again",
+          "text": "If your addons find no streams, select Try again to refresh the list without leaving the episode."
+        },
+        {
+          "icon": "g_sync",
+          "title": "Keep your place",
+          "text": "Switching apps while a video loads no longer replaces your saved position with the start of the video."
+        },
+        {
+          "icon": "wn_av",
+          "title": "When a video keeps buffering",
+          "text": "If a converted video keeps buffering, Noir can switch back to the original file when your TV can play the audio."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Home and startup",
+          "text": "Home can open while the TV looks up your language. After 30 seconds without input, a still Home screen redraws less often."
+        },
+        {
+          "icon": "g_phone",
+          "title": "Phone setup",
+          "text": "Your TMDB key and Trakt ID stay out of the URL. Use a trusted network because the phone link still uses local HTTP."
+        }
+      ]
+    },
     {
       "version": "0.4.3",
       "items": [

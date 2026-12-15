@@ -230,6 +230,8 @@ void sb_forget_local(void) {
   store_remove("cwDismissed");
   store_remove("searchHistory");
   store_remove("searchHistoryOff");
+  store_remove("seriesTrackPrefs");
+  store_remove("rememberSeriesTracks");
   store_remove("discoverMovie");
   store_remove("discoverTV");
   store_remove("recsDismissed"); /* (the account's "Not interested", as the Nuvio sign-out and the swap treat it) */

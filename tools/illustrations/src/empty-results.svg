@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+  <defs>
+    <!-- Soft cool-blue ambient halo, zero alpha well inside 480x360 -->
+    <radialGradient id="ambientHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#5680c9" stop-opacity="0.22"/>
+      <stop offset="32%" stop-color="#3c5b94" stop-opacity="0.12"/>
+      <stop offset="64%" stop-color="#263a61" stop-opacity="0.032"/>
+      <stop offset="88%" stop-color="#192233" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#192233" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle calm dark-graphite frosted lens glass -->
+    <linearGradient id="lensFill" x1="18%" y1="12%" x2="84%" y2="88%">
+      <stop offset="0%" stop-color="#2d4266" stop-opacity="0.62"/>
+      <stop offset="56%" stop-color="#1d2a42" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#141b29" stop-opacity="0.40"/>
+    </linearGradient>
+
+    <!-- Restrained curved inner reflection arc -->
+    <linearGradient id="innerArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e6f0ff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#a8c2eb" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Crisp satin silver-blue outer lens ring -->
+    <linearGradient id="rimStroke" x1="16%" y1="10%" x2="84%" y2="90%">
+      <stop offset="0%" stop-color="#eef5ff"/>
+      <stop offset="52%" stop-color="#b8ccef"/>
+      <stop offset="100%" stop-color="#7c96c2"/>
+    </linearGradient>
+
+    <!-- Clean unified satin handle tone -->
+    <linearGradient id="handleStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b8ccef"/>
+      <stop offset="58%" stop-color="#8ca5cf"/>
+      <stop offset="100%" stop-color="#6b83b0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Soft ambient light pool (transformed circle for 100% edge-free falloff) -->
+  <g transform="translate(236 172) scale(1.26 1.0)">
+    <circle cx="0" cy="0" r="136" fill="url(#ambientHalo)"/>
+  </g>
+
+  <!-- Subtle architectural outer halo ring -->
+  <circle cx="222" cy="156" r="100" fill="none" stroke="#9db8e6" stroke-opacity="0.11" stroke-width="2"/>
+
+  <!-- Magnifying glass / search lens (optically centered at ~240, 178) -->
+  <g>
+    <!-- Clean rounded stem & grip (unified proportions, refined collar) -->
+    <line x1="274" y1="208" x2="328" y2="262"
+          stroke="url(#handleStroke)" stroke-width="15.5" stroke-linecap="round"/>
+    <line x1="291" y1="225" x2="328" y2="262"
+          stroke="url(#handleStroke)" stroke-width="18.5" stroke-linecap="round"/>
+
+    <!-- Translucent dark-slate lens interior -->
+    <circle cx="222" cy="156" r="71" fill="url(#lensFill)"/>
+
+    <!-- Single understated curved inner reflection arc -->
+    <path d="M176.5,138.5 A49,49 0 0 1 212,108"
+          fill="none" stroke="url(#innerArc)" stroke-width="6" stroke-linecap="round"/>
+
+    <!-- Generous sofa-legible circular lens rim -->
+    <circle cx="222" cy="156" r="73"
+            fill="none" stroke="url(#rimStroke)" stroke-width="13.5"/>
+  </g>
+</svg>

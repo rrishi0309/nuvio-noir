@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and package webOS with the engine and converter from this checkout.
+# Build the app and seek decoder, and package them with this checkout's engine and converter.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../../tools/paths.sh"
 V="$(tr -d '[:space:]' < "$ROOT/VERSION")"
@@ -11,6 +11,7 @@ for lib in "$ENGINE" "$DTS"; do
 done
 
 "$ROOT/tools/build.sh" webos "$@"
+BUILD_ROOT="$BUILD_ROOT" bash "$ROOT/tools/build-seek-preview.sh" webos "$BUILD_ROOT/webos"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/app"
@@ -27,6 +28,7 @@ PY
 cp "$BUILD_ROOT/webos/stremioorigin" "$APP/"
 cp "$ENGINE" "$APP/libsbengine.so"
 cp "$DTS" "$APP/libsbdts.so"
+cp "$BUILD_ROOT/webos/libseekpreview.so" "$APP/"
 cp "$ROOT/packaging/webos/"{icon,largeIcon}.png "$APP/"
 cp -R "$ROOT/assets" "$APP/assets"
 cp -R "$ROOT/third_party/licenses" "$APP/licenses"

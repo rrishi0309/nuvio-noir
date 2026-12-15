@@ -1,0 +1,18 @@
+{
+ "Release calendar": "Afleveringskalender",
+ "Save a series to see its release dates.": "Sla een serie op om te zien wanneer de afleveringen uitkomen.",
+ "Checking release dates…": "Datums worden opgezocht…",
+ "No known releases this month.": "Er zijn voor deze maand geen datums bekend.",
+ "Some release dates may be missing.": "Sommige datums ontbreken mogelijk.",
+ "Scroll": "Scrollen",
+ "Seek previews": "Voorbeeld bij het spoelen",
+ "Show a thumbnail while seeking. Uses extra data on supported streams.": "Toont een voorbeeld tijdens het spoelen. Dit kost extra data bij streams die dit ondersteunen.",
+ "Remember tracks by series": "Audio en ondertitels per serie onthouden",
+ "Use your audio and subtitle choices for the next episode.": "Neemt je keuze voor audio en ondertitels over voor de volgende aflevering.",
+ "Clear saved tracks": "Opgeslagen keuzes wissen",
+ "Forget audio and subtitle choices for all series in this profile.": "Wist je keuzes voor audio en ondertitels voor alle series in dit profiel.",
+ "Clear saved tracks?": "Opgeslagen keuzes wissen?",
+ "Saved tracks cleared": "Opgeslagen keuzes gewist",
+ "Wait for all addons": "Wachten op alle add-ons",
+ "Wait up to 30 seconds for every addon before choosing a stream.": "Wacht maximaal 30 seconden op antwoord van alle add-ons en kiest dan een stream."
+}
