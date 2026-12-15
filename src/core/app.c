@@ -971,6 +971,11 @@ static void topnav_nudge(void) {
 /* the pill leaves on the key press; the screen follows once the remote rests (150 ms): building a screen in
    the same moment starves the slide, and passing through a tab on the way to another one no longer builds it */
 static int topnav_key(int k) {
+  if (k == K_YELLOW && topNav.idx == NAV_LIB) {
+    topnav_flush(0);
+    if (SCR == SCR_LIB && screens[SCR] && screens[SCR]->key)
+      return screens[SCR]->key(k);
+  }
   if (update_pill_key(k, topNav.idx == NAV_SEARCH)) {
     topnav_paint();
     return 1;

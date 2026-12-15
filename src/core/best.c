@@ -2732,7 +2732,7 @@ static int was_skipped(const Stream *s) {
 static struct {
   unsigned tok, request;
   int on, done, fin, wait, said3, t12, t30, dur, durKnown, first, hasUse, tGrace;
-  int waitingCaps;
+  int waitingCaps, waitAll;
   double t0, useAt; /* useAt: when a stream was first usable (hasUse) */
   char type[16], vid[80];
   BestLangs langs; /* the languages of this choice, fixed when it starts */
@@ -2807,6 +2807,10 @@ static int order_allows_early(const BestOrder *o) {
 }
 static void decide(int force) {
   if (!F.on || F.fin || (F.waitingCaps && !F.t30))
+    return;
+  /* A final result or the existing 30 s watchdog releases every pick mode,
+     including first-in-list and an exact match for the previous episode. */
+  if (F.waitAll && !F.done && !F.t30)
     return;
   double now = app_now(), el = now - F.t0;
   BestRate r;
@@ -3011,6 +3015,7 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
   audiolang_langs(type, vid, &F.langs); /* the user's audio and subtitle languages, for this choice (from the
                                            arguments: F was just cleared) */
   F.first = best_first_on();
+  F.waitAll = !strcmp(store_get("autoBestWaitAll", "false"), "true");
   best_order_load(&F.ord);
   F.noLangList = !strcmp(store_get("autoBestNoLang", "play"), "list");
   F.tok = ++tokN;

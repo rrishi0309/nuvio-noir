@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+  <defs>
+    <!-- Restrained cool-blue ambient halo, tapering smoothly to zero alpha inside 480x360 -->
+    <radialGradient id="ambientHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#5680c9" stop-opacity="0.22"/>
+      <stop offset="32%" stop-color="#3c5b94" stop-opacity="0.12"/>
+      <stop offset="64%" stop-color="#263a61" stop-opacity="0.032"/>
+      <stop offset="88%" stop-color="#192233" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#192233" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Back fanned cards: restrained satin dark-graphite surfaces -->
+    <linearGradient id="backCardFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#273042"/>
+      <stop offset="100%" stop-color="#181d27"/>
+    </linearGradient>
+
+    <linearGradient id="backCardStroke" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#dae7ff" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#9cb5de" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#6c82ab" stop-opacity="0.07"/>
+    </linearGradient>
+
+    <!-- Pure-SVG soft ambient shadow cast by the foreground bookmark onto the back cards -->
+    <radialGradient id="centerCastShadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#07090f" stop-opacity="0.62"/>
+      <stop offset="58%" stop-color="#090c14" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0b0e17" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Foreground bookmark: opaque satin cool-blue-graphite surface (no distracting bleed-through) -->
+    <linearGradient id="bookmarkFill" x1="18%" y1="0%" x2="82%" y2="100%">
+      <stop offset="0%" stop-color="#38507a"/>
+      <stop offset="48%" stop-color="#253552"/>
+      <stop offset="100%" stop-color="#1a2438"/>
+    </linearGradient>
+
+    <!-- Continuous soft top-to-bottom satin sheen (zero mid-card seam) -->
+    <linearGradient id="bookmarkSheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#e3eeff" stop-opacity="0.18"/>
+      <stop offset="38%" stop-color="#9bb8e8" stop-opacity="0.05"/>
+      <stop offset="76%" stop-color="#22304a" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#1a2438" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Crisp sofa-legible rounded bookmark stroke -->
+    <linearGradient id="bookmarkStroke" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#eef5ff"/>
+      <stop offset="52%" stop-color="#b8ccef"/>
+      <stop offset="100%" stop-color="#7c96c2"/>
+    </linearGradient>
+
+    <clipPath id="cardsClip">
+      <rect x="116" y="114" width="104" height="142" rx="19" transform="rotate(-12 168 185)"/>
+      <rect x="260" y="114" width="104" height="142" rx="19" transform="rotate(12 312 185)"/>
+    </clipPath>
+  </defs>
+
+  <!-- Subtle ambient light pool (transformed circle for 100% edge-free falloff) -->
+  <g transform="translate(240 182) scale(1.38 1.0)">
+    <circle cx="0" cy="0" r="134" fill="url(#ambientHalo)"/>
+  </g>
+
+  <!-- Background fanned media cards -->
+  <g>
+    <rect x="116" y="114" width="104" height="142" rx="19" transform="rotate(-12 168 185)"
+          fill="url(#backCardFill)" stroke="url(#backCardStroke)" stroke-width="2.5"/>
+    <rect x="260" y="114" width="104" height="142" rx="19" transform="rotate(12 312 185)"
+          fill="url(#backCardFill)" stroke="url(#backCardStroke)" stroke-width="2.5"/>
+  </g>
+
+  <!-- Soft shadow cast onto back cards behind the foreground bookmark -->
+  <g clip-path="url(#cardsClip)">
+    <g transform="translate(240 184) scale(0.75 1.05)">
+      <circle cx="0" cy="0" r="112" fill="url(#centerCastShadow)"/>
+    </g>
+  </g>
+
+  <!-- Foreground rounded bookmark symbol -->
+  <g>
+    <path d="M180,104
+             Q180,82 202,82
+             L278,82
+             Q300,82 300,104
+             L300,255
+             Q300,267 289.5,259.6
+             L246.5,229.2
+             Q240,224.6 233.5,229.2
+             L190.5,259.6
+             Q180,267 180,255 Z"
+          fill="url(#bookmarkFill)"/>
+    <path d="M180,104
+             Q180,82 202,82
+             L278,82
+             Q300,82 300,104
+             L300,255
+             Q300,267 289.5,259.6
+             L246.5,229.2
+             Q240,224.6 233.5,229.2
+             L190.5,259.6
+             Q180,267 180,255 Z"
+          fill="url(#bookmarkSheen)"/>
+    <path d="M180,104
+             Q180,82 202,82
+             L278,82
+             Q300,82 300,104
+             L300,255
+             Q300,267 289.5,259.6
+             L246.5,229.2
+             Q240,224.6 233.5,229.2
+             L190.5,259.6
+             Q180,267 180,255 Z"
+          fill="none" stroke="url(#bookmarkStroke)" stroke-width="7.5" stroke-linejoin="round"/>
+  </g>
+</svg>

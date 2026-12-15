@@ -1,69 +1,34 @@
-# Nuvio Noir · Optical Refraction Splash & Brand Artwork
+# Nuvio Noir artwork
 
-Cinematic launch experience built around an obsidian-sapphire optical crystal **N** (splash only), seamless LG webOS system splash handoff, and cohesive dark-cinema artwork for **Nuvio Noir** (native C11 / SDL2 / GLES2 for LG OLED65C6 on webOS 26).
+The TV tile, launch image and startup animation share the same silver and blue N. The small launcher icon has slightly wider strokes so the mark stays legible at 80 pixels. The app draws the name, credit and installed version as text.
 
-## Seamless webOS → In-App Handoff
+![Startup screen in the desktop preview](frame-03-built-by.png)
 
-1. **webOS System Launch Splash** (`packaging/webos/appinfo.json` → `"splashBackground": "assets/splash/webos-splash.png"`):
-   - 1920×1080 RGB PNG composited directly from the same runtime textures (`backdrop.jpg`, 14% additive `caustics.jpg`, 92% alpha `mark.png`) at exact layout coordinates `(960, 430)`, mark size `356×356`, caustics `1280×720`.
-   - `bgColor` (`#07080d`) matches the obsidian edge tone so there is zero flash before the image loads. `iconColor` stays `#0d0f17` for the Refraction launcher icon.
-   - No text on the system splash (per LG webOS guidelines), preventing localization or scaling jumps.
-2. **In-App Frame 0 (`t = 0.00 s`)** — [frame-01-start.png](frame-01-start.png):
-   - Renders the exact same backdrop, 14% additive caustics, and 92% alpha crystal **N** at `(960, 430)` (`356×356`). Zero jump on handoff.
-3. **Ignition & Optical Sweep (`t = 0.05..0.60 s`)** — [frame-02-sweep.png](frame-02-sweep.png):
-   - An additive anamorphic prism light sweep (`sweep.jpg`) glides diagonally across the crystal **N** bevels while twin counter-drifting caustic layers (`caustics.jpg`) bloom behind the translucent glass and 18 deterministic optical bokeh motes drift upward in a single `P_ALPHA` batch.
-4. **Wordmark & Credit Reveal (`t = 0.24..0.88 s`)** — [frame-03-built-by.png](frame-03-built-by.png):
-   - **"Nuvio Noir"** glides in cleanly beneath the crystal **N**, anchored by an expanding icy-cobalt prism hairline rule and **"Built by Rishi"** in understated editorial tracking.
-   - All entrance choreography finishes inside `MIN_UP = 0.9 s` so startup is never slower than before; if Home is still loading (up to `cap = 2.5 s`), the caustics, motes, and a gentle bevel glint keep breathing smoothly.
-5. **Live-Home Exit (`EXIT = 0.55 s`)** — [frame-04-exit.png](frame-04-exit.png):
-   - Keeps Home live underneath (`app_draw()` draws first; `app_reveal_start()` lifts Home's rows). Text fades cleanly first, the crystal **N** dollies forward (`1.04× → 1.37×`) and dissolves with a soft cobalt shimmer, and the dark obsidian veil fades smoothly into live Home.
-   - The frame the exit finishes, `splash_unload_textures()` calls `gfx_tex_free()` on all four splash textures, releasing **100% of splash VRAM (~6.37 MB peak → 0 MB retained)**.
+## Rebuild the artwork
 
-## Performance & Memory Profile (LG OLED65C6 Budget)
+On macOS, install Pillow and NumPy in a Python 3 environment. Both scripts use the system SVG renderer through `sips`. Run these commands from the repository root.
 
-- **Draw cost:** 12–16 GL draw calls, 161–185 quads per frame, `< 2 ms` flush time on desktop preview, zero per-frame heap allocations, no video decoding, GLES2-compatible `glBlendFuncSeparate` additive blending only.
-- **Transient VRAM during splash:** ~6.37 MB (`backdrop.jpg` 1280×720 RGB = 2.76 MB, `caustics.jpg` 1024×576 RGB = 1.77 MB, `mark.png` 512×512 RGBA = 1.05 MB, `sweep.jpg` 512×512 RGB = 0.79 MB) — immediately freed via `gfx_tex_free()` when `splash_up()` transitions to `0`.
-- **On-disk runtime asset footprint:** ~1.39 MB total across all 15 runtime files in `packaging/webos/`, `assets/`, `assets/splash/`, and `assets/art/` against the 2.5 MB budget.
-- **Remote keys:** Back and OK remain unblocked during the splash, preserving existing input behavior. No UI sounds.
-
-## Artwork Integration API (for Parallel UI Screens)
-
-The C API in `src/screens/splash.h` resolves bundled artwork paths or `file://` URIs for `img_get()` / `img_get_shaped()`. The table lists the intended screen placements.
-
-```c
-#include "screens/splash.h"
-
-char uri[1200];
-if (splash_art_uri(SB_ART_LOGIN_BACKDROP, uri, sizeof uri)) {
-  GLuint tex = img_get(uri, 1920, 1080, NULL);
-  ...
-}
+```bash
+bash tools/brand/render-icons.sh --with-docs
+python3 tools/illustrations/render.py --preview /tmp/noir-art.png
 ```
 
-| Enum (`SbArtKind`) | Relative Path | Size & Format | Transparency | Intended Screen Placement | Status |
-|---|---|---|---|---|---|
-| `SB_ART_LOGIN_BACKDROP` | `art/login-backdrop.jpg` | 1280×720 JPEG | Opaque | Sign-in / QR screen (`login.c` `login_backdrop_draw`) behind QR code & form | GPT Image, with dim corner caustics framing a quiet center |
-| `SB_ART_FALLBACK_BACKDROP` | `art/fallback-backdrop.jpg` | 1280×720 JPEG | Opaque | Hero / Detail backdrop (`app.c` `bg_draw`, `detail.c`, `board.c`) when a title has no fanart or poster backdrop | GPT Image, with an upper-right projector beam and a dark title area |
-| `SB_ART_EMPTY_RESULTS` | `art/empty-results.png` | 480×360 PNG | RGBA alpha | Search (`search.c`) when a query returns zero titles | Final Nano Banana 3 sculpted obsidian-sapphire crystal magnifying lens |
-| `SB_ART_EMPTY_LIST` | `art/empty-list.png` | 480×360 PNG | RGBA alpha | My List (`lib.c`) when watchlist/library is empty | GPT Image, with a crystal bookmark and two glass cinema cards |
-| `SB_ART_EMPTY_OFFLINE` | `art/empty-offline.png` | 480×360 PNG | RGBA alpha | Offline / unreachable network empty state on Home, Discover, Search, or Detail | GPT Image, with split crystal signal arcs |
+The first command reads [the icon masters](../../../assets/brand) and generates the two webOS icons, app marks and [startup layers](../../../assets/splash). With `--with-docs` it also updates the [large icon](../../logo-pill.png) and [launcher comparisons](../icon-concepts.png).
 
-## Regenerating Assets
+The second command reads [the illustration sources](../../../tools/illustrations/src) and writes [the sign-in and fallback backgrounds and three empty states](../../../assets/art). Leave off `--preview` if you don't need a contact sheet.
 
-Full-size Nano Banana 3 and GPT Image renders live in `docs/design/splash/sources/`, outside the webOS IPK. [PROMPTS.md](PROMPTS.md) records the exact prompts and [ART-BRIEF.md](ART-BRIEF.md) lists the secondary assets and their budgets.
+## Check the transition
 
-**The launcher icon stays Refraction.** The owner chose it, and `tools/brand/render-icons.sh` still renders it from
-`assets/brand/nuvio-noir-icon.svg`. The crystal N appears only in the splash (`assets/splash/mark.png`).
+Compare the [system launch image](webos-system-splash.png) with the [first app frame](frame-01-start.png). The N should stay in place while the TV hands over to the app. If you move it, update the coordinates in both [the generator](../../../tools/brand/render.py) and [the renderer](../../../src/screens/splash.c).
 
-The splash layers, `webos-splash.png` and the `assets/art/` files are committed as finished assets. The script that
-derived them from the source renders also re-rendered the launcher icon, so it was not kept. It is in git history at
-commit `afaef96d` (`tools/brand/render.py`) if the layers need rebuilding. Don't let it overwrite the launcher icons.
+The [highlight](frame-02-sweep.png) passes once. The [name and credit](frame-03-built-by.png) appear, then [Home comes into view](frame-04-exit.png). The version sits in the bottom corner and follows the interface direction. The app releases all four startup textures after the transition.
 
-## Captures & Visual Index
+To capture those frames with a [Mac preview build](../../building.md#mac-preview), run the following command. The capture tool uses sample titles and a local server.
 
-- System launch splash: [webos-system-splash.png](webos-system-splash.png)
-- Frame 1 (start / Frame-0 handoff): [frame-01-start.png](frame-01-start.png)
-- Frame 2 (mid light sweep & caustics ignition): [frame-02-sweep.png](frame-02-sweep.png)
-- Frame 3 ("Built by Rishi" hero reveal): [frame-03-built-by.png](frame-03-built-by.png)
-- Frame 4 (dissolve exit into live Home): [frame-04-exit.png](frame-04-exit.png)
-- Crystal N study (not adopted as the launcher icon): [icon-showcase.png](icon-showcase.png)
+```bash
+python3 tools/shot-noir.py --out build/art-check startup-start startup-sweep startup startup-exit
+```
+
+## Earlier artwork
+
+The [original brief](ART-BRIEF.md), [prompts](PROMPTS.md), [concept image](icon-showcase.png) and [source renders](sources) document designs from before 0.4.5.

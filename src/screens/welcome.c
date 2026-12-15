@@ -286,11 +286,8 @@ static GLuint art(int i, int logo, float *asp) {
 static GfxTarget orbT[2];
 static int orbTOk = -1;
 static GLuint sgOrb; /* each picture's glows, small (made before its picture: no target in a target) */
-static GLuint sgT, sgT2;
-static float sgShade, sgPage, sgMix, sgDim, wSoft = 1; /* (wSoft: the next wglass bends less) */
-/* (sgT2: a second backdrop coming in over the first, by sgMix) */ /* the scene's backdrop and its shading: what its
-                                                                      glass bends; how far Settings' or Search's
-                                                                      page is over it */
+static GLuint sgT;
+static float sgShade, sgPage, wSoft = 1; /* backdrop shade, page overlay and glass softness */
 static void backdrop(int i, float shade) {
   gfx_rect(0, 0, SB_W, SB_H, PAGE);
   float asp;
@@ -335,17 +332,10 @@ static float tabX[3], tabW[3];
 static void wglass(float x, float y, float w, float h, float r, float k, int seed) {
   float cx = x + w / 2, cy = y + h / 2, dh = 0.94f * cl01(1 - cx / 1400),
         dv = cy > 360 ? 0.97f * cl01((cy - 360) / (SB_H - 360)) : 0;
-  float dk = 1 - (1 - sgShade * (1 - (1 - dh) * (1 - dv))) *
-                     (1 - sgDim); /* the picture's shading there, and a scene's own dark over it */
+  float dk = sgShade * (1 - (1 - dh) * (1 - dv));
   if (sgPage < 0.999f || !sgOrb) {
     lglass_soft(wSoft);
     lglass_liquid(sgT, x, y, w, h, r, x / SB_W, y / SB_H, (x + w) / SB_W, (y + h) / SB_H, k, dk, seed, w < 300);
-  }
-  if (sgMix > 0.001f && sgT2) {
-    gfx_opacity_push(sgMix);
-    lglass_soft(wSoft);
-    lglass_liquid(sgT2, x, y, w, h, r, x / SB_W, y / SB_H, (x + w) / SB_W, (y + h) / SB_H, k, dk, seed, w < 300);
-    gfx_opacity_pop();
   }
   if (sgPage > 0.001f && sgOrb) {
     gfx_opacity_push(sgPage);
@@ -1849,29 +1839,19 @@ static void logs_howto(float t) {
   logs_card(t - 2.4f, card);
   press(K_OK, T("OK"), vis(t, 1.9f, 2.9f, 0.2f), (t - 2.2f) / 0.35f, 400, PRESS_Y);
 }
-/* The version's page cycles through artwork behind the navigation bar. */
-static void sc_news(float t) {
-  static const int ART[3] = { 5, 1, 6 };
-  const float P = 6.0f;
-  int n = (int)(t / P), a = ART[n % 3], b = ART[(n + 1) % 3];
-  float f = sstep(P - 1.2f, P, fmodf(t, P));
-  backdrop(a, 0.35f);
-  {
-    float asp;
-    GLuint t2 = art(b, 0, &asp);
-    if (t2 && f > 0.001f) {
-      gfx_image(t2, 0, 0, SB_W, SB_H, 0, WHITE_A((int)(255 * f)), 0, 0, 1, 1);
-      sgT2 = t2;
-      sgMix = f;
-    }
-  }
-  gfx_rrect(0, 0, SB_W, SB_H, 0, BLACK_A(90));
-  sgDim = 90 / 255.0f; /* (a touch of the pages' dark: the words on the glass read) */
-  float pt = fmodf(t, 12.0f),
-        pill = pt < 8.0f ? 1 + glide(5.0f, pt)
-                         : 2 - glide(9.0f, pt); /* calm: on Home, now and then over to Library and back */
-  topbar(1, pill, 0, 0, 0);
-
+/* Keep the version card still while the release notes scroll beside it. */
+static GLuint release_art(void) {
+  char uri[1200];
+  snprintf(uri, sizeof uri, "file://%s/splash/webos-splash.png", plat_asset_dir());
+  return img_get(uri, (int)FW, (int)FH, NULL);
+}
+static void sc_news(void) {
+  GLuint mark = release_art();
+  if (mark)
+    gfx_image(mark, 0, 0, SB_W, SB_H, 0, WHITE_A(255), 0, 0, 1, 1);
+  float y = mark ? 655 : 434;
+  text_draw("Nuvio Noir", SB_W / 2, y, 96, 650, WHITE_A(250), -2, 0, ALIGN_CENTER);
+  text_draw(W.ver, SB_W / 2, y + 140, 53, 500, WHITE_A(180), 0, 0, ALIGN_CENTER);
 }
 static void scene(int pv, int st, float t) {
   switch (pv) {
@@ -1900,7 +1880,7 @@ static void scene(int pv, int st, float t) {
     logs_howto(t);
     break;
   default:
-    sc_news(t);
+    sc_news();
   }
 }
 
@@ -2099,13 +2079,13 @@ static void picture(int slot, int i, int st, float t) {
     sgOrb = 0;
   gfx_target_begin(&pic[slot], PAGE | 0xff000000u);
   {
-    int m = i18n_rtl();
+    int m = i18n_rtl() && W.p[i].pv != PV_NEWS;
     if (m) {
       app_rtl_hold(1);
       gfx_mirror_push(SB_W / 2);
     } /* right to left: the app's pages are mirrored, so their pictures are too */
-    sgT = sgT2 = 0;
-    sgShade = sgPage = sgMix = sgDim = 0;
+    sgT = 0;
+    sgShade = sgPage = 0;
     camOn = 0;
     wPress = pressK[slot];
     wKey = keyK[slot];
@@ -2615,6 +2595,11 @@ static void si_load(void) {
     nsi = board_sample(SI, NS, rowName, sizeof rowName);
 }
 static int preload(void) {
+  /* An upgrade needs a single local image. Leave the demo posters to the tour. */
+  if (W.open ? !W.tour : (store_get("guideSeen", NULL) || *store_get("whatsNewSeen", "")) && !getenv("SB_GUIDE")) {
+    release_art();
+    return 1;
+  }
   si_load();
   int ready = 1;
   float a;
@@ -2785,9 +2770,11 @@ static void open_guide(int tour) {
     pg->pv = PV_NEWS;
     snprintf(pg->title, sizeof pg->title, "%s", "What\xe2\x80\x99s new");
   }
-  si_load(); /* (the bundle missing: Home's own) */
-  if (!httpd_url("", qrUrl, sizeof qrUrl))
-    snprintf(qrUrl, sizeof qrUrl, "http://tv.local:8099"); /* (no network address: a stand-in for the picture) */
+  if (tour) {
+    si_load();
+    if (!httpd_url("", qrUrl, sizeof qrUrl))
+      snprintf(qrUrl, sizeof qrUrl, "http://tv.local:8099");
+  }
   {
     char ts[400];
     size_t k = 0;

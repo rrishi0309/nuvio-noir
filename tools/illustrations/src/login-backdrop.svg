@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <!-- Softly lit dark graphite ground, tuned for login_backdrop_draw RGB(202,210,227) tint -->
+    <linearGradient id="graphiteBase" x1="0" y1="0" x2="0" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171b24"/>
+      <stop offset="52%" stop-color="#13161e"/>
+      <stop offset="100%" stop-color="#101218"/>
+    </linearGradient>
+
+    <!-- Full-canvas userSpaceOnUse radial gradients with elliptical gradientTransform:
+         zero geometry clip boundaries, 100% silky smooth in every SVG rasterizer. -->
+    <radialGradient id="topDome" cx="0" cy="0" r="480" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(650 -20) scale(1.75 0.92)">
+      <stop offset="0%" stop-color="#3c5b8c" stop-opacity="0.44"/>
+      <stop offset="26%" stop-color="#314c78" stop-opacity="0.30"/>
+      <stop offset="54%" stop-color="#243859" stop-opacity="0.14"/>
+      <stop offset="80%" stop-color="#19253b" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#141821" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="upperRightGlow" cx="0" cy="0" r="390" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(1110 115) rotate(-18) scale(1.55 0.92)">
+      <stop offset="0%" stop-color="#4e74b0" stop-opacity="0.34"/>
+      <stop offset="28%" stop-color="#3b5a8c" stop-opacity="0.21"/>
+      <stop offset="58%" stop-color="#283d63" stop-opacity="0.08"/>
+      <stop offset="84%" stop-color="#1a263d" stop-opacity="0.015"/>
+      <stop offset="100%" stop-color="#13161e" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="softAir" cx="0" cy="0" r="230" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(1155 70) rotate(-22) scale(1.65 0.90)">
+      <stop offset="0%" stop-color="#84a8e0" stop-opacity="0.14"/>
+      <stop offset="34%" stop-color="#5a7fb8" stop-opacity="0.065"/>
+      <stop offset="70%" stop-color="#314973" stop-opacity="0.012"/>
+      <stop offset="100%" stop-color="#141821" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lowerLeftGlow" cx="0" cy="0" r="370" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(145 680) rotate(-14) scale(1.55 0.90)">
+      <stop offset="0%" stop-color="#39578a" stop-opacity="0.30"/>
+      <stop offset="30%" stop-color="#2b4269" stop-opacity="0.17"/>
+      <stop offset="60%" stop-color="#1e2e4a" stop-opacity="0.055"/>
+      <stop offset="100%" stop-color="#111319" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lowerRightGlow" cx="0" cy="0" r="320" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(1125 695) rotate(12) scale(1.50 0.88)">
+      <stop offset="0%" stop-color="#334e7a" stop-opacity="0.24"/>
+      <stop offset="32%" stop-color="#253a5c" stop-opacity="0.12"/>
+      <stop offset="66%" stop-color="#1a2840" stop-opacity="0.035"/>
+      <stop offset="100%" stop-color="#111319" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle peripheral grounding keeping center QR + form calm and high-contrast -->
+    <radialGradient id="edgeVignette" cx="640" cy="346" r="820" gradientUnits="userSpaceOnUse">
+      <stop offset="48%" stop-color="#0d0f14" stop-opacity="0"/>
+      <stop offset="78%" stop-color="#0b0d12" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#090b0f" stop-opacity="0.44"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1280" height="720" fill="url(#graphiteBase)"/>
+  <rect width="1280" height="720" fill="url(#topDome)"/>
+  <rect width="1280" height="720" fill="url(#upperRightGlow)"/>
+  <rect width="1280" height="720" fill="url(#softAir)"/>
+  <rect width="1280" height="720" fill="url(#lowerLeftGlow)"/>
+  <rect width="1280" height="720" fill="url(#lowerRightGlow)"/>
+  <rect width="1280" height="720" fill="url(#edgeVignette)"/>
+</svg>

@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo-pill.png" width="160" alt="Nuvio Noir icon: a cobalt glass N"></p>
+<p align="center"><img src="assets/icon.png" width="128" alt="Nuvio Noir"></p>
 
 # Nuvio Noir
 
@@ -22,16 +22,23 @@ From 0.4.4 onward, the tile on your TV says **Nuvio**. Earlier versions show **N
 
 Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open Nuvio Noir”** to match the tile. With [hands-free control](https://www.lg.com/us/support/help-library/how-to-change-the-wakeup-word-on-your-lg-tv-CT10000018-20155410111858) enabled, try **“Hi LG, open Nuvio”** for the shorter name.
 
-LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the tile with the cobalt N.
+LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
 ## Remote shortcuts
 
+- **Check upcoming episodes.** In My List, press Yellow or select **Release calendar** above the filters. Left and Right change the month. Up and Down select an episode. Press OK to open its details or Green to return to this month.
 - **Dictate a search.** With your phone on the same network as the TV, open Search in Noir and scan the QR code under the keyboard. Tap the text box on your phone and use its keyboard microphone. Your search appears on the TV.
 - **Browse an addon.** Press Blue on its shelf. Once you're in the catalogue or Discover, Blue opens Filters from any row. Back discards your edits and returns to the poster you were on. Use F4 in the Mac preview.
 - **Change seasons.** At the last episode, press Right again to go to the next season. At the first episode, press Left to go back a season. Holding the arrow stops at the end of the row. The directions reverse in right-to-left layouts.
 - **Read older release notes.** Go to Settings → About and press Up from the first option to reach What’s new. Scroll with Up, Down or the wheel. Channel Up and Channel Down move a page at a time.
 
 ## Picture and sound
+
+Noir remembers the audio and subtitles you pick for each series, including when you turn subtitles off. You can turn this off or clear the saved choices under **Settings → Preferences**. Each profile has its own choices on this TV.
+
+To see a thumbnail while you move along the timeline, turn on **Settings → Playback → Seek previews**. This uses extra data. On streams that don't support previews, you can still seek as usual.
+
+If your preferred addon often finishes last, turn on **Settings → Autoplay → Play automatically**, then **Wait for all addons**. Noir waits for the last reply or 30 seconds, whichever comes first.
 
 A release name can say Atmos even when the TV plays a different audio track. Hold OK on a source to read the full listing. Once playback starts, open the player controls to see what webOS reports for the track you're actually hearing.
 

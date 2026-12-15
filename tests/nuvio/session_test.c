@@ -167,9 +167,12 @@ static void profile_credentials(void) {
   assert(nv_has_tmdb_key() && imported && !store_get("nvHasTmdb", NULL));
   addon_pull(1, 0);
   store_set("nvTmdbValidated", "profile-one");
+  store_set_node("seriesTrackPrefs", cJSON_Parse("[{\"key\":\"series:tt1\",\"audio\":\"jpn\"}]"));
+  store_set("rememberSeriesTracks", "false");
   unsigned stale = count;
   nv_use_tmdb_key();
   nv_profile_select(2);
+  assert(!store_node("seriesTrackPrefs") && !store_node("rememberSeriesTracks"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvTmdbValidated", NULL));
   req = addon_pull(2, 1); /* the new profile gets its own ten-minute throttle */
   reply(stale, 200, credential);
@@ -188,6 +191,8 @@ static void profile_credentials(void) {
   assert(!nv_has_tmdb_key() && !imported);
   nv_profile_select(1);
   assert(!strcmp(store_get("nvTmdbValidated", ""), "profile-one") && !imported);
+  assert(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1);
+  assert(!strcmp(store_get("rememberSeriesTracks", ""), "false"));
   reply(addon_pull(1, 1), 200, credential);
   assert(imported);
   acct_begin_add();

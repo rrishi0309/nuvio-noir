@@ -27,9 +27,11 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends build-essential libsdl2-dev libgles-dev libcurl4-openssl-dev zlib1g-dev python3
+          sudo apt-get install -yq --no-install-recommends build-essential libsdl2-dev libgles-dev libcurl4-openssl-dev zlib1g-dev python3 ffmpeg xz-utils
       - name: Set the address randomisation level for ASan
         run: sudo sysctl -w vm.mmap_rnd_bits=28 || true
+      - name: Build the host seek decoder for the offline video tests
+        run: KEYS=/dev/null bash tools/build-seek-preview.sh desktop build/desktop
       - name: Run host tests
         run: bash tests/run-all.sh
 
@@ -50,3 +52,5 @@ jobs:
         run: bash tools/ci/setup.sh zig webos-sdk
       - name: Build the webOS app
         run: KEYS=/dev/null tools/build.sh webos
+      - name: Build and check the ARM seek decoder
+        run: KEYS=/dev/null bash tools/build-seek-preview.sh webos build/webos

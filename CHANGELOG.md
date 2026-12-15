@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.5](docs/releases/0.4.5.md)
+
+- Open **Release calendar** from My List to see when episodes air. Press OK on a listing to open that episode without playing it.
+- Pick audio or subtitles for a series once. Noir remembers your choices for later episodes in the same profile.
+- Turn on **Seek previews** to see a thumbnail as you move along the timeline on supported streams.
+- **Wait for all addons** gives slower sources a chance to appear before autoplay picks a stream.
+- The TV icon and startup screen share a new silver and blue N.
+
 ## [0.4.4](docs/releases/0.4.4.md)
 
 - The webOS Home screen now shows **Nuvio** so you can try saying **“Open Nuvio”**. Look for **Nuvio Noir** in Homebrew Channel as before.

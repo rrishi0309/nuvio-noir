@@ -1,0 +1,14 @@
+libseekpreview.so is a separate, replaceable shared library. It contains an unmodified build of
+FFmpeg 9.1 under LGPL 2.1 or later (ffmpeg-LGPL-2.1.txt).
+Source https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+SHA-256 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+
+The GPL-3.0 preview integration is adapted from betterstremio/origin commits 9958c67f and a844a85e.
+The source of the wrapper, ABI and exact configuration are in tools/seek-decoder.c,
+src/core/seekpreview.h and tools/build-seek-preview.sh in the corresponding Nuvio Noir release.
+Run bash tools/build-seek-preview.sh webos build/webos to build it with the webOS toolchain.
+Only the Matroska and MOV/MP4 demuxers and H.264 and HEVC decoders and parsers are enabled.
+FFmpeg file and network protocols are disabled. The webOS build sets HAVE_SYSCTL to 0.
+To relink with a modified FFmpeg, edit the extracted source under build/preview/ffmpeg-9.1
+and rerun bash packaging/webos/pack.sh. It builds and packages the replacement library next
+to the webOS executable.

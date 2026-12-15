@@ -4,6 +4,8 @@
 
 static double playback, seek_sent;
 static int seeks;
+static int previewClears;
+void seek_preview_clear(void) { previewClears++; }
 double video_time(void) { return playback; }
 double video_duration(void) { return 600; }
 void video_seek(double t) {
@@ -35,10 +37,12 @@ static void seek_feedback(void) {
   commit_seek();
   commit_seek();
   assert(seeks == 1 && seek_sent == 140);
+  assert(previewClears == 1);
   playback = 597;
   seek_by(1);
   assert(!strcmp(P.seekTxt, "+2") && P.seekT == 599);
   cancel_seek();
+  assert(previewClears == 2);
   playback = 7;
   seek_by(-1);
   assert(!strcmp(P.seekTxt, "-7") && P.seekT == 0);

@@ -1,0 +1,18 @@
+{
+ "Release calendar": "Yayın takvimi",
+ "Save a series to see its release dates.": "Bölümlerin yayın tarihlerini görmek için bir dizi kaydet.",
+ "Checking release dates…": "Yayın tarihleri kontrol ediliyor…",
+ "No known releases this month.": "Bu ay için bilinen bir yayın tarihi yok.",
+ "Some release dates may be missing.": "Bazı yayın tarihleri eksik olabilir.",
+ "Scroll": "Kaydır",
+ "Seek previews": "Sararken önizleme",
+ "Show a thumbnail while seeking. Uses extra data on supported streams.": "İleri veya geri sararken küçük bir resim gösterir. Desteklenen yayınlarda ek veri kullanır.",
+ "Remember tracks by series": "Ses ve altyazı seçimlerini diziye göre hatırla",
+ "Use your audio and subtitle choices for the next episode.": "Sonraki bölümde aynı ses ve altyazı seçimlerini kullanır.",
+ "Clear saved tracks": "Kayıtlı seçimleri temizle",
+ "Forget audio and subtitle choices for all series in this profile.": "Bu profildeki tüm dizilerin ses ve altyazı seçimlerini temizler.",
+ "Clear saved tracks?": "Kayıtlı seçimler temizlensin mi?",
+ "Saved tracks cleared": "Kayıtlı seçimler temizlendi",
+ "Wait for all addons": "Tüm eklentileri bekle",
+ "Wait up to 30 seconds for every addon before choosing a stream.": "Yayın seçmeden önce tüm eklentilerin yanıt vermesi için en fazla 30 saniye bekler."
+}

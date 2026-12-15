@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture the TV layout on macOS. Requires numpy and Pillow. No account or external network."""
 import argparse
+import datetime
 import io
 import json
 import os
@@ -16,12 +17,18 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 TITLES = ["The Last Meridian", "Arclight Bay", "Low Orbit", "Glass Tides", "Vela Station",
           "The Violet Reach", "Lacuna West", "Far North", "A Second Sun", "Night Transit"]
+MY_LIST = "150:up,172:right,185:right,198:right,211:right,224:right,237:right"
 SCENES = {  # remote input, screenshot frame
     "home": ("150:up", 245),
     "rail": ("150:up,210:down", 310),
     "title": ("", 215),
     "fallback": ("", 250),
-    "empty-list": ("150:up,172:right,185:right,198:right,211:right,224:right,237:right", 345),
+    "empty-list": (MY_LIST, 345),
+    "calendar-button": (MY_LIST + ",325:down,350:up", 402),
+    "calendar": (MY_LIST + ",325:down,350:up,385:ok", 500),
+    "calendar-rtl": (MY_LIST.replace("right", "left") + ",325:down,350:yellow", 470),
+    "calendar-pointer": (MY_LIST + ",325:move 1690 143,345:click 1690 143", 470),
+    "calendar-detail": (MY_LIST + ",325:down,350:yellow,455:ok", 580),
     "recent": ("150:green", 240),
     "login": ("", 170),
     "discover": ("150:up,175:right,207:ok", 320),
@@ -37,12 +44,21 @@ SCENES = {  # remote input, screenshot frame
     "streams-retry": ("170:ok,365:ok", 510),
     "streams-click": ("170:ok,350:move 1095 430,365:click 1095 430", 510),
     "settings": ("150:red", 220),
+    "autoplay": ("150:red,220:down,245:right,275:down,295:down", 362),
+    "playback": ("150:red,220:down,245:down,270:right,300:down", 365),
+    "tracks": ("150:red,220:right,245:down,270:down,290:down,310:down,330:down", 390),
+    "startup": ("", 80),
+    "startup-start": ("", 80),
+    "startup-sweep": ("", 80),
+    "startup-exit": ("", 128),
     "profiles": ("", 220),
     "player": ("190:down", 222),
     "sources": ("190:down,210:right,230:right,250:ok", 320),
     "subtitles": ("190:down,210:right,230:right,250:right,270:ok", 330),
     "audio": ("190:down,210:right,230:right,250:right,270:right,290:ok", 345),
 }
+# Optional, since it needs a host decoder and ffmpeg.
+SEEK_SCENE = ("192:right", 211)
 
 
 def scenery(n, poster):
@@ -94,6 +110,26 @@ def serve():
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path == "/movie0.mkv" and self.server.clip:
+                data = self.server.clip
+                header = self.headers.get("Range", "")
+                if header.startswith("bytes="):
+                    lo, hi = header[6:].split("-", 1)
+                    first, last = int(lo or 0), min(int(hi or len(data)), len(data) - 1)
+                    if first > last:
+                        self.send_error(416)
+                        return
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
+                    data = data[first:last + 1]
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Type", "video/x-matroska")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if self.command == "GET":
+                    self.wfile.write(data)
+                return
             data = pictures.get(path)
             typ = "image/jpeg"
             if not data:
@@ -112,6 +148,9 @@ def serve():
                         for i, m in enumerate(movies)]}
                 elif "/catalog/" in path:
                     result = {"metas": movies if "origin" in path else movies[4:] + movies[:4]}
+                elif "/meta/series/" in path:
+                    series = next((s for s in shows if s["id"] in path), shows[0])
+                    result = {"meta": series}
                 elif "/meta/" in path and "noart" in path:
                     result = {"meta": dict(movies[0], id="noart", poster="", background="")}
                 elif "/meta/" in path:
@@ -137,6 +176,7 @@ def serve():
                 self.wfile.write(data)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.clip = None
     server.retry_scene = False
     server.count_lock = threading.Lock()
     server.stream_calls = {}
@@ -145,6 +185,14 @@ def serve():
                    genres=["Adventure", "Sci-Fi"], runtime="128 min", imdbRating=f"{(8.3, 7.6, 8.1, 7.8, 8.7, 7.9, 8.2, 7.5, 8.4, 7.7)[i]:.1f}",
                    description="When the last beacon on a frozen moon goes dark, a cartographer follows a signal beyond the edge of every known map.",
                    poster=f"{url}/p{i}.jpg", background=f"{url}/b{i}.jpg") for i, title in enumerate(TITLES)]
+    today = datetime.date.today()
+    shows = [dict(m, id=f"series{i}", type="series", videos=[
+        dict(id=f"series{i}:2:{e}", season=2, episode=e, title=title,
+             released=today.replace(day=day+i).isoformat())
+        for e, (day, title) in enumerate([(2, "Crossing"), (9, "The Visitors"),
+                                          (16, "Signal Fire"), (23, "Long Way Home")], 1)])
+        for i, m in enumerate(movies[:3])]
+    server.library = {s["id"]: dict(s, _id=s["id"], removed=False, temp=False, state={}) for s in shows}
     streams = []
     for i, (facts, size) in enumerate([("2160p.WEB-DL.DDP5.1.Atmos.DV.H265-LUMEN", 25.4),
                                       ("2160p.BDRemux.DV.P7.TrueHD.Atmos.7.1-EMBER", 72.6),
@@ -180,7 +228,7 @@ def main():
     policy = ('(version 1)(allow default)(deny network-outbound)'
               f'(allow network-outbound (remote ip "localhost:{server.server_port}"))')
     for scene in args.scenes or SCENES:
-        keys, frame = SCENES[scene]
+        keys, frame = SEEK_SCENE if scene == "seek-preview" else SCENES[scene]
         server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click")
         server.stream_calls.clear()
         with tempfile.TemporaryDirectory() as tmp:
@@ -199,6 +247,20 @@ def main():
                 env["SB_OPEN"] = "stremio:///detail/movie/noart"
             if scene == "login":
                 env["SB_LOGIN_FIXTURE"] = "1"
+            if scene.startswith("startup"):
+                env["SB_SPLASH_T"] = {"startup-start": "0", "startup-sweep": "0.38"}.get(scene, "1.2")
+                if scene == "startup-exit":
+                    env["SB_SPLASH_X"] = "0.52"
+            if scene == "autoplay":
+                state.update(autoBest="true", autoBestWaitAll="true", netMbps="80")
+            if scene == "tracks":
+                state["seriesTrackPrefs"] = [dict(key="series:series1", audio="jpn")]
+            if scene.startswith("calendar"):
+                state.update(authKey="offline-test", lib=server.library)
+                for addon in state["addons"]:
+                    addon["manifest"]["types"].append("series")
+                if scene == "calendar-rtl":
+                    state["uiLang"] = "ar"
             if scene in ("discover", "filters", "empty-results", "offline"):
                 env["SB_TMDB"] = f"http://127.0.0.1:{server.server_port}"
                 if scene in ("empty-results", "offline"):
@@ -214,8 +276,21 @@ def main():
                 state["searchHistory"] = ["Arclight Bay", "The Violet Reach", "Vela Station"]
             if scene in ("title", "streams") or server.retry_scene:
                 env["SB_OPEN"] = "stremio:///detail/movie/sky0"
-            if scene in ("player", "sources", "audio", "subtitles"):
+            if scene in ("player", "sources", "audio", "subtitles", "seek-preview"):
                 env.update(SB_PLAY_ID="sky0", SB_PLAY_FROM="North")
+            server.clip = None
+            if scene == "seek-preview":
+                if not (args.build / "desktop/libseekpreview.dylib").is_file():
+                    raise RuntimeError("Build the desktop seek decoder first")
+                state["seekPreviews"] = "true"
+                env.update(SB_VID_START="36", SB_VID_DUR="100")
+                clip = Path(tmp, "scene.mkv")
+                still = Path(tmp, "scene.jpg")
+                still.write_bytes(scenery(1, False))
+                subprocess.run(["ffmpeg", "-loglevel", "error", "-loop", "1", "-framerate", "2", "-i", str(still),
+                                "-t", "100", "-vf", "scale=640:360", "-c:v", "libx264", "-g", "2", "-pix_fmt",
+                                "yuv420p", str(clip)], check=True)
+                server.clip = clip.read_bytes()
             if scene == "profiles":
                 state.update(askProfile="true", authKey="")
             Path(tmp, "state.json").write_text(json.dumps(state))
@@ -223,6 +298,13 @@ def main():
             subprocess.run(["/usr/bin/sandbox-exec", "-p", policy, "bash", "tools/shot.sh",
                             keys, str(frame), str(target)], env=env, cwd=ROOT, check=True)
             (args.out / target.name).write_bytes(target.read_bytes())
+            if scene == "seek-preview":
+                # The desktop playback surface is black. Only the decoded frame paints a blue sky here.
+                with Image.open(target) as shot:
+                    pixels = np.asarray(shot.convert("RGB"))
+                h, w = pixels.shape[:2]
+                region = pixels[int(.55*h):int(.74*h), int(.35*w):int(.65*w)]
+                assert (region[:, :, 2] > 130).sum() > 500, "No seek thumbnail appeared above the timeline"
             if server.retry_scene:
                 expected = 1 if scene == "streams-empty" else 2
                 assert sorted(server.stream_calls.values()) == [expected, expected], server.stream_calls

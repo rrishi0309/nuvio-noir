@@ -11,12 +11,24 @@
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/store.h"
+#include "core/update.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
 #include <stdlib.h>
 #include <math.h>
 #include <stdint.h>
+void version_footer(float inset, float cy, float alpha) {
+  const char *version = update_current();
+  if (!version || !*version)
+    return;
+  char label[32];
+  snprintf(label, sizeof label, "v%s", version);
+  int rtl = app_rtl();
+  text_draw(label, rtl ? inset : SB_W - inset, cy - text_line_height(25) / 2.0f, 25, 500,
+            col_alpha(WHITE_A(160), alpha), 0.5f, 260, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+}
+
 static char markId[64];
 static double markAt; /* the title just marked as watched: its badge pops in (card_mark_pop) */
 

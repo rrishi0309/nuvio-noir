@@ -26,6 +26,8 @@ SB_SHOW=1 tools/build.sh mac --run
 
 The preview runs from `build/desktop/stremioorigin`. Use the arrow keys to move, Enter to select and Escape to go back.
 
+To test thumbnails on a Mac, run `bash tools/build-seek-preview.sh desktop build/desktop` and restart the preview. The **Seek previews** switch appears under Playback when the decoder is beside the executable. With FFmpeg on your path, run `bash tests/seekpreview/run.sh build/desktop/libseekpreview.dylib` to test H.264 and HEVC clips.
+
 ## webOS ARMv7 package
 
 On an Apple Silicon Mac, use Homebrew to install `cmake`, `ninja`, `make`, `node`, `jq` and `python`. Put GNU Make first on your path before building the converter.
@@ -56,7 +58,7 @@ tools/build-ffmpeg.sh webos
 bash packaging/webos/pack.sh
 ```
 
-You'll find the IPK and its SHA-256 checksum in `dist/`. The package includes the engine and converter you built from this checkout. Run `tools/build.sh webos` to build just the app. If the converter API changes, rebuild the converter along with the app.
+You'll find the IPK and its SHA-256 checksum in `dist/`. The packager includes the engine and converter you built from this checkout. It also builds a separate FFmpeg library for seek previews. The first build downloads and verifies the source archive. Run `tools/build.sh webos` to build just the app. If the converter API changes, rebuild the converter along with the app.
 
 To check playback on a Mac, run `tools/build-ffmpeg.sh mac`, then `bash tests/dts/compat.sh` and `bash tests/dts/cmaf.sh`. The tests generate short clips. They need FFmpeg with libx264, libx265 and libopus, plus ffprobe and Python 3.
 

@@ -378,7 +378,7 @@ static int script_key(const char *name) {
     int k;
   } M[] = { { "left", K_LEFT }, { "right", K_RIGHT }, { "up", K_UP },       { "down", K_DOWN },     { "ok", K_OK },
             { "back", K_BACK }, { "red", K_RED },     { "green", K_GREEN }, { "blue", K_BLUE },
-            { "play", K_PLAYPAUSE } };
+            { "yellow", K_YELLOW }, { "play", K_PLAYPAUSE } };
   for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
     if (!strcmp(M[i].n, name))
       return M[i].k;
