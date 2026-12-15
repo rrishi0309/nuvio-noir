@@ -1243,6 +1243,36 @@ static const char *format_tag(const SourceLabel *r) {
 static float tag_width(const SourceLabel *r) {
   return r->dv || r->atmos ? text_width(format_tag(r), 20, 700, 0) + 30 : 0;
 }
+/* Keep the edition or date at the front. If the old label needs shortening, stop at a UTF-8 boundary. */
+static void prepend_label(char *label, size_t cap, const char *prefix) {
+  static const char sep[] = " · ";
+  size_t n = strlen(prefix), gap = sizeof sep - 1;
+  if (!n || n >= cap)
+    return;
+  size_t room = cap - n - 1;
+  size_t keep = room > gap ? room - gap : 0;
+  size_t len = strlen(label);
+  if (keep > len)
+    keep = len;
+  while (keep && ((unsigned char)label[keep] & 0xc0) == 0x80)
+    keep--;
+  if (keep) {
+    memmove(label + n + gap, label, keep);
+    memcpy(label + n, sep, gap);
+  }
+  memcpy(label, prefix, n);
+  label[keep ? n + gap + keep : n] = 0;
+}
+static void row_prefixes(SourceLabel *row, int uploadDay) {
+  for (int j = 4; j >= 1; j--)
+    if (row->edition & edition_bit(j))
+      prepend_label(row->badges, sizeof row->badges, T(editionNames[j]));
+  if (uploadDay) {
+    char date[16];
+    snprintf(date, sizeof date, "%04d-%02d-%02d", uploadDay / 10000, uploadDay / 100 % 100, uploadDay % 100);
+    prepend_label(row->caption, sizeof row->caption, date);
+  }
+}
 static void layout(void) {
   if (S.laid)
     return;
@@ -1286,24 +1316,7 @@ static void layout(void) {
       snprintf(S.resumeName, sizeof S.resumeName, "%s", row->name);
       snprintf(row->name, sizeof row->name, "%s", T(S.playing ? "Now playing" : "Resume"));
     }
-    if (row->edition) {
-      char badges[sizeof row->badges];
-      snprintf(badges, sizeof badges, "%s", row->badges);
-      char ed[112] = "";
-      for (int j = 1; j <= 4; j++)
-        if (row->edition & edition_bit(j)) {
-          size_t used = strlen(ed);
-          snprintf(ed + used, sizeof ed - used, "%s%s", used ? " · " : "", T(editionNames[j]));
-        }
-      snprintf(row->badges, sizeof row->badges, "%s%s%s", ed, *badges ? " · " : "", badges);
-    }
-    if (S.sort == SORT_NEW && S.items[i]->uploadDay) {
-      int day = S.items[i]->uploadDay;
-      char caption[sizeof row->caption];
-      snprintf(caption, sizeof caption, "%s", row->caption);
-      snprintf(row->caption, sizeof row->caption, "%04d-%02d-%02d%s%s",
-               day / 10000, day / 100 % 100, day % 100, *caption ? " · " : "", caption);
-    }
+    row_prefixes(row, S.sort == SORT_NEW ? S.items[i]->uploadDay : 0);
     const char *nm = row->name;
     const char *ds = row_desc(i);
     int ico = S.kind[i] != R_PLAIN;

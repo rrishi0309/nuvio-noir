@@ -213,6 +213,30 @@ static void stream_inputs(void) {
   allowP2p = 0;
 }
 
+static void picker_labels(void) {
+  SourceLabel row = { .edition = EDITION_IMAX | EDITION_ENCORE, .badges = "Dolby Vision", .caption = "North" };
+  row_prefixes(&row, 20261004);
+  assert(!strcmp(row.badges, "IMAX · Encore · Dolby Vision"));
+  assert(!strcmp(row.caption, "2026-10-04 · North"));
+  row = (SourceLabel){ .edition = EDITION_EXTENDED };
+  row_prefixes(&row, 20261201);
+  assert(!strcmp(row.badges, "Extended") && !strcmp(row.caption, "2026-12-01"));
+
+  /* An accent and a three-byte character both straddle the last available byte. */
+  row.edition = EDITION_IMAX;
+  size_t b = sizeof row.badges - sizeof "IMAX · " - 1;
+  size_t c = sizeof row.caption - sizeof "2026-12-01 · " - 1;
+  memset(row.badges, 'a', b);
+  strcpy(row.badges + b, "éclair");
+  memset(row.caption, 'b', c);
+  strcpy(row.caption + c, "旅館");
+  row_prefixes(&row, 20261201);
+  assert(!strncmp(row.badges, "IMAX · ", strlen("IMAX · ")));
+  assert(!strncmp(row.caption, "2026-12-01 · ", strlen("2026-12-01 · ")));
+  assert(strlen(row.badges) == sizeof row.badges - 2 && row.badges[sizeof row.badges - 3] == 'a');
+  assert(strlen(row.caption) == sizeof row.caption - 2 && row.caption[sizeof row.caption - 3] == 'b');
+}
+
 static int switches;
 static void switched(const Stream *s, const char *vid) {
   assert(!streams_over_video() && !strcmp(vid, "test:1:7"));
@@ -357,6 +381,7 @@ int main(void) {
   finish(8, 200, fixture);
   assert(!cancelled.done && !cancelled.parts);
   retry_empty();
+  picker_labels();
   picker();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
