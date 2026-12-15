@@ -14,6 +14,8 @@ static int watched;
 #undef lib_toggle_watched
 
 Screen *app_overlay;
+void app_play(const Stream *s, const char *type, const char *id, const char *vid, int start) { abort(); }
+void app_play_auto(const Stream *s, const char *type, const char *id, const char *vid, int start) { abort(); }
 Uint32 SDL_GetTicks(void) { return 0; }
 int app_rtl(void) { return 0; }
 void app_refresh_boards(void) {}
@@ -25,10 +27,13 @@ void audiolang_langs(const char *type, const char *id, BestLangs *out) { *out = 
 unsigned audiolang_version(void) { return 0; }
 void best_only_langs_sig(char sig[96]) { sig[0] = 0; }
 int best_stream_hidden(const Stream *s) { return 0; }
-const TvCaps *best_caps(void) { return NULL; }
+const TvCaps *best_caps(void) {
+  static const TvCaps panel = { .maxRes = 2160, .hdr = 1, .dv = 1 };
+  return &panel;
+}
 double best_net_mbps(void) { return 0; }
 int best_dur(const cJSON *meta, const char *type) { return 45; }
-FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) { return (FmtFactsInput){ .durMin = durMin }; }
+FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) { return (FmtFactsInput){ .caps = best_caps(), .durMin = durMin }; }
 
 static cJSON *fixtureAddons;
 static double now;
@@ -208,6 +213,94 @@ static void stream_inputs(void) {
   allowP2p = 0;
 }
 
+static int switches;
+static void switched(const Stream *s, const char *vid) {
+  assert(!streams_over_video() && !strcmp(vid, "test:1:7"));
+  assert(best_edition(s) == EDITION_ENCORE);
+  switches++;
+}
+static void picker(void) {
+  const char *files = "{\"streams\":["
+    "{\"url\":\"https://fixture.invalid/std\",\"title\":\"2026 1080p\",\"uploadDate\":\"2026-02-29\","
+    "\"behaviorHints\":{\"videoSize\":3000000000}},"
+    "{\"url\":\"https://fixture.invalid/a\",\"title\":\"1080p IMAX DV DD+ Atmos\","
+    "\"uploadedAt\":\"2026-10-04T16:00:00Z\",\"behaviorHints\":{\"videoSize\":7000000000}},"
+    "{\"url\":\"https://fixture.invalid/b\",\"title\":\"1080p Encore AAC\","
+    "\"behaviorHints\":{\"uploadDate\":\"2026-12-10\"}}]}";
+  streams_show("series", "test", "test:1:7", "Title", "Episode 7");
+  finish(issued, 200, files);
+  assert(S.n == 3 && S.editions == (EDITION_IMAX | EDITION_ENCORE));
+  assert(S.kind[0] == R_BEST && best_edition(S.items[0]) == EDITION_IMAX);
+  Stream current = *S.items[0], saved;
+  cJSON *record = cJSON_CreateObject();
+  stream_to_saved(&current, record);
+  stream_from_saved(&saved, record);
+  assert(saved.uploadDay == 20261004 && same_route(&current, &saved));
+  cJSON_Delete(record);
+  SourceLabel row;
+  FmtFactsInput setup = fmtfacts_setup(50, "");
+  source_label(&row, &current, &setup, 0);
+  assert(row.dv && row.atmos && !strcmp(row.size, "7.0 GB"));
+  assert(best_size_mb(&(Stream){.title = "7.0 GB"}) == best_size_mb(&current));
+  key(K_YELLOW);
+  assert(S.sort == SORT_LARGE && S.n == 3 && S.items[0]->size == 7e9 && !S.items[2]->size);
+  key(K_YELLOW);
+  assert(S.sort == SORT_SMALL && S.items[0]->size == 3e9 && !S.items[2]->size);
+  key(K_YELLOW);
+  assert(S.sort == SORT_NEW && S.items[0]->uploadDay == 20261210 && S.items[1]->uploadDay == 20261004);
+  assert(!S.items[2]->uploadDay);
+  key(K_BLUE);
+  assert(S.n == 1 && best_edition(S.items[0]) == EDITION_IMAX);
+  key(K_BLUE);
+  assert(S.n == 1 && best_edition(S.items[0]) == EDITION_ENCORE);
+  streams_close(1);
+  unsigned before = issued;
+  streams_in_video("series", "test", "test:1:7", "Title", "", &current, switched);
+  assert(streams_over_video() && before == issued && S.n == 3 && S.idx == 0 && S.kind[0] == R_RESUME);
+  key(K_YELLOW);
+  assert(S.sort == SORT_LARGE && S.kind[0] == R_PLAIN && playing_row(0));
+  play(0);
+  assert(!switches && !streams_open());
+  streams_in_video("series", "test", "test:1:7", "Title", "", &current, switched);
+  int old = S.rev;
+  key(K_GREEN);
+  key(K_GREEN);
+  assert(S.loading && issued == before + 1 && S.n == 1 && S.kind[0] == R_RESUME);
+  finish(issued, 200, files);
+  assert(S.n == 3 && S.kind[0] == R_RESUME);
+  item_act(1, old);
+  assert(streams_open() && !switches);
+  key(K_BLUE);
+  key(K_BLUE);
+  item_act(0, S.rev);
+  assert(!streams_open() && switches == 1);
+
+  /* A late addon can replace the recommendation between OK down and OK up. */
+  streams_show("series", "test", "test:1:8", "Title", "Episode 8");
+  finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/early\",\"title\":\"720p\"}]}");
+  assert(S.kind[0] == R_BEST);
+  key(K_OK);
+  add(&current, 1, 2, "Late", 0);
+  key(K_UP);
+  control_focus(0, S.rev);
+  assert(S.zone == 0);
+  assert(S.holding && S.idx != 0 && !strcmp(S.items[S.idx]->url, "https://fixture.invalid/early"));
+  streams_close(1);
+
+  cJSON *arr = cJSON_CreateArray();
+  for (int i = 0; i < 47; i++) {
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "url", "https://fixture.invalid/file");
+    cJSON_AddStringToObject(item, "title", i == 46 ? "Encore" : "Standard");
+    cJSON_AddItemToArray(arr, item);
+  }
+  Stream *items = calloc(40, sizeof *items);
+  assert(items && display_streams(arr, "Test", items, 40, 1, 0) == 40);
+  assert(best_edition(&items[39]) == EDITION_ENCORE && !best_edition(items));
+  free(items);
+  cJSON_Delete(arr);
+}
+
 int main(void) {
   stream_inputs();
   fixtureAddons = cJSON_Parse("[{\"transportUrl\":\"https://fixture.invalid/manifest.json\","
@@ -264,6 +357,7 @@ int main(void) {
   finish(8, 200, fixture);
   assert(!cancelled.done && !cancelled.parts);
   retry_empty();
+  picker();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
   puts("Stream prefetch joins, completed reuse, timeout continuation, scope cancellation and empty retry passed");

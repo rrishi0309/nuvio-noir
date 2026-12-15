@@ -20,6 +20,8 @@ TITLES = ["The Last Meridian", "Arclight Bay", "Low Orbit", "Glass Tides", "Vela
 MY_LIST = "150:up,172:right,185:right,198:right,211:right,224:right,237:right"
 SCENES = {  # remote input, screenshot frame
     "home": ("150:up", 245),
+    "home-choose": ("170:hold,254:down,278:ok", 450),
+    "home-menu": ("170:hold", 290),
     "rail": ("150:up,210:down", 310),
     "title": ("", 215),
     "fallback": ("", 250),
@@ -40,10 +42,21 @@ SCENES = {  # remote input, screenshot frame
     "whats-new": ("", 255),
     "whats-new-end": ("215:down,227:wheel -1,239:down,251:down,263:down,275:down,287:down", 345),
     "streams": ("170:ok", 365),
+    "streams-info": ("170:ok,335:hold", 448),
+    "streams-rtl": ("170:ok,335:down", 420),
+    "streams-encore": ("170:ok,335:blue,370:blue", 440),
+    "streams-date": ("170:ok,325:yellow,350:yellow,375:yellow", 450),
+    "sources-back": ("190:down,210:right,230:right,250:ok,325:back", 398),
+    "sources-switch": ("190:down,210:right,230:right,250:ok,325:down,350:ok", 480),
     "streams-empty": ("170:ok", 365),
     "streams-retry": ("170:ok,365:ok", 510),
-    "streams-click": ("170:ok,350:move 1095 430,365:click 1095 430", 510),
+    "streams-click": ("170:ok,350:move 948 400,365:click 948 400", 510),
     "settings": ("150:red", 220),
+    "pointer-settings": ("150:red,205:down,222:down,239:down,256:down,273:down,290:down,325:right,354:down,391:ok", 474),
+    "streams-pointer": ("170:ok,300:move 1030 544,306:move 1032 542,312:move 1033 543", 395),
+    "streams-click-only": ("170:ok,300:move 1030 544,340:click 1030 240", 420),
+    "streams-off": ("170:ok,300:move 1030 544,342:wheel -1,375:press 1190 401,429:release 1190 401", 492),
+    "streams-jitter": ("170:ok,300:move 1030 475,330:move 1031 481,340:move 1030 479", 415),
     "autoplay": ("150:red,220:down,245:right,275:down,295:down", 362),
     "playback": ("150:red,220:down,245:down,270:right,300:down", 365),
     "tracks": ("150:red,220:right,245:down,270:down,290:down,310:down,330:down", 390),
@@ -194,14 +207,14 @@ def serve():
         for i, m in enumerate(movies[:3])]
     server.library = {s["id"]: dict(s, _id=s["id"], removed=False, temp=False, state={}) for s in shows}
     streams = []
-    for i, (facts, size) in enumerate([("2160p.WEB-DL.DDP5.1.Atmos.DV.H265-LUMEN", 25.4),
+    for i, (facts, size) in enumerate([("IMAX.2160p.WEB-DL.DDP5.1.Atmos.DV.H265-LUMEN", 25.4),
                                       ("2160p.BDRemux.DV.P7.TrueHD.Atmos.7.1-EMBER", 72.6),
                                       ("2160p.HDR10+.DV.WEB-DL.DDP5.1-POLAR", 19.3),
-                                      ("1080p.WEB-DL.AAC2.0-IRIS", 6.9)]):
+                                      ("Encore.1080p.WEB-DL.AAC2.0-IRIS", 6.9)]):
         file = f"The.Last.Meridian.2026.{facts}.mkv"
         streams.append(dict(name="⚡ [TB⚡] North\n" + ("4K" if i < 3 else "1080p"),
                             description=f"🎬 {file}\n🔊 English\n💾 {size} GB", url=f"{url}/movie{i}.mkv",
-                            behaviorHints=dict(filename=file, videoSize=int(size * 1024 ** 3))))
+                            behaviorHints=dict(filename=file, videoSize=int(size * 1e9), uploadDate=f"2026-10-{i+10}")))
     addons = []
     for i, name in enumerate(["North", "Echo"]):
         catalogs = [dict(type="movie", id="origin", name="Beyond the horizon"),
@@ -274,9 +287,15 @@ def main():
                     {"name": "genre", "options": ["Adventure", "Comedy", "Drama", "Mystery"]}]
             if scene == "recent":
                 state["searchHistory"] = ["Arclight Bay", "The Violet Reach", "Vela Station"]
-            if scene in ("title", "streams") or server.retry_scene:
+            if scene == "streams-click-only":
+                state["magicPointer"] = "click"
+            if scene == "streams-off":
+                state["magicPointer"] = "off"
+            if scene == "streams-rtl":
+                state["uiLang"] = "ar"
+            if scene == "title" or scene.startswith("streams"):
                 env["SB_OPEN"] = "stremio:///detail/movie/sky0"
-            if scene in ("player", "sources", "audio", "subtitles", "seek-preview"):
+            if scene.startswith("sources") or scene in ("player", "audio", "subtitles", "seek-preview"):
                 env.update(SB_PLAY_ID="sky0", SB_PLAY_FROM="North")
             server.clip = None
             if scene == "seek-preview":

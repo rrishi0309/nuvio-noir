@@ -35,6 +35,10 @@ int main(void) {
   CHECK(sb_stream_refresh(&old, &now) == 1);
   CHECK(old.cache == STREAM_CACHE_READY && !strcmp(old.title, "[AD+]"));
   CHECK(sb_stream_refresh(&old, &now) == 0); /* nothing left to change */
+  now.uploadDay = 20261202;
+  CHECK(sb_stream_refresh(&old, &now) && old.uploadDay == 20261202);
+  now.uploadDay = 0;
+  CHECK(!sb_stream_refresh(&old, &now) && old.uploadDay == 20261202);
 
   Stream other = mk("Torrentio", "https://t.example/resolve/alldebrid/KEY/" H2 "/null/0/film.mkv", "film.mkv",
                     STREAM_CACHE_READY, "");

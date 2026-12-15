@@ -60,11 +60,16 @@ void best_speed_cancel(void); /* stops the downloads; cb is not called */
 int best_on(void); /* the setting */
 int best_first_on(void); /* Automatic pick (Settings > Playback) is "First in the addon's list" */
 
+/* Edition tags describe the supplied file. Neither a movie year nor its size implies a cut. */
+enum { EDITION_IMAX = 1, EDITION_ENCORE = 2, EDITION_EXTENDED = 4, EDITION_DIRECTOR = 8 };
+unsigned best_edition(const Stream *s);
+double best_size_mb(const Stream *s);
 /* ---- the score (pure: no state, unit-testable) ---- */
 typedef struct {
   const Stream *s;
   double sc, need, cap;
   int mute, res, weak, sized, tier, rank, place;
+  unsigned edition;
   StreamCache cache;
   char sum[192];
 } BestRate; /* mute: its text names only DTS / TrueHD and this TV can't decode it; res: the resolution read from its

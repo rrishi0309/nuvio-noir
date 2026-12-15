@@ -6137,7 +6137,23 @@ static void render_tray(int fresh) {
   tm_after();
 }
 static int subTab; /* the subtitle tab last used (kept while the app runs) */
+static void switch_source(const Stream *s, const char *vid) {
+  if (!P.open || P.closing)
+    return;
+  int same = !strcmp(vid, P.vid);
+  if (same && !strcmp(s->url, P.st.url) && !strcmp(s->hdrs, P.st.hdrs) && !strcmp(s->rhdrs, P.st.rhdrs))
+    return;
+  autoPick = autoFromStart = 0;
+  play_stream(s, vid, same ? video_time() : 0);
+}
 static void open_tray(int kind) {
+  if (kind == 2 && !P.altPicking && !form_touch()) {
+    char ep[300] = "";
+    if (P.episode > 0)
+      snprintf(ep, sizeof ep, "S%d:E%d%s%s", P.season, P.episode, *P.epTitle ? " · " : "", P.epTitle);
+    streams_in_video(P.type, P.id, P.vid, P.name, ep, &P.st, switch_source);
+    return;
+  }
   if (kind != 2 && kind != 5)
     srcs_free();
   else {
@@ -6325,6 +6341,15 @@ static void choose(TItem *it) {
     render_tray(0);
   } else if (it->k == 2) { /* an episode: its sources, right here */
     const cJSON *v = it->v;
+    if (!form_touch()) {
+      const char *vid = js_str(v, "id", "");
+      char ep[300];
+      snprintf(ep, sizeof ep, "S%d:E%d  ·  %s", (int)js_num(v, "season", 0), (int)js_num(v, "episode", 0),
+               js_str(v, "name", js_str(v, "title", "")));
+      if (*vid)
+        streams_in_video(P.type, P.id, vid, P.name, ep, !strcmp(vid, P.vid) ? &P.st : NULL, switch_source);
+      return;
+    }
     P.tray.backIdx = P.tray.idx;
     P.tray.backTab = P.tray.tab;
     P.tray.kind = 5;
@@ -7441,6 +7466,8 @@ static void hand_draw(void) {
     gfx_image(handSnap.tex, 0, 0, SB_W, SB_H, 0, WHITE_A((int)(255 * handA.v + .5f)), 0, 1, 1, 0);
 }
 static void prepare(const char *vid, double startAt, int keepSubs) {
+  if (streams_over_video())
+    streams_close(1);
 #if SB_SEEK_PREVIEW
   seek_preview_clear(); /* Even the outgoing player's transition snapshot must omit the thumbnail. */
 #endif
@@ -8090,6 +8117,8 @@ int player_cast_state(double *pos, double *du, char *title, int cap) {
   return vs == VID_ENDED ? 4 : vs == VID_ERROR ? 5 : paused() ? 3 : vs == VID_LOADING || vs == VID_BUFFERING ? 1 : 2;
 }
 static void finish_close(int refresh) {
+  if (streams_over_video())
+    streams_close(1);
 #if SB_SEEK_PREVIEW
   seek_preview_clear(); /* Profile lock also closes the player directly. */
 #endif
@@ -8175,6 +8204,8 @@ static void close_player(int goNext, int goSim) {
     best_choose_cancel(bestTok);
     bestTok = 0;
   }
+  if (streams_over_video())
+    streams_close(1);
   P.closing = 1;
 #if SB_SEEK_PREVIEW
   seek_preview_clear();
@@ -11130,7 +11161,7 @@ void player_draw(void) {
     return;
   float a = P.in.v;
   gfx_opacity_push(a);
-  if (P.live && P.artA.v < 0.999f) {
+  if (P.live && P.artA.v < 0.999f && !streams_over_video()) {
     draw_osd();
     ph_osd_draw();
     ph_gest_draw();

@@ -3,7 +3,7 @@
    asked once (its panel, HDR / Dolby Vision, the codecs its media engine takes), the connection is measured
    once when the setting is switched on. Each stream is read from its own text: resolution, HDR, audio,
    source, size (with the running time: its bitrate), seeds. Debrid files are taken at the best quality the
-   TV and the line carry, P2P streams need live peers. The scoring is the web app's, number for number. */
+   TV and the line carry, P2P streams need live peers. Picture mode also considers marked editions and upload dates. */
 #include "core/best.h"
 #include "core/playpolicy.h"
 #include "core/soundpath.h"
@@ -499,7 +499,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
   snprintf(out, cap, "%s%s%s", a, ch[0] ? " " : "", ch);
 }
 /* the file size in MB from "29.26 GB", "700 MB", "1,4 GiB" */
-static double size_mb(const char *t) {
+static double size_mb(const char *t, int decimal) {
   for (const char *p = t; *p; p++) {
     if (!is_dig((unsigned char)*p))
       continue;
@@ -532,6 +532,9 @@ static double size_mb(const char *t) {
     if (c)
       *c = '.';
     double v = atof(num);
+    /* Sorting compares label-only results with exact byte counts. Keep the scoring heuristic unchanged. */
+    if (decimal)
+      return v * (u[0] == 'g' ? (ul == 3 ? 1073.741824 : 1000) : (ul == 3 ? 1.048576 : 1));
     return u[0] == 'g' ? v * 1024 : v;
   }
   return 0;
@@ -1021,6 +1024,37 @@ const char *best_source_of(const char *label) {
   static const char *const N[] = { "", "HDTV", "WEB", "Blu-ray", "REMUX" };
   return N[quality_rank(t)];
 }
+unsigned best_edition(const Stream *s) {
+  char raw[sizeof s->filename + sizeof s->title + sizeof s->labelTitle + sizeof s->name], text[sizeof raw];
+  const char *file = s->filename;
+  for (const char *p = file; *p; p++)
+    if (*p == '/' || *p == '\\')
+      file = p + 1;
+  snprintf(raw, sizeof raw, "%s %s %s %s", file, s->title, s->labelTitle, s->name);
+  best_fold_label(raw, text, sizeof text);
+  blank(text, "._-[]()");
+  unsigned tags = 0;
+  if ((has_word(text, "imax") || has_word(text, "imaxenhanced")) && !has_word(text, "non imax") &&
+      !has_word(text, "no imax") && !has_word(text, "not imax") && !has_word(text, "non imaxenhanced"))
+    tags |= EDITION_IMAX;
+  if (has_word(text, "encore") && !has_word(text, "non encore"))
+    tags |= EDITION_ENCORE;
+  if (has_word(text, "extended"))
+    tags |= EDITION_EXTENDED;
+  if (has_word(text, "directors cut") || has_word(text, "director’s cut") || has_word(text, "director's cut"))
+    tags |= EDITION_DIRECTOR;
+  return tags;
+}
+
+double best_size_mb(const Stream *s) {
+  if (isfinite(s->size) && s->size > 0 && s->size < 1e14)
+    return s->size / 1e6;
+  char label[2048];
+  best_stream_info(s, label, sizeof label);
+  double mb = size_mb(label, 1);
+  return isfinite(mb) && mb > 0 && mb <= 1e8 ? mb : 0;
+}
+
 static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestRate *o, int *resOut) {
   char t[2048], l[2048];
   best_stream_info(s, t, sizeof t);
@@ -1116,7 +1150,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     weak = 1;
   }
   sc += lang_score(t, l); /* the user's languages (settings) */
-  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t);
+  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t, 0);
   if (!isfinite(mb) || mb < 0 || mb > 1e8)
     mb = 0; /* a size no file has (a label's "99999999999 GB" too): none */
   double need = mb > 0 ? mb * 8 / (dur * 60) : by_res(rr, 22, 12, 8, 4, 2);
@@ -1140,6 +1174,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   o->sized = mb > 0;
   o->tier = curLangs ? tier_of(t, l, NULL) : -1;
   o->rank = qrank;
+  o->edition = best_edition(s);
   o->place = 0;
   o->cache = cache;
   if (resOut)
@@ -1168,9 +1203,10 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   } else if (au[0])
     snprintf(parts[np++], 48, "%s", au);
   if (mb) {
-    if (mb >= 1024) {
+    double unit = s->size > 0 && s->size < 1e14 ? 1000 : 1024;
+    if (mb >= unit) {
       char f[64];
-      to_fixed1(mb / 1024, f, sizeof f);
+      to_fixed1(mb / unit, f, sizeof f);
       snprintf(parts[np++], 48, "%.40s GB", f);
     } else
       snprintf(parts[np++], 48, "%.0f MB", floor(mb + 0.5));
@@ -1239,6 +1275,13 @@ static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, 
     return is_p2p(a->s) ? 1 : -1;
   return 0;
 }
+/* At equal resolution, outweigh the normal Dolby, sound and bitrate bonuses only on
+   a compatible, direct file in the requested language. Keep custom ranking unchanged. */
+static int edition_bonus(const BestRate *r) {
+  if (r->weak || r->mute || is_p2p(r->s) || !(r->edition & (EDITION_IMAX | EDITION_ENCORE)))
+    return 0;
+  return r->tier <= 0 ? 180 : r->tier == 2 ? 28 : 0;
+}
 static int better_rate(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
@@ -1255,7 +1298,16 @@ static int better_rate(const BestRate *candidate, const BestRate *best, const Be
     return candidate->mute < best->mute;
   if (!fits && candidate->need != best->need)
     return candidate->need < best->need;
-  return candidate->sc > best->sc;
+  /* A late reply must give the same winner as a single combined list, including when
+     one provider supplies no dates. A newer upload wins a tie between comparable files. */
+  double a = candidate->sc, b = best->sc;
+  if (fits && !best_dv_prefer()) {
+    a += edition_bonus(candidate);
+    b += edition_bonus(best);
+  }
+  if (a != b)
+    return a > b;
+  return candidate->s->uploadDay > best->s->uploadDay;
 }
 /* ---- the ranking order ---- */
 static const char *const CRIT[BEST_C_N] = { "lang", "res", "quality", "size", "direct", "addon" };
@@ -1798,7 +1850,8 @@ static int same_release(const Stream *a, const Stream *b, const ReleaseKey *ka, 
   if (a->size > 0 && a->size == b->size && strlen(a->hash) == 16 &&
       strspn(a->hash, "0123456789abcdefABCDEF") == 16 && !strcasecmp(a->hash, b->hash))
     return 1;
-  return a->size > 0 && a->size == b->size && ka->name[0] && ka->ext == kb->ext && !strcmp(ka->name, kb->name);
+  return a->size > 0 && a->size == b->size && ka->name[0] && ka->ext == kb->ext &&
+         !strcmp(ka->name, kb->name) && best_edition(a) == best_edition(b);
 }
 
 void best_stream_duplicates(const Stream *const *list, int n, unsigned char *duplicate) {
@@ -1986,7 +2039,7 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
   char b[2048];
   snprintf(b, sizeof b, "%s", l);
   blank(b, "._-[]()");
-  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t);
+  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t, 0);
   o->sizeMB = isfinite(mb) && mb > 0 && mb <= 1e8 ? mb : 0;
   o->seeds = seeds_of(t);
   /* the audio languages named, the user's first (those only as subtitles are left out by langs_named) */

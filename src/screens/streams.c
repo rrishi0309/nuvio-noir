@@ -1,5 +1,5 @@
-/* The streams sheet: an opaque side sheet from the right edge with soft leading corners and a shadow over the page's
-   glass, a sentence-case heading, calm rows and the gliding accent highlight under the focus. */
+/* The detail page and the player share this source picker. The inspector follows the focused file.
+   Blur the underlying page once. On a TV the video is a separate plane, so use a translucent scrim. */
 #ifndef SB_WINDOWED
 #define SB_WINDOWED 0 /* target.h: 1 on a desktop window */
 #endif
@@ -31,16 +31,22 @@
 
 #define MAXG (ADDONS_MAX + 1) /* "Last used", then one group per addon */
 #define MAXITEMS 151
-#define SW 1008.0f /* the sheet */
-#define PADX 80.0f
+#define SW 1032.0f /* the sheet */
+#define PADX 42.0f
 #define LW (SW - 2 * PADX) /* its content */
-#define CHIPS_Y 240.0f
-#define CLIP_Y 316.0f
+#define CHIPS_Y 136.0f
+#define CLIP_Y 286.0f
 #define LIST_PAD                                                                                                    \
   14.0f /* the list starts this far under its clip: a held row's line runs outside the row, and the first one's top \
            was cut */
-#define DS_MAX 2 /* a row's words: at most this many lines, then an ellipsis */
+#define DS_MAX 1 /* a row's words: at most this many lines, then an ellipsis */
 enum { R_PLAIN, R_RESUME, R_BEST };
+enum { SORT_QUALITY, SORT_LARGE, SORT_SMALL, SORT_NEW };
+static const char *const orderNames[] = { "Quality", "Largest first", "Smallest first", "Newest first" };
+static const char *const editionNames[] = { "All editions", "IMAX", "Encore", "Extended", "Director’s cut" };
+static unsigned edition_bit(int index) {
+  return index ? 1u << (index - 1) : 0;
+}
 #define SRC_MAX 40 /* streams kept per addon (the most it can show) */
 typedef struct {
   char name[96];
@@ -61,6 +67,8 @@ typedef struct {
   int sord[SRC_MAX], iord[SRC_MAX];
 } Group;
 static struct {
+  StreamPick pick; /* while choosing over live video, use the player's position-preserving switch */
+  int playing;
   int open, zone; /* 0 list, 1 chips */
   Tween x,
       op; /* the panel's slide and fade: an even ease-out (the quick-tween curve put it all in the first two frames) */
@@ -76,6 +84,8 @@ static struct {
   char type[16], id[64], vid[80], title[256], ep[400];
   int requestTruncated;
   int filter, chipIdx;
+  int sort, dates, edition, control;
+  unsigned editions;
   int chips[MAXG + 1];
   int nchips;
   QT chipsX;
@@ -91,19 +101,18 @@ static struct {
   double enterAt; /* the rows rise in one after another from here (opening, a new filter) */
   const Stream *seen[MAXITEMS];
   int nseen;
-  char bestSum[192], resumeSum[192], setup[240];
+  char bestSum[192], resumeSum[192], setup[240], bestName[256], resumeName[256];
   int bestShown;
   /* the tabs: the focus highlight and the current tab's underline glide from tab to tab (in the row's own x) */
   FPill chipPill;
   QT ulX, ulW;
   int ulOn;
   Tween phA, msgA, spA; /* the waiting rows, the "none" words and the spinner fade in and out (never pop) */
-  /* the best pick: where the focus came to rest (its header hint), OK held on it, its details panel */
-  double restAt;
-  int restKey;
-  int holding, swelled;
+  /* A short OK plays the focused file, holding it opens the listing. */
+  int holding;
   double holdAt;
-  int info;
+  int info, infoKind;
+  char infoSum[192];
   Tween infoK;
   QT infoY;
   float infoH, infoW, infoFrom[4], infoTo[4];
@@ -125,6 +134,9 @@ static struct {
 } S;
 void streams_invalidate_cache(void) {
   S.key[0] = '\0';
+}
+int streams_over_video(void) {
+  return S.open && S.pick;
 }
 int streams_open(void) {
   return S.open;
@@ -173,24 +185,45 @@ static int was_seen(const Stream *s) {
       return 1;
   return 0;
 }
+static int same_route(const Stream *a, const Stream *b) {
+  return !strcmp(a->url, b->url) && !strcmp(a->ext, b->ext) &&
+         !strcmp(a->hdrs, b->hdrs) && !strcmp(a->rhdrs, b->rhdrs);
+}
+static int playing_row(int i) {
+  return S.playing && S.groups[0].n && same_route(S.items[i], &S.groups[0].items[0]);
+}
 static int source_quality(const Stream *s) {
   StreamFormat fmt;
   best_stream_format(s, &fmt);
   const char *res = fmt.res;
   return !strcmp(res, "4K") ? 0 : !strcmp(res, "1080p") ? 1 : !strcmp(res, "720p") ? 2 : *res ? 3 : 4;
 }
+/* Sort a provider before allocating its share of All, then merge those shares in the same
+   order. Unknown sizes and dates stay at the end in both directions. Equal keys stay stable. */
+static double sort_key(const Stream *s) {
+  if (S.sort == SORT_NEW)
+    return s->uploadDay ? -s->uploadDay : 1e12;
+  if (S.sort == SORT_QUALITY)
+    return source_quality(s) * 2 + !(best_edition(s) & (EDITION_IMAX | EDITION_ENCORE));
+  double mb = best_size_mb(s);
+  return !mb ? 1e12 : S.sort == SORT_SMALL ? mb : -mb;
+}
 static void group_quality(int n, double *arrived) {
-  for (int i = 0; i < n; i++)
-    S.quality[i] = S.kind[i] != R_PLAIN ? -1 : source_quality(S.items[i]);
+  double keys[MAXITEMS];
+  for (int i = 0; i < n; i++) {
+    keys[i] = S.kind[i] == R_PLAIN ? sort_key(S.items[i]) : -1e13;
+    S.quality[i] = S.kind[i] != R_PLAIN || S.sort != SORT_QUALITY ? -1 : (int)keys[i] / 2;
+  }
   for (int i = 1; i < n; i++) {
     const Stream *stream = S.items[i];
     int quality = S.quality[i], group = S.itemGroup[i], kind = S.kind[i], j = i;
-    double at = arrived[i];
-    while (j > 0 && S.quality[j - 1] > quality) {
+    double at = arrived[i], key = keys[i];
+    while (j > 0 && keys[j - 1] > key) {
       S.items[j] = S.items[j - 1];
       S.itemGroup[j] = S.itemGroup[j - 1];
       S.kind[j] = S.kind[j - 1];
       S.quality[j] = S.quality[j - 1];
+      keys[j] = keys[j - 1];
       arrived[j] = arrived[j - 1];
       j--;
     }
@@ -198,6 +231,7 @@ static void group_quality(int n, double *arrived) {
     S.itemGroup[j] = group;
     S.kind[j] = kind;
     S.quality[j] = quality;
+    keys[j] = key;
     arrived[j] = at;
   }
 }
@@ -226,28 +260,49 @@ static void rebuild(void) {
   const Stream *keep = selKind == R_PLAIN ? sel : NULL;
   for (int g = 0; g < S.ng; g++) {
     offset[g] = nr;
-    if (S.filter < 0)
-      for (int i = 0; i < S.groups[g].n; i++)
-        releases[nr++] = S.groups[g].resume ? NULL : &S.groups[g].items[i];
+    for (int i = 0; i < S.groups[g].n; i++)
+      releases[nr++] = S.groups[g].resume ? NULL : &S.groups[g].items[i];
   }
   best_stream_duplicates(releases, nr, duplicate);
-  int unique = 0;
+  int total = 0;
+  S.editions = 0;
+  S.dates = 0;
+  for (int i = 0; i < nr; i++) {
+    const Stream *s = releases[i];
+    if (!s || duplicate[i] || (S.pick && !s->url[0]))
+      continue;
+    total++;
+    S.editions |= best_edition(s);
+    S.dates |= s->uploadDay > 0;
+  }
+  if (S.total != total)
+    S.chipsLaid = 0;
+  S.total = total;
+  if (S.filter >= 0)
+    memset(duplicate, 0, sizeof duplicate); /* provider tabs keep their own complete lists */
+  if (S.control == 1 && !S.editions)
+    S.control = 0;
+  if (S.edition && !(S.editions & edition_bit(S.edition)))
+    S.edition = 0;
+  if (S.sort == SORT_NEW && !S.dates)
+    S.sort = SORT_QUALITY;
+  for (int i = 0; i < nr; i++) {
+    const Stream *s = releases[i];
+    if (!s ? S.edition || S.sort : (S.edition && !(best_edition(s) & edition_bit(S.edition))) ||
+                                    (S.pick && !s->url[0]))
+      duplicate[i] = 1;
+  }
   for (int g = 0; g < S.ng; g++) {
     available[g] = S.groups[g].n;
-    if (S.filter < 0)
-      for (int i = 0; i < S.groups[g].n; i++)
-        available[g] -= duplicate[offset[g] + i];
-    if (!S.groups[g].resume)
-      unique += available[g];
+    for (int i = 0; i < S.groups[g].n; i++)
+      available[g] -= duplicate[offset[g] + i];
     take[g] = available[g];
   }
-  if (S.filter < 0)
-    S.total = unique;
   int keepG = -1, keepI = 0;
   if (keep) {
     int g = S.itemGroup[S.idx];
     for (int i = 0; g >= 0 && g < S.ng && i < S.groups[g].n && keepG < 0; i++) {
-      if (S.filter < 0 && duplicate[offset[g] + i])
+      if (duplicate[offset[g] + i])
         continue;
       if (&S.groups[g].items[i] == keep)
         keepG = g;
@@ -283,9 +338,21 @@ static void rebuild(void) {
       continue;
     if (S.filter >= 0 && g != S.filter)
       continue;
-    for (int i = 0, taken = 0; i < S.groups[g].n && n < MAXITEMS - 1; i++) {
+    int order[SRC_MAX];
+    double keys[SRC_MAX];
+    for (int i = 0; i < S.groups[g].n; i++) {
+      int j = i;
+      keys[i] = take[g] < available[g] ? sort_key(&S.groups[g].items[i]) : 0;
+      while (j && keys[order[j - 1]] > keys[i]) {
+        order[j] = order[j - 1];
+        j--;
+      }
+      order[j] = i;
+    }
+    for (int j = 0, taken = 0; j < S.groups[g].n && n < MAXITEMS - 1; j++) {
+      int i = order[j];
       const Stream *s = &S.groups[g].items[i];
-      if (S.filter < 0 && duplicate[offset[g] + i])
+      if (duplicate[offset[g] + i])
         continue;
       if (taken++ >= take[g] && s != keep)
         continue;
@@ -296,7 +363,7 @@ static void rebuild(void) {
       n++;
     }
   } /* rows new to the list fade in (never pop) */
-  if (S.filter < 0 && n) {
+  if (S.filter < 0 && n && !S.edition && !S.sort) {
     /* every stream that came, not only the rows shown: each addon's own best, then the best of those (the same
        pick: the overall best is also the best of its addon, and the order stays the addons' order) */
     const Stream *list[MAXG];
@@ -337,8 +404,8 @@ static void rebuild(void) {
     }
     BestRate r;
     const Stream *b = fmtfacts_pick(list, m, &in, &S.langs, !best_dv_prefer());
-    if (b) {
-      int at = 0;
+    if (b && !(S.playing && S.groups[0].n && same_route(b, &S.groups[0].items[0]))) {
+      int at = S.playing && S.kind[0] == R_RESUME ? 1 : 0;
       memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items);
       memmove(S.itemGroup + at + 1, S.itemGroup + at, (n - at) * sizeof *S.itemGroup);
       memmove(S.kind + at + 1, S.kind + at, (n - at) * sizeof *S.kind);
@@ -352,6 +419,25 @@ static void rebuild(void) {
       if (best_rate(b, cp, mbps, dur, &r))
         snprintf(S.bestSum, sizeof S.bestSum, "%s", r.sum);
     }
+  }
+  /* A pinned recommendation already represents its file. Keep the provider view complete. */
+  if (S.filter < 0 && (S.playing || S.bestShown)) {
+    int written = 0;
+    for (int i = 0; i < n; i++) {
+      int pinned = 0;
+      if (S.kind[i] == R_PLAIN)
+        for (int j = 0; j < n && S.kind[j] != R_PLAIN; j++)
+          if (S.items[i] == S.items[j] || (S.playing && S.kind[j] == R_RESUME &&
+              same_route(S.items[i], S.items[j])))
+            pinned = 1;
+      if (!pinned) {
+        S.items[written] = S.items[i];
+        S.itemGroup[written] = S.itemGroup[i];
+        S.kind[written] = S.kind[i];
+        nw[written++] = nw[i];
+      }
+    }
+    n = written;
   }
   group_quality(n, nw);
   for (int i = 0; i < n; i++) {
@@ -376,6 +462,20 @@ static void rebuild(void) {
       if ((S.items[i] == sel || selKind == R_BEST) && S.kind[i] == selKind) /* (one best row: kept on it) */
         k = i;
   S.idx = k >= 0 ? k : (S.idx < S.n ? S.idx : (S.n ? S.n - 1 : 0));
+  /* The recommendation can change between OK down and OK up. Follow the pressed
+     file even when it moves out of the pinned row. Never accept a replacement. */
+  if (S.holding) {
+    int held = -1;
+    for (int i = 0; i < S.n; i++)
+      if (same_route(&S.infoCopy, S.items[i])) {
+        held = i;
+        break;
+      }
+    if (held >= 0)
+      S.idx = held;
+    else
+      S.holding = 0;
+  }
   S.laid = 0;
   S.rev++;
 }
@@ -570,7 +670,7 @@ static int resume_load(Stream *r) {
 static void on_part(StreamGroup *g, int gi, void *ud) {
   if ((unsigned)(uintptr_t)ud == S.tok) {
     /* core refreshed the saved stream (a file that was still downloading when chosen) before this part: read it again */
-    if (sb_resume_version() != S.resumeVer)
+    if (!S.playing && sb_resume_version() != S.resumeVer)
       for (int k = 0; k < S.ng; k++)
         if (S.groups[k].resume && S.groups[k].n) {
           Stream r;
@@ -614,19 +714,27 @@ static Screen sheet; /* keep the renderer out of the offline request tests */
 static Screen sheet = { NULL, NULL, key, tick, draw, NULL, NULL, NULL, NULL, NULL, sheet_menu };
 #endif
 static float sheet_x(void) {
-  return app_rtl() ? 0 : SB_W - SW;
+  return app_rtl() ? 52 : SB_W - SW - 52;
 }
 static char emptyNote[200]; /* said instead of "No streams found." (an episode that has not aired) */
 void streams_empty_note(const char *t) {
   snprintf(emptyNote, sizeof emptyNote, "%s", t ? t : "");
 }
 void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *epLabel) {
+  streams_in_video(type, id, vid, title, epLabel, NULL, NULL);
+}
+void streams_in_video(const char *type, const char *id, const char *vid, const char *title, const char *epLabel,
+                      const Stream *playing, StreamPick pick) {
+  S.pick = pick;
+  S.playing = playing && playing->url[0];
+  S.holding = S.info = 0;
+  tween_set(&S.infoK, 0);
   emptyNote[0] = 0;
   char k[160];
   int keyLen = snprintf(k, sizeof k, "%d|%s|%s", sb_debrid_only(), type, vid);
   if (keyLen < 0 || (size_t)keyLen >= sizeof k)
     k[0] = 0;
-  float cur = S.closing ? S.out.v : S.open ? S.op.v : 0;
+  float cur = pick ? 0 : S.closing ? S.out.v : S.open ? S.op.v : 0;
   S.open = 1;
   S.closing = 0;
   S.zone = 0;
@@ -639,7 +747,8 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
     tween_set(&S.msgA, 0);
     tween_set(&S.spA, 1);
     Uint32 b0 = SDL_GetTicks();
-    sglass_bake(&S.glass, sheet_x(), 0, SW, SB_H);
+    if (!pick)
+      sglass_bake(&S.glass, 0, 0, SB_W, SB_H);
     fpill_snap(&S.pill);
     S.enterAt = app_now() + (SDL_GetTicks() - b0) / 1000.0 + 0.06;
   } else
@@ -655,6 +764,22 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
       S.groups[g].bestOk = 0; /* (what the TV plays or the settings may have changed since: scored again) */
     if (langs_refresh())
       count_redo();
+    /* Always open the player picker on the actual file, even after a filtered selection. */
+    if (pick) {
+      S.n = S.idx = S.chipIdx = S.edition = S.control = S.sort = S.fixOn = 0;
+      S.filter = -1;
+      qt_set(&S.listY, 0);
+      qt_set(&S.chipsX, 0);
+    }
+    focus_save();
+    S.groups[0].n = 0;
+    S.resumeSum[0] = 0;
+    Stream saved;
+    if (S.playing || resume_load(&saved)) {
+      add(S.playing ? playing : &saved, 1, 0, T("Last used"), 1);
+      if (S.groups[0].n)
+        return;
+    }
     render_chips();
     rebuild();
     return;
@@ -669,6 +794,7 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   S.nseen = 0;
   S.bestShown = 0;
   S.showAll = 0;
+  S.sort = S.edition = S.control = 0;
   best_only_langs_sig(S.onlySig);
   groups_clear();
   snprintf(S.type, sizeof S.type, "%s", type);
@@ -693,8 +819,8 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
   qt_set(&S.listY, 0);
   Stream r;
   S.resumeSum[0] = 0;
-  if (resume_load(&r)) {
-    add(&r, 1, 0, T("Last used"), 1);
+  if (S.playing || resume_load(&r)) {
+    add(S.playing ? playing : &r, 1, 0, T("Last used"), 1);
   } else
     rebuild();
   S.request = sb_streams(type, vid, on_part, on_done, (void *)(uintptr_t)S.tok);
@@ -702,6 +828,12 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
 void streams_close(int instant) {
   if (!S.open && !instant)
     return;
+  if (S.pick) {
+    instant = 1; /* the underlying page is asleep during playback */
+    app_occluder_drop();
+  }
+  S.pick = NULL;
+  S.playing = 0;
   S.open = 0;
   if (app_overlay == &sheet)
     app_overlay = NULL;
@@ -728,6 +860,19 @@ void streams_close(int instant) {
 static void play(int i) {
   const Stream *s = S.items[i];
   fpill_press(&S.pill);
+  if (S.pick) {
+    StreamPick pick = S.pick;
+    int current = playing_row(i);
+    if (!s->url[0])
+      return;
+    Stream chosen = *s;
+    char vid[sizeof S.vid];
+    snprintf(vid, sizeof vid, "%s", S.vid);
+    streams_close(1);
+    if (!current)
+      pick(&chosen, vid);
+    return;
+  }
   if (S.kind[i] != R_PLAIN) /* the last played and the best rows: chosen by the app, a failure moves on by itself */
     app_play_auto(s, S.type, S.id, S.vid, 0);
   else
@@ -742,10 +887,12 @@ static const char *info_text(const Stream *s, int i) {
   return i == 0 ? s->name : i == 1 ? s->title : s->filename;
 }
 static const char *info_title(void) {
-  return S.idx < S.n && S.kind[S.idx] == R_RESUME ? T("Resume last stream") : T("Best fit for this TV");
+  if (S.infoKind == R_RESUME)
+    return T(S.playing ? "Now playing" : "Resume last stream");
+  return S.infoKind == R_BEST ? T("Best fit for this TV") : T("Source details");
 } /* the details panel's heading: the row it came from */
 static void info_sub(const Stream *s, char *out, size_t cap) {
-  const char *sum = S.idx < S.n && S.kind[S.idx] == R_RESUME ? S.resumeSum : S.bestSum;
+  const char *sum = S.infoSum;
   snprintf(out, cap, "%s%s%s", s->addon, s->addon[0] && sum[0] ? "  \xc2\xb7  " : "", sum);
 }
 /* the widest line of some words (each of their lines measured alone) */
@@ -796,6 +943,9 @@ static void info_open(void) {
   const Stream *s = S.items[S.idx];
   S.infoCopy = *s;
   S.infoS = &S.infoCopy;
+  S.infoKind = playing_row(S.idx) ? R_RESUME : S.kind[S.idx];
+  snprintf(S.infoSum, sizeof S.infoSum, "%s",
+           S.infoKind == R_PLAIN ? "" : S.infoKind == R_RESUME ? S.resumeSum : S.bestSum);
   S.info = 1;
   qt_set(&S.infoY, 0);
   /* its width: the widest line, between a minimum and the sheet's content; its height: the words, within the screen's
@@ -822,8 +972,10 @@ static void info_open(void) {
   S.infoTo[1] = py;
   S.infoTo[2] = pw;
   S.infoTo[3] = ph;
-  sglass_bake(&S.pglass, sheet_x() + PADX + rx, py, pw,
-              ph); /* the same frosted backdrop and accent as the sheet, for its own place */
+  if (!S.pick)
+    sglass_bake(&S.pglass, sheet_x() + PADX + rx, py, pw, ph);
+  else
+    S.pglass.ok = 0; /* the same frosted backdrop and accent as the sheet, for its own place */
   tween_to(&S.infoK, 1, 0.34f, EASE_ROW);
 }
 static void info_close(void) {
@@ -864,6 +1016,7 @@ static int chip_cur(void) {
 static void chip_go(int i) {
   S.chipIdx = i;
   S.filter = S.chips[i];
+  S.edition = 0;
   S.idx = 0;
   S.n = 0; /* (no focused row to find again: the new list starts at its first one) */
   qt_set(&S.listY, 0);
@@ -898,7 +1051,75 @@ static void show_all_act(int a, int b) {
   (void)b;
   show_all();
 }
+static void control_act(int which, int rev) {
+  if (rev != S.rev || !S.open || S.info || S.holding)
+    return;
+  if (which == 0)
+    S.sort = (S.sort + 1) % (S.dates ? 4 : 3);
+  else if (which == 1) {
+    if (!S.editions)
+      return;
+    do {
+      S.edition = (S.edition + 1) % 5;
+    } while (S.edition && !(S.editions & edition_bit(S.edition)));
+    S.filter = -1;
+    S.chipIdx = 0;
+  } else {
+    if (S.loading || S.requestTruncated || emptyNote[0] || S.scope != store_stream_scope())
+      return;
+    /* Re-query without dropping the playing file, or reusing the detail page's prefetch. */
+    for (int g = 1; g < S.ng; g++) {
+      free(S.groups[g].items);
+      free(S.groups[g].src);
+      S.groups[g] = (Group){0};
+    }
+    S.ng = S.groups[0].items ? 1 : 0;
+    S.filter = -1;
+    S.edition = S.chipIdx = S.nseen = S.fixOn = S.bestShown = 0;
+    S.loading = 1;
+    S.t = app_now();
+    S.tok++;
+    count_redo();
+    render_chips();
+  }
+  S.idx = S.n = 0;
+  S.enterAt = app_now();
+  qt_set(&S.listY, 0);
+  rebuild();
+  if (which == 2)
+    S.request = sb_streams_retry(S.type, S.vid, on_part, on_done, (void *)(uintptr_t)S.tok);
+}
+static void control_focus(int which, int rev) {
+  if (rev == S.rev && !S.info && !S.holding) {
+    S.zone = 3;
+    S.control = which;
+  }
+}
 static int key(int k) {
+  if (S.holding) {
+    if (k == K_BACK)
+      S.holding = 0;
+    return 1;
+  }
+  if (S.n && !S.info && (k == K_YELLOW || k == K_BLUE || k == K_GREEN) && !emptyNote[0]) {
+    control_act(k == K_YELLOW ? 0 : k == K_BLUE ? 1 : 2, S.rev);
+    return 1;
+  }
+  if (S.zone == 3) {
+    if (k == K_OK)
+      control_act(S.control, S.rev);
+    else if (k == K_UP)
+      S.zone = S.nchips > 1 ? 1 : is_ep_list() ? 2 : 0;
+    else if (k == K_DOWN)
+      S.zone = 0;
+    else if (k == K_BACK)
+      streams_close(0);
+    else if (k == K_RIGHT && S.control < 2)
+      S.control += S.control == 0 && !S.editions ? 2 : 1;
+    else if (k == K_LEFT && S.control > 0)
+      S.control -= S.control == 2 && !S.editions ? 2 : 1;
+    return 1;
+  }
   if (S.zone == 2) { /* the Watched pill */
     if (k == K_OK)
       ep_toggle();
@@ -940,7 +1161,9 @@ static int key(int k) {
       else
         streams_close(0);
     } else if (k == K_DOWN || k == K_OK) {
-      if (S.n)
+      if (k == K_DOWN && !emptyNote[0])
+        S.zone = 3;
+      else if (S.n)
         S.zone = 0;
       else if (k == K_OK && all_hidden())
         show_all();
@@ -955,7 +1178,10 @@ static int key(int k) {
       streams_close(0);
     return 1;
   }
-  if (k == K_DOWN) {
+  if (k == K_CH_UP || k == K_CH_DOWN) {
+    int target = S.idx + (k == K_CH_UP ? -5 : 5);
+    S.idx = !S.n || target < 0 ? 0 : target >= S.n ? S.n - 1 : target;
+  } else if (k == K_DOWN) {
     if (S.idx < S.n - 1)
       S.idx++;
     else
@@ -963,6 +1189,8 @@ static int key(int k) {
   } else if (k == K_UP) {
     if (S.idx > 0)
       S.idx--;
+    else if (!emptyNote[0] && S.n)
+      S.zone = 3;
     else if (S.nchips > 1)
       S.zone = 1;
     else if (is_ep_list()) {
@@ -976,8 +1204,8 @@ static int key(int k) {
       nudge_start(&S.nudge, k);
   } else if (k == K_OK) {
     if (S.idx < S.n) {
+      S.infoCopy = *S.items[S.idx]; /* preserve the route while other addons are still answering */
       S.holding = 1;
-      S.swelled = 0;
       S.holdAt = app_now();
     } /* a tap plays it, held: its details */
     else if (all_hidden())
@@ -998,14 +1226,22 @@ static const char *row_desc(int i) {
     return T("Open on another device");
   return S.rows[i].caption;
 }
-#define NM_PX 27
-#define NM_LH 35.0f /* 27px at 1.3 */
+#define NM_PX 26
+#define NM_LH 33.0f /* 27px at 1.3 */
 #define DS_PX 24
-#define DS_LH 34.0f
+#define DS_LH 31.0f
 #define ICO 26.0f /* the play mark before the best and resume names, and its room */
 #define CACHE_ICO 24.0f
 static float head_h(void) {
-  return 26 + text_line_height(24) + 10;
+  return 15 + text_line_height(23) + 8;
+}
+static const char *format_tag(const SourceLabel *r) {
+  if (r->dv && r->atmos)
+    return "Dolby Vision  ·  Atmos";
+  return r->dv ? "Dolby Vision" : r->atmos ? "Dolby Atmos" : "";
+}
+static float tag_width(const SourceLabel *r) {
+  return r->dv || r->atmos ? text_width(format_tag(r), 20, 700, 0) + 30 : 0;
 }
 static void layout(void) {
   if (S.laid)
@@ -1036,25 +1272,47 @@ static void layout(void) {
   snprintf(S.setup, sizeof S.setup, "%s · %s · %s", T("Your setup"), sound, hdr);
   for (int i = 0; i < S.n; i++) {
     S.headY[i] = -1;
-    if (S.kind[i] == R_PLAIN && S.quality[i] != lastQuality) {
+    if (S.quality[i] >= 0 && S.quality[i] != lastQuality) {
       S.headY[i] = y;
       y += head_h();
     }
     lastQuality = S.quality[i];
     SourceLabel *row = &S.rows[i];
     source_label(row, S.items[i], &in, S.kind[i] != R_PLAIN);
-    if (S.kind[i] == R_BEST)
+    if (S.kind[i] == R_BEST) {
+      snprintf(S.bestName, sizeof S.bestName, "%s", row->name);
       snprintf(row->name, sizeof row->name, "%s", T("Best for this TV"));
-    else if (S.kind[i] == R_RESUME)
-      snprintf(row->name, sizeof row->name, "%s", T("Resume"));
+    } else if (S.kind[i] == R_RESUME || playing_row(i)) {
+      snprintf(S.resumeName, sizeof S.resumeName, "%s", row->name);
+      snprintf(row->name, sizeof row->name, "%s", T(S.playing ? "Now playing" : "Resume"));
+    }
+    if (row->edition) {
+      char badges[sizeof row->badges];
+      snprintf(badges, sizeof badges, "%s", row->badges);
+      char ed[112] = "";
+      for (int j = 1; j <= 4; j++)
+        if (row->edition & edition_bit(j)) {
+          size_t used = strlen(ed);
+          snprintf(ed + used, sizeof ed - used, "%s%s", used ? " · " : "", T(editionNames[j]));
+        }
+      snprintf(row->badges, sizeof row->badges, "%s%s%s", ed, *badges ? " · " : "", badges);
+    }
+    if (S.sort == SORT_NEW && S.items[i]->uploadDay) {
+      int day = S.items[i]->uploadDay;
+      char caption[sizeof row->caption];
+      snprintf(caption, sizeof caption, "%s", row->caption);
+      snprintf(row->caption, sizeof row->caption, "%04d-%02d-%02d%s%s",
+               day / 10000, day / 100 % 100, day % 100, *caption ? " · " : "", caption);
+    }
     const char *nm = row->name;
     const char *ds = row_desc(i);
     int ico = S.kind[i] != R_PLAIN;
     float cacheW = stream_cache_icon(S.items[i]) ? CACHE_ICO + 12 : 0;
-    int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 700, -0.25f),
+    float tag = tag_width(row);
+    int nl = text_wrap_count(nm, LW - 48 - (ico ? ICO + 10 : 0) - cacheW - (tag ? tag + 12 : 0), 2, NM_PX, 700, -0.25f),
         dl = ds[0] ? text_wrap_count(ds, LW - 48, DS_MAX, DS_PX, TEXT_READING, 0) : 0;
     S.itemY[i] = y;
-    S.itemH[i] = 18 + nl * NM_LH + 8 + dl * DS_LH + (S.rows[i].badges[0] ? DS_LH : 0) + 20;
+    S.itemH[i] = 15 + nl * NM_LH + 5 + dl * DS_LH + (S.rows[i].badges[0] ? DS_LH : 0) + 16;
     y += S.itemH[i] + 8;
   }
 }
@@ -1084,8 +1342,11 @@ static void tick(float dt) {
     rebuild();
   }
   layout();
-  float y = S.idx > 0 && S.idx - 1 < S.n ? S.itemY[S.idx - 1] : 0; /* the card above the focus stays fully visible */
-  if (!app_scroll_hold())
+  float y = S.idx > 1 && S.idx < S.n ? S.itemY[S.idx - 1] : 0;
+  /* Keep the last page filled when several short rows fit without scrolling. */
+  float end = S.n ? S.itemY[S.n - 1] + S.itemH[S.n - 1] : 0;
+  y = fminf(y, fmaxf(0, end - (SB_H - CLIP_Y - 70 - 2 * LIST_PAD)));
+  if (!app_ptr_hold())
     qt_to(&S.listY, -y, 0.24f); /* (a desktop's hover: the list stays put) */
   if (S.zone == 0 && S.idx < S.n)
     fpill_to(&S.pill, 0, S.itemY[S.idx], LW, S.itemH[S.idx], GLIDE_DUR);
@@ -1103,13 +1364,6 @@ static void tick(float dt) {
   tween_tick(&S.infoK, dt);
   qt_tick(&S.infoY, dt);
   sglass_tick(&S.pglass, dt);
-  {
-    int rk = S.zone * 1000 + S.idx + (S.idx < S.n ? S.kind[S.idx] * 100000 : 0);
-    if (rk != S.restKey) {
-      S.restKey = rk;
-      S.restAt = app_now();
-    }
-  }
   if (S.holding) {
     if (S.zone != 0 || S.idx >= S.n || !S.open)
       S.holding = 0;
@@ -1119,13 +1373,13 @@ static void tick(float dt) {
     } else if (!app_ok_down()) {
       S.holding = 0;
       play(S.idx);
-    } else if (app_hold_k(S.holdAt) > 0 && !S.swelled) {
-      S.swelled = 1;
     }
   }
 }
 static void chip_focus(int i, int b) {
   (void)b;
+  if (S.holding || S.info)
+    return;
   if (S.zone != 1 || S.chipIdx != i) {
     S.zone = 1;
     S.chipIdx = i;
@@ -1133,16 +1387,15 @@ static void chip_focus(int i, int b) {
 }
 static void chip_act(int i, int b) {
   (void)b;
-  if (S.filter != S.chips[i]) {
+  if (S.holding || S.info)
+    return;
+  if (i >= 0 && i < S.nchips && S.filter != S.chips[i]) {
     S.zone = 1;
-    S.chipIdx = i;
-    S.filter = S.chips[i];
-    S.idx = 0;
-    rebuild();
+    chip_go(i);
   }
 }
 static void item_focus(int i, int b) {
-  if (b != S.rev || i >= S.n)
+  if (S.info || S.holding || b != S.rev || i >= S.n)
     return;
   if (S.zone != 0 || S.idx != i) {
     S.zone = 0;
@@ -1150,7 +1403,7 @@ static void item_focus(int i, int b) {
   }
 }
 static void item_act(int i, int b) {
-  if (b != S.rev || i >= S.n)
+  if (S.info || S.holding || b != S.rev || i >= S.n)
     return;
   S.zone = 0;
   S.idx = i;
@@ -1159,7 +1412,10 @@ static void item_act(int i, int b) {
 static void outside_act(int a, int b) {
   (void)a;
   (void)b;
-  streams_close(0);
+  if (S.info)
+    info_close();
+  else
+    streams_close(0);
 } /* beside the sheet: put it away */
 /* the small spinner: a quarter turn of the accent on a faint ring */
 static void spinner(float cx, float cy) {
@@ -1278,6 +1534,7 @@ static void draw_info(float x0, int rtl) {
   float k = S.infoK.v, e = clampf(k, 0, 1);
   float px = x0 + lerpf(S.infoFrom[0], S.infoTo[0], e), py = lerpf(S.infoFrom[1], S.infoTo[1], e),
         pw = lerpf(S.infoFrom[2], S.infoTo[2], e), ph = lerpf(S.infoFrom[3], S.infoTo[3], e);
+  hit_act(-S.x.v, 0, SB_W + S.x.v * 2, SB_H, outside_act, 0, 0);
   hit_shield(px, py, pw, ph);
   gfx_shadow(px, py + 14, pw, ph, 20, 46, BLACK_A((int)(120 * e)));
   sglass_draw(&S.pglass, px, py, pw, ph, 20);
@@ -1323,81 +1580,145 @@ static void draw_info(float x0, int rtl) {
     gfx_opacity_pop();
   }
 }
+/* Keep the title and selected file in sight while browsing. All decorative surfaces are
+   gradients over the single cached background, so no readback is needed during playback. */
+static void inspector(int rtl) {
+  const float w = SB_W - SW - 224, x = rtl ? SB_W - 94 : 94;
+  int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+  float y = 122;
+  if (S.ep[0]) {
+    text_draw(S.ep, x, y, 26, 600, WHITE_A(211), 0, w, al);
+    y += 48;
+  }
+  y += 68 * text_draw_wrapped(S.title, x, y, w, 2, 58, TEXT_DISPLAY, WHITE_A(255), -1.2f, al, 68) + 36;
+  if (S.idx < S.n) {
+    const SourceLabel *r = &S.rows[S.idx];
+    const Stream *s = S.items[S.idx];
+    float left = rtl ? x - w : x;
+    const char *values[] = { r->resolution, r->size, r->bitrate };
+    const char *labels[] = { T("Resolution"), T("File size"), T("Bitrate") };
+    int n = !!values[0][0] + !!values[1][0] + !!values[2][0];
+    if (n) {
+      float part = w / n;
+      gfx_rrect_v(left, y, w, 126, 28, WHITE_A(30), WHITE_A(15));
+      gfx_ring(left, y, w, 126, 28, 1.2f, WHITE_A(44));
+      lglass_rim(left, y, w, 126, 28, 0, .24f, 1);
+      int slot = 0;
+      for (int j = 0; j < 3; j++) {
+        if (!values[j][0])
+          continue;
+        float edge = x + (rtl ? -1 : 1) * slot * part;
+        if (slot++)
+          gfx_rect(edge, y + 26, 1, 74, WHITE_A(48));
+        float tx = edge + (rtl ? -25 : 25);
+        text_draw(labels[j], tx, y + 22, 22, 500, WHITE_A(187), 0, part - 42, al);
+        text_draw(values[j], tx, y + 57, 30, 650, WHITE_A(255), -.25f, part - 42, al);
+      }
+      y += 161;
+    }
+    if (r->badges[0])
+      y += text_draw_wrapped(r->badges, x, y, w, 2, 28, 650, RGB(201, 223, 255), 0, al, 37) * 37 + 22;
+    char line[192];
+    if (s->uploadDay) {
+      int day = s->uploadDay;
+      snprintf(line, sizeof line, "%s%s%s %04d-%02d-%02d", s->addon, *s->addon ? "   ·   " : "",
+               T("Uploaded"), day / 10000, day / 100 % 100, day % 100);
+    } else
+      snprintf(line, sizeof line, "%s", s->addon);
+    if (*line) {
+      text_draw(line, x, y, 24, 600, WHITE_A(230), 0, w, al);
+      y += 43;
+    }
+    const char *name = S.kind[S.idx] == R_BEST ? S.bestName
+                       : S.kind[S.idx] == R_RESUME || playing_row(S.idx) ? S.resumeName
+                                                                          : r->name;
+    const char *file = *s->filename ? s->filename : name;
+    text_draw_wrapped(file, x, y, w, 3, 24, 500, WHITE_A(181), 0, al, 34);
+  }
+  gfx_rect(rtl ? x - w : x, 790, w, 1, WHITE_A(50));
+  text_draw_wrapped(S.setup, x, 810, w, 2, 23, 500, WHITE_A(196), 0, al, 32);
+  if (S.n && !S.info) {
+    const char *action = playing_row(S.idx) ? T("Back") : T("Play");
+    float tx = rtl ? x - w : x;
+    float width = key_hint(tx, 920, K_OK, action, WHITE_A(232), 0);
+    const char *hint = T(SB_WINDOWED ? "Right-click for details" : "Hold for details");
+    text_draw(hint, tx + width + 30, 920 - text_line_height(23) / 2, 23, 500, WHITE_A(198), 0,
+              w - width - 30, ALIGN_LEFT);
+  }
+}
+static void controls(float x0, int rtl) {
+  const uint32_t dots[] = { RGB(255, 205, 72), RGB(95, 168, 255), RGB(97, 215, 166) };
+  const char *labels[] = { T(orderNames[S.sort]), T(editionNames[S.edition]), T("Refresh") };
+  const float widths[] = { 318, 326, LW - 668 };
+  float pos = 0;
+  for (int i = 0; i < 3; i++) {
+    float w = widths[i], x = rtl ? x0 + LW - pos - w : x0 + pos, y = 217;
+    int enabled = i == 0 || (i == 1 ? !!S.editions : !S.loading && !S.requestTruncated);
+    int f = S.zone == 3 && S.control == i;
+    if (S.open && enabled)
+      hit_add(x, y, w, 52, control_focus, control_act, i, S.rev);
+    if (f)
+      lglass_accent(x, y, w, 52, 26, 1);
+    else
+      lglass_shell(x, y, w, 52, 26, WHITE_A(13), enabled ? .80f : .35f);
+    gfx_circle(rtl ? x + w - 27 : x + 27, y + 26, 7, col_alpha(dots[i], enabled ? 1 : .4f));
+    text_draw(labels[i], rtl ? x + w - 46 : x + 46, y + (52 - text_line_height(23)) / 2,
+              23, 600, f ? ACC_FG : WHITE_A(enabled ? 238 : 140), 0, w - 64, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    pos += w + 12;
+  }
+}
 static void draw(void) {
   float a = S.closing ? S.out.v : S.open ? S.op.v : 0;
   if (a <= 0.001f)
     return;
-  layout(); /* (the rows' words are made there; normally the tick already did) */
+  layout();
   int rtl = app_rtl();
   float sx = sheet_x(), dx = S.x.v * (rtl ? -1 : 1);
   gfx_opacity_push(a);
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(88));
+  if (!S.pick && S.glass.ok) {
+    gfx_opacity_push(S.glass.a.v);
+    gfx_image(S.glass.t.tex, 0, 0, SB_W, SB_H, 0, WHITE_A(255), 0, 1, 1, 0);
+    gfx_opacity_pop();
+  }
+  gfx_rect(0, 0, SB_W, SB_H, RGBA(6, 10, 19, S.pick ? 108 : 90));
+  uint32_t shade = RGBA(7, 12, 22, 181), clear = RGBA(7, 12, 22, 0);
+  gfx_rrect_h(0, 0, SB_W, SB_H, 0, rtl ? clear : shade, rtl ? shade : clear);
+  inspector(rtl);
   gfx_offset_push(dx, 0);
   if (S.open) {
     hit_act(0, 0, SB_W, SB_H, outside_act, 0, 0);
-    hit_shield(sx, 0, SW, SB_H);
+    hit_shield(sx, 44, SW, SB_H - 88);
   }
-  /* the sheet: soft leading corners (the far ones are off the screen), its shadow, the glass */
-  float bx = rtl ? sx - 40 : sx, bw = SW + 40;
-  if (S.glass.ok && S.glass.a.v >= 0.999f)
-    gfx_shadow_under(rtl ? bx + 24 : bx - 24, 0, bw, SB_H, 32, 70, BLACK_A(128), bx, 0, bw, SB_H, 32);
-  else
-    gfx_shadow(rtl ? bx + 24 : bx - 24, 0, bw, SB_H, 32, 70, BLACK_A(128)); /* (the sheet opaque: none under it) */
-  sglass_draw(&S.glass, bx, 0, bw, SB_H, 32);
-  gfx_rrect_v(bx, 0, bw, SB_H, 32, RGBA(8, 15, 28, 80), RGBA(7, 10, 19, 165));
-  if (S.open && !S.closing && a >= 0.999f && fabsf(dx) < 0.01f && S.glass.ok && S.glass.a.v >= 0.999f)
-    app_occluder(bx + 24, 0, bw - 48, SB_H); /* still and opaque */
-  gfx_clip_push(rtl ? sx + SW - 1 : sx, 1, 1, SB_H - 2);
-  gfx_ring(bx, 0, bw, SB_H, 32, 1, WHITE_A(18));
-  gfx_clip_pop(); /* its inner edge */
+  gfx_shadow(sx, 54, SW, SB_H - 88, 44, 44, BLACK_A(110));
+  gfx_rrect_v(sx, 44, SW, SB_H - 88, 44, RGBA(33, 42, 59, 234), RGBA(13, 18, 28, 242));
+  gfx_ring(sx, 44, SW, SB_H - 88, 44, 1.5f, WHITE_A(48));
+  lglass_rim(sx, 44, SW, SB_H - 88, 44, 0, .36f, 1);
   float x0 = sx + PADX, lx = rtl ? x0 + LW : x0;
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
-  float y = 52;
-  float hw = text_draw(T("Streams"), lx, y + (30 - text_line_height(24)) / 2, 24, 600, WHITE_A(184), 0, 0, al);
+  float hw = text_draw(T("Sources"), lx, 75, 36, TEXT_DISPLAY, WHITE_A(255), -0.65f, LW - 380, al);
   if (S.spA.v > 0.001f) {
     gfx_opacity_push(S.spA.v);
-    spinner(rtl ? lx - hw - 14 - 10 : lx + hw + 14 + 10, y + 15 + 1);
+    spinner(rtl ? lx - hw - 26 : lx + hw + 26, 98);
     gfx_opacity_pop();
   }
-  /* Fixed header slot, independent of the selected release, cache icon
-     and any horizontal motion of the row. Keep long translations bounded. */
-  if (S.zone == 0 && S.n && !S.holding && !S.info) {
-    float ha = clampf((float)((app_now() - S.restAt - 0.65) / 0.18), 0, 1);
-    float room = LW - hw - 80;
-    if (ha > 0 && room > 120) {
-      float kx = rtl ? x0 : x0 + LW;
-      const char *hint = T(SB_WINDOWED ? "Right-click for details" : "Hold for details");
-      float labelW = fminf(room - 50, text_width(hint, 22, 600, 0));
-      float ox = rtl ? kx + labelW + 10 : kx - labelW - 48;
-      key_hint(ox, y + 15, K_OK, NULL, col_alpha(WHITE_A(210), ha), 0);
-      text_draw(hint, rtl ? kx + labelW : kx - labelW, y + (30 - text_line_height(22)) / 2,
-                22, 600, col_alpha(WHITE_A(210), ha), 0, labelW, al);
-    }
-  }
-  y += 30 + 6;
-  text_draw(S.title, lx, y + (44 - text_line_height(36)) / 2, 36, TEXT_DISPLAY, WHITE_A(255), -0.9f, LW, al);
-  y += 44;
-  if (S.ep[0]) {
-    y += 4;
-    float ew = text_draw(S.ep, lx, y, 24, 500, WHITE_A(199), 0, LW - 300, al);
-    if (is_ep_list()) {
-      Item it = ep_item();
-      int on = lib_is_marked_watched(&it), f = S.zone == 2;
-      const char *lb = T(on ? "Watched" : "Mark as watched"); /* its Watched pill */
-      float th = text_line_height(24), h = 40, w = 36 + 10 + text_width(lb, 21, 600, 0) + 22,
-            px = rtl ? lx - ew - 20 - w : lx + ew + 20, py = y + th / 2 - h / 2, nx = f ? nudge_x(&S.nudge) : 0;
-      hit_add(px, py, w, h, NULL, ep_act, 0, 0);
-      gfx_offset_push(nx, 0);
-      draw_pill(px, py, w, h, f, on ? acc_a(0.4f) : WHITE_A(20), on ? "check" : "eye", lb, rtl, al);
-      gfx_offset_pop();
-    }
+  if (is_ep_list()) {
+    Item it = ep_item();
+    int on = lib_is_marked_watched(&it), f = S.zone == 2;
+    const char *lb = T(on ? "Watched" : "Mark as watched");
+    float w = 68 + text_width(lb, 21, 600, 0), px = rtl ? x0 : x0 + LW - w;
+    hit_add(px, 77, w, 40, NULL, ep_act, 0, 0);
+    draw_pill(px, 77, w, 40, f, on ? acc_a(0.4f) : WHITE_A(20), on ? "check" : "eye", lb, rtl, al);
+  } else if (S.n) {
+    char index[36];
+    snprintf(index, sizeof index, "%d / %d", S.idx + 1, S.n);
+    text_draw(index, rtl ? x0 : x0 + LW, 83, 24, 600, WHITE_A(187), 0, 200, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
   }
   if (S.nchips > 1)
     draw_chip_row(x0, CHIPS_Y, rtl);
-  text_draw(S.setup, lx, 184, 22, 500, WHITE_A(204), 0, LW, al);
-  text_draw(T("Change in Settings › Audio or Playback"), lx, 211, 20, 400, WHITE_A(167), 0, LW, al);
+  if (!emptyNote[0] && (S.n || S.zone == 3))
+    controls(x0, rtl);
   /* the list */
-  gfx_clip_push(x0 - 16, CLIP_Y, LW + 32, SB_H - CLIP_Y);
+  gfx_clip_push(x0 - 16, CLIP_Y, LW + 32, SB_H - CLIP_Y - 70);
   gfx_offset_push(0, CLIP_Y + LIST_PAD + S.listY.v); /* (room at the sides for a held row's line too) */
   if (S.msgA.v > 0.001f && !S.n) {
     const char *m = S.filter >= 0  ? T("No streams from this provider yet…")
@@ -1459,14 +1780,28 @@ a name line and two lines of words in the waiting look), fading down the list */
     if (iy + ih < top)
       continue; /* every row's plate first, under the highlight too: no hole where it glides to */
     float rdy, fa = row_in(i, i - vis0, now, &rdy);
-    gfx_rrect(x0, iy + rdy, LW, ih, 18, WHITE_A((int)(14 * fa + .5f)));
+    const SourceLabel *r = &S.rows[i];
+    gfx_rrect(x0, iy + rdy, LW, ih, 18, WHITE_A((int)(16 * fa + .5f)));
+    if (r->dv || r->atmos) {
+      uint32_t tint = r->dv && r->atmos ? RGB(162, 172, 255) : r->dv ? RGB(181, 162, 253) : RGB(113, 213, 244);
+      gfx_ring(x0, iy + rdy, LW, ih, 18, 2, col_alpha(tint, fa * .67f));
+    }
   }
   if (S.zone == 0 && S.n) {
     float pdy, pa = row_in(S.idx, S.idx - vis0, now, &pdy); /* the highlight comes in with its row */
     gfx_opacity_push(pa * (1 - S.infoK.v));
     gfx_offset_push(x0 + nudge_x(&S.nudge), nudge_y(&S.nudge) + pdy);
-    fpill_halo(&S.pill, 18, 0.97f, acc_a(0.34f));
-    fpill_draw(&S.pill, 18, 0.97f);
+    const FPill *p = &S.pill;
+    float scale = fpill_scale(p, .97f);
+    if (scale != 1)
+      gfx_scale_push(scale, scale, p->x.v + p->w.v / 2, p->y.v + p->h.v / 2);
+    gfx_opacity_push(p->a.v);
+    gfx_rrect_v(p->x.v, p->y.v, p->w.v, p->h.v, 18, RGB(247, 251, 255), RGB(204, 221, 246));
+    gfx_rrect_h(p->x.v, p->y.v, p->w.v, p->h.v, 18, acc_a(.05f), acc_a(.19f));
+    gfx_ring(p->x.v, p->y.v, p->w.v, p->h.v, 18, 2, WHITE_A(224));
+    gfx_opacity_pop();
+    if (scale != 1)
+      gfx_scale_pop();
     gfx_offset_pop();
     gfx_opacity_pop();
   } /* the rows' own radius */
@@ -1483,7 +1818,7 @@ a name line and two lines of words in the waiting look), fading down the list */
       gfx_offset_push(0, rdy);
     if (S.headY[i] >= 0) {
       static const char *const quality[] = { "4K", "1080p", "720p", "Other resolutions", "Resolution unknown" };
-      text_draw(T(quality[S.quality[i]]), rtl ? lx - 22 : lx + 22, S.headY[i] + 26, 24, 600, WHITE_A(184), 0,
+      text_draw(T(quality[S.quality[i]]), rtl ? lx - 22 : lx + 22, S.headY[i] + 15, 23, 600, WHITE_A(184), 0,
                 LW - 44, al);
     }
     int f = S.zone == 0 && i == S.idx;
@@ -1494,8 +1829,15 @@ a name line and two lines of words in the waiting look), fading down the list */
     const char *cache = stream_cache_icon(S.items[i]);
     float cacheW = cache ? CACHE_ICO + 12 : 0;
     int ico = S.kind[i] != R_PLAIN;
-    float tx = rtl ? lx - 24 + nx : x0 + 24 + nx, ty = iy + 18 + ny;
-    uint32_t nc = f ? ACC_FG : WHITE_A(248);
+    float tx = rtl ? lx - 24 + nx : x0 + 24 + nx, ty = iy + 15 + ny;
+    float tag = tag_width(&S.rows[i]);
+    if (tag) {
+      float ax = rtl ? x0 + 24 + cacheW + nx : x0 + LW - 24 - cacheW - tag + nx;
+      gfx_rrect(ax, ty, tag, 33, 10, f ? RGBA(48, 71, 140, 36) : RGBA(161, 177, 255, 37));
+      text_draw(format_tag(&S.rows[i]), ax + tag / 2, ty + (33 - text_line_height(20)) / 2, 20, 700,
+                f ? RGB(12, 24, 44) : RGB(206, 219, 255), 0, tag, ALIGN_CENTER);
+    }
+    uint32_t nc = f ? RGB(12, 24, 44) : WHITE_A(248);
     if (cache)
       icon_draw(cache, rtl ? x0 + 24 + nx : x0 + LW - 24 - CACHE_ICO + nx, ty + (NM_LH - CACHE_ICO) / 2, CACHE_ICO, nc);
     if (ico) {
@@ -1503,16 +1845,16 @@ a name line and two lines of words in the waiting look), fading down the list */
       tx += rtl ? -(ICO + 10) : ICO + 10;
     }
     int nl = text_draw_wrapped(nm, tx, ty + (NM_LH - text_line_height(NM_PX)) / 2,
-                               LW - 48 - (ico ? ICO + 10 : 0) - cacheW, 2, NM_PX, 700, nc, -0.25f, al, NM_LH);
-    ty += nl * NM_LH + 8;
+                               LW - 48 - (ico ? ICO + 10 : 0) - cacheW - (tag ? tag + 12 : 0), 2, NM_PX, 700, nc, -0.25f, al, NM_LH);
+    ty += nl * NM_LH + 5;
     if (S.rows[i].badges[0]) {
-      text_draw(S.rows[i].badges, rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? ACC_FG : ACC3, 0,
+      text_draw(S.rows[i].badges, rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? RGB(12, 24, 44) : ACC3, 0,
                 LW - 48, al);
       ty += DS_LH;
     }
     if (ds[0])
       text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48,
-                        DS_MAX, DS_PX, TEXT_READING, f ? ACC_FG : WHITE_A(204), 0, al, DS_LH);
+                        DS_MAX, DS_PX, TEXT_READING, f ? RGB(12, 24, 44) : WHITE_A(204), 0, al, DS_LH);
     if (f) {
       float hk = S.holding ? app_hold_k(S.holdAt) : 0;
       if (hk > 0)

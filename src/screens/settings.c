@@ -389,7 +389,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 static Setting playBase[14], playS[14];
 static Setting subsS[15];
 static Setting audS[5];
-static Setting lookS[9];
+static Setting lookS[10];
 static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
@@ -1410,6 +1410,14 @@ static void build(void) {
   int nlook = 0;
   set_s(&lookS[nlook++], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20,
         "logo");
+#if SB_WEBOS || SB_PREVIEW
+  static const Opt pointer[] = { { "steady", "Steady" }, { "click", "Click only" },
+                                 { "off", "Off" }, { "direct", "Immediate" } };
+  if (!form_touch())
+    set_s(&lookS[nlook++], "magicPointer", "Magic Remote pointer",
+          "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.",
+          pointer, 4, "steady");
+#endif
   set_s(&lookS[nlook++], "posterCards", "Poster cards",
         "The posters your addons give, or each title\xe2\x80\x99s wide picture cut to fit the card", POSC, 2,
         "original");
@@ -1973,7 +1981,7 @@ static float right_w(const Setting *o,
 static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
-         !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") ||
+         !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") || !strcmp(o->k, "magicPointer") ||
          !strcmp(o->k, "rememberSeriesTracks") || !strcmp(o->k, "__forgetSeriesTracks") ||
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
          !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") || !strcmp(o->k, "__nvSync") ||
@@ -3851,7 +3859,7 @@ static void draw(void) {
         hit_act(ax + 36, y, 52, 68, ord_arrow, 1, 0);
       } else if (on)
         icon_draw("check", (rtl ? clx + 24 + 2 : clx + CLW - 24 - 2 - 28) + nx + ex, y + 20 + ny, 28,
-                  SET_CURRENT);
+                  f ? SET_FOCUS_TEXT : SET_CURRENT);
       gfx_opacity_pop();
     }
     gfx_offset_pop();

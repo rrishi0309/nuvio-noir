@@ -359,6 +359,9 @@ int main(void) {
   const Stream *list[] = { &sharp, &dolby, &trhd };
   assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &dolby);
   assert(fmtfacts_pick(list, 3, &in, NULL, 0) == &sharp);
+  strcpy(sharp.filename, "Movie.IMAX.2160p.mkv");
+  assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &sharp);
+  sharp.filename[0] = 0;
   dolby.cache = STREAM_CACHE_PENDING;
   assert(fmtfacts_pick(list, 3, &in, NULL, 1) == &sharp);
   in.pass = SOUND_PASS_TRUEHD;

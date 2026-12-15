@@ -3353,6 +3353,9 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   copy_str(out->audioTrack, sizeof out->audioTrack, js_str(s, "audioTrack", ""));
   copy_str(out->companionTrack, sizeof out->companionTrack, js_str(s, "companionTrack", ""));
   out->size = sane_size(js_num(s, "size", 0));
+  double day = js_num(s, "uploadDay", 0);
+  if (day >= 19700101 && day <= 99991231)
+    out->uploadDay = (int)day;
 }
 static void stream_to_saved(const Stream *s, cJSON *o) {
   cJSON_AddStringToObject(o, "url", s->url);
@@ -3391,6 +3394,8 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
     cJSON_AddStringToObject(o, "companionTrack", s->companionTrack);
   if (s->size > 0)
     cJSON_AddNumberToObject(o, "size", s->size);
+  if (s->uploadDay)
+    cJSON_AddNumberToObject(o, "uploadDay", s->uploadDay);
 }
 static unsigned resumeVer;
 unsigned sb_resume_version(void) {
@@ -3429,9 +3434,36 @@ static void resume_refresh(const char *vid, const StreamGroup *g) {
     store_set_node("streams", all);
   }
 }
+/* Bound the display list without losing editions buried underneath a long run of ordinary encodes.
+   Reserve at most eight tail slots, keeping the provider's first 32 playable results intact. */
+static int display_streams(const cJSON *arr, const char *addon, Stream *items, int cap, int subs, int filtered) {
+  const cJSON *entry;
+  int n = 0, extra = 0, slot = cap - 1;
+  Stream tail;
+  cJSON_ArrayForEach(entry, arr) {
+    if (n == cap && (++extra > 256 || slot < 32))
+      break;
+    Stream *s = n < cap ? &items[n] : &tail;
+    if (!stream_parse(s, entry, addon, n < cap && subs) || (filtered && best_stream_hidden(s)))
+      continue;
+    if (n < cap) {
+      n++;
+      continue;
+    }
+    if (!best_edition(s) || best_stream_cache(s, NULL, 0) == STREAM_CACHE_PENDING)
+      continue;
+    while (slot >= 32 && best_edition(&items[slot]))
+      slot--;
+    if (slot >= 32) {
+      if (subs && s->nsubs)
+        stream_subs_keep(s->url[0] ? s->url : s->ext, js_arr(entry, "subtitles"), addon);
+      items[slot--] = *s;
+    }
+  }
+  return n;
+}
 static void streams_answer(StreamPart *p, const cJSON *arr) {
   StreamReq *r = p->req;
-  const cJSON *s;
   StreamGroup g;
   copy_str(g.name, sizeof g.name, p->name);
   int na = arr ? cJSON_GetArraySize(arr) : 0;
@@ -3440,16 +3472,9 @@ static void streams_answer(StreamPart *p, const cJSON *arr) {
   g.items = calloc(na ? na : 1, sizeof(Stream));
   if (!g.items)
     return;
-  g.n = 0;
-  if (arr)
-    cJSON_ArrayForEach(s, arr) {
-      if (g.n >= na)
-        break;
-      if (stream_parse(&g.items[g.n], s, p->name, !r->bg)) {
-        g.items[g.n].addonKey = p->addonKey;
-        g.n++;
-      }
-    }
+  g.n = display_streams(arr, p->name, g.items, na, !r->bg, 0);
+  for (int i = 0; i < g.n; i++)
+    g.items[i].addonKey = p->addonKey;
   for (int i = 0; i < g.n; i++)
     if (sb_stream_is_limit(&g.items[i])) {
       bgt_addons_limited(p->idx, "said so in its list");
@@ -3736,17 +3761,10 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
     return;
   for (int i = 0; i < (own ? 1 : PREFETCH_STREAMS); i++) {
     const cJSON *arr = own ? own : warm_items(warmStreams.group[i]);
-    const cJSON *entry;
     const Stream *list[40];
-    int count = 0;
-    cJSON_ArrayForEach(entry, arr) {
-      if (count == 40)
-        break;
-      if (stream_parse(&items[count], entry, own ? "" : warmStreams.group[i]->addon, 0) && !best_stream_hidden(&items[count])) {
-        list[count] = &items[count];
-        count++;
-      }
-    }
+    int count = display_streams(arr, own || !arr ? "" : warmStreams.group[i]->addon, items, 40, 0, 1);
+    for (int j = 0; j < count; j++)
+      list[j] = &items[j];
     const Stream *pick = fmtfacts_pick(list, count, &in, langs, prefer);
     if (pick) {
       best[n] = *pick;

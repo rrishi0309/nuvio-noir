@@ -34,6 +34,8 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 
 - **[0.4.5](releases/0.4.5.md)** adds a release calendar in My List, per-series track choices, seek thumbnails and an option to wait for slower addons. The startup screen and launcher now share the same icon.
 
+- **[0.4.6](releases/0.4.6.md)** brings the same source list to Home and the player. You can filter by edition, change how the Magic Remote pointer responds and open the LG keyboard in Search.
+
 ## Next C6 playback test
 
 1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.

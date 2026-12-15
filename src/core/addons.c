@@ -75,6 +75,26 @@ static void media_fields(const cJSON *e, const cJSON *hints, Stream *out) {
     }
   }
 }
+/* Movie years and release dates do not tell us when this particular file appeared. */
+static int upload_day(const cJSON *entry, const cJSON *hints) {
+  const cJSON *places[] = { entry, hints, js_obj(entry, "streamData") };
+  const char *fields[] = { "uploadedAt", "uploadDate", "publishedAt" };
+  static const int days[] = { 0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+  for (unsigned i = 0; i < sizeof places / sizeof *places; i++)
+    for (unsigned j = 0; j < sizeof fields / sizeof *fields; j++) {
+      const char *d = js_str(places[i], fields[j], "");
+      if (strspn(d, "0123456789") != 4 || d[4] != '-' || strspn(d + 5, "0123456789") != 2 ||
+          d[7] != '-' || strspn(d + 8, "0123456789") != 2 || (d[10] && d[10] != 'T' && d[10] != ' '))
+        continue;
+      int year, month, day;
+      if (sscanf(d, "%4d-%2d-%2d", &year, &month, &day) != 3 || year < 1970 || month < 1 || month > 12)
+        continue;
+      int leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+      if (day >= 1 && day <= days[month] + (month == 2 && leap))
+        return year * 10000 + month * 100 + day;
+    }
+  return 0;
+}
 void addon_stream_labels(const cJSON *entry, Stream *out) {
   const cJSON *hints = js_obj(entry, "behaviorHints");
   const char *title = js_str(entry, "title", ""), *description = js_str(entry, "description", "");
@@ -84,6 +104,7 @@ void addon_stream_labels(const cJSON *entry, Stream *out) {
   snprintf(out->title, sizeof out->title, "%s", *description ? description : title);
   snprintf(out->labelTitle, sizeof out->labelTitle, "%s", *description && strcmp(description, title) ? title : "");
   snprintf(out->filename, sizeof out->filename, "%s", *file ? file : js_str(entry, "filename", ""));
+  out->uploadDay = upload_day(entry, hints);
   media_fields(entry, hints, out);
 }
 

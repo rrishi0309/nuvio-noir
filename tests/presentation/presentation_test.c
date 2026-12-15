@@ -1,10 +1,32 @@
 #include "core/pace.h"
+#include "core/magicpointer.h"
 #include "core/pace_present.h"
 #include "ui/img_policy.h"
 #include <assert.h>
 #include <math.h>
 
+static void remote_motion(void) {
+  MagicMotion p = {0};
+  assert(magic_mode("unknown") == MAGIC_STEADY);
+  assert(magic_move(&p, MAGIC_STEADY, 400, 200));
+  for (int i = 1; i < 9; i++)
+    assert(!magic_move(&p, MAGIC_STEADY, 400 + i, 200));
+  assert(magic_move(&p, MAGIC_STEADY, 409, 200));
+  assert(!magic_hover(&p, MAGIC_STEADY, 0, 1.0));
+  assert(!magic_hover(&p, MAGIC_STEADY, 1, 1.06));
+  assert(!magic_hover(&p, MAGIC_STEADY, 0, 1.08));
+  assert(!magic_hover(&p, MAGIC_STEADY, 1, 1.11));
+  assert(magic_hover(&p, MAGIC_STEADY, 1, 1.18));
+  assert(magic_move(&p, magic_mode("direct"), 410, 200));
+  assert(magic_hover(&p, MAGIC_DIRECT, 0, 1.20));
+  assert(magic_move(&p, magic_mode("click"), 500, 200));
+  assert(!magic_hover(&p, MAGIC_CLICK, 1, 2.20));
+  assert(!magic_move(&p, magic_mode("off"), 900, 700));
+  assert(!magic_hover(&p, MAGIC_OFF, 1, 2.40));
+}
+
 int main(void) {
+  remote_motion();
   PaceHistogram h = { 0 };
   assert(pace_hist_pct(&h, 50) == 0);
   for (int i = 0; i < 100; i++)

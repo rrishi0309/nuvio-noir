@@ -178,6 +178,7 @@ typedef struct Stream {
   int debridVerified; /* the addon said so itself (behaviorHints.cached), not a label's guess */
   char labelTitle[256]; /* the separate addon title, when a description occupies title */
   char videoTrack[128], audioTrack[64], companionTrack[64]; /* bounded structured media fields, when supplied */
+  int uploadDay; /* YYYYMMDD from provider upload metadata, zero when unknown */
   char releaseFile[56]; /* validated torrent hash and file index, for grouping displayed routes */
 } Stream;
 typedef struct {

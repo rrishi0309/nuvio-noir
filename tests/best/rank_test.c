@@ -89,6 +89,30 @@ static void order(const char *list, const char *exp) {
     printf("ok   parse \"%s\"\n", list ? list : "(null)");
 }
 int main(void) {
+  {
+    Stream movie[] = { mk("A", "Movie 2160p WEB-DL Dolby Vision EAC3 Atmos English", 18, 0),
+                       mk("B", "Movie.IMAX.Enhanced.2160p.WEB-DL.English", 15, 0) };
+    want("IMAX at the same resolution", pick("picture", "", "eng", movie, 2), 1);
+    want("custom size order remains explicit", pick("custom", "size,res", "eng", movie, 2), 0);
+    movie[1].cache = STREAM_CACHE_PENDING;
+    want("pending IMAX is skipped", pick("picture", "", "eng", movie, 2), 0);
+    movie[1] = mk("B", "Movie 2160p Encore WEB-DL Portuguese", 16, 0);
+    want("keep the requested language", pick("picture", "", "eng", movie, 2), 0);
+    movie[1] = mk("B", "Movie 2160p Encore WEB-DL English", 16, 0);
+    want("compatible Encore takes priority", pick("picture", "", "eng", movie, 2), 1);
+    movie[1].size = 300e9;
+    want("a file that exceeds the connection cannot win", pick("picture", "", "eng", movie, 2), 0);
+    movie[1] = mk("B", "Movie.Non-IMAX.2160p.English", 18, 0);
+    want("negative edition label", best_edition(&movie[1]), 0);
+    strcpy(movie[1].filename, "/IMAX/Movie.Director’s.Cut.Extended.2160p.mkv");
+    want("ignore parent folder", best_edition(&movie[1]), EDITION_DIRECTOR | EDITION_EXTENDED);
+    movie[1] = movie[0];
+    movie[0].uploadDay = 20261004;
+    movie[1].uploadDay = 20261102;
+    want("newer upload breaks a tie", pick("picture", "", "eng", movie, 2), 1);
+    movie[1].uploadDay = 0;
+    want("unknown upload never counts as newer", pick("picture", "", "eng", movie, 2), 0);
+  }
   want("webOS 10.2 keeps the older MKV Dolby Vision policy", best_native_dv_mkv("LG webOS 10.2"), 0);
   want("webOS 10.3 has native MKV Dolby Vision", best_native_dv_mkv("LG webOS 10.3"), 1);
   want("webOS 11 has native MKV Dolby Vision", best_native_dv_mkv("LG webOS 11.0"), 1);

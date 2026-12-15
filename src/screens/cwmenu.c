@@ -31,7 +31,7 @@
 #define CW 640.0f
 #define PX 36.0f
 #define IH 64.0f /* an option, and 4 between them */
-#define MENU_ACTIONS 10
+#define MENU_ACTIONS 11
 #define COLLECTION_PAGE 6
 enum {
   A_STREAMS, A_PLAY, A_RESTART, A_DETAILS, A_WATCHED, A_TRAILER, A_SIMILAR, A_REVIEWS, A_LIB, A_REMOVE_CW,
@@ -430,7 +430,15 @@ static void act(int a) {
     break;
   case A_STREAMS:
     menu_close();
-    detail_open_streams(it.videoId);
+    if (it.ep) {
+      detail_open_streams(it.videoId);
+    } else {
+      DetailParams p = { .it = it, .openStreams = 1, .reopenStreams = 1 };
+      CwInfo ci;
+      if (!p.it.videoId[0] && lib_cw_info(&it, &ci))
+        snprintf(p.it.videoId, sizeof p.it.videoId, "%s", ci.vid);
+      app_go(SCR_DETAIL, &p, 0);
+    }
     break;
   case A_PLAY:
     menu_close();
@@ -718,10 +726,10 @@ void cwmenu_show(const Item *it) {
       snprintf(M.sub + l, sizeof M.sub - l, "  ·  %s", it->epName);
     }
   }
-  if (it->ep)
-    add(A_STREAMS, "play", T("Streams"));
-  else if (!it->up)
+  if (!it->ep && !it->up)
     add(A_PLAY, "play", T(it->cw ? "Resume" : "Play"));
+  if (it->ep || !strcmp(it->type, "movie") || (it->cw && !it->up && it->videoId[0]))
+    add(A_STREAMS, "p_src", T("Choose source"));
   Uint32 tm0 = SDL_GetTicks();
   CwInfo ci;
   if (lib_cw_info(it, &ci) && (!it->ep || !strcmp(ci.vid, it->videoId)))

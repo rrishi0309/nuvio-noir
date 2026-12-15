@@ -23,6 +23,10 @@
 #include "platform/plat.h"
 #include "core/form.h"
 #include "core/gamepad.h"
+#if SB_WEBOS
+#include "platform/webos/search_ime.h"
+static int manualKeys;
+#endif
 
 #define SKEYS SEARCH_KEYS
 #define NK SEARCH_NK
@@ -402,14 +406,18 @@ static void type_key(int ki) {
 static int kbTyped;
 static int nativeTyped; /* text came in since the system keyboard was opened */
 static int native_field(void) {
-#if SB_SEARCH_IME
+#if SB_WEBOS
+  return 1;
+#elif SB_SEARCH_IME
   return !form_touch() && SDL_HasScreenKeyboardSupport();
 #else
   return 0;
 #endif
 }
 static int show_keys(void) {
-#if SB_KEYS_NEED_GAMEPAD
+#if SB_WEBOS
+  return manualKeys;
+#elif SB_KEYS_NEED_GAMEPAD
   return gamepad_connected();
 #else
   return 1;
@@ -420,10 +428,19 @@ static int query_is_field(void) {
   return native_field() || !show_keys();
 }
 static void native_input(void) {
+#if SB_WEBOS
+  S.zone = QUERY_FIELD;
+  manualKeys = 0;
+  if (!webos_ime_open(S.q, app_now())) {
+    manualKeys = 1;
+    S.zone = 0;
+  }
+#else
   SDL_Rect rect = { 0, 0, 10, 10 };
   SDL_SetTextInputRect(&rect);
   nativeTyped = 0;
   SDL_StartTextInput();
+#endif
 }
 static void cat_now(void);
 static void submit_query(void) {
@@ -448,6 +465,10 @@ static int sel_on(void) {
   return qSel && S.q[0] && !strcmp(qSelQ, S.q);
 }
 static void text_in(const char *s) {
+#if SB_WEBOS
+  if (webos_ime_active())
+    return; /* The same key can arrive as a text_model commit and an SDL event. */
+#endif
   if (S.zone == HISTORY)
     S.zone = 0;
   if (s[0] == '\b') {
@@ -837,6 +858,9 @@ static void phone_tick(void) {
   if (sq > S.seq) {
     S.seq = sq;
     S.phone = 1;
+#if SB_WEBOS
+    webos_ime_close();
+#endif
     app_glow_kick();
     S.zone = 0;
     copy_query(t);
@@ -897,6 +921,9 @@ static void enter(const void *p) {
   (void)p;
   history_profile();
   qSel = 0;
+#if SB_WEBOS
+  manualKeys = 0;
+#endif
   if (!getenv("SB_CLEAN_SHOT"))
     warm_hosts();
   S.zone = (S.zone == 2 && S.items.n) ? 2 : query_is_field() ? QUERY_FIELD : 0;
@@ -906,8 +933,12 @@ static void enter(const void *p) {
   phone_ask();
 }
 static void leave(void) {
+#if SB_WEBOS
+  webos_ime_close();
+#else
   if (native_field() && SDL_IsTextInputActive())
     SDL_StopTextInput();
+#endif
 } /* Search keeps its query and results for when you come back */
 static const Item *focused(void) {
   return S.zone == 2 && S.ri < S.items.n ? &S.items.items[S.ri] : NULL;
@@ -945,6 +976,25 @@ static void history_choose(void) {
 static int key(int k) {
   int rows = rows_of(), C = SGC;
   int z0 = S.zone, kr0 = S.kr, kc0 = S.kc, si0 = S.si, ri0 = S.ri;
+#if SB_WEBOS
+  if (webos_ime_active()) {
+    if (k == K_BACK || k == K_OK) {
+      char text[41];
+      int event = webos_ime_poll(text, app_now());
+      if (event && strcmp(text, S.q))
+        set_q(text);
+      webos_ime_close();
+      if (k == K_OK)
+        submit_query();
+    }
+    return 1;
+  }
+  if (k == K_YELLOW) {
+    manualKeys = !manualKeys;
+    S.zone = manualKeys ? 0 : QUERY_FIELD;
+    return 1;
+  }
+#else
   if (native_field() && SDL_IsTextInputActive()) {
     if (k == K_OK || k == K_BACK) {
       SDL_StopTextInput();
@@ -962,6 +1012,7 @@ static int key(int k) {
       return 1;
     SDL_StopTextInput();
   }
+#endif
   results_draw_state(); /* (the keys may have gone since the last key) */
   if (S.zone == HISTORY && !S.q[0]) {
     if (k == K_OK)
@@ -1150,6 +1201,23 @@ static void logos_ahead(void) {
   }
 }
 static void tick(float dt) {
+#if SB_WEBOS
+  if (webos_ime_active()) {
+    char text[41];
+    int event = webos_ime_poll(text, app_now());
+    if (event && strcmp(text, S.q)) {
+      qSel = 0;
+      set_q(text);
+      S.zone = QUERY_FIELD;
+    }
+    if (event == IME_SUBMIT)
+      submit_query();
+    else if (event == IME_UNAVAILABLE) {
+      manualKeys = 1;
+      S.zone = 0;
+    }
+  }
+#endif
   {
     static unsigned seen;
     unsigned h = httpd_hits();
@@ -1245,6 +1313,9 @@ static void query_activate(int a, int b) {
     native_input();
 }
 static void query_clear(int a, int b) {
+#if SB_WEBOS
+  webos_ime_close();
+#endif
   query_focus(a, b);
   type_key(NK + 2);
 }
@@ -1358,9 +1429,23 @@ static void draw(void) {
         icon_draw("backspace", x + w / 2 - 15 + nx, y + 18 + ny, 30, fg);
     }
   }
+#if SB_WEBOS
+  if (!keys && !webos_ime_active()) {
+    float start = rtl ? qx + 552 : qx;
+    text_draw(T("Press OK for the LG keyboard"), start, qy + 98, 25, 600, WHITE_A(231), 0, 552,
+              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    gfx_circle(rtl ? start - 8 : start + 8, qy + 157, 7, RGB(255, 205, 72));
+    text_draw(T("Remote keyboard"), rtl ? start - 30 : start + 30, qy + 157 - text_line_height(23) / 2, 23, 500,
+              WHITE_A(188), 0, 520, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  }
+#endif
   /* the QR for typing on the phone, under the keyboard (the code only where the TV has a network address) */
   if (S.qrOk) {
     float qy = TOP_Y + 76 + 18 + (keys ? (rows_of() + 1) * 74 : 0) + 30, qx = rtl ? SB_W - LEFT_X - 150 : LEFT_X;
+#if SB_WEBOS
+    if (!keys)
+      qy += 106;
+#endif
     if (!qr_draw(S.qrUrl, qx, qy, 150, 14, 8))
       gfx_rrect(qx, qy, 150, 150, 14, WHITE_A(20));
     const char *t1 = T("Type on your phone"), *t2 = T("Scan to type or dictate on your phone");
