@@ -299,7 +299,7 @@ struct MkvSession {
   double pos, posAt, buffered;
   double jumpAt;
   int moving;
-  int sel, wantN, listed;
+  int sel, wantN, listed, second, wantSecond;
   int idxWant, idxKind, idxJob; /* #81: mkv_open_index asked (set before the thread starts); MKV_IDX_* (under mu) */
   Info info;
   TState ts[64];
@@ -1684,7 +1684,7 @@ static void prune(MkvSession *s) {
   s->nseen = 0;
   for (int k = 0; k < s->nts; k++) {
     TState *t = &s->ts[k];
-    int sel = t->tr->num == s->sel;
+    int sel = t->tr->num == s->sel || t->tr->num == s->second;
     double lo, hi;
     if (sel) {
       if (t->n <= SEL_MAX) {
@@ -1739,7 +1739,7 @@ static void prune(MkvSession *s) {
     s->nscanned = w;
   }
 }
-/* Once selected, only the chosen track drives requests. group() still picks up neighbouring
+/* Once selected, only the chosen tracks drive requests. group() still picks up neighbouring
  * languages for free. With no selection, keep the usual window for switching and Auto-sync. */
 static int pick(MkvSession *s, int *urgent) {
   double now = now_pos(s), lo = now - BEHIND_S, hi = now + (s->p2p ? P2P_AHEAD_S : AHEAD_S);
@@ -1756,22 +1756,25 @@ static int pick(MkvSession *s, int *urgent) {
   }
   int i;
   for (i = a; i < s->nall && s->all[i].t <= hi; i++)
-    if (!s->status[i] && (s->sel < 0 || s->all[i].num == s->sel)) {
+    if (!s->status[i] && (s->sel < 0 || s->all[i].num == s->sel || s->all[i].num == s->second)) {
       *urgent = 1;
       return i;
     }
   *urgent = 0;
   if (s->p2p || s->sel < 0)
     return -1;
-  TState *sel = ts_of(s, s->sel);
-  if (!sel || sel->scan || sel->state == 2 || sel->total > FULL_TRACK_MAX)
-    return -1;
-  for (; i < s->nall; i++)
-    if (!s->status[i] && s->all[i].num == s->sel)
-      return i;
-  for (i = a - 1; i >= 0; i--)
-    if (!s->status[i] && s->all[i].num == s->sel)
-      return i;
+  for (int pass = 0; pass < 2; pass++) {
+    int num = pass ? s->second : s->sel;
+    TState *sel = ts_of(s, num);
+    if (!sel || sel->scan || sel->state == 2 || sel->total > FULL_TRACK_MAX)
+      continue;
+    for (int k = i; k < s->nall; k++)
+      if (!s->status[k] && s->all[k].num == num)
+        return k;
+    for (int k = a - 1; k >= 0; k--)
+      if (!s->status[k] && s->all[k].num == num)
+        return k;
+  }
   return -1;
 }
 /* points sharing the Range of point i: the same Cluster, any track, within MERGE_BYTES */
@@ -2660,6 +2663,10 @@ static void *session_main(void *arg) {
     TState *w = ts_by_n(s, s->wantN);
     s->sel = w ? w->tr->num : -1;
   }
+  if (s->wantSecond >= 0) {
+    TState *w = ts_by_n(s, s->wantSecond);
+    s->second = w ? w->tr->num : -1;
+  }
   s->listed = 1; /* the tracks can be listed and chosen now: their lines follow once the index is read */
   unlock(s);
   if (!any) {
@@ -2732,7 +2739,10 @@ static void *session_main(void *arg) {
     lock(s);
     int urgent = 0, i = pick(s, &urgent);
     TState *selected = ts_of(s, s->sel);
-    int scan = s->hasScan && (!selected || selected->scan);
+    TState *second = ts_of(s, s->second);
+    int scan = s->hasScan && (!selected || selected->scan || (second && second->scan));
+    if (scan && second && !urgent)
+      i = -1; /* keep a second, unindexed track ahead of distant prefetch */
     unlock(s);
     if (i < 0) {
       if (!scan) {
@@ -2863,7 +2873,7 @@ MkvSession *mkv_open_index(const char *url, double startPos, int p2p, int wantIn
   s->posAt = mono();
   s->buffered = -1;
   s->sel = -1;
-  s->wantN = -1;
+  s->wantN = s->second = s->wantSecond = -1;
   s->refs = 2;
   pthread_mutex_init(&s->mu, NULL);
   pthread_cond_init(&s->cv, NULL);
@@ -2948,12 +2958,18 @@ int mkv_tracks(MkvSession *s, MkvTrack *out, int max) {
   return n < max ? n : max;
 }
 void mkv_select(MkvSession *s, int n) {
+  mkv_select_pair(s, n, -1);
+}
+void mkv_select_pair(MkvSession *s, int n, int second) {
   if (!s)
     return;
   lock(s);
   s->wantN = n;
   TState *t = n >= 0 ? ts_by_n(s, n) : NULL;
   s->sel = t ? t->tr->num : -1;
+  s->wantSecond = second;
+  t = second >= 0 ? ts_by_n(s, second) : NULL;
+  s->second = t ? t->tr->num : -1;
   pthread_cond_signal(&s->cv);
   unlock(s);
 }
@@ -3274,6 +3290,14 @@ int mkv_lines_at(MkvSession *s, int n, double t, MkvLine *out, int max, char *bu
 /* the lines of track n that show between lo and hi (Auto-sync's reference): copied into out/buf up to max / cap, the
    count of all of them returned (out NULL: only counted) */
 int mkv_lines_in(MkvSession *s, int n, double lo, double hi, MkvLine *out, int max, char *buf, int cap) {
+  return mkv_snapshot(s, n, lo, hi, out, max, buf, cap, NULL, NULL);
+}
+int mkv_snapshot(MkvSession *s, int n, double lo, double hi, MkvLine *out, int max, char *buf, int cap,
+                 int *copied, int *complete) {
+  if (copied)
+    *copied = 0;
+  if (complete)
+    *complete = 0;
   if (!s)
     return 0;
   lock(s);
@@ -3308,6 +3332,10 @@ int mkv_lines_in(MkvSession *s, int n, double lo, double hi, MkvLine *out, int m
       used += len;
     }
   }
+  if (copied)
+    *copied = k;
+  if (complete)
+    *complete = x && !x->scan && x->total > 0 && x->n == x->total && k == all;
   unlock(s);
   return all;
 }

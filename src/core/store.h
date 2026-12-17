@@ -42,6 +42,8 @@ const char *store_data_dir(void);
 /* one account's own keys set aside and another's put back, in the data folder's acct/ (from NULL: nothing set aside).
    The old data is written by a thread; the new one is read here (a deliberate switch, a few ms) */
 void store_scope_swap(const char *from, const char *to, const char *const *keys, int n);
+/* For a shared Stremio account snapshot, only edit a matching profile (0 for a dedicated file). */
+int store_scope_remove(const char *scope, const char *key, int stremioProfile);
 void store_scope_forget(const char *prefix); /* removes every acct/ file starting with prefix */
 void store_forget_copies(void); /* a sign-out: removes state.json.bak, .corrupt and .unreadable (they keep the sign-in key) */
 #endif

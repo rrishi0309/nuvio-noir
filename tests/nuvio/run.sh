@@ -8,9 +8,17 @@ gcc $F "$HERE/home_test.c" "$ROOT/src/core/nuvio_home.c" "$ROOT/third_party/cjso
 sdl_include="$(sdl2-config --prefix)/include"
 gcc $F $(sdl2-config --cflags) -I"$sdl_include" "$HERE/store_test.c" "$ROOT/src/core/store.c" "$ROOT/third_party/cjson/cJSON.c" -lm -lpthread -o "$O/store" || exit 1
 case "$(uname -s)" in
-  Darwin) STRIP=-Wl,-dead_strip ;;
-  *) STRIP=-Wl,--gc-sections ;;
+  Darwin) STRIP=-Wl,-dead_strip; UI_FLAGS= ;;
+  *) STRIP=-Wl,--gc-sections
+     # ASan global registration would retain the unused OpenGL screen on ELF.
+     UI_FLAGS="-DSB_GL_ES=1 --param=asan-globals=0" ;;
 esac
+gcc $F $UI_FLAGS -ffunction-sections -fdata-sections "$HERE/library_test.c" \
+  "$ROOT/src/core/reltime.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/third_party/cjson/cJSON.c" \
+  $STRIP -lm -o "$O/library" || exit 1
+gcc $F $UI_FLAGS -ffunction-sections -fdata-sections $(sdl2-config --cflags) -I"$sdl_include" "$HERE/activity_test.c" \
+  "$ROOT/src/core/catalog.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/reltime.c" \
+  "$ROOT/src/core/upnext.c" "$ROOT/third_party/cjson/cJSON.c" $STRIP -lz -lm -o "$O/activity" || exit 1
 python3 "$ROOT/tools/sbkeys.py" /dev/null "$O/sbkeys.h" || exit 1
 gcc $F -ffunction-sections -fdata-sections -I"$O" $(sdl2-config --cflags) -I"$sdl_include" "$HERE/session_test.c" \
   "$ROOT/src/core/nuvio.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/store.c" "$ROOT/third_party/cjson/cJSON.c" \
@@ -19,6 +27,8 @@ gcc $F -ffunction-sections -fdata-sections -I"$O" $(sdl2-config --cflags) -I"$sd
 LEAKS=0; [ "$(uname -s)" = Linux ] && LEAKS=1
 rc=0
 echo "== merge"; ASAN_OPTIONS=detect_leaks=$LEAKS "$O/merge" || rc=1
+echo "== library"; TZ=UTC ASAN_OPTIONS=detect_leaks=$LEAKS "$O/library" || rc=1
+echo "== activity"; ASAN_OPTIONS=detect_leaks=$LEAKS "$O/activity" || rc=1
 echo "== home"; ASAN_OPTIONS=detect_leaks=$LEAKS "$O/home" || rc=1
 echo "== store"; mkdir -p "$O/data"; ASAN_OPTIONS=detect_leaks=0 "$O/store" "$O/data" || rc=1
 echo "== session"; mkdir -p "$O/account" "$O/restart"

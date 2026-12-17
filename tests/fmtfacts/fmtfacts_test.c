@@ -56,6 +56,27 @@ static FmtNowFacts playing(const char *label, const FmtNow *now) {
   return f;
 }
 static void addon_formats(void) {
+  FmtFacts dv = facts("dvhe.08.06", "example.mp4");
+  assert(!strcmp(dv.labelRange, "DV 8 L6"));
+  dv = facts("Dolby Vision Profile 8, Compatibility ID 1, Level 6", "example.mp4");
+  assert(!strcmp(dv.labelRange, "DV 8 L6 CID1"));
+  char named[128];
+  fmtfacts_source_badges(&dv, named, sizeof named);
+  assert(strstr(named, "DV 8 L6 CID1"));
+  dv = facts("DV P8.4 L09 CID4", "example.mkv");
+  assert(!strcmp(dv.labelRange, "DV 8.4 L9 CID4"));
+  dv = facts("dvh1.05.06 CID0", "example.mp4");
+  assert(!strcmp(dv.labelRange, "DV 5 L6 CID0"));
+  dv = facts("DV 8 Level 5.1 CID99", "example.mkv");
+  assert(!strcmp(dv.labelRange, "DV 8"));
+  dv = facts("HEVC L5.1 CID1", "example.mp4");
+  assert(!*dv.labelRange);
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, -1, "HDR10", NULL);
+  dv = facts("dvhe.08.06 CID1", "example.mp4");
+  chip(dv.range, FMT_FALLBACK, "DV > HDR10");
+  fmtfacts_badges(&dv, named, sizeof named);
+  assert(!strstr(named, "CID") && !strstr(named, "L6"));
+  fmtfacts_set_playback(&in, FMT_ROUTE_AUTO, -1, NULL, NULL);
   Stream web = { .addon = "Comet", .name = "⚡ [TB⚡] Comet\n4K",
                  .labelTitle = "HDR10+ DV",
                  .filename = "Fixture.2026.2160p.WEB-DL.DDP5.1.Atmos.DV.HEVC-TEST.mkv",

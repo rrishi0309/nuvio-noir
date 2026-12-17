@@ -24,6 +24,16 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
+## What’s new in 0.5.0
+
+The [release notes](docs/releases/0.5.0.md) cover the new controls and how to set up a watch party.
+
+- During a movie or episode, **Red** replays ten seconds with captions, **Green** toggles subtitles, **Yellow** saves a scene and **Blue** opens the sleep timer. Change the buttons in **Settings → Playback**.
+- Open **More → Search dialogue** to find a line in the loaded subtitles. Open **More → Saved scenes** to revisit a bookmark.
+- Press **Blue** on a saved Nuvio title in My List to change its status. Above the list, you can filter by status or runtime.
+- Pin collections in **Settings → Appearance → Home rows**. On Live TV, **Yellow** picks an addon or category. The channel buttons move through the current row.
+- **Watch Together** and Gemini recaps are optional. See [what each one shares](docs/privacy.md#watch-together) before turning them on.
+
 ## Remote shortcuts
 
 - **Check upcoming episodes.** In My List, press Yellow or select **Release calendar** above the filters. Left and Right change the month. Up and Down select an episode. Press OK to open its details or Green to return to this month.
@@ -42,6 +52,8 @@ Move through the list to compare file size, picture format and sound. Hold OK on
 - **Blue** cycles through the editions in the list, such as IMAX, Encore, Director’s cut and Remastered.
 - **Red** filters for Dolby Vision, Dolby Atmos or both. You can combine it with Blue. To clear a filter, cycle back to **All formats** or **All editions**.
 - **Green** asks your addons for a fresh list.
+
+You can also filter by resolution, cached sources or preferred audio. Open **Addon health** to check for errors and retry an individual addon. **Settings → Playback → Preserve addon order** changes how you browse while keeping your autoplay ranking.
 
 With picture ranking, go to **Settings → Preferences → Preferred edition** to pick a favourite. **Auto** favours compatible IMAX and Encore files at the same resolution. Choose **No preference** to ignore edition labels when ranking. A newer upload can break a tie.
 
@@ -87,7 +99,8 @@ Services you use can see your IP address. Most requests, including update checks
 | Hosts | What they're used for |
 | --- | --- |
 | `rrishi0309.github.io`, `api.github.com`, `github.com` and GitHub download hosts such as `release-assets.githubusercontent.com` | Checking the update manifest and release listings, downloading an update you request and opening the bug report form. |
-| `nuvio.tv` and the Nuvio Supabase hosts configured for the build, including an optional fallback | Phone sign-in, sessions, profiles, avatars, addons, library and progress. The QR request includes the device's display name and type. Nuvio can supply other avatar URLs. |
+| `nuvio.tv` and the Nuvio Supabase hosts configured for the build, including an optional fallback | Phone sign-in, sessions, profiles, avatars, addons, library, progress and optional Watch Together rooms over Nuvio Realtime. The QR request includes the device's display name and type. Nuvio can supply other avatar URLs. |
+| `generativelanguage.googleapis.com` | Optional episode recaps and character notes when you ask Gemini. |
 | `api.strem.io`, `link.stremio.com` | Stremio sign-in by QR or email, sessions, addons, library and progress. |
 | `v3-cinemeta.strem.io`, `images.metahub.space`, `episodes.metahub.space` | Catalogues, title and episode details, artwork and trailer links. |
 | `api.themoviedb.org`, `image.tmdb.org`, `www.themoviedb.org` | With a TMDB key, Noir checks the key and requests metadata, art, ratings and recommendations. The website has instructions for getting a key. |
@@ -107,6 +120,8 @@ Services you use can see your IP address. Most requests, including update checks
 ## Credits
 
 [Better Stremio / Origin](https://github.com/betterstremio/origin) is the work of nesgarbo and the [Origin contributors](https://github.com/betterstremio/origin/graphs/contributors). Origin builds on the native [Stremio Origin](https://github.com/stremio-origin/webos) app and the [Samsung backend](https://github.com/stremio-origin/tizen).
+
+Watch Together adapts [Better Stremio’s room support](https://github.com/betterstremio/origin/pull/329). The [webOS fork by kbarni05](https://github.com/kbarni05/webos) inspired replay with captions, dialogue search and saved scenes.
 
 [Nuvio Native Legacy](https://github.com/iqui27/nuvio-native-legacy) contributed ideas for webOS playback and the legacy Tizen host. The account and collections design comes from [NuvioTVSmart](https://github.com/NuvioMedia/NuvioTVSmart).
 

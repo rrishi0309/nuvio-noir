@@ -23,7 +23,9 @@ void app_occluder_drop(void) {}
 void nudge_start(Nudge *n, int k) {}
 void sglass_bake(SGlass *g, float x, float y, float w, float h) {}
 void audiolang_prefetch(const char *type, const char *id) {}
-void audiolang_langs(const char *type, const char *id, BestLangs *out) { *out = (BestLangs){0}; }
+static BestLangs wanted;
+static int originalOrder;
+void audiolang_langs(const char *type, const char *id, BestLangs *out) { *out = wanted; }
 unsigned audiolang_version(void) { return 0; }
 void best_only_langs_sig(char sig[96]) { sig[0] = 0; }
 int best_stream_hidden(const Stream *s) { return 0; }
@@ -43,13 +45,17 @@ static struct {
   NetCb cb;
   void *ud;
   int timeout, bg, cancelled;
-} wire[32];
+} wire[64];
 
 double app_now(void) { return now; }
 const char *nv_user_key(void) { return "fixture"; }
 unsigned store_stream_scope(void) { return scope; }
+static unsigned profileScope = 1;
+unsigned store_scope_serial(void) { return profileScope; }
 cJSON *store_node(const char *key) { return !strcmp(key, "addons") ? fixtureAddons : NULL; }
 const char *store_get(const char *key, const char *fallback) {
+  if (originalOrder && !strcmp(key, "preserveAddonOrder"))
+    return "true";
   return !allowP2p && !strcmp(key, "prefStreamType") ? "debrid" : fallback;
 }
 cJSON *store_branch(const char *key, int array) { return NULL; }
@@ -88,6 +94,7 @@ static void receive(StreamGroup *g, int idx, void *ud) {
   assert(g->n == 1 && idx == 0);
   best_stream_format(&g->items[0], &f);
   assert(!strcmp(f.audio, "EAC3 5.1") && !strcmp(f.res, "1080p") && f.dvProfile == 8);
+  assert(f.dvLevel == 6 && f.dvCompat == 1);
   assert(g->items[0].cache == STREAM_CACHE_PENDING);
   r->parts++;
   free(g->items);
@@ -100,7 +107,7 @@ static void done(int total, void *ud) {
 static const char fixture[] = "{\"streams\":["
   "{\"url\":\"https://fixture.invalid/file\",\"name\":\"⚡ 4K TrueHD Atmos\",\"description\":\"DD+ Atmos\","
   "\"behaviorHints\":{\"filename\":\"Sample.2160p.DV.5.DD+.Atmos.mkv\",\"cached\":false,"
-  "\"mediaInfo\":{\"video\":{\"codec\":\"dvhe.08.06\",\"height\":1080},"
+  "\"mediaInfo\":{\"video\":{\"codec\":\"dvhe.08.06\",\"dvCompatibilityId\":1,\"height\":1080},"
   "\"audioTracks\":[{\"codec\":\"TrueHD\",\"atmos\":true},{\"codec\":\"A_EAC3\",\"channels\":6,\"selected\":true}]}}},"
   "{\"url\":\"p2p://fixture/file\"}]}";
 static void finish(unsigned id, int status, const char *body) {
@@ -193,6 +200,18 @@ static void retry_empty(void) {
 
 static void stream_inputs(void) {
   Stream parsed;
+  cJSON *fields = cJSON_Parse("{\"streamData\":{\"parsedFile\":{\"dvProfile\":8,\"dvLevel\":\"06\",\"dvCompatId\":0}}}");
+  StreamFormat fmt;
+  Stream dv = {0};
+  addon_stream_labels(fields, &dv);
+  best_stream_format(&dv, &fmt);
+  assert(fmt.dvProfile == 8 && fmt.dvLevel == 6 && fmt.dvCompat == 0);
+  cJSON_Delete(fields);
+  fields = cJSON_Parse("{\"behaviorHints\":{\"video\":{\"dvProfile\":8,\"dvLevel\":\"6GB\",\"dvCompatId\":-1}}}");
+  addon_stream_labels(fields, &dv);
+  best_stream_format(&dv, &fmt);
+  assert(fmt.dvProfile == 8 && !fmt.dvLevel && fmt.dvCompat == -1);
+  cJSON_Delete(fields);
   allowP2p = 1;
   cJSON *entry = cJSON_CreateObject();
   cJSON_AddStringToObject(entry, "infoHash", "not-a-hash");
@@ -352,7 +371,7 @@ static void picker(void) {
     cJSON_AddItemToArray(arr, item);
   }
   Stream *items = calloc(40, sizeof *items);
-  assert(items && display_streams(arr, "Test", items, 40, 1, 0) == 40);
+  assert(items && display_streams(arr, "Test", items, 40, 1, 0, 0) == 40);
   assert(best_edition(&items[39]) == EDITION_ENCORE && !best_edition(items));
   for (int i = 0; i < 32; i++) {
     cJSON *item = cJSON_CreateObject();
@@ -360,7 +379,7 @@ static void picker(void) {
     cJSON_AddStringToObject(item, "title", i == 31 ? "IMAX" : "Remastered");
     cJSON_AddItemToArray(arr, item);
   }
-  assert(display_streams(arr, "Test", items, 40, 1, 0) == 40);
+  assert(display_streams(arr, "Test", items, 40, 1, 0, 0) == 40);
   assert(!best_edition(&items[31]) && best_edition(&items[39]) == EDITION_ENCORE);
   assert(best_edition(&items[38]) == EDITION_REMASTERED && best_edition(&items[37]) == EDITION_IMAX);
   const char *more[] = { "Unrated", "Open Matte", "Theatrical", "Special Edition", "Uncut", "Extended" };
@@ -372,11 +391,160 @@ static void picker(void) {
   }
   BestOrder order = { .picture = 1, .edition = EDITION_EXTENDED };
   best_set_order(&order);
-  assert(display_streams(arr, "Test", items, 40, 1, 0) == 40);
+  assert(display_streams(arr, "Test", items, 40, 1, 0, 0) == 40);
   assert(!best_edition(&items[31]) && best_edition(&items[39]) == EDITION_EXTENDED);
   best_set_order(NULL);
+  assert(display_streams(arr, "Test", items, 40, 1, 0, 1) == 40 && !best_edition(&items[39]));
   free(items);
   cJSON_Delete(arr);
+}
+
+static void filters_and_health(void) {
+  streams_scope_moved();
+  cJSON *more = cJSON_Parse("{\"transportUrl\":\"https://fixture.invalid/private/manifest.json?token=secret\","
+                           "\"manifest\":{\"name\":\"Late\",\"types\":[\"series\"],\"resources\":[\"stream\"]}}");
+  cJSON_AddItemToArray(fixtureAddons, more);
+  const char *u = js_str(more, "transportUrl", "");
+  unsigned long long late = stream_addon_key(more);
+  sb_manifest_health(u, 200, 1, .35);
+  sb_manifest_health(u, 503, 0, .6);
+  AddonHealth a = sb_addon_stats(late);
+  assert(a.manifest.requests == 2 && a.manifest.succeeded == 1 && a.manifest.lastSuccess);
+  assert(a.manifest.last.status == 503 && a.manifest.last.seconds == .6);
+  assert(!strcmp(public_name(u), "Addon") && !strcmp(public_name("Late API_KEY=secret"), "Addon"));
+  assert(!strcmp(public_name("Late"), "Late"));
+  timedOut = 0;
+  originalOrder = 1;
+  wanted = (BestLangs){ .pri = "por" };
+  const char *files = "{\"streams\":["
+    "{\"url\":\"https://fixture.invalid/low\",\"title\":\"720p English\"},"
+    "{\"url\":\"https://fixture.invalid/hd\",\"title\":\"1080p English\",\"behaviorHints\":{\"cached\":true}},"
+    "{\"url\":\"https://fixture.invalid/uhd\",\"title\":\"4K Portuguese IMAX DV DD+ Atmos\",\"behaviorHints\":{\"cached\":true}},"
+    "{\"url\":\"https://fixture.invalid/other\",\"title\":\"4K English [RD+]\",\"behaviorHints\":{\"cached\":false}},"
+    "{\"url\":\"p2p://fixture/blocked\",\"title\":\"4K Portuguese\"}]}";
+  now = 100;
+  unsigned first = issued + 1;
+  sb_streams_warm("series", "test:1:10");
+  assert(issued == first + 1);
+  now = 101;
+  finish(first + 1, 200, "{\"streams\":[]}");
+  finish(first, 200, files);
+  streams_show("series", "test", "test:1:10", "Title", "Episode 10");
+  assert(issued == first + 3);
+  finish(first + 2, 0, NULL);
+  finish(first + 3, 0, NULL);
+  assert(S.n == 4 && S.sort == SORT_ADDON && S.kind[0] == R_PLAIN);
+  assert(strstr(S.items[0]->url, "/low") && strstr(S.items[1]->url, "/hd") && strstr(S.items[2]->url, "/uhd"));
+  assert(S.replies[1].state == ADDON_EMPTY && S.replies[1].seconds == 1);
+  a = sb_addon_stats(late);
+  assert(a.streams.requests == 1 && a.streams.succeeded == 1 && a.streams.empty == 1);
+  long long last = a.streams.lastSuccess;
+  assert(last);
+  quick_focus(QUICK_4K, S.rev);
+  key(K_OK);
+  assert(S.n == 2 && S.quick == Q_4K);
+  key(K_RIGHT);
+  key(K_OK);
+  assert(S.n == 1 && S.quick == Q_HD && !(S.options & Q_LANG));
+  key(K_LEFT);
+  key(K_OK);
+  quick_act(QUICK_CACHED, S.rev);
+  assert(S.n == 1 && strstr(S.items[0]->url, "/uhd"));
+  quick_act(QUICK_LANG, S.rev);
+  key(K_RED);
+  key(K_BLUE);
+  assert(S.quick == (Q_4K | Q_CACHED | Q_LANG) && S.format == FILTER_DV && S.edition && S.n == 1);
+  quick_act(QUICK_HEALTH, S.rev);
+  assert(S.health && !health_retryable(0) && health_retryable(1));
+  key(K_DOWN);
+  key(K_OK);
+  key(K_OK);
+  assert(issued == first + 4 && S.loading && wire[issued].timeout == 45000);
+  assert(warmStreams.group[0] && !warmStreams.group[1]);
+  finish(issued, 429, NULL);
+  a = sb_addon_stats(late);
+  assert(a.streams.requests == 2 && a.streams.lastSuccess == last && a.streams.succeeded == 1);
+  assert(S.replies[1].state == ADDON_FAILED && S.replies[1].status == 429);
+  key(K_OK);
+  finish(issued, 200, "{\"message\":\"secret\"}");
+  assert(S.replies[1].state == ADDON_INVALID);
+  key(K_OK);
+  timedOut = 1;
+  finish(issued, 0, NULL);
+  assert(S.replies[1].state == ADDON_TIMEOUT);
+  timedOut = 0;
+  key(K_OK);
+  finish(issued, 200, "{\"streams\":[{\"title\":\"Rate limit\",\"url\":\"https://fixture.invalid/notice\"}]}");
+  assert(S.replies[1].status == 429 && health_retryable(1));
+  key(K_OK);
+  finish(issued, 200, "{\"streams\":[{\"title\":\"4K Portuguese IMAX DV [RD+]\",\"url\":\"https://fixture.invalid/late\"}]}");
+  assert(S.replies[1].state == ADDON_OK && !health_retryable(1));
+  assert(S.n == 2 && S.idx == 0 && S.quick == (Q_4K | Q_CACHED | Q_LANG) && S.format && S.edition);
+  key(K_BACK);
+  assert(S.open && !S.health);
+  streams_close(1);
+  sb_streams_warm_clear();
+
+  originalOrder = 0;
+  wanted = (BestLangs){0};
+  streams_show("series", "test", "test:1:10", "Title", "Episode 10");
+  assert(issued == first + 10 && S.sort == SORT_QUALITY);
+  finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/early\",\"title\":\"720p\"}]}");
+  assert(S.n == 1 && S.kind[0] == R_BEST);
+  finish(issued - 1, 200, files);
+  assert(S.kind[0] == R_BEST && S.idx > 0 && strstr(S.items[S.idx]->url, "/early"));
+  streams_close(1);
+  unsigned before = issued;
+  streams_addon_health();
+  assert(app_overlay == &healthSheet && H.n == 2 && !H.title);
+  health_key(K_DOWN);
+  health_key(K_OK);
+  assert(H.idx == 1 && before == issued);
+  health_key(K_BACK);
+  assert(!app_overlay);
+  streams_scope_moved();
+  assert(!sb_addon_stats(late).streams.requests);
+  sb_manifest_health("https://fixture.invalid/missing/manifest.json?token=secret", 0, 0, 1);
+  streams_addon_health();
+  assert(H.n == 3 && !strcmp(H.addons[2].name, "Addon 3"));
+  health_key(K_BACK);
+  ++scope;
+  ++profileScope;
+  streams_addon_health();
+  assert(H.n == 2 && !sb_addon_stats(late).streams.requests);
+  health_key(K_BACK);
+  streams_scope_moved();
+}
+
+static void late_focus(void) {
+  streams_show("series", "test", "test:1:11", "Title", "Episode 11");
+  finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/shared\",\"title\":\"720p\"}]}");
+  assert(S.n == 1 && !strcmp(S.items[S.idx]->addon, "Late"));
+  finish(issued - 1, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/shared\",\"title\":\"720p [RD+]\"}]}");
+  assert(S.n == 2 && !strcmp(S.items[S.idx]->addon, "Late") && (S.options & Q_CACHED));
+  streams_close(1);
+
+  /* The selected low-resolution file arrived first, so a cap based on
+     arrival position instead of the active sort would lose it. */
+  streams_show("series", "test", "test:1:12", "Title", "Episode 12");
+  finish(issued, 200, "{\"streams\":[]}");
+  finish(issued - 1, 200, "{\"streams\":[]}");
+  Stream *rows = calloc(SRC_MAX, sizeof *rows);
+  assert(rows);
+  for (int g = 4; g > 0; g--) {
+    for (int i = 0; i < SRC_MAX; i++) {
+      snprintf(rows[i].url, sizeof rows[i].url, "https://fixture.invalid/%d/%d", g, i);
+      snprintf(rows[i].title, sizeof rows[i].title, "%s", i ? "1080p" : "720p");
+      rows[i].addonKey = g;
+    }
+    add(rows, SRC_MAX, g, "List", 0);
+    if (g == 4)
+      S.idx = S.n - 1;
+    assert(!strcmp(S.items[S.idx]->url, "https://fixture.invalid/4/0"));
+  }
+  assert(S.n <= MAXITEMS);
+  free(rows);
+  streams_close(1);
 }
 
 int main(void) {
@@ -398,6 +566,7 @@ int main(void) {
   assert(issued == 2 && !again.done && wire[2].timeout == 0); /* asynchronous completed reuse */
   finish(2, 0, NULL);
   assert(again.done == 1 && again.parts == 1);
+  assert(sb_addon_stats(stream_addon_key(fixtureAddons->child)).streams.requests == 1);
 
   sb_streams_warm_clear();
   sb_streams_warm("series", "test:1:1");
@@ -434,10 +603,13 @@ int main(void) {
   assert(wire[8].cancelled);
   finish(8, 200, fixture);
   assert(!cancelled.done && !cancelled.parts);
+  assert(sb_addon_stats(stream_addon_key(fixtureAddons->child)).streams.requests == 4);
   retry_empty();
   picker_labels();
   picker();
+  filters_and_health();
+  late_focus();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
-  puts("Stream prefetch joins, completed reuse, timeout continuation, scope cancellation and empty retry passed");
+  puts("Stream joins, reuse, scope cancellation, filters, order, provider retries and addon health passed");
 }

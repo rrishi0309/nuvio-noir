@@ -1,33 +1,78 @@
 {
-  "version": "0.4.6",
+  "version": "0.5.0",
   "items": [
     {
+      "icon": "g_dpad",
+      "title": "Missed a line?",
+      "text": "Press Red to replay ten seconds with captions. Green toggles subtitles. You can change the colour buttons under Settings → Playback."
+    },
+    {
+      "icon": "p_subs",
+      "title": "Find a scene by its dialogue",
+      "text": "Open More → Search dialogue. Pick a line to jump to it. In Subtitles, you can also choose a second language to show at the top."
+    },
+    {
+      "icon": "ph_more",
+      "title": "Save a scene or set a timer",
+      "text": "Yellow saves your place in a film or episode. Find it again under More → Saved scenes. Blue sets a sleep timer, including a stop at the end of this video."
+    },
+    {
       "icon": "p_src",
-      "title": "Pick a different source",
-      "text": "Hold OK on a movie and select Choose source. During playback, open Sources to switch files at your current position."
+      "title": "Narrow down the list of sources",
+      "text": "Filter by resolution, cached files or preferred audio. Open Addon health to see which addons replied and retry one that failed."
+    },
+    {
+      "icon": "lib_calendar",
+      "title": "Organise My List",
+      "text": "Press Blue on a saved Nuvio title to set its status. Use the filters above My List to find a film that fits the time you have."
     },
     {
       "icon": "g_stack",
-      "title": "Find the cut you want",
-      "text": "Press Blue to filter by edition, Yellow to sort and Green to refresh. Pick a favourite under Settings → Preferences → Preferred edition."
+      "title": "Make Home your own",
+      "text": "Go to Settings → Appearance → Home rows to pin collections or rearrange catalogues. On Live TV, press Yellow to choose an addon or category."
     },
     {
-      "icon": "wn_av",
-      "title": "Spot Dolby Vision and Atmos",
-      "text": "Press Red to show Dolby Vision, Atmos or both. Combine it with Blue to find a particular cut. The badges show what the addon lists."
+      "icon": "g_spark",
+      "title": "Catch up on a show",
+      "text": "Episode guide shows summaries for episodes you’ve watched. For AI recaps and character notes, add your own Gemini key under Settings → Keys."
     },
     {
-      "icon": "g_dpad",
-      "title": "A steadier pointer",
-      "text": "Open Settings → Appearance → Magic Remote pointer. Try Click only if the selection moves as you point across the screen."
-    },
-    {
-      "icon": "nav_search",
-      "title": "Search with the LG keyboard",
-      "text": "Press OK in the search field. Use the microphone if the TV offers it. Press Yellow with the keyboard closed to use Noir’s keys."
+      "icon": "set_acct",
+      "title": "Watch Together",
+      "text": "Turn on Watch Together under Settings → Account with Nuvio. Start a party from the player or join with a code. Each viewer needs their own source."
     }
   ],
   "releases": [
+    {
+      "version": "0.4.6",
+      "items": [
+        {
+          "icon": "p_src",
+          "title": "Pick a different source",
+          "text": "Hold OK on a movie and select Choose source. During playback, open Sources to switch files at your current position."
+        },
+        {
+          "icon": "g_stack",
+          "title": "Find the cut you want",
+          "text": "Press Blue to filter by edition, Yellow to sort and Green to refresh. Pick a favourite under Settings → Preferences → Preferred edition."
+        },
+        {
+          "icon": "wn_av",
+          "title": "Spot Dolby Vision and Atmos",
+          "text": "Press Red to show Dolby Vision, Atmos or both. Combine it with Blue to find a particular cut. The badges show what the addon lists."
+        },
+        {
+          "icon": "g_dpad",
+          "title": "A steadier pointer",
+          "text": "Open Settings → Appearance → Magic Remote pointer. Try Click only if the selection moves as you point across the screen."
+        },
+        {
+          "icon": "nav_search",
+          "title": "Search with the LG keyboard",
+          "text": "Press OK in the search field. Use the microphone if the TV offers it. Press Yellow with the keyboard closed to use Noir’s keys."
+        }
+      ]
+    },
     {
       "version": "0.4.5",
       "items": [

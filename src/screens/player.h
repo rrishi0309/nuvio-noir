@@ -5,6 +5,13 @@
 #define SB_PLAYER_H
 void player_warm_skips(const char *type, const char *id, const char *vid);
 #include "core/stremio.h"
+#include "core/party.h"
+void player_party_local(PartyLocal *l);
+int player_party_describe(PartyMedia *m);
+void player_party_set_rate(float rate);
+void player_party_reset_rate(void);
+int player_party_open(const PartyMedia *m);
+void player_party_seek(double pos); /* seconds, from a room correction */
 #include "core/trailer.h"
 void player_init(void);
 int player_health_stats(void);
@@ -32,6 +39,7 @@ int player_live(void); /* the picture is up: the window must be transparent */
 float player_cover(void); /* how much of the page the player covers (0..1): it fades over the page and off it */
 int player_page_under(void); /* the page must be drawn under the player this frame */
 void player_key(int k, int down);
+int player_dialogue_text(const char *utf8);
 void player_tick(float dt);
 void player_draw(void);
 void player_touch(int type, float x, float y); /* a phone's finger on the film: 0 down, 1 moved, 2 up (layout units) */

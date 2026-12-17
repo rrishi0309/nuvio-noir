@@ -219,6 +219,19 @@ static cJSON *series(int count) {
   return m;
 }
 #define SAVED "\"a\":{\"_id\":\"a\",\"type\":\"series\",\"removed\":false,\"name\":\"Alpha\"}"
+static void test_status(void) {
+  reset("{" SAVED "}");
+  cJSON *item = lib_get("a");
+  assert(eligible(item));
+  assert(nm_status_choose(item, NM_HOLD, 100) && !eligible(item));
+  assert(nm_status_choose(item, NM_DROPPED, 200) && !eligible(item));
+  show();
+  assert(!C->count && !calls);
+  key(K_BACK);
+  assert(nm_status_choose(item, NM_PLAN, 300) && eligible(item));
+  assert(nm_status_choose(item, NM_WATCHING, 400) && eligible(item));
+  assert(nm_status_choose(item, NM_COMPLETED, 500) && eligible(item));
+}
 static void test_agenda(void) {
   reset(
       "{" SAVED ","
@@ -357,6 +370,7 @@ static void test_limits(void) {
 }
 int main(void) {
   test_dates();
+  test_status();
   test_agenda();
   test_scope();
   test_limits();

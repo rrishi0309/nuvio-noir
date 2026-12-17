@@ -48,6 +48,9 @@ cJSON *sb_addons_account(void) { return store_node("addons"); }
 void sync_home_changed(void) { assert(0); }
 int nv_home_items_ok(const cJSON *items) { (void)items; return 0; }
 int http_origin(const char *url, HttpOrigin *out) { (void)url; (void)out; assert(0); return 0; }
+void sb_manifest_health(const char *url, int st, int ok, double elapsed) {
+  (void)url; (void)st; (void)ok; (void)elapsed;
+}
 unsigned net_get_bg(const char *url, int ms, NetCb cb, void *ud) {
   (void)url; (void)ms; (void)cb; (void)ud;
   assert(0);
@@ -169,10 +172,18 @@ static void profile_credentials(void) {
   store_set("nvTmdbValidated", "profile-one");
   store_set_node("seriesTrackPrefs", cJSON_Parse("[{\"key\":\"series:tt1\",\"audio\":\"jpn\"}]"));
   store_set("rememberSeriesTracks", "false");
+  store_set("episodeGuide", "fixture");
+  store_set("sceneMarks", "my scenes");
+  store_set("homeRows", "my home");
+  store_set("savedCollections", "my collections");
+  store_set("remoteGreen", "sleep");
+  store_set("liveRows", "my channels");
   unsigned stale = count;
   nv_use_tmdb_key();
   nv_profile_select(2);
   assert(!store_node("seriesTrackPrefs") && !store_node("rememberSeriesTracks"));
+  assert(!store_node("savedCollections") && !store_node("remoteGreen"));
+  assert(!store_node("episodeGuide") && !store_node("sceneMarks") && !store_node("homeRows") && !store_node("liveRows"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvTmdbValidated", NULL));
   req = addon_pull(2, 1); /* the new profile gets its own ten-minute throttle */
   reply(stale, 200, credential);
@@ -193,6 +204,9 @@ static void profile_credentials(void) {
   assert(!strcmp(store_get("nvTmdbValidated", ""), "profile-one") && !imported);
   assert(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1);
   assert(!strcmp(store_get("rememberSeriesTracks", ""), "false"));
+  assert(!strcmp(store_get("episodeGuide", ""), "fixture") && !strcmp(store_get("sceneMarks", ""), "my scenes"));
+  assert(!strcmp(store_get("savedCollections", ""), "my collections") && !strcmp(store_get("remoteGreen", ""), "sleep"));
+  assert(!strcmp(store_get("homeRows", ""), "my home") && !strcmp(store_get("liveRows", ""), "my channels"));
   reply(addon_pull(1, 1), 200, credential);
   assert(imported);
   acct_begin_add();

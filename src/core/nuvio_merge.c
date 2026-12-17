@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/time.h>
 #include <time.h>
 
@@ -428,10 +429,79 @@ static void lib_key(char *out, size_t cap, const char *id, const char *type) {
   snprintf(out, cap, "%s\n%s", type, id);
 }
 
+/* NuvioTVSmart 1.6.2 libraryStatusRules / savedLibrarySyncService.
+   The status clock is independent of both added_at and the local record's _mtime. */
+static const char *const statusWire[NM_STATUS_COUNT] = { "", "watching", "plantowatch", "hold", "completed", "dropped" };
+static NmStatus parse_status(const char *s) {
+  for (int i = NM_WATCHING; i < NM_STATUS_COUNT; i++)
+    if (!strcasecmp(s, statusWire[i]))
+      return (NmStatus)i;
+  return NM_UNSET;
+}
+NmStatus nm_status(const cJSON *item) {
+  NmStatus status = parse_status(js_str(item, NM_STATUS, ""));
+  return status ? status : NM_PLAN;
+}
+int nm_status_allowed(const char *type, NmStatus status) {
+  if (status <= NM_UNSET || status >= NM_STATUS_COUNT)
+    return 0;
+  if (!strcmp(type, "movie"))
+    return status != NM_WATCHING && status != NM_HOLD;
+  return !strcmp(type, "series") || !strcmp(type, "anime");
+}
+int nm_status_choose(cJSON *item, NmStatus status, double at) {
+  if (!nm_status_allowed(js_str(item, "type", ""), status) || js_bool(item, "removed", 1) ||
+      js_bool(item, "temp", 0) || !(at > 0))
+    return 0;
+  double prev = js_num(item, NM_STATUS_AT, 0);
+  if (at <= prev)
+    at = prev + 1;
+  set_s(item, NM_STATUS, statusWire[status]);
+  set_n(item, NM_STATUS_AT, at);
+  set_n(item, NM_LIBRARY_EDIT, at);
+  return 1;
+}
+int nm_status_activity(cJSON *item, double at, int finished) {
+  NmStatus current = nm_status(item), next = finished ? NM_COMPLETED : NM_WATCHING;
+  double prev = js_num(item, NM_STATUS_AT, 0);
+  if (current == next || at < prev || (at == prev && !(current == NM_WATCHING && finished)))
+    return 0;
+  return nm_status_choose(item, next, at);
+}
+
+/* A status edit is a per-item upsert. Copy the current server metadata instead of
+   replacing fields this client does not display with empty defaults. */
+static cJSON *library_row(const cJSON *it, const cJSON *row, double edit) {
+  cJSON *r = cJSON_CreateObject();
+  const char *type = js_str(it, "type", "movie");
+  cJSON_AddStringToObject(r, "content_id", js_str(it, "_id", ""));
+  cJSON_AddStringToObject(r, "content_type", type);
+  cJSON_AddStringToObject(r, "name", js_str(row, "name", js_str(it, "name", "")));
+  nullable_string(r, "poster", js_str(row, "poster", js_str(it, "poster", "")));
+  cJSON_AddStringToObject(r, "poster_shape", js_str(row, "poster_shape", !strcmp(type, "tv") ? "SQUARE" : "POSTER"));
+  nullable_string(r, "background", js_str(row, "background", js_str(it, "background", "")));
+  nullable_string(r, "description", js_str(row, "description", ""));
+  nullable_string(r, "release_info", js_str(row, "release_info", js_str(it, "year", "")));
+  double rating = js_numstr(row, "imdb_rating", js_numstr(it, "imdbRating", 0));
+  if (rating > 0 && rating <= 10)
+    cJSON_AddNumberToObject(r, "imdb_rating", rating);
+  else
+    cJSON_AddNullToObject(r, "imdb_rating");
+  const cJSON *genres = js_arr(row, "genres");
+  cJSON_AddItemToObject(r, "genres", genres ? cJSON_Duplicate(genres, 1) : cJSON_CreateArray());
+  nullable_string(r, "addon_base_url", js_str(row, "addon_base_url", ""));
+  double added = t_of(row, "added_at");
+  cJSON_AddNumberToObject(r, "added_at", added > 0 ? added : js_num(it, "nvAddedAt", edit));
+  NmStatus status = parse_status(js_str(it, NM_STATUS, ""));
+  if (status) {
+    cJSON_AddStringToObject(r, "status", statusWire[status]);
+    cJSON_AddNumberToObject(r, "status_updated_at", js_num(it, NM_STATUS_AT, 0));
+  }
+  return r;
+}
 static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
   const NmIn *in = c->in;
   NmOut *o = c->out;
-  Writes adds = { "sync_push_library_items", NM_LIBRARY_EDIT, "p_items", 500, 0, NULL, NULL };
   Writes deletes = { "sync_delete_library_items", NM_LIBRARY_EDIT, "p_keys", 500, 0, NULL, NULL };
   const cJSON *row;
   cJSON *it;
@@ -457,7 +527,9 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
     if (l && strcmp(type, js_str(l, "type", "movie")))
       continue; /* the local library has one record per ID; edits still belong to its exact type */
     double edit = js_num(l, NM_LIBRARY_EDIT, 0), added = t_of(row, "added_at");
-    if (edit < 0 && -edit > added && !strcmp(type, js_str(l, "type", ""))) {
+    NmStatus status = parse_status(js_str(row, "status", ""));
+    double remoteAt = status ? js_numstr(row, "status_updated_at", 0) : 0;
+    if (edit < 0 && -edit > remoteAt && -edit > added && !strcmp(type, js_str(l, "type", ""))) {
       if (!in->libCapped) {
         cJSON *key = cJSON_CreateObject();
         cJSON_AddStringToObject(key, "content_id", id);
@@ -468,7 +540,16 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
     }
     if (!l)
       l = ensure_item(c, id, type, js_str(row, "name", ""));
-    if (edit && !strcmp(type, js_str(l, "type", ""))) {
+    double localAt = js_num(l, NM_STATUS_AT, 0);
+    if (status && (remoteAt > localAt || (remoteAt == localAt && !edit) || !parse_status(js_str(l, NM_STATUS, ""))) &&
+        (status != nm_status(l) || remoteAt != localAt || !fld(l, NM_STATUS))) {
+      set_s(l, NM_STATUS, statusWire[status]);
+      set_n(l, NM_STATUS_AT, remoteAt);
+      mark(c, l);
+    }
+    int pending = edit > 0 && localAt > 0 && (!status || localAt > remoteAt ||
+                  (localAt == remoteAt && status != nm_status(l)));
+    if (edit && !pending) {
       cJSON_DeleteItemFromObjectCaseSensitive(l, NM_LIBRARY_EDIT);
       mark(c, l);
     }
@@ -485,7 +566,16 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
         mark(c, l);
       }
     }
-    if (item_mtime(l) <= 0) {
+    double rating = js_numstr(row, "imdb_rating", 0);
+    if (rating > 0 && rating <= 10 && rating != js_numstr(l, "imdbRating", 0)) {
+      set_n(l, "imdbRating", rating);
+      mark(c, l);
+    }
+    if (added > 0 && js_num(l, "nvAddedAt", 0) != added) {
+      set_n(l, "nvAddedAt", added);
+      mark(c, l);
+    }
+    if (item_mtime(l) <= 0 && added > 0) {
       char iso[40];
       nm_ms_iso(added, iso, sizeof iso);
       set_s(l, "_mtime", iso);
@@ -511,27 +601,33 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
       if (known) {
         set_b(it, "removed", 1);
         mark(c, it);
-      } else if (edit > 0 && strcmp(type, "other")) {
-        cJSON *r = cJSON_CreateObject();
-        cJSON_AddStringToObject(r, "content_id", id);
-        cJSON_AddStringToObject(r, "content_type", type);
-        cJSON_AddStringToObject(r, "name", js_str(it, "name", ""));
-        nullable_string(r, "poster", js_str(it, "poster", ""));
-        cJSON_AddStringToObject(r, "poster_shape", "POSTER");
-        nullable_string(r, "background", js_str(it, "background", ""));
-        cJSON_AddNullToObject(r, "description");
-        nullable_string(r, "release_info", js_str(it, "year", ""));
-        cJSON_AddNullToObject(r, "imdb_rating");
-        cJSON_AddArrayToObject(r, "genres");
-        cJSON_AddNullToObject(r, "addon_base_url");
-        cJSON_AddNumberToObject(r, "added_at", edit);
-        add_write(c, &adds, r, id, NULL, edit, seen, NULL);
       }
     }
   }
   keep_seen(o, o->libIds, in->prevIds, &present, in->libCapped || !cJSON_IsArray(in->rLib));
   map_free(&present);
   flush_writes(c, &deletes);
+}
+
+static void push_library(Cx *c, Map *remote) {
+  if (c->in->libCapped || !cJSON_IsArray(c->in->rLib))
+    return;
+  Writes adds = { "sync_push_library_items", NM_LIBRARY_EDIT, "p_items", 500, 0, NULL, NULL };
+  const cJSON *it;
+  cJSON_ArrayForEach(it, c->in->lib) {
+    double edit = js_num(it, NM_LIBRARY_EDIT, 0);
+    if (edit <= 0 || js_bool(it, "removed", 1) || js_bool(it, "temp", 0))
+      continue;
+    const char *id = js_str(it, "_id", ""), *type = js_str(it, "type", "movie");
+    if (!*id || !strcmp(type, "other"))
+      continue;
+    const cJSON *row = map_get(remote, id);
+    if (row && strcmp(type, js_str(row, "content_type", "movie")))
+      row = NULL;
+    char seen[300];
+    lib_key(seen, sizeof seen, id, type);
+    add_write(c, &adds, library_row(it, row, edit), id, NULL, edit, row ? NULL : seen, NULL);
+  }
   flush_writes(c, &adds);
 }
 
@@ -555,14 +651,52 @@ static void prog_identity(const cJSON *row, char *key, size_t cap) {
   int isEp = episode_coords(row, "season", "episode", &se, &ep);
   prog_key(js_str(row, "content_id", ""), isEp, se, ep, key, cap);
 }
-static void merge_prog(Cx *c) {
+/* A watched event may arrive before or after its progress clear. Compare the
+   playback clocks, never the upload time, and match an episode by coordinates. */
+static double completed_at(Map *finished, const char *id, const char *key) {
+  double root = t_of(map_get(finished, id), "watched_at");
+  double episode = t_of(map_get(finished, key), "watched_at");
+  return root > episode ? root : episode;
+}
+static void merge_prog(Cx *c, Map *saved) {
   const NmIn *in = c->in;
   Writes adds = { "sync_push_watch_progress", NM_PROGRESS_EDIT, "p_entries", NM_PROGRESS_WRITE_LIMIT, 0, NULL, NULL };
   Writes deletes = { "sync_delete_watch_progress", NM_PROGRESS_EDIT, "p_keys", NM_PROGRESS_WRITE_LIMIT, 0, NULL, NULL };
   const cJSON *row;
   cJSON *it, *keys = c->out->pKeys, *lookupKeys = cJSON_CreateArray();
   unsigned n = (unsigned)cJSON_GetArraySize(in->rProg);
-  Map newest, logical, seen, server, deleted;
+  Map newest, logical, seen, server, deleted, finished, activity;
+  map_init(&finished, (unsigned)cJSON_GetArraySize(in->rWat));
+  map_init(&activity, (unsigned)cJSON_GetArraySize(in->rWat));
+  cJSON_ArrayForEach(row, in->rWat) {
+    const char *id = js_str(row, "content_id", "");
+    double at = t_of(row, "watched_at");
+    if (!*id || !(at > 0))
+      continue;
+    int se = -1, ep = -1;
+    int isEp = episode_coords(row, "season", "episode", &se, &ep);
+    char key[260], local[32];
+    if (isEp)
+      snprintf(local, sizeof local, "%d:%d", se, ep);
+    else if (cJSON_IsNumber(fld(row, "season")) || cJSON_IsNumber(fld(row, "episode")))
+      continue;
+    else
+      snprintf(local, sizeof local, "%s", NM_WATCHED_TITLE);
+    const cJSON *l = map_get(&c->items, id);
+    if (js_num(js_obj(l, NM_WATCHED_EDITS), local, 0) < -at)
+      continue;
+    prog_key(id, isEp, se, ep, key, sizeof key);
+    if (at > t_of(map_get(&finished, key), "watched_at")) {
+      cJSON *k = cJSON_CreateString(key);
+      if (cJSON_AddItemToArray(lookupKeys, k))
+        map_put(&finished, k->valuestring, (void *)row);
+      else
+        cJSON_Delete(k);
+    }
+    double last = t_of(map_get(&activity, id), "watched_at");
+    if (at > last || (at == last && !isEp))
+      map_put(&activity, id, (void *)row);
+  }
   map_init(&newest, n);
   map_init(&logical, n);
   map_init(&server, n);
@@ -641,7 +775,14 @@ static void merge_prog(Cx *c) {
                             (*storedKey && map_get(&deleted, storedKey));
     if (!remote && in->progCapped && !explicitlyDeleted)
       continue; /* other absent keys may be on a page we did not reach */
-    if (!remote && (explicitlyDeleted || ((!isSeries || isEp) && map_get(&seen, key)) ||
+    double done = completed_at(&finished, id, key);
+    /* A late watch mark can arrive in the same pull as the disappearance
+       of its old position. Once observed it must not mask later removals. */
+    int marked = isEp && done > t_of(map_get(&finished, id), "watched_at")
+                   ? eps_has(s, se, ep) : js_num(s, "timesWatched", 0) > 0;
+    int rewatch = done > 0 && js_num(s, "timeOffset", 0) > 0 &&
+                  (stamp > done || (!marked && !explicitlyDeleted && t_of(s, "lastWatched") > done));
+    if (!remote && !rewatch && (explicitlyDeleted || ((!isSeries || isEp) && map_get(&seen, key)) ||
                     (*storedKey && map_get(&seen, storedKey)) || (!in->prevP && !stamp))) {
       if (stamp)
         cJSON_DeleteItemFromObjectCaseSensitive(it, NM_PROGRESS_EDIT);
@@ -660,7 +801,7 @@ static void merge_prog(Cx *c) {
       continue; /* a series video with no reliable coordinates stays local */
     double edit = stamp < 0 ? -stamp : stamp, dur = js_num(s, "duration", 0);
     if ((dur > 0 && dur < 60000) || (stamp < 0 && !remote) ||
-        (remote && prog_conflict_t(remote) >= edit)) {
+        (stamp > 0 && done >= edit) || (remote && (stamp > 0 ? prog_t(remote) : prog_conflict_t(remote)) >= edit)) {
       cJSON_DeleteItemFromObjectCaseSensitive(it, NM_PROGRESS_EDIT);
       mark(c, it);
       continue;
@@ -736,6 +877,58 @@ static void merge_prog(Cx *c) {
       set_s(l, "_mtime", iso);
     mark(c, l);
   }
+  cJSON_ArrayForEach(it, in->lib) {
+    const char *id = js_str(it, "_id", "");
+    cJSON *state = cJSON_GetObjectItemCaseSensitive(it, "state");
+    const cJSON *watched = map_get(&activity, id);
+    double last = t_of(state, "lastWatched"), at = t_of(watched, "watched_at");
+    double pos = js_num(state, "timeOffset", 0), duration = js_num(state, "duration", 0);
+    double root = t_of(map_get(&finished, id), "watched_at");
+    if (root > 0 && root >= last && root >= js_num(it, NM_PROGRESS_EDIT, 0) && *js_str(state, "video_id", "")) {
+      /* A whole-title completion must not seed an Up next recommendation. */
+      char iso[40];
+      nm_ms_iso(root, iso, sizeof iso);
+      set_s(state, "lastWatched", iso);
+      set_s(state, "video_id", "");
+      set_progress_identity(state, "", -1, -1);
+      set_n(state, "timeOffset", 0);
+      mark(c, it);
+      pos = 0;
+    } else if (at && pos > 0 && at >= last) {
+      int se = -1, ep = -1;
+      int isEp = episode_coords(state, "nvSeason", "nvEpisode", &se, &ep) ||
+                 vid_se(id, js_str(state, "video_id", ""), &se, &ep);
+      char key[260];
+      prog_key(id, isEp, se, ep, key, sizeof key);
+      double done = completed_at(&finished, id, key);
+      if (done > 0 && done >= last && done >= js_num(it, NM_PROGRESS_EDIT, 0)) {
+        char iso[40];
+        nm_ms_iso(done, iso, sizeof iso);
+        set_n(state, "timeOffset", 0);
+        set_s(state, "lastWatched", iso);
+        mark(c, it);
+        pos = 0;
+      }
+    }
+    const cJSON *membership = map_get(saved, id);
+    if (!membership || strcmp(js_str(membership, "content_type", "movie"), js_str(it, "type", "")) ||
+        in->libCapped || in->progDeltaIncomplete || in->watCapped ||
+        !cJSON_IsArray(in->rWat) || !cJSON_IsArray(in->rProg))
+      continue;
+    /* Only observed activity can create a write. A cached badge or a saved
+       title by itself is never evidence of a new play. */
+    if (pos > 0 && last > at && prog_t(map_get(&newest, id)) == last) {
+      int movie = !strcmp(js_str(it, "type", ""), "movie");
+      /* Match lib_progress: a last save during the finale's credits isn't a rewatch. */
+      int nearEnd = duration > 0 && pos >= duration * 0.9;
+      if ((movie || !nearEnd) && nm_status_activity(it, last, movie && nearEnd))
+        mark(c, it);
+    } else if (at > 0 && (pos <= 0 || at >= last) &&
+               nm_status_activity(it, at, !cJSON_IsNumber(fld(watched, "episode"))))
+      mark(c, it);
+  }
+  map_free(&activity);
+  map_free(&finished);
   /* Retire authoritative deletes even when other absences remain ambiguous. */
   const cJSON *previous;
   cJSON_ArrayForEach(previous, in->prevP)
@@ -945,6 +1138,33 @@ static int remember(cJSON *history, Map *seen, const char *key) {
   return 1;
 }
 
+/* Library events from older servers can lack the new fields. Keep the
+   snapshot's metadata for the next status upsert, and use the freshest clock. */
+static cJSON *library_delta(const cJSON *snapshot, const cJSON *event) {
+  cJSON *merged = cJSON_Duplicate(event, 1);
+  if (!merged)
+    return NULL;
+  int keep = parse_status(js_str(snapshot, "status", "")) &&
+             (!parse_status(js_str(event, "status", "")) ||
+              js_numstr(snapshot, "status_updated_at", 0) > js_numstr(event, "status_updated_at", 0));
+  if (keep) {
+    cJSON_DeleteItemFromObjectCaseSensitive(merged, "status");
+    cJSON_DeleteItemFromObjectCaseSensitive(merged, "status_updated_at");
+  }
+  const cJSON *field;
+  cJSON_ArrayForEach(field, snapshot) {
+    if (!field->string || fld(merged, field->string))
+      continue;
+    cJSON *copy = cJSON_Duplicate(field, 1);
+    if (!cJSON_AddItemToObject(merged, field->string, copy)) {
+      cJSON_Delete(copy);
+      cJSON_Delete(merged);
+      return NULL;
+    }
+  }
+  return merged;
+}
+
 cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const cJSON *events, cJSON *history,
                           cJSON *acknowledgedDeletes, cJSON *deleted) {
   Map latest, seen, acknowledged;
@@ -995,7 +1215,23 @@ cJSON *nm_reconcile_delta(NmCollection collection, const cJSON *snapshot, const 
     if (map_get(&latest, key)) {
       if (map_get(&acknowledged, key))
         continue;
-      int removed = deleted && !strcmp(js_str(map_get(&latest, key), "operation", ""), "delete");
+      const cJSON *event = map_get(&latest, key);
+      int upsert = !strcmp(js_str(event, "operation", ""), "upsert");
+      if (upsert && collection == NM_LIBRARY) {
+        cJSON *merged = library_delta(row, event);
+        if (!cJSON_AddItemToArray(rows, merged)) {
+          cJSON_Delete(merged);
+          goto fail;
+        }
+        /* Keep the existing key storage alive and suppress the sparse copy. */
+        cJSON *k = cJSON_CreateString(key);
+        if (!cJSON_AddItemToArray(keys, k)) {
+          cJSON_Delete(k);
+          goto fail;
+        }
+        map_put(&latest, k->valuestring, merged);
+      }
+      int removed = deleted && !upsert;
       sync_key(collection, row, 0, key, sizeof key);
       if (removed)
         cJSON_AddItemToArray(deleted, cJSON_CreateString(key));
@@ -1075,8 +1311,9 @@ void nm_merge(const NmIn *in, NmOut *o) {
   map_init(&prevIds, in->prevIds ? (unsigned)cJSON_GetArraySize(in->prevIds) : 8);
   set_of(&prevIds, in->prevIds);
   merge_lib(&c, &remote, &prevIds);
-  merge_prog(&c);
+  merge_prog(&c, &remote);
   merge_watched(&c);
+  push_library(&c, &remote);
   map_free(&remote);
   map_free(&prevIds);
   map_free(&c.items);

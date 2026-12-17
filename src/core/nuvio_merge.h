@@ -6,6 +6,16 @@
 #include "cJSON.h"
 
 #define NM_LIBRARY_EDIT "nvLibraryEdit"
+#define NM_STATUS "nvStatus"
+#define NM_STATUS_AT "nvStatusAt"
+typedef enum {
+  NM_UNSET, NM_WATCHING, NM_PLAN, NM_HOLD, NM_COMPLETED, NM_DROPPED, NM_STATUS_COUNT
+} NmStatus;
+NmStatus nm_status(const cJSON *item);
+int nm_status_allowed(const char *type, NmStatus status);
+int nm_status_choose(cJSON *item, NmStatus status, double at);
+int nm_status_activity(cJSON *item, double at, int finished);
+
 #define NM_PROGRESS_EDIT "nvProgressEdit"
 #define NM_PROGRESS_PULL_LIMIT 200
 #define NM_PROGRESS_WRITE_LIMIT 50

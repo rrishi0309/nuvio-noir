@@ -2,8 +2,8 @@
    the user's own key (added from the phone: the TV keyboard is no place for 32 characters). Cinemeta is
    English only. One find + one details call per title (+ one per season for a series' page), kept 3 days
    on disk so a title costs nothing the second time. What TMDB has no translation for stays empty: the
-   English stays. English UI = no lookups, but for anime IMDb
-   ids (known to the AniList map): their English logo only.
+   English stays. The English UI only requests translations for anime logos. Movie credit-scene
+   keywords are independent of the language and use the shared TMDB request cache.
 
    Everything here is for the main thread and never blocks: a lookup that is not known yet is queued for
    the workers and answered by a later frame (draw code reads tmdb_loc() every frame; nothing here does
@@ -11,6 +11,20 @@
 #ifndef SB_TMDB_H
 #define SB_TMDB_H
 #include "cJSON.h"
+#include <string.h>
+
+static inline int tmdb_imdb_id(const char *id) {
+  if (!id || strncmp(id, "tt", 2))
+    return 0;
+  size_t digits = strspn(id + 2, "0123456789");
+  return digits >= 5 && digits <= 10 && !id[2 + digits];
+}
+
+/* Movie IMDb id only. Nonblocking, including with an English UI. UNKNOWN includes pending,
+   missing and failed requests. NONE means a valid keyword list has no stinger tag. */
+enum { TMDB_STINGER_UNKNOWN = -1, TMDB_STINGER_NONE = 0, TMDB_STINGER_MID = 1, TMDB_STINGER_POST = 2 };
+int tmdb_stingers(const char *id);
+const char *tmdb_stinger_label(int flags);
 
 typedef struct {
   int s, e;

@@ -6,7 +6,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 export OUT="${OUT:-$ROOT/build}"; mkdir -p "$OUT"
-TESTS="addons best/first.sh best/lang.sh best/rank.sh best/early.sh best/tags.sh calendar catalog collections diag dts/sound.sh fmtfacts httpd i18n interface layout luna mkvidx net nuvio playpolicy presentation rdpar recs reltime seekpreview seriesprefs stallwatch stprof streamid streams subs tizen-alt updinst upnext webos-ime webos-video"
+TESTS="addons best/first.sh best/lang.sh best/rank.sh best/early.sh best/tags.sh calendar catalog collections diag dialogue dts/sound.sh fmtfacts gfxnest guide httpd i18n interface layout loadwatch luna mkvidx net nuvio party playpolicy playtools presentation rdpar realtime recs reltime seekpreview seriesprefs stallwatch stprof streamid streams subs tizen-alt updinst upnext webos-ime webos-video"
 failed=""
 for t in $TESTS; do
   case " ${SKIP:-} " in *" $t "*) echo "== $t: skipped"; continue;; esac

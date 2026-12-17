@@ -26,6 +26,9 @@ static int dirty;
 #define SAVE_WAIT_MS 1500u
 #define SAVE_RETRY_MAX_MS 60000u
 static Uint32 dirtyAt, saveWait;
+static Uint32 cleanupAt;
+static int cleanupWanted, cleanupTries;
+static void cleanup_copies(int force);
 static unsigned saveSerial; /* main thread: edits after this snapshot still need saving */
 static int save_needed(int wait, char **snapshot);
 
@@ -125,6 +128,7 @@ static int set_aside(void) {
   return 1;
 }
 void store_init(const char *dataDir) {
+  cleanupWanted = cleanupTries = 0;
   save_needed(1, NULL); /* retire the previous store's snapshot before changing its path */
   saveWait = SAVE_WAIT_MS;
   snprintf(dir, sizeof dir, "%s", dataDir);
@@ -623,15 +627,19 @@ static int save_needed(int wait, char **snapshot) {
   return dirty;
 }
 int store_flush(void) {
-  if (!dirty)
+  if (!dirty) {
+    cleanup_copies(1);
     return 1;
+  }
   if (noSave && set_aside())
     noSave = 0;
   if (noSave)
     return 0; /* (still dirty: the unreadable state.json stays as it is) */
   char *t = NULL;
-  if (!save_needed(1, &t))
+  if (!save_needed(1, &t)) {
+    cleanup_copies(1);
     return 1;
+  }
   if (!t)
     t = cJSON_PrintUnformatted(root);
   int ok = t && write_state(t);
@@ -642,23 +650,43 @@ int store_flush(void) {
   }
   dirty = 0;
   saveWait = SAVE_WAIT_MS;
+  cleanup_copies(1);
   return 1;
 }
-/* a sign-out: the old copies of state.json (.bak, .corrupt, .unreadable) still hold the account's sign-in key, so they
-   go too. Called after the flush: state.json no longer has the key, and the .bak the next start makes from it has none */
+/* The main file must be current before retiring recovery copies. The writer
+   reports completion through save_needed(), on the main thread. */
 void store_forget_copies(void) {
+  cleanupWanted = 1;
+  cleanupTries = 0;
+  cleanup_copies(1);
+}
+static void cleanup_copies(int force) {
+  if (!cleanupWanted || dirty || noSave)
+    return;
+  Uint32 now = SDL_GetTicks();
+  if (!force && cleanupTries && now - cleanupAt < 5000)
+    return;
+  cleanupAt = now;
+  cleanupWanted = 0;
   static const char *const ext[] = { ".bak", ".corrupt", ".unreadable" };
   for (unsigned i = 0; i < sizeof ext / sizeof *ext; i++) {
     char p[1160];
     snprintf(p, sizeof p, "%s%s", path, ext[i]);
-    remove(p);
+    if (remove(p) != 0 && errno != ENOENT)
+      cleanupWanted = 1;
+  }
+  if (cleanupWanted && ++cleanupTries >= 12) {
+    cleanupWanted = 0;
+    fprintf(stderr, "[store] failed to remove old state after sign-out\n");
   }
 }
 /* while running, the state is printed here and written by the writer thread (the file is a few hundred KB with a
    library); store_flush() at exit writes it at once */
 void store_pump(void) {
-  if (noSave || !save_needed(0, NULL) || SDL_GetTicks() - dirtyAt <= saveWait)
+  if (noSave || !save_needed(0, NULL) || SDL_GetTicks() - dirtyAt <= saveWait) {
+    cleanup_copies(0);
     return;
+  }
   char *t = cJSON_PrintUnformatted(root);
   if (t) {
     pthread_mutex_lock(&cwMu);
@@ -754,6 +782,37 @@ void store_scope_swap(const char *from, const char *to, const char *const *keys,
     }
   cJSON_Delete(in);
   touch();
+}
+int store_scope_remove(const char *scope, const char *key, int stremioProfile) {
+  if (!scope || !*scope || strspn(scope, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != strlen(scope))
+    return 0;
+  scope_wait();
+  char file[1200];
+  int n = snprintf(file, sizeof file, "%s/acct/%s.json", dir, scope);
+  if (n < 0 || (size_t)n >= sizeof file)
+    return 0;
+  int present;
+  cJSON *copy = load_json(file, &present);
+  if (!copy)
+    return !present;
+  if (stremioProfile) {
+    const cJSON *active = cJSON_GetObjectItemCaseSensitive(copy, "spProfile");
+    /* A Stremio account without extra profiles belongs to the main viewer. */
+    int owner = cJSON_IsString(active) ? atoi(active->valuestring) : 1;
+    if (owner != stremioProfile) {
+      cJSON_Delete(copy);
+      return 1;
+    }
+  }
+  int ok = 1;
+  if (cJSON_GetObjectItemCaseSensitive(copy, key)) {
+    cJSON_DeleteItemFromObjectCaseSensitive(copy, key);
+    char *data = cJSON_PrintUnformatted(copy);
+    ok = data && write_file(file, data, strlen(data), 1);
+    free(data);
+  }
+  cJSON_Delete(copy);
+  return ok;
 }
 void store_scope_forget(const char *prefix) {
   scopeSerial++;

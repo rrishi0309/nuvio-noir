@@ -36,6 +36,15 @@ static void audio_track(const cJSON *track, char *out, size_t cap) {
                          js_str(track, "channels", "");
   snprintf(out, cap, "%.24s %.16s %.8s", codec, immersive, channels);
 }
+/* A label such as "5.1 channels" is not a numeric Dolby Vision field. */
+static double dv_field(const cJSON *data, const char *key, double missing) {
+  const char *s = js_str(data, key, NULL);
+  if (!s)
+    return js_num(data, key, missing);
+  char *end;
+  double value = strtod(s, &end);
+  return end != s && !*end ? value : missing;
+}
 static void media_fields(const cJSON *e, const cJSON *hints, Stream *out) {
   const cJSON *data = js_obj(e, "streamData");
   const cJSON *media = js_obj(hints, "mediaInfo");
@@ -49,16 +58,26 @@ static void media_fields(const cJSON *e, const cJSON *hints, Stream *out) {
   const cJSON *video = media_track(js_obj(media, "video"), js_arr(media, "videoTracks"));
   const cJSON *audio = media_track(js_obj(media, "audio"), js_arr(media, "audioTracks"));
   const char *range = js_str(video, "dynamicRange", js_str(video, "hdr", ""));
-  double profile = js_num(video, "dvProfile", 0);
+  const cJSON *dvData = video ? video : js_obj(data, "parsedFile");
+  double profile = dv_field(dvData, "dvProfile", 0);
+  double level = dv_field(dvData, "dvLevel", 0);
+  double compat = dv_field(dvData, "dvCompatibilityId",
+                           dv_field(dvData, "dvCompatId", dv_field(dvData, "dvBlSignalCompatibilityId", -1)));
   const char *dv = profile == 5 ? "DV 5" : profile == 7 ? "DV 7" : profile == 8 ? "DV 8" :
                    profile == 8.1 ? "DV 8.1" : profile == 8.4 ? "DV 8.4" : "";
   double height = js_num(video, "height", 0);
   const char *res = height >= 2000 && height <= 4320 ? "2160p" : height >= 1400 && height < 2000 ? "1440p" :
                     height >= 1000 && height < 1400 ? "1080p" : height >= 700 && height < 1000 ? "720p" :
                     js_str(video, "resolution", "");
-  if (video)
-    snprintf(out->videoTrack, sizeof out->videoTrack, "%.24s %.24s %s %.12s",
-             js_str(video, "codec", ""), range, dv, res);
+  if (video || *dv) {
+    char lv[16] = "", id[16] = "";
+    if (level >= 1 && level <= 15 && (int)level == level)
+      snprintf(lv, sizeof lv, " L%d", (int)level);
+    if (compat >= 0 && compat <= 15 && (int)compat == compat)
+      snprintf(id, sizeof id, " CID%d", (int)compat);
+    snprintf(out->videoTrack, sizeof out->videoTrack, "%.24s %.24s %s%s%s %.12s",
+             js_str(video, "codec", ""), range, dv, lv, id, res);
+  }
   audio_track(audio, out->audioTrack, sizeof out->audioTrack);
   const cJSON *track;
   int n = 0;

@@ -4,6 +4,10 @@
 #include "core/app.h"
 #include "core/collections.h"
 extern Screen homeScreen, discScreen, libScreen, colScreen;
+void board_home_options(void); /* Settings: local overrides for this profile */
+void board_live_options(void);
+void board_live_changed(void);
+int board_channel_step(const char *id, int step, Item *out);
 int board_home_ready(void);
 int board_home_still(void); /* no pending spotlight slide, hero swap or billboard fade */
 int board_home_rows_ready(void); /* its first two rows have their cards (no billboard needed) */

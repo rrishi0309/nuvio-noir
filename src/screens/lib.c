@@ -1,11 +1,10 @@
-/* The Library, built for the couch: the focused title on top as on Home (its logo, its facts, two lines about it,
-   over its own backdrop), the categories and the sort as one row of round buttons (the focused one opens into a
-   pill with its name and count, the current category stays open on a quiet surface, the sort always shows its
-   order), and a grid of large posters under them, the focused row on top. */
+/* My List: saved titles, channel grid, profile status and time filters. */
 #include "screens/board.h"
 #include "screens/calendar.h"
 #include "screens/lib.h"
 #include "core/keys.h"
+#include "core/nuvio_merge.h"
+#include "core/reltime.h"
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/store.h"
@@ -23,26 +22,33 @@
 #include <time.h>
 #include <stddef.h>
 
-#define NF 6
+#define NF 7
+#define CHANNELS (NF - 1)
+#define SORTS 5
 #define NB (NF + 1) /* the categories, then the sort */
 #define COLS 5
-#define MAXSHOW 200
 #define LW 300.0f /* the posters */
-#define LH 450.0f
+#define LH (L.tab == CHANNELS ? LW : 450.0f)
 #define LSTEP 352.0f
-#define LROWH 486.0f
+#define LROWH (LH + 36.0f)
 #define GRID_X 62.0f
-#define GRID_TOP 300.0f
+#define GRID_TOP 336.0f
 #define ROW0_Y (GRID_TOP + 36)
 #define RAIL_X 48.0f
 #define RAIL_Y 212.0f
 #define PILL_H 60.0f /* as the top bar's */
-static const char *F_LB[NF] = { "All", "Movies", "Shows", "In progress", "Watched", "Not watched" };
-static const char *S_KEY[4] = { "added", "watched", "az", "year" };
-static const char *S_LB[4] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest" };
+static const char *F_LB[NF] = { "All", "Movies", "Shows", "In progress", "Watched", "Not watched", "Channels" };
+static const char *S_KEY[SORTS] = { "added", "watched", "az", "year", "imdb" };
+static const char *S_LB[SORTS] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest", "Highest IMDb rating" };
+static const char *const statusLabel[NM_STATUS_COUNT] = {
+  "All statuses", "Watching", "Plan to Watch", "On Hold", "Completed", "Dropped"
+};
+static const int limits[] = { 0, 90, 120, 150 };
+enum { FILTER_STATUS, FILTER_RUNTIME, CALENDAR };
 
 typedef struct {
   Item it;
+  NmStatus status;
   int year, cw, done, caught; /* caught: a series still going, every aired episode seen (with Continue) */
   double added, seen;
   float pct, left;
@@ -74,7 +80,10 @@ static struct {
   int *items;
   int n;
   int counts[NF];
-  int zone; /* 0 the rail, 1 the grid, 2 the calendar button */
+  int zone; /* 0 the rail, 1 the grid, 2 the header buttons */
+  int header, limit, nuvio, railPx;
+  NmStatus status;
+  unsigned scope;
   int tab, ri, idx;
   /* the rail: each button glides to its place, its label fades in as it opens; three pills (current, sort, focus) */
   float lw[NB];
@@ -119,7 +128,28 @@ static double iso_ms(const cJSON *v) {
   }
   return 0;
 }
+/* Keep compact facts even when a long series pushes an earlier title out of
+   the 40-entry metadata cache. Discard them with the profile. */
+static void read_metrics(Item *it) {
+  CatalogMetrics m;
+  const cJSON *meta = sb_meta_cached(it->type, it->id);
+  if (meta) {
+    catalog_metrics_read(&m, meta);
+    if (m.imdbScore > 0)
+      it->catalog.imdbScore = m.imdbScore;
+    if (m.runtime > 0)
+      it->catalog.runtime = m.runtime;
+  }
+}
 static void load(void) {
+  L.nuvio = acct_is_nuvio();
+  if (L.scope != store_scope_serial()) {
+    L.limit = L.tab = L.ri = L.idx = 0;
+    L.remAt = 0;
+    L.scope = store_scope_serial();
+    L.status = NM_UNSET;
+    L.header = CALENDAR;
+  }
   free(L.all);
   L.all = NULL;
   L.nall = 0;
@@ -130,15 +160,17 @@ static void load(void) {
   if (!cap)
     return;
   L.all = calloc(cap, sizeof *L.all);
+  if (!L.all)
+    return;
   const cJSON *x;
   cJSON_ArrayForEach(x, lib) {
-    if (js_bool(x, "removed", 0) || !js_str(x, "name", "")[0])
+    if (js_bool(x, "removed", 0) || js_bool(x, "temp", 0) || !js_str(x, "name", "")[0])
       continue;
     LibIt *o = &L.all[L.nall++];
     Item *it = &o->it;
     const cJSON *st = js_obj(x, "state");
     snprintf(it->id, sizeof it->id, "%s", js_str(x, "_id", ""));
-    snprintf(it->type, sizeof it->type, "%s", !strcmp(js_str(x, "type", ""), "series") ? "series" : "movie");
+    snprintf(it->type, sizeof it->type, "%s", js_str(x, "type", "movie"));
     snprintf(it->name, sizeof it->name, "%s", js_str(x, "name", ""));
     snprintf(it->poster, sizeof it->poster, "%s", js_str(x, "poster", ""));
     snprintf(it->background, sizeof it->background, "%s", js_str(x, "background", ""));
@@ -148,7 +180,13 @@ static void load(void) {
     o->year = atoi(js_str(x, "year", ""));
     if (!o->year)
       o->year = atoi(js_str(x, "releaseInfo", ""));
-    o->added = iso_ms(cJSON_GetObjectItemCaseSensitive(x, "_ctime"));
+    o->status = L.nuvio && nm_status_allowed(it->type, NM_PLAN) ? nm_status(x) : NM_UNSET;
+    catalog_metrics_read(&it->catalog, x);
+    read_metrics(it);
+    double duration = js_num(st, "duration", 0);
+    if (!it->catalog.runtime && duration >= 60000 && duration <= 86400000)
+      it->catalog.runtime = (short)ceil(duration / 60000);
+    o->added = js_num(x, "nvAddedAt", iso_ms(cJSON_GetObjectItemCaseSensitive(x, "_ctime")));
     if (!o->added)
       o->added = iso_ms(cJSON_GetObjectItemCaseSensitive(x, "_mtime"));
     o->seen = iso_ms(cJSON_GetObjectItemCaseSensitive(st, "lastWatched"));
@@ -162,17 +200,27 @@ static void load(void) {
     }
     o->done = lib_item_watched(it); /* (a series whose list left memory keeps its last answer: lib_item_watched) */
     o->caught = !o->done && lib_item_caught_up(it);
-    sb_poster_of(it, o->poster, sizeof o->poster);
+    if (!strcmp(it->type, "tv"))
+      snprintf(o->poster, sizeof o->poster, "%s", it->logo[0] ? it->logo : it->poster);
+    else
+      sb_poster_of(it, o->poster, sizeof o->poster);
   }
 }
 static int pass(const LibIt *o, int f) {
+  if (!strcmp(o->it.type, "tv") || f == CHANNELS)
+    return f == CHANNELS && !strcmp(o->it.type, "tv");
+  if (L.status && o->status != L.status)
+    return 0;
+  int runtime = o->it.catalog.runtime;
+  if (L.limit && (runtime <= 0 || runtime > limits[L.limit]))
+    return 0;
   switch (f) {
   case 0:
     return 1;
   case 1:
     return !strcmp(o->it.type, "movie");
   case 2:
-    return !strcmp(o->it.type, "series");
+    return !strcmp(o->it.type, "series") || !strcmp(o->it.type, "anime");
   case 3:
     return o->cw || o->caught;
   case 4:
@@ -183,7 +231,7 @@ static int pass(const LibIt *o, int f) {
 }
 static int sort_key(void) {
   const char *s = store_get("libSort", "added");
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < SORTS; i++)
     if (!strcmp(s, S_KEY[i]))
       return i;
   return 0;
@@ -194,6 +242,8 @@ static int cmp(const void *a, const void *b) {
   double d;
   if (g_sk == 2)
     return strcasecmp(x->it.name, y->it.name);
+  if (g_sk == 4 && x->it.catalog.imdbScore != y->it.catalog.imdbScore)
+    return x->it.catalog.imdbScore > y->it.catalog.imdbScore ? -1 : 1;
   if (g_sk == 3 && y->year != x->year)
     return y->year - x->year;
   if (g_sk == 1 && (d = y->seen - x->seen) != 0)
@@ -215,11 +265,13 @@ static void render(void) {
     snprintf(L.cnt[t], sizeof L.cnt[t], "%d", L.counts[t]);
   }
   int *tmp = malloc((L.nall ? L.nall : 1) * sizeof *tmp), m = 0;
+  if (!tmp)
+    return;
   for (int j = 0; j < L.nall; j++)
     if (pass(&L.all[j], L.tab))
       tmp[m++] = j;
   qsort(tmp, m, sizeof *tmp, cmp);
-  L.n = m < MAXSHOW ? m : MAXSHOW;
+  L.n = m;
   L.items = tmp;
   if (L.idx > L.n - 1)
     L.idx = L.n ? L.n - 1 : 0;
@@ -234,15 +286,24 @@ static const LibIt *at(int i) {
 
 /* ---- the rail ---- */
 static void rail_labels(void) {
-  for (int i = 0; i < NB; i++) {
-    if (i < NF) {
-      snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(F_LB[i]));
-      L.lw[i] = 28 + text_width(L.lbl[i], 26, 500, 0) + 10 + text_width(L.cnt[i], 26, 500, 0) + 28;
-    } else {
-      snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(S_LB[sort_key()]));
-      L.lw[i] = 24 + 30 + 10 + text_width(L.lbl[i], 26, 500, 0) + 28;
+  for (int i = 0; i < NB; i++)
+    snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(i < NF ? F_LB[i] : S_LB[sort_key()]));
+  for (L.railPx = 26; ; L.railPx--) {
+    float total = 16 * (NB - 1);
+    for (int i = 0; i < NB; i++) {
+      L.lw[i] = text_width(L.lbl[i], L.railPx, 500, 0) +
+                (i < NF ? 46 + text_width(L.cnt[i], L.railPx, 500, 0) : 82);
+      total += L.lw[i];
     }
-  } /* (the sort: its icon, then the order in words) */
+    if (total <= SB_W - 2 * RAIL_X)
+      break;
+    if (L.railPx == 18) {
+      float ratio = (SB_W - 2 * RAIL_X - 16 * (NB - 1)) / (total - 16 * (NB - 1));
+      for (int i = 0; i < NB; i++)
+        L.lw[i] *= ratio;
+      break;
+    }
+  }
 }
 static int is_open(int i) {
   (void)i;
@@ -323,7 +384,7 @@ static void paint(void) {
 } /* (a desktop's hover: the grid stays put) */
 static void enter(const void *p) {
   (void)p;
-  int keep = L.built && L.ver == lib_version();
+  int keep = L.built && L.ver == lib_version() && L.scope == store_scope_serial();
   if (!L.built)
     L.zone = 1; /* the first visit opens on the grid */
   L.built = 1;
@@ -365,7 +426,6 @@ int lib_warm(void) {
   int ok = 1;
   if (img_budget_mb() < 80) {
     const LibIt *o = at(0);
-    if (o)
     return !o || sb_meta_cached(o->it.type, o->it.id) != NULL;
   } /* a small picture budget: the data only (see board_warm) */
   for (int i = 0; i < COLS * 2 && i < L.n; i++) {
@@ -399,8 +459,108 @@ static const Item *focused(void) {
   const LibIt *o = L.zone == 1 ? at(L.idx) : NULL;
   return o ? &o->it : NULL;
 }
+/* Keep an identity, never a pointer into a library that can change while the chooser is open. */
+static Screen chooser;
+static struct {
+  char id[64], type[16], title[256];
+  unsigned scope;
+  Scr screen;
+  NmStatus choices[NM_STATUS_COUNT], current;
+  int n, pos;
+} picker;
+static void status_close(int a, int b) {
+  (void)a;
+  (void)b;
+  if (app_overlay == &chooser)
+    app_overlay = NULL;
+}
+static int status_valid(void) {
+  if (app_overlay == &chooser && store_scope_serial() == picker.scope && SCR == picker.screen &&
+      acct_is_nuvio() && lib_has(picker.id) && !strcmp(picker.type, js_str(lib_get(picker.id), "type", "")))
+    return 1;
+  status_close(0, 0);
+  return 0;
+}
+static void status_hover(int i, int b) {
+  (void)b;
+  if (i >= 0 && i < picker.n)
+    picker.pos = i;
+}
+static void status_apply(int i, int b) {
+  (void)b;
+  if (!status_valid() || i < 0 || i >= picker.n)
+    return;
+  cJSON *item = lib_get(picker.id);
+  NmStatus status = picker.choices[i];
+  status_close(0, 0);
+  if (nm_status_choose(item, status, nm_now_ms())) {
+    lib_save(item);
+    toast(T(statusLabel[status]), 1600, NULL);
+  }
+}
+static int status_key(int k) {
+  if (!status_valid())
+    return 1;
+  if (k == K_BACK)
+    status_close(0, 0);
+  else if (k == K_OK)
+    status_apply(picker.pos, 0);
+  else if (k == K_UP && picker.pos > 0)
+    picker.pos--;
+  else if (k == K_DOWN && picker.pos + 1 < picker.n)
+    picker.pos++;
+  return 1;
+}
+static void status_draw(void) {
+  if (!status_valid())
+    return;
+  int rtl = app_rtl();
+  float w = 750, h = 172 + picker.n * 78, x = (SB_W - w) / 2, y = (SB_H - h) / 2;
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(168));
+  hit_act(0, 0, SB_W, SB_H, status_close, 0, 0);
+  gfx_rrect(x, y, w, h, 36, RGB(28, 28, 30));
+  hit_shield(x, y, w, h);
+  float tx = rtl ? x + w - 52 : x + 52;
+  text_draw(T("List status"), tx, y + 28, 36, 600, WHITE_A(255), 0, w - 104, ALIGN_START);
+  text_draw(picker.title, tx, y + 82, 26, 400, WHITE_A(195), 0, w - 104, ALIGN_START);
+  for (int i = 0; i < picker.n; i++) {
+    float top = y + 136 + i * 78;
+    int focus = i == picker.pos;
+    uint32_t ink = focus ? RGB(20, 20, 20) : WHITE_A(240);
+    if (focus)
+      gfx_rrect(x + 24, top, w - 48, 70, 35, WHITE_A(245));
+    text_draw(T(statusLabel[picker.choices[i]]), tx, top + 35 - text_line_height(28) / 2,
+              28, 500, ink, 0, w - 170, ALIGN_START);
+    if (picker.choices[i] == picker.current)
+      icon_draw("check", rtl ? x + 52 : x + w - 84, top + 19, 32, ink);
+    hit_add(x + 24, top, w - 48, 70, status_hover, status_apply, i, 0);
+  }
+}
+static Screen chooser = { .key = status_key, .draw = status_draw, .instantClose = 1 };
+void lib_status_show(const Item *it) {
+  if (!it || app_overlay || !acct_is_nuvio() || !lib_has(it->id) || !nm_status_allowed(it->type, NM_PLAN))
+    return;
+  memset(&picker, 0, sizeof picker);
+  picker.scope = store_scope_serial();
+  picker.screen = SCR;
+  snprintf(picker.id, sizeof picker.id, "%s", it->id);
+  snprintf(picker.type, sizeof picker.type, "%s", it->type);
+  snprintf(picker.title, sizeof picker.title, "%s", it->name);
+  picker.current = nm_status(lib_get(it->id));
+  for (int i = NM_WATCHING; i < NM_STATUS_COUNT; i++)
+    if (nm_status_allowed(it->type, (NmStatus)i)) {
+      if (picker.current == (NmStatus)i)
+        picker.pos = picker.n;
+      picker.choices[picker.n++] = (NmStatus)i;
+    }
+  app_overlay = &chooser;
+}
 static int key(int k) {
-  if (k == K_YELLOW || (L.zone == 2 && k == K_OK)) {
+  if (k == K_BLUE && focused()) {
+    lib_status_show(focused());
+    return 1;
+  }
+  if (k == K_YELLOW || (L.zone == 2 && L.header == CALENDAR && k == K_OK)) {
     calendar_show();
     return 1;
   }
@@ -409,6 +569,21 @@ static int key(int k) {
       return 0;
     if (k == K_UP)
       topnav_focus();
+    if (k == K_LEFT && L.header > (L.nuvio ? FILTER_STATUS : FILTER_RUNTIME))
+      L.header--;
+    if (k == K_RIGHT && L.header < CALENDAR)
+      L.header++;
+    if (k == K_OK) {
+      if (L.header == FILTER_STATUS)
+        L.status = (NmStatus)((L.status + 1) % NM_STATUS_COUNT);
+      else
+        L.limit = (L.limit + 1) % 4;
+      if (L.tab == CHANNELS)
+        L.tab = L.ri = 0;
+      L.idx = 0;
+      render();
+      paint();
+    }
     if (k == K_DOWN) {
       L.zone = 0;
       paint();
@@ -427,17 +602,13 @@ static int key(int k) {
       else
         nudge_start(&L.nudge, k);
     }
-    if ((k == K_RIGHT || k == K_LEFT) && L.ri < NF && L.ri != L.tab) {
-      L.tab = L.ri;
-      L.idx = 0;
-      render();
-    } /* a filter applies as the focus lands on it */
-    else if (k == K_UP) {
+    /* Moving to the sort button must leave the selected category intact. */
+    if (k == K_UP) {
       L.zone = 2;
       rail_paint(0);
       return 1;
     } else if (k == K_OK && L.ri == NB - 1) {
-      int si = (sort_key() + 1) % 4;
+      int si = (sort_key() + 1) % SORTS;
       store_set("libSort", S_KEY[si]);
       L.idx = 0;
       timer_start(&L.press, 0.25f);
@@ -449,8 +620,12 @@ static int key(int k) {
       L.tab = L.ri;
       L.idx = 0;
       render();
-    } /* a click on another filter: that one (the keys apply it as they land) */
-    else if (k == K_DOWN || (k == K_OK && L.ri < NF)) {
+    } else if (k == K_DOWN || (k == K_OK && L.ri < NF)) {
+      if (L.ri < NF && L.ri != L.tab) {
+        L.tab = L.ri;
+        L.idx = 0;
+        render();
+      }
       L.ri = L.tab;
       if (L.n)
         L.zone = 1;
@@ -495,25 +670,43 @@ static int key(int k) {
 }
 /* a series' episode list came after the grid was made (or left): its watched / caught-up state may have changed, which
    moves it between the filters. Looked at every 2 s at most when the metadata moved; rebuilt only if a state differs */
-static int lib_meta_moved(void) {
+static void lib_meta_moved(void) {
   static unsigned seen;
   static long minute;
   static double at;
   long mn = (long)(time(NULL) / 60); /* (an episode airing moves a series too: looked at each minute) */
-  if (!L.built || (seen == sb_meta_version() && minute == mn) || app_now() - at < 2)
-    return 0;
+  if (!L.built || L.scope != store_scope_serial() || (seen == sb_meta_version() && minute == mn) || app_now() - at < 2)
+    return;
   seen = sb_meta_version();
   minute = mn;
   at = app_now();
+  int metricsMoved = 0;
   for (int i = 0; i < L.nall; i++) {
     LibIt *o = &L.all[i];
+    CatalogMetrics before = o->it.catalog;
+    read_metrics(&o->it);
+    if (before.runtime != o->it.catalog.runtime || before.imdbScore != o->it.catalog.imdbScore)
+      metricsMoved = 1;
     if (strcmp(o->it.type, "series"))
       continue; /* (a series whose list left memory answers as the badges do: lib_item_watched keeps its last state) */
     int d = lib_item_watched(&o->it), c = !d && lib_item_caught_up(&o->it);
-    if (d != o->done || c != o->caught)
-      return 1;
+    if (d != o->done || c != o->caught) {
+      o->done = d;
+      o->caught = c;
+      metricsMoved = 1;
+    }
   }
-  return 0;
+  if (metricsMoved) {
+    int wanted = L.n ? L.items[L.idx] : -1;
+    render();
+    for (int i = 0; i < L.n; i++)
+      if (L.items[i] == wanted)
+        L.idx = i;
+    if (!L.n && L.zone == 1)
+      L.zone = 0;
+    if (SCR == SCR_LIB)
+      paint();
+  }
 }
 /* a series whose episode list is not in memory (after a start) has no watched answer: its list is fetched, two every
    2 s, each again after 10 minutes at the soonest; its answer is then kept (lib_item_watched) when the list leaves memory again */
@@ -524,13 +717,22 @@ static void lib_series_warm(void) {
     double at;
   } tried[256]; /* the titles fetched lately (by id): each again after 10 minutes at the soonest */
   static int nt;
-  if (!L.built || app_now() - at < 2)
+  static unsigned triedScope;
+  if (triedScope != L.scope) {
+    nt = 0;
+    triedScope = L.scope;
+  }
+  if (!L.built || L.scope != store_scope_serial() || app_now() - at < 2)
     return;
   at = app_now();
   int n = 0;
   for (int i = 0; i < L.nall && n < 2; i++) {
     const Item *it = &L.all[i].it;
-    if (strcmp(it->type, "series") || sb_meta_cached("series", it->id))
+    int movie = !strcmp(it->type, "movie");
+    if (movie && !((L.limit && !it->catalog.runtime) || (g_sk == 4 && !it->catalog.imdbScore) ||
+                   (L.n && L.items[L.idx] == i && !it->catalog.runtime)))
+      continue;
+    if ((!movie && strcmp(it->type, "series")) || sb_meta_cached(it->type, it->id))
       continue;
     int k = -1;
     for (int j = 0; j < nt && k < 0; j++)
@@ -542,24 +744,24 @@ static void lib_series_warm(void) {
       k = nt < 256 ? nt++ : (int)(at * 7) % 256; /* (full: one replaced) */
     snprintf(tried[k].id, sizeof tried[k].id, "%s", it->id);
     tried[k].at = app_now();
-    sb_meta_warm("series", it->id);
+    sb_meta_warm(it->type, it->id);
     n++;
   }
 }
 static void tick(float dt) {
   lib_series_warm();
-  if (lib_meta_moved())
-    L.ver = lib_version() - 1;
-  if (L.built && L.ver != lib_version()) {
+  lib_meta_moved();
+  if (L.built && (L.ver != lib_version() || L.scope != store_scope_serial())) {
     L.ver = lib_version();
     int nw = L.n;
-    LibIt *was = nw ? malloc(sizeof(LibIt) * (size_t)nw) : NULL;
+    unsigned previousScope = L.scope;
+    LibIt *was = nw && nw <= 200 ? malloc(sizeof(LibIt) * (size_t)nw) : NULL;
     if (was)
       for (int i = 0; i < nw; i++)
         was[i] = *at(i); /* the grid as it was, to find one taken out */
     load();
     render();
-    if (was && L.n == nw - 1)
+    if (was && L.n == nw - 1 && L.scope == previousScope)
       for (int i = 0; i < nw; i++) {
         int in = 0;
         for (int j = 0; j < L.n && !in; j++)
@@ -602,8 +804,8 @@ static float col_x(int c) {
   float x = GRID_X + c * LSTEP;
   return app_rtl() ? SB_W - x - LW : x;
 }
-static void calendar_focus(int i, int b) {
-  (void)i;
+static void header_focus(int i, int b) {
+  L.header = i;
   (void)b;
   topnav_leave();
   if (L.zone != 2) {
@@ -634,6 +836,17 @@ static void card_focus(int i, int b) {
 }
 static void draw_card(const LibIt *o, float x, float y, int load) {
   const char *src = o->poster;
+  if (L.tab == CHANNELS) {
+    ph_surface(x, y, LW, LH, CARD_R);
+    float aspect = 1;
+    GLuint logo = src[0] && (load || img_loaded(src)) ? img_get(src, 240, 180, &aspect) : 0;
+    if (logo && aspect > 0) {
+      float w = fminf(248, 176 * aspect), h = w / aspect;
+      gfx_image(logo, x + (LW - w) / 2, y + 118 - h / 2, w, h, 0, WHITE_A(255), 0, 0, 1, 1);
+    }
+    text_draw(o->it.name, x + LW / 2, y + (logo ? 226 : 130), 26, 500, WHITE_A(242), 0, LW - 32, ALIGN_CENTER);
+    return;
+  }
   GLuint t = src[0] && (load || img_shaped_loaded(src, (int)LW, (int)LH, CARD_R, 0))
                  ? img_get_shaped(src, (int)LW, (int)LH, CARD_R, 0)
                  : 0;
@@ -659,21 +872,86 @@ static void draw_card(const LibIt *o, float x, float y, int load) {
       gfx_rrect(app_rtl() ? x + LW - 12 - pw : x + 12, y + LH - 12 - 5, pw, 5, 2.5f, WHITE_A(255));
   }
 }
+static void status_click(int a, int b) {
+  (void)a;
+  (void)b;
+  lib_status_show(focused());
+}
+static int finish_time(const LibIt *o, time_t now, char *out, size_t cap) {
+  double minutes = o->cw && o->left > 0 ? o->left : o->it.catalog.runtime;
+  if (!(minutes > 0 && minutes <= 1440))
+    return 0;
+  time_t end = now + (time_t)ceil(minutes * 60);
+  struct tm local;
+  if (!localtime_r(&end, &local))
+    return 0;
+  sb_fmt_clock(&local, !strcmp(i18n_lang(), "en"), out, cap);
+  return 1;
+}
+static void focused_facts(void) {
+  const LibIt *o = L.zone == 1 ? at(L.idx) : NULL;
+  if (!o)
+    return;
+  int rtl = app_rtl();
+  char rt[64] = "", rating[32] = "", end[40], facts[512];
+  if (o->it.catalog.runtime > 0)
+    sb_fmt_runtime(o->it.catalog.runtime, rt, sizeof rt);
+  if (o->it.catalog.imdbScore > 0)
+    snprintf(rating, sizeof rating, "IMDb %.1f", o->it.catalog.imdbScore);
+  const char *finish = finish_time(o, time(NULL), end, sizeof end) ? T1("Ends at {t}", "t", end) : "";
+  snprintf(facts, sizeof facts, "%s%s%s%s%s", rating, *rating && (*rt || *finish) ? "  ·  " : "", rt,
+           *rt && *finish ? "  ·  " : "", finish);
+  float right = SB_W - RAIL_X;
+  if (o->status) {
+    const char *label = T(statusLabel[o->status]);
+    float width = fminf(400, text_width(label, 24, 500, 0) + 52);
+    float x = rtl ? RAIL_X : right - width;
+    gfx_rrect(rtl ? x + width - 38 : x, 298, 38, 22, 6, RGB(41, 112, 232));
+    text_draw(label, rtl ? x + width - 52 : x + 52, 309 - text_line_height(24) / 2, 24, 500,
+              WHITE_A(235), 0, width - 52, ALIGN_START);
+    hit_act(x, 284, width, 50, status_click, 0, 0);
+    right -= width + 36;
+  }
+  float fw = fminf(840, text_width(facts, 24, 500, 0));
+  if (fw > 0)
+    text_draw(facts, rtl ? SB_W - right : right, 309 - text_line_height(24) / 2, 24, 500,
+              WHITE_A(213), 0, fw + 2, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+  text_draw(o->it.name, rtl ? SB_W - RAIL_X : RAIL_X, 309 - text_line_height(28) / 2, 28, 600,
+            WHITE_A(248), 0, right - fw - RAIL_X - 36, ALIGN_START);
+}
+static void header_draw(void) {
+  int rtl = app_rtl();
+  float edge = RAIL_X;
+  char runtime[96];
+  if (L.limit) {
+    char n[12];
+    snprintf(n, sizeof n, "%d", limits[L.limit]);
+    snprintf(runtime, sizeof runtime, "≤ %s", T1("{m}min", "m", n));
+  } else
+    snprintf(runtime, sizeof runtime, "%s", T("Any runtime"));
+  for (int i = CALENDAR; i >= (L.nuvio ? FILTER_STATUS : FILTER_RUNTIME); i--) {
+    const char *label = i == CALENDAR ? T("Release calendar") : i == FILTER_RUNTIME ? runtime : T(statusLabel[L.status]);
+    float icon = i == CALENDAR ? 42 : 0;
+    float width = fminf(420, text_width(label, 26, 500, 0) + icon + 48);
+    float x = rtl ? edge : SB_W - edge - width;
+    int active = L.zone == 2 && L.header == i && !topNav.active;
+    int selected = (i == FILTER_STATUS && L.status) || (i == FILTER_RUNTIME && L.limit);
+    uint32_t ink = active ? RGB(20, 20, 20) : WHITE_A(240);
+    gfx_rrect(x, 116, width, PILL_H, PILL_H / 2, active ? WHITE_A(245) : selected ? acc_a(0.85f) : WHITE_A(32));
+    if (icon)
+      icon_draw("lib_calendar", rtl ? x + width - 54 : x + 24, 131, 30, ink);
+    text_draw(label, rtl ? x + width - 24 - icon : x + 24 + icon, 146 - text_line_height(26) / 2, 26, 500,
+              ink, 0, width - icon - 46, ALIGN_START);
+    hit_add(x, 116, width, PILL_H, header_focus, NULL, i, 0);
+    edge += width + 16;
+  }
+  text_draw(T("My List"), rtl ? SB_W - RAIL_X : RAIL_X, 118, 44, 600, WHITE_A(255), -0.4f, SB_W - edge - RAIL_X, ALIGN_START);
+}
 static void draw(void) {
   int rtl = app_rtl();
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
-  float hx = rtl ? SB_W - 48 : 48;
-  /* the page's name, as Netflix's My List: no backdrop, no title's details over the grid */
-  text_draw(T("My List"), hx, 118, 44, 600, WHITE_A(255), -0.4f, 0, al);
-  const char *cal = T("Release calendar");
-  float cw = 24 + 30 + 12 + text_width(cal, 26, 500, 0) + 24;
-  float cx = rtl ? RAIL_X : SB_W - RAIL_X - cw;
-  int active = L.zone == 2 && !topNav.active;
-  uint32_t ink = active ? RGB(0x14, 0x14, 0x14) : WHITE_A(240);
-  gfx_rrect(cx, 116, cw, PILL_H, PILL_H / 2, active ? WHITE_A(245) : WHITE_A(32));
-  icon_draw("lib_calendar", rtl ? cx + cw - 54 : cx + 24, 131, 30, ink);
-  text_draw(cal, rtl ? cx + cw - 66 : cx + 66, 146 - text_line_height(26) / 2, 26, 500, ink, 0, 0, al);
-  hit_add(cx, 116, cw, PILL_H, calendar_focus, NULL, 0, 0);
+  header_draw();
+  focused_facts();
   /* the rail: pills under the buttons */
   float nx = L.zone == 0 ? nudge_x(&L.nudge) : 0, ny = L.zone == 0 ? nudge_y(&L.nudge) : 0;
 #define RX(px, w) (rtl ? SB_W - RAIL_X - (px) - (w) : RAIL_X + (px))
@@ -705,16 +983,16 @@ static void draw(void) {
     hit_add(x, RAIL_Y, w, PILL_H, rail_focus, NULL, i, 0);
     (void)open;
     uint32_t fg = f ? RGB(0x14, 0x14, 0x14) : WHITE_A(235);
-    float pad = 28, ty = RAIL_Y + PILL_H / 2 - text_line_height(26) / 2.0f + byn;
+    float pad = 18, ty = RAIL_Y + PILL_H / 2 - text_line_height(L.railPx) / 2.0f + byn;
     if (i == NB - 1) { /* the sort: its icon, then the order in words (OK moves to the next order) */
       icon_draw("lib_sort", (rtl ? x + w - 24 - 30 : x + 24) + bxn, RAIL_Y + 15 + byn, 30, fg);
       pad = 24 + 30 + 10;
     }
     gfx_clip_push(x, RAIL_Y, w, PILL_H);
     float tx = (rtl ? x + w - pad : x + pad) + bxn;
-    float tw = text_draw(L.lbl[i], tx, ty, 26, 500, fg, 0, 0, al);
+    float tw = text_draw(L.lbl[i], tx, ty, L.railPx, 500, fg, 0, 0, al);
     if (i < NF)
-      text_draw(L.cnt[i], rtl ? tx - tw - 10 : tx + tw + 10, ty, 26, 500, col_alpha(fg, 0.6f), 0, 0, al);
+      text_draw(L.cnt[i], rtl ? tx - tw - 10 : tx + tw + 10, ty, L.railPx, 500, col_alpha(fg, 0.6f), 0, 0, al);
     gfx_clip_pop();
   }
 #undef RX
@@ -815,9 +1093,8 @@ Screen libScreen = { enter, NULL, key, tick, draw, focused, NULL, NULL, origin }
 /* ---- phones (screens/phone_lib.c): the same titles, filters and orders, read as data ---- */
 void lib_ph_refresh(void) {
   lib_series_warm();
-  if (lib_meta_moved())
-    L.ver = lib_version() - 1;
-  if (!L.built || L.ver != lib_version()) {
+  lib_meta_moved();
+  if (!L.built || L.ver != lib_version() || L.scope != store_scope_serial()) {
     L.built = 1;
     L.ver = lib_version();
     load();
@@ -853,7 +1130,7 @@ int lib_ph_sort(void) {
   return sort_key();
 }
 void lib_ph_next_sort(void) {
-  int si = (sort_key() + 1) % 4;
+  int si = (sort_key() + 1) % SORTS;
   store_set("libSort", S_KEY[si]);
   render();
 }

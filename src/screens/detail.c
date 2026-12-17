@@ -5,6 +5,7 @@
 #endif
 #define HOLD_STREAMS (SB_WINDOWED ? "Right-click for streams" : "Hold for streams")
 #include "screens/detail.h"
+#include "screens/guide.h"
 #include "screens/cwmenu.h"
 #include "screens/streams.h"
 #include "screens/sheet.h"
@@ -39,7 +40,7 @@
 #include "core/reltime.h"
 
 #define EP_W 617.0f /* episode card 589 + gap */
-#define MAXBTN 9
+#define MAXBTN 10
 #define MAXSEASON 64
 #define MAXPPL 9
 #define PP_STEP 154.0f /* a face's column 140 + 14 */
@@ -189,7 +190,8 @@ static void load_watched(void) {
   int n = videos ? cJSON_GetArraySize(videos) : 0;
   if (lib && n) {
     D.watched = calloc(n, sizeof(int));
-    lib_ep_watched_map(lib, videos, D.watched);
+    if (D.watched)
+      lib_ep_watched_map(lib, videos, D.watched);
   }
   if (st) {
     const char *v = js_str(st, "video_id", "");
@@ -500,7 +502,7 @@ static void play_best(void) {
 }
 
 /* ---- buttons: Play (best stream on), Trailer, Similar, Library, Reviews, the watched eye ---- */
-enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, NB_KIND };
+enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_GUIDE, NB_KIND };
 static const char *desc_text(void);
 static int desc_cut(void);
 static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
@@ -512,6 +514,10 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
     snprintf(out, cap, "%s", T(rs ? "Resume" : "Play"));
     break;
   }
+  case B_GUIDE:
+    *icon = "g_spark";
+    snprintf(out, cap, "%s", T("Episode guide"));
+    break;
   case B_SHUFFLE:
     *icon = "shuffle";
     snprintf(out, cap, "%s", T("Shuffle episodes"));
@@ -594,8 +600,11 @@ static void make_btns(void) {
   kinds[n++] = B_PLAY; /* always: the best stream on, it plays it (held: all of them); off, it opens the list */
   if (restart_target(rv, sizeof rv, &rst))
     kinds[n++] = B_RESTART;
-  if (is_series() && cJSON_GetArraySize(js_arr(D.meta, "videos")) > 1)
+  int episodes = is_series() ? cJSON_GetArraySize(js_arr(D.meta, "videos")) : 0;
+  if (episodes > 1)
     kinds[n++] = B_SHUFFLE;
+  if (episodes)
+    kinds[n++] = B_GUIDE;
   if (trailer_available(D.meta, ID()))
     kinds[n++] = B_TRAILER;
   if (desc_cut())
@@ -696,6 +705,12 @@ static void btn_act(int kind) {
       char vid[80];
       if (play_target(vid, sizeof vid))
         detail_open_streams(vid);
+    }
+  } else if (kind == B_GUIDE) {
+    if (D.eps && D.epIdx < D.neps) {
+      revpanel_page_close();
+      load_watched();
+      guide_show(js_arr(D.meta, "videos"), D.watched, D.eps[D.epIdx]);
     }
   } else if (kind == B_SHUFFLE) {
     player_shuffle_episodes(D.p.it.type, ID(), js_arr(D.meta, "videos"));
@@ -2469,13 +2484,26 @@ static void draw(void) {
   const char *formats = play_target(vid, sizeof vid) ? streams_title_badges(D.p.it.type, vid) : "";
   if (!*formats && !strcmp(vid, detailWarm.vid))
     formats = detailWarm.badges;
-  if (*formats) {
+  const char *alert = "";
+  if (!strcmp(D.p.it.type, "movie")) {
+    const char *imdb = js_str(D.meta, "imdb_id", "");
+    alert = tmdb_stinger_label(tmdb_stingers(tmdb_imdb_id(imdb) ? imdb : ID()));
+  }
+  if (*formats || *alert) {
     y += 16;
-    float fw = fminf(text_width(formats, 24, 600, 0), W * 0.68f);
-    float fx = rtl ? lx - fw - 34 : lx;
-    gfx_rrect(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, RGBA(10, 16, 28, 185));
-    gfx_ring(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, 1.5f, col_alpha(ACC2, .55f));
-    text_draw(formats, rtl ? lx - 17 : lx + 17, y, 24, 600, WHITE_A(245), 0, fw, al);
+    float x = lx, room = W * 0.74f;
+    const char *badges[] = { alert, formats };
+    for (int i = 0; i < 2; i++) {
+      if (!*badges[i] || room <= 80)
+        continue;
+      float fw = fminf(text_width(badges[i], 24, 600, 0), room - 34);
+      float fx = rtl ? x - fw - 34 : x;
+      gfx_rrect(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, RGBA(10, 16, 28, 185));
+      gfx_ring(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, 1.5f, col_alpha(ACC2, .55f));
+      text_draw(badges[i], rtl ? x - 17 : x + 17, y, 24, 600, i ? WHITE_A(245) : ACC2, 0, fw, al);
+      x += (rtl ? -1 : 1) * (fw + 48);
+      room -= fw + 48;
+    }
     y += 6;
     y += text_line_height(24);
   }

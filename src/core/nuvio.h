@@ -67,4 +67,11 @@ void nv_push_soon(void); /* a change here: synced a few seconds later */
 int nv_has_tmdb_key(void); /* the active profile keeps a TMDB key (seen at the last sync) */
 void nv_use_tmdb_key(void); /* use that key here: the user's own one goes */
 void nv_tick(void); /* per frame, only with a Nuvio account */
+
+/* Watch Together uses only the active, unlocked Nuvio profile. The socket URL contains the
+   public key and the token goes only in private Realtime channel frames. Never log either. */
+typedef void (*NvPartyCb)(int status, const unsigned char *body, size_t n, void *ud);
+void nv_party_rpc(const char *fn, const char *json, NvPartyCb cb, void *ud);
+int nv_party_token(char *out, size_t cap);
+int nv_party_url(char *out, size_t cap);
 #endif

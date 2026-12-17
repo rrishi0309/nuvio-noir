@@ -1,3 +1,4 @@
+#include "core/partyapp.h"
 /* Settings: one grid 1600 wide, the categories as plain rows on the left (grouped by task, Log out on its own at
    the end), the focused category's settings on a see-through panel beside them; one accent highlight glides from
    row to row; switches flip with OK, choices drill in (the settings slide out to the left, the choices come in
@@ -12,6 +13,9 @@
 #define SB_PRECISE_POINTER_NAV 0
 #endif
 #include "screens/board.h"
+#include "screens/guide.h"
+#include "screens/streams.h"
+#include "core/playtools.h"
 #include "platform/plat.h"
 #include "core/keys.h"
 #include "core/i18n.h"
@@ -127,7 +131,7 @@ static const char searchLanguages[] = "Search languages";
 static Opt *languageChoices;
 static Setting languagePicker;
 static Osk languageKeyboard;
-static int languageEditing, languageAll;
+static int languageEditing, languageAll, enteringParty;
 static char languageQuery[96], languageDraft[96], savedLanguage[16];
 
 /* the source types the viewer may play first: REMUX, Blu-ray, WEB, HDTV (the ticked ones are stored in this order) */
@@ -380,18 +384,18 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 /* the addons' switches, and the "Sync addons now" row before them. It was 40, so an account with more than 39 addons
    had the rest left out of this list (they still ran); a Setting is about 4 KB, so these rows are half a megabyte of
    static memory: the sync row and a switch for each of the ADDONS_MAX addons an account can hold */
-#define MAX_ADDON_ROWS (ADDONS_MAX + 1)
+#define MAX_ADDON_ROWS (ADDONS_MAX + 2)
 /* the rows the panel lays out, animates and scrolls (its position, height, animation and measure arrays): the longest
    list is the addons', so no other category can reach the cap */
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[14], playS[14];
+static Setting playBase[19], playS[19];
 static Setting subsS[15];
 static Setting audS[5];
-static Setting lookS[10];
+static Setting lookS[12];
 static Setting langS[2];
-static Setting keyS[5];
+static Setting keyS[7];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[12];
@@ -493,6 +497,8 @@ static int addon_opts(void) {
   const cJSON *a;
   set_act(&addonS[n++], "__sync", "Sync addons now",
           "Fetch your addon list from your account"); /* (either service's) */
+  if (!form_touch())
+    set_act(&addonS[n++], "__addonHealth", "Addon health", "This session");
   if (l)
     cJSON_ArrayForEach(a, l) {
       const cJSON *m = js_obj(a, "manifest");
@@ -665,6 +671,8 @@ static int keys_opts(void) {
   int n = 0;
   tmdbOn = tmdb_has_key();
   traktOn = trakt_has_key();
+  if (!form_touch())
+    set_act(&keyS[n++], "__episodeGuide", "AI episode guide", guide_enabled() ? "On" : "Off");
   set_act(&keyS[n++], "__coll", "Collections", "Rows of tiles on Home. OK to import or remove them from your phone");
   if (!tmdb_builtin()) { /* where the key comes from, said plainly, with each choice its own row: keep the Nuvio
        account's key, remove it and add your own, or go back to the account's */
@@ -1123,6 +1131,10 @@ static void play_layout(void) {
     playS[n++] = playBase[11];
     playS[n++] = playBase[12];
   }
+  playS[n++] = playBase[14];
+  if (!form_touch())
+    for (int i = 15; i < 19; i++)
+      playS[n++] = playBase[i];
 #if SB_HAS_USB
   iUsb = n;
   playS[n++] = playBase[5];
@@ -1231,6 +1243,10 @@ static int prof_opts(void) {
   }
   if (acct_is_nuvio()) {
     set_act(&profS[nprof++], "__profiles", "Switch profile", "See who\xe2\x80\x99s watching");
+    set_s(&profS[nprof++], "partyOn", "Watch Together", "Start a party from the player or join with a code", OO, 2,
+          "false");
+    if (partyapp_enabled())
+      set_act(&profS[nprof++], "__party", partyapp_active() ? "Leave party" : "Join party", "Watch Together");
     set_act(&profS[nprof], "__nvSync", T("Nuvio sync · Sync now"), "");
     profS[nprof].raw = 1;
     nv_sync_words(profS[nprof].ds, sizeof profS[nprof].ds);
@@ -1301,6 +1317,15 @@ static void forget_series_tracks(int yes, void *ud) {
   }
 }
 static void build(void) {
+  static const Opt shortcuts[] = {
+    { "replay", "Replay 10 seconds" }, { "captions", "Toggle subtitles" }, { "save", "Save scene" },
+    { "scenes", "Saved scenes" }, { "sleep", "Sleep timer" }, { "search", "Search dialogue" }, { "none", "Off" }
+  };
+  static const char *const colours[] = { "Red button", "Green button", "Yellow button", "Blue button" };
+  for (int i = 0; i < 4; i++)
+    set_s(&playBase[15 + i], play_key_name(i), colours[i], "", shortcuts, 7, play_key_default(i));
+  set_s(&playBase[14], "preserveAddonOrder", "Preserve addon order",
+        "Browse sources in addon order. Autoplay still uses your ranking.", OO, 2, "false");
   set_s(&playBase[0], "seekStep", "Seek step", "How far Left / Right jumps in the player", SEEK, 5, "10");
 #if SB_SEEK_PREVIEW
   set_s(&playBase[13], "seekPreviews", "Seek previews",
@@ -1443,6 +1468,11 @@ static void build(void) {
 #if SB_WINDOWED
   set_s(&lookS[nlook++], "uiScale", "Interface size", "Smaller fits more on the screen", UISC, 4, "100");
 #endif
+  if (!form_touch()) {
+    set_act(&lookS[nlook++], "__homeRows", "Home rows", "Pin collections and arrange catalogues on this TV.");
+    if (sb_live_available())
+      set_act(&lookS[nlook++], "__liveRows", "Live TV", "Live TV addon");
+  }
   /* language names are shown in their own language, never translated */
   set_s(&langS[0], "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
   {
@@ -1917,6 +1947,17 @@ static void set_val(Setting *o, const char *v, int dir) {
     }
     return;
   } /* the same place, in the new language */
+  if (!strcmp(o->k, "partyOn")) {
+    if (!strcmp(v, "true") && *partyapp_unavailable()) {
+      toast(partyapp_unavailable(), 4000, NULL);
+      return;
+    }
+    save_pref(o->k, v);
+    if (!partyapp_enabled())
+      partyapp_stop();
+    prof_refresh();
+    return;
+  }
   save_pref(o->k, v);
   S.dirty = 1;
   if (!strcmp(o->k, "catalogueTab"))
@@ -1989,6 +2030,7 @@ static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
          !strcmp(o->k, "prefEdition") || !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") ||
+         !strcmp(o->k, "preserveAddonOrder") || !strcmp(o->k, "__homeRows") || !strcmp(o->k, "__episodeGuide") ||
          !strcmp(o->k, "magicPointer") || !strcmp(o->k, "rememberSeriesTracks") || !strcmp(o->k, "__forgetSeriesTracks") ||
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
          !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") || !strcmp(o->k, "__nvSync") ||
@@ -2203,8 +2245,9 @@ static const Setting *pick_setting(void) {
 }
 static void language_text(const char *text);
 
-static void start_language_search(void) {
-  snprintf(languageDraft, sizeof languageDraft, "%s", languageQuery);
+static void start_settings_input(int party) {
+  enteringParty = party;
+  snprintf(languageDraft, sizeof languageDraft, "%s", party ? "" : languageQuery);
   languageEditing = 1;
   setScreen.text = language_text;
   if (form_touch())
@@ -2230,6 +2273,13 @@ static void stop_language_search(int apply) {
     SDL_StopTextInput();
   else
     osk_close(&languageKeyboard);
+  if (enteringParty) {
+    enteringParty = 0;
+    if (apply)
+      partyapp_join(languageDraft, partyapp_result, NULL);
+    memset(languageDraft, 0, sizeof languageDraft);
+    return;
+  }
   if (apply) {
     snprintf(languageQuery, sizeof languageQuery, "%s", languageDraft);
     show_language_choices(1, 1);
@@ -2352,7 +2402,7 @@ static int key(int k) {
         return 1;
       }
       if (v == searchLanguages) {
-        start_language_search();
+        start_settings_input(0);
         return 1;
       }
       if (is_lang_filter(o) && strcmp(v, "all") && strcmp(v, "mine")) {
@@ -2499,6 +2549,22 @@ static int key(int k) {
     if (op->info)
       return 1;
     if (op->action) {
+      if (!strcmp(op->k, "__episodeGuide")) {
+        guide_settings();
+        return 1;
+      }
+      if (!strcmp(op->k, "__homeRows")) {
+        board_home_options();
+        return 1;
+      }
+      if (!strcmp(op->k, "__liveRows")) {
+        board_live_options();
+        return 1;
+      }
+      if (!strcmp(op->k, "__addonHealth")) {
+        streams_addon_health();
+        return 1;
+      }
       if (!strcmp(op->k, "__forgetSeriesTracks")) {
         confirm_show(T("Clear saved tracks?"), T("Forget audio and subtitle choices for all series in this profile."),
                      T("Clear"), T("Cancel"), forget_series_tracks, (void *)(uintptr_t)store_scope_serial());
@@ -2547,6 +2613,14 @@ static int key(int k) {
       }
       if (!strcmp(op->k, "__keys")) {
         settings_open_keys();
+        return 1;
+      }
+      if (!strcmp(op->k, "__party")) {
+        if (partyapp_active()) {
+          partyapp_leave();
+          prof_refresh();
+        } else
+          start_settings_input(1);
         return 1;
       }
       if (!strcmp(op->k, "__acctswitch"))
@@ -2622,6 +2696,15 @@ static int key(int k) {
 static void tick_phone(float dt);
 static void tick(float dt) {
   osk_tick(&languageKeyboard, dt);
+  static int hadGuide, hadParty;
+  if (hadGuide != guide_enabled()) {
+    hadGuide = guide_enabled();
+    relang();
+  }
+  if (hadParty != partyapp_active()) {
+    hadParty = partyapp_active();
+    prof_refresh();
+  }
   {
     static int profOpen;
     int o = profiles_is_open();
@@ -2891,11 +2974,8 @@ static void preview_subs(float x, float y, float w, float h) {
   }
   if (lr == -1)
     gfx_opacity_pop();
-  if (lr >= 0) {
-    gfx_offset_push(x, ty - 8);
-    gfx_layer_end(&subLayer, op);
-    gfx_offset_pop();
-  }
+  if (lr >= 0)
+    gfx_layer_end(&subLayer, op, x, ty - 8);
   gfx_offset_pop();
   gfx_opacity_pop();
   gfx_clip_pop();
@@ -3664,14 +3744,14 @@ static void draw_language_search(void) {
   float x = (SB_W - width) / 2;
   float y = phone ? phone_content_top() + 16 : (SB_H - osk_height() - 180) / 2;
   gfx_rect(0, 0, SB_W, SB_H, PAGE);
-  line(T(searchLanguages), x, y, 56, phone ? 22 : 38, 700, SET_CURRENT, 0, width, ALIGN_LEFT);
+  line(enteringParty ? T("Join party") : T(searchLanguages), x, y, 56, phone ? 22 : 38, 700, SET_CURRENT, 0, width, ALIGN_LEFT);
   gfx_rrect(x, y + 62, width, 56, 12, WHITE_A(26));
-  line(languageDraft[0] ? languageDraft : T("Language name or code"), x + 16, y + 62, 56, phone ? 17 : 26,
+  line(languageDraft[0] ? languageDraft : enteringParty ? T("Party code or invite link") : T("Language name or code"), x + 16, y + 62, 56, phone ? 17 : 26,
        500, languageDraft[0] ? SET_CURRENT : SET_VALUE, 0, width - 32, ALIGN_LEFT);
   if (phone) {
     line(T("Cancel"), x, y + 130, 48, 17, 600, SET_CURRENT, 0, width / 2, ALIGN_LEFT);
     hit_act(x, y + 130, width / 2, 48, language_search_button, 0, 0);
-    line(T("Search"), x + width, y + 130, 48, 17, 600, SET_CURRENT, 0, width / 2, ALIGN_RIGHT);
+    line(enteringParty ? T("Join party") : T("Search"), x + width, y + 130, 48, 17, 600, SET_CURRENT, 0, width / 2, ALIGN_RIGHT);
     hit_act(x + width / 2, y + 130, width / 2, 48, language_search_button, 1, 0);
   } else
     osk_draw(&languageKeyboard, (SB_W - 832) / 2, y + 142, 832);

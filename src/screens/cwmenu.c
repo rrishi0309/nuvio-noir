@@ -6,6 +6,7 @@
 #include "ui/osk.h"
 #include "ui/orbs.h"
 #include "screens/cwmenu.h"
+#include "screens/lib.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,11 +31,11 @@
 
 #define CW 640.0f
 #define PX 36.0f
-#define IH 64.0f /* an option, and 4 between them */
-#define MENU_ACTIONS 11
+#define IH (M.n > 10 ? 56.0f : 64.0f) /* Keep long menus inside the TV safe area. */
+#define MENU_ACTIONS 12
 #define COLLECTION_PAGE 6
 enum {
-  A_STREAMS, A_PLAY, A_RESTART, A_DETAILS, A_WATCHED, A_TRAILER, A_SIMILAR, A_REVIEWS, A_LIB, A_REMOVE_CW,
+  A_STREAMS, A_PLAY, A_RESTART, A_DETAILS, A_WATCHED, A_TRAILER, A_SIMILAR, A_REVIEWS, A_LIB, A_REMOVE_CW, A_LIST_STATUS,
   A_COLLECTIONS, A_COLLECTION_NEW, A_COLLECTION_PREV, A_COLLECTION_NEXT, A_COLLECTION_ENTRY
 };
 static Screen menu;
@@ -428,6 +429,10 @@ static void act(int a) {
     else
       osk_open(&M.keyboard);
     break;
+  case A_LIST_STATUS:
+    menu_close();
+    lib_status_show(&it);
+    break;
   case A_STREAMS:
     menu_close();
     if (it.ep) {
@@ -750,6 +755,9 @@ void cwmenu_show(const Item *it) {
   if (!it->ep && sb_is_imdb(it->id))
     add(A_REVIEWS, "reviews", T("Reviews"));
   int inL = lib_has(it->id);
+  if (inL && !it->ep && acct_is_nuvio() &&
+      (!strcmp(it->type, "movie") || !strcmp(it->type, "series") || !strcmp(it->type, "anime")))
+    add(A_LIST_STATUS, "check", T("List status"));
   add(A_LIB, inL ? "minus" : "plus", T(inL ? "Remove from Library" : "Add to Library"));
   if (!it->ep && (!strcmp(it->type, "movie") || !strcmp(it->type, "series") || it->anime))
     add(A_COLLECTIONS, "similar", T("Collections"));

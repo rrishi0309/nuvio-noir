@@ -2,6 +2,7 @@
 #include "core/json.h"
 #include "core/stremio.h"
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 static int home_str_ok(const cJSON *it, const char *k) {
@@ -72,4 +73,39 @@ int nv_home_ref(const cJSON *items, CatRef *r) {
   }
   r->title = *ct ? ct : NULL;
   return 1;
+}
+
+void nv_row_key(char out[20], char kind, const char *name, const char *type, const char *id) {
+  const char *parts[] = { name, type, id };
+  unsigned long long h = 1469598103934665603ULL;
+  for (int i = 0; i < 3; i++) {
+    const unsigned char *s = (const unsigned char *)parts[i];
+    do {
+      h = (h ^ *s) * 1099511628211ULL;
+    } while (*s++);
+  }
+  snprintf(out, 20, "%c%016llx", kind, h);
+}
+void nv_home_key(const CatRef *r, char out[20]) {
+  const char *url = js_str(r->ad, "transportUrl", js_str(js_obj(r->ad, "manifest"), "id", ""));
+  nv_row_key(out, 'h', url, js_str(r->cat, "type", ""), js_str(r->cat, "id", ""));
+}
+/* Local moves put the explicitly ordered prefix first. Rows outside it still follow Nuvio's latest order, including
+   new additions. A visibility change alone never snapshots the order. */
+int nv_home_local(const cJSON *prefs, CatRef *r) {
+  if (!cJSON_IsObject(prefs))
+    return 1;
+  char key[20];
+  nv_home_key(r, key);
+  const cJSON *entry;
+  int i = 0;
+  cJSON_ArrayForEach(entry, js_arr(prefs, "order")) {
+    if (cJSON_IsString(entry) && !strcmp(entry->valuestring, key)) {
+      r->listed = 2;
+      r->ord = i;
+      break;
+    }
+    i++;
+  }
+  return !js_bool(prefs, key, 0);
 }

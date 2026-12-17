@@ -10,6 +10,24 @@ Opening the release calendar can ask your metadata providers for missing episode
 
 Seek previews are off by default. If you turn them on, seeking or pointing at the timeline can request additional parts of the video from the stream host. The TV decodes each thumbnail locally and keeps it in memory.
 
+Starting in 0.5.0, Noir saves up to 100 scene bookmarks per profile, with a limit of 12 per film or episode. Each bookmark contains a timestamp and a hash of the title and episode identifiers. Dialogue search runs on the subtitles already loaded on the TV. Addon health uses the requests you make while browsing and resets when you change profiles or quit.
+
+## Watch Together
+
+Watch Together is off by default. Each Nuvio profile can turn it on under **Settings → Account**. When you start or join a room, Noir sends Nuvio your profile name, colour, profile number and a random identifier it keeps on this device for that profile. Nuvio handles room membership and playback updates.
+
+Other people in the room can see who joined, what’s playing and playback activity. Room messages can include the title, episode, media identifiers, position and pause or seek events. Each viewer gets their stream from their own addons. Keep the invitation code private. Select **Leave party** to disconnect.
+
+## Episode guide
+
+Reading **Episode summaries** uses the show information on the TV. You can do this without a Gemini key.
+
+For AI recaps and character notes, open **Settings → Keys → AI episode guide**, add your own key and select **Allow Gemini requests**. The TV stores the key **unencrypted** in this profile. Anyone with access to the app’s data files could read it.
+
+Each time you choose an **Ask Gemini** action, Noir sends Google the key, the interface language and up to three episode summaries. It picks aired episodes marked watched up to your selection. Summaries can identify the show and reveal plot details. The request leaves out your account, stream links and library. Responses can include errors or spoilers.
+
+**Turn off Gemini requests** keeps the key on the TV. **Remove Gemini API key** deletes it from this profile and turns requests off.
+
 ## Search on the TV
 
 When you open the LG keyboard, Noir shares the current query with it and receives text as you type. If the keyboard offers dictation, the TV handles voice input. Noir has no access to microphone audio through this feature. Your search addons receive the query as they do when you type.

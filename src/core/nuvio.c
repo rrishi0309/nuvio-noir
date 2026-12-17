@@ -302,6 +302,53 @@ static void refresh_then(NvReq *r) {
   send_req(q);
 }
 
+/* Watch Together. Bind writes (including retries after a refresh) to this profile.
+   The socket always uses TLS on the configured account server, never an invite address. */
+static int party_session(void) {
+  return nv_configured() && acct_is_nuvio() && nv_profile_can_open(nv_profile_current()) &&
+         !strncmp(nvUrl, "https://", 8) && nvUrl[8] && !strpbrk(nvUrl + 8, "/@?#\\ \r\n\t");
+}
+void nv_party_rpc(const char *fn, const char *json, NvPartyCb cb, void *ud) {
+  if (!party_session() || !fn || strncmp(fn, "watch_party_", 12) ||
+      fn[strspn(fn, "abcdefghijklmnopqrstuvwxyz_")]) {
+    cb(0, NULL, 0, ud);
+    return;
+  }
+  char *body = strdup(json && *json ? json : "{}");
+  if (!body) {
+    cb(0, NULL, 0, ud);
+    return;
+  }
+  rpc_body(fn, body, cb, ud, syncGen);
+}
+int nv_party_token(char *out, size_t cap) {
+  const char *t = store_get("nvAccess", NULL);
+  if (!party_session() || !t || !*t || strlen(t) >= cap)
+    return 0;
+  snprintf(out, cap, "%s", t);
+  return 1;
+}
+int nv_party_url(char *out, size_t cap) {
+  if (!party_session())
+    return 0;
+  int prefix = snprintf(out, cap, "wss://%s/realtime/v1/websocket?nuvio_realtime=1&apikey=", nvUrl + 8);
+  if (prefix < 0 || (size_t)prefix >= cap)
+    return 0;
+  size_t n = (size_t)prefix;
+  for (const char *k = nvKey; *k; k++) {
+    unsigned char c = (unsigned char)*k;
+    int safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '-' || c == '_' || c == '.' || c == '~';
+    if (cap - n < 4)
+      return 0;
+    n += (size_t)(safe ? snprintf(out + n, cap - n, "%c", c) : snprintf(out + n, cap - n, "%%%02X", c));
+  }
+  if (cap - n < sizeof "&vsn=1.0.0")
+    return 0;
+  memcpy(out + n, "&vsn=1.0.0", sizeof "&vsn=1.0.0");
+  return 1;
+}
+
 /* ---- account --------------------------------------------------------------------------------- */
 int nv_signed_in(void) {
   return store_get("nvRefresh", NULL) != NULL && !lost;
@@ -313,7 +360,10 @@ const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
+  "partyOn", "nvPartyDev",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
+  "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
+  "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder",
                                       "nvLastSync", "nvLastSyncError", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
                                       "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats", "nvTmdbValidated" };
 /* (For You's languages are each profile's own: one watches Hindi and Malayalam, another Tamil. The ones chosen before
@@ -362,7 +412,10 @@ static const char *const ACCT_KEYS[] = {
   "authKey",         "user",        "addons",     "lib",        "streams",  "recsDismissed",
   "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV", "nvLastSync", "nvLastSyncError", "nvSyncState", "spProfiles", "spProfile",
-  "nvTmdbValidated", "seriesTrackPrefs", "rememberSeriesTracks"
+  "partyOn", "nvPartyDev",
+  "nvTmdbValidated", "seriesTrackPrefs", "rememberSeriesTracks",
+  "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
+  "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder"
 }; /* (a Stremio account's profiles go with it) */
 #define NACCT ((int)(sizeof ACCT_KEYS / sizeof *ACCT_KEYS))
 static int stremio_file(void) {
@@ -1114,6 +1167,7 @@ static void add_done(AddReq *r) {
 typedef struct {
   AddReq *r;
   int i;
+  Uint32 started;
 } AddOne;
 static void on_manifest(int st, const unsigned char *b, size_t n, void *ud) {
   AddOne *o = ud;
@@ -1128,6 +1182,8 @@ static void on_manifest(int st, const unsigned char *b, size_t n, void *ud) {
     const char *host = http_origin(r->urls[o->i], &origin) ? origin.host : "(unknown host)";
     fprintf(stderr, "[nuvio] addon manifest failed: %s HTTP %d\n", host, st);
   }
+  if (r->gen == syncGen)
+    sb_manifest_health(r->urls[o->i], st, m != NULL, (SDL_GetTicks() - o->started) / 1000.0);
   r->man[o->i] = m;
   free(o);
   if (--r->left == 0)
@@ -1198,9 +1254,18 @@ static void addons_from_rows(AddReq *r, const cJSON *j) {
   for (int i = 0; i < r->n; i++)
     if (r->fetched[i]) {
       AddOne *o = malloc(sizeof *o);
-      o->r = r;
-      o->i = i;
-      net_get_bg(r->urls[i], 15000, on_manifest, o);
+      if (o) {
+        o->r = r;
+        o->i = i;
+        o->started = SDL_GetTicks();
+        if (net_get_bg(r->urls[i], 15000, on_manifest, o))
+          continue;
+        free(o);
+      }
+      if (--r->left == 0) {
+        add_done(r);
+        return;
+      }
     }
 }
 static void on_addons_rpc(int st, const cJSON *j, void *ud) {

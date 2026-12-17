@@ -4,7 +4,20 @@
 
 static double playback, seek_sent;
 static int seeks;
-static int previewClears;
+static int previewClears, captionClears, seekNotices;
+static double noticeFrom, noticeTo;
+void partyapp_user_seek(double from, double to) {
+  noticeFrom = from;
+  noticeTo = to;
+  seekNotices++;
+}
+void subs_free(Cue *c, int n) { assert(!c && !n); }
+void video_select_text(int idx) {
+  assert(idx == -1);
+  captionClears++;
+}
+void mkv_select(MkvSession *s, int n) { assert(0); }
+void subsync_drop(SubSync *j) { assert(0); }
 void seek_preview_clear(void) { previewClears++; }
 double video_time(void) { return playback; }
 double video_duration(void) { return 600; }
@@ -38,6 +51,7 @@ static void seek_feedback(void) {
   commit_seek();
   assert(seeks == 1 && seek_sent == 140);
   assert(previewClears == 1);
+  assert(seekNotices == 1 && noticeFrom == playback && noticeTo == 140 && !captionClears);
   playback = 597;
   seek_by(1);
   assert(!strcmp(P.seekTxt, "+2") && P.seekT == 599);
@@ -46,6 +60,17 @@ static void seek_feedback(void) {
   playback = 7;
   seek_by(-1);
   assert(!strcmp(P.seekTxt, "-7") && P.seekT == 0);
+  /* A replay can borrow a track, but an ordinary seek must give it back immediately. */
+  P.replayUntil = 7;
+  P.replayMode = SUB_SEARCH;
+  P.subMode = SUB_MANUAL;
+  strcpy(P.curSub, "emb:0");
+  commit_seek_kind(1);
+  assert(!captionClears && P.replayUntil == 7 && !strcmp(P.curSub, "emb:0"));
+  P.seekT = 150;
+  commit_seek();
+  assert(captionClears == 1 && !P.replayUntil && P.subMode == SUB_SEARCH && !strcmp(P.curSub, "off"));
+  assert(seekNotices == 3 && noticeTo == 150);
   memset(&P, 0, sizeof P);
 }
 

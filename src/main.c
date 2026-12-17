@@ -270,6 +270,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "core/keys.h"
 #include "ui/tedit.h"
 #include "core/app.h"
+#include "core/partyapp.h"
 #include "core/oledidle.h"
 #include "core/bgtrailer.h"
 #include "core/pace.h"
@@ -318,6 +319,7 @@ static int vsyncOn
 #include "screens/settings.h"
 #include "screens/splash.h"
 #include "screens/player.h"
+#include "screens/guide.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
@@ -1135,7 +1137,7 @@ int main(int argc, char **argv) {
       static int evLog = -1;
       if (evLog < 0)
         evLog = getenv("SB_EVLOG") != NULL;
-      if (evLog || frame < 120)
+      if ((evLog || frame < 120) && !guide_key_input() && !setScreen.text) /* party code entry */
         if (e.type == SDL_QUIT || e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_WINDOWEVENT)
           fprintf(stderr, "[ev] type=%d%s sc=%d sym=%d win=%d\n", e.type, e.type == SDL_QUIT ? " QUIT" : "",
                   e.type == SDL_KEYDOWN || e.type == SDL_KEYUP ? e.key.keysym.scancode : 0,
@@ -2108,6 +2110,7 @@ int main(int argc, char **argv) {
   if (presentLog)
     pace_present_gap();
   fprintf(stderr, "[exit] after %d frames\n", frame);
+  partyapp_stop();
   p2p_shutdown(); /* the engine's threads end and its buffer files go */
   store_flush();
   GL_FREE(ctx);
