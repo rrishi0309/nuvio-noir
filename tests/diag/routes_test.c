@@ -1,5 +1,6 @@
 #include "core/applog.h"
 #include "core/diag.h"
+#include "core/logseal.h"
 #include "core/httpd.h"
 #include "core/tvprobe.h"
 #include "core/update.h"
@@ -148,13 +149,23 @@ static void routes(void) {
   assert(strstr(report, "This TV") && !strstr(report, "Example custom label"));
   free(report);
 
+  char *sample = logscrub_line("x-goog-api-key: AQ.short.12345678.abc geminiKey='abcd.efgh.1234.abcdef'");
+  assert(strstr(sample, "[redacted]") && !strstr(sample, "short") && !strstr(sample, "efgh"));
+  free(sample);
   applog_start(dataDir);
   fprintf(stderr, "%s\n", unsafe);
-  for (int i = 0; i < 610; i++)
+  fprintf(stderr, "[sound] revision=1 output=tv_speaker x-goog-api-key: AQ.short.12345678.abc\n");
+  fprintf(stderr, "[frame] UI work p99/max 1.3/2.6 ms (player), UI GPU n/a\n");
+  for (int i = 2; i < 610; i++)
     fprintf(stderr, "[fixture] message %d\n", i);
   fprintf(stderr, "[dv] summary route=Direct\n");
   enum { PRIVATE_LINES = 9, LAST = 611 + PRIVATE_LINES };
   log_ready(LAST);
+  char *bundle = applog_bundle();
+  assert(bundle && strstr(bundle, "== playback this session (UTC) =="));
+  assert(strstr(bundle, "revision=1 output=tv_speaker") && strstr(bundle, "UI work p99/max 1.3/2.6 ms"));
+  assert(!strstr(bundle, "AQ.short") && !strstr(strstr(bundle, "== app =="), "revision=1"));
+  free(bundle);
   cJSON *first = json_body(request(LOOPBACK, "GET", key, "log", "since=0", 200));
   const cJSON *lines = js_arr(first, "lines");
   assert(cJSON_GetArraySize(lines) == 500 && js_num(first, "next", -1) == 500);

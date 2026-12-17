@@ -24,9 +24,17 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.5.0
+## What’s new in 0.6.0
 
-The [release notes](docs/releases/0.5.0.md) cover the new controls and how to set up a watch party.
+- **Paste your Gemini key from your phone.** Open **Settings → Keys → AI episode guide → Use your phone**, scan the code and tap **Send to TV** after pasting your key. Confirm on the TV, then select **Allow Gemini requests**. Use trusted Wi-Fi. [How the TV stores your key](docs/privacy.md#episode-guide)
+- **If only Noir goes silent**, open **Audio → Restart playback here** during a movie or episode. It keeps your place and track choices.
+- **Look for PGS** in Subtitles on Blu-ray MKVs. Image captions keep their original lettering and colours.
+
+The [playback notes](docs/releases/0.6.0.md) cover buffering, the experimental Starfish player and what to look for in a sound report.
+
+## Useful controls
+
+See the [0.5.0 guide](docs/releases/0.5.0.md) for watch parties and more shortcuts.
 
 - During a movie or episode, **Red** replays ten seconds with captions, **Green** toggles subtitles, **Yellow** saves a scene and **Blue** opens the sleep timer. Change the buttons in **Settings → Playback**.
 - Open **More → Search dialogue** to find a line in the loaded subtitles. Open **More → Saved scenes** to revisit a bookmark.
@@ -67,7 +75,9 @@ To see a thumbnail while you move along the timeline, turn on **Settings → Pla
 
 If your preferred addon often finishes last, turn on **Settings → Autoplay → Play automatically**, then **Wait for all addons**. Noir waits for the last reply or 30 seconds, whichever comes first.
 
-An addon can list Atmos even when the TV plays a different audio track. Once playback starts, open the player controls to see what webOS reports for the track you're actually hearing.
+An addon can list Atmos even when the TV plays a different audio track. Open Audio to check what webOS reports. If you switch speakers, give the TV time to send a fresh report. Converting to AC-3 removes Atmos.
+
+The LG player is the default. You can try [Starfish playback](docs/compatibility.md#starfish-playback) for some SDR MKVs under **Settings → Playback**.
 
 Much of the Dolby Vision and Dolby Atmos work targets the LG C6 with LG FlexConnect speakers. Some combinations still need a check on that setup. See [what the C6 reports](docs/C6-CAPABILITIES.md) and [how to test a file](docs/DOLBY.md).
 

@@ -21,6 +21,7 @@
 #include "ui/icon.h"
 #include "ui/palette.h"
 #include "screens/player.h"
+#include "screens/guide.h"
 #include "screens/streams.h"
 #if SB_WEBOS
 #include "platform/webos/search_ime.h"
@@ -2815,6 +2816,7 @@ int app_away_take_leave(void) {
 
 void app_away_tick(void) {
   if (app_away_take_leave() || (app_away() && !awayHandled)) {
+    guide_guard(1);
 #if SB_WEBOS
     webos_ime_close();
 #endif
@@ -2842,6 +2844,7 @@ void app_away_tick(void) {
 }
 
 void app_tick(float dt) {
+  guide_guard(0);
   DT = dt;
   NOW = SDL_GetTicks() / 1000.0;
   FRAME++;

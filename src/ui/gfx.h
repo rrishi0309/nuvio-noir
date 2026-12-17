@@ -167,8 +167,8 @@ unsigned gfx_frame(void); /* frames begun so far */
 int gfx_target_begin(GfxTarget *t, uint32_t clear); /* what is drawn next goes into t, in layout units (until the
                                                    matching gfx_target_end, always called; 0: too deep, dropped) */
 void gfx_target_end(void);
-int gfx_blur_pass(GfxTarget *dst, unsigned src, int srcW, int srcH, int vertical,
-                  float spread); /* one gaussian pass of a target into another (0: not begun) */
+/* Gaussian horizontal/vertical pairs. Both targets have the same size. Result stays in picture. */
+int gfx_blur_pairs(GfxTarget *picture, GfxTarget *scratch, const float *spread, int count);
 void gfx_set_screen_fbo(GLuint fbo); /* frames go to this framebuffer instead of the window (0 = the window) */
 /* a group shown at one opacity (letters over their own outline, seen through as one): drawn into a screen-sized
    picture only when sig changes, then shown as one quad. gfx_layer_begin: 1 = draw the group now (it goes into the
@@ -178,6 +178,7 @@ void gfx_set_screen_fbo(GLuint fbo); /* frames go to this framebuffer instead of
 typedef struct {
   GfxTarget t;
   unsigned sig, last;
+  float x0, y0, x1, y1; /* submitted bounds in target layout units */
   int open;
 } GfxLayer; /* (its picture is let go by itself some 120 frames after it was last shown) */
 int gfx_layer_begin(GfxLayer *l, unsigned sig);

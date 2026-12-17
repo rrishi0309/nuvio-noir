@@ -24,6 +24,10 @@ Reading **Episode summaries** uses the show information on the TV. You can do th
 
 For AI recaps and character notes, open **Settings → Keys → AI episode guide**, add your own key and select **Allow Gemini requests**. The TV stores the key **unencrypted** in this profile. Anyone with access to the app’s data files could read it.
 
+On LG, **Use your phone** shows a single-use QR code for five minutes. Scan it on a trusted network. Your phone encrypts the key before sending it to the TV. The QR link carries the pairing secret after the `#`. Keep the code private. The page itself loads over HTTP, so someone who can change traffic on the network could replace it. Use the TV keyboard if you don’t trust the network.
+
+Select **Save on this TV** within two minutes. Back, leaving the app or switching profiles discards an unconfirmed key. Replacing a key turns requests off until you allow them again.
+
 Each time you choose an **Ask Gemini** action, Noir sends Google the key, the interface language and up to three episode summaries. It picks aired episodes marked watched up to your selection. Summaries can identify the show and reveal plot details. The request leaves out your account, stream links and library. Responses can include errors or spoilers.
 
 **Turn off Gemini requests** keeps the key on the TV. **Remove Gemini API key** deletes it from this profile and turns requests off.
@@ -36,7 +40,7 @@ When you open the LG keyboard, Noir shares the current query with it and receive
 
 Use a network you trust. The links you scan on the TV use local HTTP, so the connection between your phone and the TV is unencrypted.
 
-On webOS, search, TMDB key entry, Trakt ID entry and collection import each have a separate link with a random token. A search link can only open the search page. Ask for a new link and the old one for that feature stops working. The Mac preview only accepts connections from a browser on the same Mac.
+On webOS, search, Gemini and TMDB key entry, Trakt ID entry and collection import each have a separate link with a random token. A search link can only open the search page. Ask for a new link and the old one for that feature stops working. The Mac preview only accepts connections from a browser on the same Mac.
 
 Starting with 0.4.4, your phone sends your TMDB key or Trakt ID in the request body. In 0.4.3, those details could appear in the URL. Both versions use local HTTP.
 

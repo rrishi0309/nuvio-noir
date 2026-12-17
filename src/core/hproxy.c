@@ -3,6 +3,7 @@
 #include "core/rdpar.h"
 #include "core/sbdts.h"
 #include "platform/plat.h"
+#include "platform/mem.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -155,21 +156,10 @@ static int on_body(const unsigned char *p, size_t n, void *ud) {
    for it, on that request's own thread, and written through as it is made. A request arriving while another runs
    stops it (the TV moved on), then takes its place. */
 #define RING (4 << 20)
-#define RING_BIG (16 << 20)
-#define RING_HUGE (48 << 20)
-#define NPAR 2 /* initial count, up to RP_MAX during heavy-file read-ahead */
-#define WANT_MIN (2 << 20)
-#define WANT_MAX (8 << 20)
-/* a file at this rate or more (a UHD remux) is "heavy": it reads ahead on a thread of its own; every other file reads
-   as before */
-#define HEAVY_MBPS 45
+#define WANT_MAX (4 << 20)
 static int start(void);
-/* Reading on, a remux (50+ Mb/s) can outrun one connection: it starts with NPAR ranges, each on its own kept-alive
-   connection, into a 16 MiB ring (48 MiB from 2 GB). The addon's link is followed once; its final address (the debrid
-   server's) is read directly after that, and asked of the addon again only when it stops answering: following the
-   link on every read sent the addon several requests a second, and some of them failed (the "HTTP 302" reads).
-   Requests grow from 2 MiB to 8 MiB while reading on, within half the ring. For lighter files, TVs under 1.5 GB
-   keep one connection and the 4 MiB ring. */
+/* Follow an addon's link once, then use kept-alive ranges on its final address
+   until it stops answering. Only contiguous converter reads enable prefetch. */
 typedef struct {
   char url[4096];
   char cdn[4096]; /* the link's final address, once followed ("" until then, and after it stopped answering) */
@@ -177,32 +167,30 @@ typedef struct {
   long long size;
   unsigned char *ring;
   long long start;
-  int len, ringSz, par;
+  int len, ringSz;
   volatile int *stop;
   int contig;
-  long grow; /* the next request's size while reading on */
   double lastResolve; /* when the addon was last asked again */
-  int resolves;
-  /* for the log: rounds, bytes and seconds since the last line, connections opened before it */
-  int sRounds;
-  double sBytes, sTime;
-  long sConns;
-  /* a heavy file's read-ahead: one thread fills the ring while the demuxer and the segment's work run on the bytes
-     already in it. lk guards start, len, ring, grow, contig, lastPos and the flags; the thread is the only one that
-     fetches once pf is set (set by the reading thread, before it starts) */
+  /* Once pf starts, only the worker fetches. lk guards the window, policy and
+     demand. The reader can invalidate an in-flight round by moving the window. */
   pthread_mutex_t lk;
   pthread_cond_t cv;
-  int heavy, pf, pfFail, pfQuit;
+  int pf, pfFail, idle, freeMB, target, want;
+  unsigned generation, stalls, sampledStalls;
+  double checked;
+  ReadPolicy policy;
+  int rounds;
   double needMbps; /* average bitrate from file size and duration */
   long long lastPos; /* where the demuxer last read up to */
   volatile int *dead; /* the conversion was stopped: the thread ends */
   void (*pfRef)(void *), (*pfUnref)(void *); /* the thread holds the conversion while it runs */
   void *pfUd;
 } Reader;
-static int ring_put(Reader *r, long long at, const unsigned char *b, int n) { /* appends at = start + len */
+/* A seek can supersede a round even if the demuxer returns to the same offset. */
+static int ring_put(Reader *r, unsigned generation, long long at, const unsigned char *b, int n) {
   int R = r->ringSz;
   pthread_mutex_lock(&r->lk);
-  if (at != r->start + r->len) { /* a seek moved the window while this was on its way: not these bytes */
+  if (*r->dead || *r->stop || generation != r->generation || at != r->start + r->len) {
     pthread_mutex_unlock(&r->lk);
     return 0;
   }
@@ -220,7 +208,19 @@ static int ring_put(Reader *r, long long at, const unsigned char *b, int n) { /*
   pthread_mutex_unlock(&r->lk);
   return n;
 }
+/* A blocked net_range_get has its own timeout. Never start new work for
+   a stopped segment, a superseded window or an idle prefetcher. */
+static int rd_cancelled(Reader *r, unsigned generation) {
+  if (*r->dead || *r->stop)
+    return 1;
+  pthread_mutex_lock(&r->lk);
+  int cancelled = generation != r->generation || r->idle;
+  pthread_mutex_unlock(&r->lk);
+  return cancelled;
+}
 typedef struct {
+  Reader *reader;
+  unsigned generation;
   NetRange *net;
   const char *url;
   long long at;
@@ -231,6 +231,8 @@ typedef struct {
 } Part;
 static void *part_get(void *a) {
   Part *p = a;
+  if (rd_cancelled(p->reader, p->generation))
+    return NULL;
   long long total = -1;
   int st = 0;
   p->e = net_range_get(p->net, p->url, p->at, p->want, &p->b, &p->g, &total, &st, p->timeoutMs);
@@ -238,19 +240,20 @@ static void *part_get(void *a) {
     p->g = 0;
   return NULL;
 }
-static void host_of(const char *u, char *o, size_t n) { /* for the log: a debrid address carries its token */
-  const char *p = strstr(u, "://");
-  p = p ? p + 3 : u;
-  size_t k = strcspn(p, "/?#");
-  snprintf(o, n, "%.*s", (int)(k < 120 ? k : 120), p);
+static void rd_delay(Reader *r, unsigned generation, unsigned ms) {
+  while (ms && !rd_cancelled(r, generation)) {
+    unsigned step = ms > 50 ? 50 : ms;
+    SDL_Delay(step);
+    ms -= step;
+  }
 }
 static int rd_timeout(long want) { /* 15 s, and 2 s more for every MiB past the first */
   return 15000 + (int)((want >> 20) > 1 ? ((want >> 20) - 1) * 2000 : 0);
 }
-static void rd_follow(Reader *r) { /* every handle reads the final address once there is one, the link before that */
+static void rd_follow(Reader *r, int np) { /* every handle reads the final address once there is one, the link before that */
   int direct = r->cdn[0] != 0;
   net_range_follow(r->net, !direct);
-  for (int k = 0; k < r->par - 1; k++)
+  for (int k = 0; k < np; k++)
     if (r->more[k])
       net_range_follow(r->more[k], !direct);
 }
@@ -261,66 +264,41 @@ static void rd_resolved(Reader *r) { /* after a good read through the link: its 
   if (!e[0] || !strcmp(e, r->url) || strstr(e, "://127.0.0.1"))
     return;
   snprintf(r->cdn, sizeof r->cdn, "%s", e);
-  char h[128];
-  host_of(e, h, sizeof h);
-  fprintf(stderr, "[dts] reading from %s directly (the link followed %s)\n", h, r->resolves ? "again" : "once");
 }
-static void rd_drop(Reader *r, const char *why) { /* the final address stopped answering: ask the addon again */
-  char h[128];
-  host_of(r->cdn, h, sizeof h);
-  fprintf(stderr, "[dts] %s stopped answering (%s): following the link again\n", h, why);
+static void rd_drop(Reader *r, unsigned generation) {
+  fprintf(stderr, "[dts] refreshing range link\n");
   r->cdn[0] = 0;
-  r->resolves++;
   double now = mono_s();
   if (now - r->lastResolve < 5)
-    SDL_Delay(1000); /* not more than about one ask a few seconds, whatever fails */
+    rd_delay(r, generation, 1000); /* not more than about one ask a few seconds, whatever fails */
   r->lastResolve = mono_s();
-}
-static void rd_stats(Reader *r, double bytes, double secs) { /* every 40 rounds: speed and connections opened */
-  r->sRounds++;
-  r->sBytes += bytes;
-  r->sTime += secs;
-  if (r->sRounds < 40)
-    return;
-  long conns = net_range_conns(r->net);
-  for (int k = 0; k < r->par - 1; k++)
-    if (r->more[k])
-      conns += net_range_conns(r->more[k]);
-  char h[128] = "the link";
-  if (r->cdn[0])
-    host_of(r->cdn, h, sizeof h);
-  fprintf(stderr,
-          "[dts] reading: %d rounds, %.0f MB in %.1f s (%.0f Mb/s), requests of %ld MiB x %d, %ld connections opened, "
-          "from %s, link followed %d times\n",
-          r->sRounds, r->sBytes / 1048576.0, r->sTime, r->sTime > 0 ? r->sBytes * 8 / 1e6 / r->sTime : 0.0,
-          r->grow >> 20, r->par, conns - r->sConns, h, r->resolves + 1);
-  r->sConns = conns;
-  r->sRounds = 0;
-  r->sBytes = r->sTime = 0;
 }
 /* One round of reading from `at`: the main request on the reader's own connection and, reading on, the next parts
    alongside, each on a connection of its own. What came back is put in the ring in order, up to the first part that
-   came short. 1: the main part is in; 0: the end of the file; -1: it failed (or stop was raised). got: the bytes put */
-static int rd_fetch(Reader *r, long long at, int want, int reading, volatile int *stop, double *gotOut) {
-  int np = reading ? r->par - 1 : 0, started = 0, rv = 1, tmo = rd_timeout(want);
+   came short. Returns 1 for data, 0 for EOF, -1 for failure and -2 for cancellation. */
+static int rd_fetch(Reader *r, long long at, int want, int par, unsigned generation, long *gotOut, int *weak) {
+  int np = par - 1, started = 0, rv = 1, tmo = rd_timeout(want);
   pthread_t th[RP_MAX - 1];
   Part pt[RP_MAX - 1]; /* reading on: the next parts alongside */
   char pu[4096]; /* the parts' address for this round (the main read may drop r->cdn meanwhile) */
   if (r->size > 0)
-    while (np > 0 && at + (long long)want * np >= r->size)
+    while (np > 0 && (long long)want * np >= r->size - at)
       np--; /* (none past the end) */
-  rd_follow(r);
+  rd_follow(r, np);
   snprintf(pu, sizeof pu, "%s", r->cdn[0] ? r->cdn : r->url);
-  for (int k = 0; k < np; k++) {
-    pt[k] = (Part){ r->more[k], pu, at + (long long)want * (k + 1), want, NULL, 0, 0, tmo };
+  for (int k = 0; k < np && !rd_cancelled(r, generation); k++) {
+    pt[k] = (Part){ .reader = r, .generation = generation, .net = r->more[k], .url = pu,
+                    .at = at + (long long)want * (k + 1), .want = want, .timeoutMs = tmo };
     if (pthread_create(&th[k], NULL, part_get, &pt[k]))
       break;
     started++;
   }
   long gmain = 0;
   for (int tries = 0;; tries++) {
-    if (stop && *stop) {
-      rv = -1;
+    if (tries)
+      *weak = 1;
+    if (rd_cancelled(r, generation)) {
+      rv = -2;
       break;
     }
     int direct = r->cdn[0] != 0;
@@ -330,9 +308,14 @@ static int rd_fetch(Reader *r, long long at, int want, int reading, volatile int
     long long total = -1;
     int st = 0;
     int e = net_range_get(r->net, direct ? r->cdn : r->url, at, want, &b, &g, &total, &st, tmo);
+    if (*r->dead || *r->stop) {
+      free(b);
+      rv = -2;
+      break;
+    }
     if (direct && g > 0 && total > 0 && r->size > 0 && total != r->size) {
       free(b); /* the address now serves another file: not this one's bytes */
-      rd_drop(r, "another file size");
+      rd_drop(r, generation);
       continue;
     }
     if (total > 0 && g > 0) {
@@ -346,7 +329,7 @@ static int rd_fetch(Reader *r, long long at, int want, int reading, volatile int
     if (g > 0) {
       if (!direct)
         rd_resolved(r);
-      gmain = ring_put(r, at, b, (int)g);
+      gmain = ring_put(r, generation, at, b, (int)g);
       free(b);
       break;
     }
@@ -356,25 +339,25 @@ static int rd_fetch(Reader *r, long long at, int want, int reading, volatile int
       break;
     }
     if (direct && e != NR_BUSY && tries < 4) {
-      rd_drop(r, net_range_why(r->net)); /* moved, refused or gone: the addon's link again, now, not a wait */
+      rd_drop(r, generation); /* moved, refused or gone: the addon's link again, now, not a wait */
       continue;
     }
     if ((e != NR_NET && e != NR_TIMEOUT && e != NR_BUSY) || tries >= 3) {
-      fprintf(stderr, "[dts] read at %lld failed (%d, HTTP %d): %s\n", at, e, st, net_range_why(r->net));
+      fprintf(stderr, "[dts] read at %lld failed (%d, HTTP %d)\n", at, e, st);
       rv = -1;
       break;
     }
-    fprintf(stderr, "[dts] read at %lld, try %d: %s\n", at, tries + 1, net_range_why(r->net));
-    SDL_Delay(500u << tries);
+    fprintf(stderr, "[dts] read at %lld, try %d (HTTP %d)\n", at, tries + 1, st);
+    rd_delay(r, generation, 500u << tries);
   }
   for (int k = 0; k < started; k++)
     pthread_join(th[k], NULL); /* (always: the parts live on this stack) */
-  double got = (double)gmain;
+  long got = gmain;
   for (int k = 0, gap = gmain < want; k < started; k++) { /* kept in order, up to the first part that came back short */
     if (pt[k].e != NR_OK && pt[k].g <= 0)
-      fprintf(stderr, "[dts] part read at %lld failed (%d): %s\n", pt[k].at, pt[k].e, net_range_why(pt[k].net));
-    if (!gap && pt[k].g > 0 && ring_put(r, pt[k].at, pt[k].b, (int)pt[k].g)) {
-      got += (double)pt[k].g;
+      fprintf(stderr, "[dts] part read at %lld failed (%d)\n", pt[k].at, pt[k].e);
+    if (!gap && pt[k].g > 0 && ring_put(r, generation, pt[k].at, pt[k].b, (int)pt[k].g)) {
+      got += pt[k].g;
       if (pt[k].g < want)
         gap = 1;
     } else
@@ -384,22 +367,49 @@ static int rd_fetch(Reader *r, long long at, int want, int reading, volatile int
   *gotOut = got;
   return rv;
 }
-/* what the next request asks for: it grows from 2 MiB while reading on, within half the ring; a seek starts small
-   again */
-static void rd_grow(Reader *r) {
-  long cap = r->ringSz / (2L * r->par), w = WANT_MIN;
-  while (w * 2 <= cap && w * 2 <= WANT_MAX)
-    w *= 2;
-  r->grow = r->grow * 2 <= w ? r->grow * 2 : w;
+/* Bound the entire round, including the range buffers held during joins.
+   At least two rounds fit ahead, even after a memory or parallelism change. */
+static void rd_plan(Reader *r) {
+  int limit = rp_limit(r->ringSz, r->freeMB);
+  ReadPolicy *p = &r->policy;
+  if (p->par > limit) {
+    p->par = limit;
+    p->before = p->slow = 0;
+  }
+  if (p->par > 1 && !r->more[p->par - 2] && !(r->more[p->par - 2] = net_range_new())) {
+    p->par--;
+    p->before = 0;
+    p->cooldown = RP_COOLDOWN;
+  }
+  r->target = rp_target(p, r->needMbps, r->ringSz, r->freeMB);
+  int cap = r->target / (2 * p->par);
+  if (cap > WANT_MAX)
+    cap = WANT_MAX;
+  if (!p->mbps && cap > RP_MIB)
+    cap = RP_MIB;
+  r->want = cap;
 }
-/* Only the prefetch thread changes parallelism, between rounds under lk. Short reads
-   (including failed workers) and a file's tail don't justify another connection. */
-static void rd_adapt(Reader *r, double got, double secs, long long ahead, long round) {
-  if (got != round || (r->size > 0 && r->size - (r->start + r->len) <= round))
-    return;
-  int next = rp_next(r->par, got, secs, r->needMbps, ahead, round);
-  if (next > r->par && (r->more[next - 2] = net_range_new()))
-    r->par = next;
+static double rd_ahead_sec(const Reader *r) {
+  long long ahead = r->start + r->len - r->lastPos;
+  return ahead > 0 && r->needMbps > 0 ? ahead / (125000 * r->needMbps) : 0;
+}
+static void rd_adapt(Reader *r, long got, double secs, long long ahead, int stalled, int weak) {
+  int round = r->want * r->policy.par;
+  if (r->size > 0 && r->start + r->len >= r->size)
+    return; /* a short tail isn't evidence about the host */
+  if (weak || got != round) {
+    r->policy = (ReadPolicy){ .par = 1, .seconds = 3, .cooldown = RP_COOLDOWN };
+  } else if (secs > 0) {
+    int limit = rp_limit(r->ringSz, r->freeMB);
+    if (r->size > 0 && r->size - (r->start + r->len) <= round)
+      limit = 1; /* don't add a connection for the last round */
+    rp_sample(&r->policy, got * 8e-6 / secs, r->needMbps, ahead <= round || stalled, stalled, limit);
+  }
+  rd_plan(r);
+  if (++r->rounds == 3 || !(r->rounds % 20))
+    fprintf(stderr, "[dts] input %.1f/%.1f Mb/s ahead %.1f/%.1fs %dx%d KiB ring %d MiB waits %u\n",
+            r->policy.mbps, r->needMbps, rd_ahead_sec(r), r->target / (125000 * r->needMbps),
+            r->policy.par, r->want >> 10, r->ringSz >> 20, r->stalls);
 }
 static int rd_copy(Reader *r, long long pos, unsigned char *buf, int n) { /* from the ring; under lk */
   int k = (int)(r->start + r->len - pos);
@@ -412,42 +422,38 @@ static int rd_copy(Reader *r, long long pos, unsigned char *buf, int n) { /* fro
   }
   return k;
 }
-/* a heavy file's thread: fetches the next round whenever the ring has room for it ahead of the demuxer, keeping a
-   quarter of the ring behind it for the steps back, and goes on while the demuxer works on what came */
+/* Wait for real demuxer demand. A paused client can fill only the target,
+   and between segments even that work stops. */
 static void *pf_main(void *a) {
   Reader *r = a;
   plat_thread_background(5);
   pthread_mutex_lock(&r->lk);
-  while (!r->pfQuit && !*r->dead) {
-    long long end = r->start + r->len;
-    long want = r->grow;
-    long round = want * r->par;
-    if (r->pfFail || (r->size > 0 && end >= r->size) ||
-        end - r->lastPos + round > r->ringSz - r->ringSz / 4) { /* nothing to do until the demuxer has moved on */
-      struct timespec t;
-      clock_gettime(CLOCK_REALTIME, &t);
-      t.tv_nsec += 200 * 1000000;
-      if (t.tv_nsec >= 1000000000) {
-        t.tv_sec++;
-        t.tv_nsec -= 1000000000;
-      }
-      pthread_cond_timedwait(&r->cv, &r->lk, &t);
+  while (!*r->dead) {
+    long long end = r->start + r->len, ahead = end - r->lastPos;
+    if (r->idle || *r->stop || r->pfFail || end >= r->size ||
+        ahead + r->want * r->policy.par > r->target) {
+      pthread_cond_wait(&r->cv, &r->lk);
       continue;
     }
-    long long ahead = end - r->lastPos; /* the demuxer may stall or catch up during the fetch */
+    double t0 = mono_s();
+    if (t0 - r->checked >= 2) {
+      r->checked = t0;
+      r->freeMB = plat_mem_free_mb();
+      rd_plan(r);
+      continue; /* check room again under the new limit */
+    }
+    int want = r->want, par = r->policy.par;
+    unsigned generation = r->generation;
     pthread_mutex_unlock(&r->lk);
-    double t0 = mono_s(), got = 0;
-    int rv = rd_fetch(r, end, (int)want, 1, r->dead, &got);
+    long got = 0;
+    int weak = 0;
+    int rv = rd_fetch(r, end, want, par, generation, &got, &weak);
     pthread_mutex_lock(&r->lk);
-    if (rv < 0 && !*r->dead && r->start + r->len == end)
-      r->pfFail = 1;
-    else if (rv == 0)
-      r->pfFail = 0;
-    if (rv > 0 && got > 0 && !*r->dead && !r->pfQuit && r->start + r->len == end + (long long)got) {
-      double secs = mono_s() - t0;
-      rd_stats(r, got, secs);
-      rd_adapt(r, got, secs, ahead, round);
-      rd_grow(r); /* reapply the half-ring limit with the new connection count */
+    if (generation == r->generation && !*r->dead && !*r->stop && rv != -2) {
+      if (rv <= 0)
+        r->pfFail = 1;
+      rd_adapt(r, got, mono_s() - t0, ahead, r->sampledStalls != r->stalls, weak);
+      r->sampledStalls = r->stalls;
     }
     pthread_cond_broadcast(&r->cv);
   }
@@ -468,7 +474,7 @@ static void pf_start(Reader *r, long long pos) { /* from the demuxer's thread, b
   if (pthread_create(&t, NULL, pf_main, r)) {
     pthread_mutex_lock(&r->lk);
     r->pf = 0;
-    r->heavy = 0; /* (no thread: reads as any other file) */
+    r->needMbps = 0; /* (no thread: reads as any other file) */
     pthread_mutex_unlock(&r->lk);
     if (r->pfUnref)
       r->pfUnref(r->pfUd);
@@ -476,12 +482,18 @@ static void pf_start(Reader *r, long long pos) { /* from the demuxer's thread, b
   }
   pthread_detach(t);
 }
-/* the demuxer's side of a heavy file's reading: what is in the ring is copied; what is not is waited for from the
+/* the demuxer's side of a converter read: what is in the ring is copied; what is not is waited for from the
    thread; a position the thread is not heading for is a seek, which moves the window there */
 static int rd_read_ahead(Reader *r, long long pos, unsigned char *buf, int n) {
   pthread_mutex_lock(&r->lk);
   int rv = 0;
+  double waiting = 0;
+  r->idle = 0;
   for (;;) {
+    if (*r->dead || *r->stop) {
+      rv = -1;
+      break;
+    }
     if (r->size > 0 && pos >= r->size) {
       rv = 0;
       break;
@@ -493,18 +505,25 @@ static int rd_read_ahead(Reader *r, long long pos, unsigned char *buf, int n) {
       break;
     }
     long long end = r->start + r->len;
-    if (!(pos >= end && pos - end < (long long)r->ringSz / 2)) { /* a seek (or a step back out of the ring) */
+    if (!(pos >= end && pos - end < r->target / 2)) { /* a seek (or a step back out of the ring) */
       r->start = pos;
       r->len = 0;
-      r->grow = WANT_MIN;
+      r->generation++;
+      r->sampledStalls = r->stalls;
+      int cooldown = r->policy.cooldown;
+      r->policy = (ReadPolicy){ .par = 1, .seconds = 3, .cooldown = cooldown };
+      rd_plan(r);
       r->pfFail = 0;
     }
     r->lastPos = pos;
-    if (r->pfFail || (r->stop && *r->stop)) {
+    if (r->pfFail) {
       rv = -1;
-      r->pfFail = 0; /* (the next read asks again) */
+      r->pfFail = 0;
+      r->idle = 1; /* only retry on fresh demand */
       break;
     }
+    if (!waiting)
+      waiting = mono_s();
     pthread_cond_broadcast(&r->cv);
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
@@ -514,40 +533,45 @@ static int rd_read_ahead(Reader *r, long long pos, unsigned char *buf, int n) {
       t.tv_nsec -= 1000000000;
     }
     pthread_cond_timedwait(&r->cv, &r->lk, &t);
+    if (waiting > 0 && mono_s() - waiting >= .25) {
+      r->stalls++;
+      waiting = -1;
+    }
   }
   pthread_mutex_unlock(&r->lk);
   return rv;
 }
 static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
   Reader *r = ud;
+  if (*r->dead || *r->stop)
+    return -1;
   if (r->pf)
     return rd_read_ahead(r, pos, buf, n);
   if (r->size > 0 && pos >= r->size)
     return 0;
   if (!(pos >= r->start && pos < r->start + r->len)) {
     long long end = r->start + r->len, at = pos;
-    if (r->len && pos >= end && pos - end < (1 << 20))
+    if (r->len && pos >= end && pos - end < (512 << 10))
       at = end;
     else {
       r->start = pos;
       r->len = 0;
     } /* a short hop forward reads through */
-    int reading = r->contig > 2;
-    int want = reading ? (int)r->grow : (512 << 10); /* reading on: larger requests; a seek's first look: a small one */
-    double t0 = mono_s(), got = 0;
-    int rv = rd_fetch(r, at, want, reading, r->stop, &got);
+    int reading = at == end && r->contig > 2;
+    int want = reading ? (2 << 20) : (512 << 10);
+    long got;
+    int weak = 0;
+    int rv = rd_fetch(r, at, want, 1, r->generation, &got, &weak);
     if (rv != 1)
-      return rv;
+      return rv < 0 ? -1 : 0;
     r->contig = at == end ? r->contig + 1 : 0;
-    if (reading)
-      rd_stats(r, got, mono_s() - t0);
-    if (!r->contig)
-      r->grow = WANT_MIN; /* a seek: small again, then growing */
-    else if (reading)
-      rd_grow(r);
     if (!(pos >= r->start && pos < r->start + r->len))
       return -1;
-    if (r->heavy && r->contig > 2) { /* reading on at a heavy rate: from here a thread reads ahead */
+    if (r->needMbps > 0 && (weak || (got != want && at + got < r->size))) {
+      r->policy = (ReadPolicy){ .par = 1, .seconds = 3, .cooldown = RP_COOLDOWN };
+      rd_plan(r);
+    }
+    if (r->needMbps > 0 && r->contig > 2) {
       pf_start(r, pos);
       if (r->pf)
         return rd_read_ahead(r, pos, buf, n);
@@ -646,6 +670,20 @@ static unsigned convN; /* the current one, under mu */
 HlsConvStats hls_conv_stats(void) {
   pthread_mutex_lock(&mu);
   HlsConvStats stats = conv ? conv->stats : (HlsConvStats){ 0 };
+  if (conv && conv->state > 0) {
+    Reader *r = &conv->rd;
+    pthread_mutex_lock(&r->lk);
+    stats.ringMiB = r->ringSz >> 20;
+    stats.needMbps = r->needMbps;
+    stats.parallel = r->pf ? r->policy.par : 1;
+    if (r->pf && r->needMbps > 0) {
+      stats.netMbps = r->policy.mbps;
+      stats.aheadSec = rd_ahead_sec(r);
+      stats.targetSec = r->target / (125000 * r->needMbps);
+      stats.readStalls = r->stalls;
+    }
+    pthread_mutex_unlock(&r->lk);
+  }
   if (conv && conv->copyFailed)
     snprintf(stats.packError, sizeof stats.packError, "%s", conv->err);
   pthread_mutex_unlock(&mu);
@@ -709,63 +747,47 @@ static void conv_detach_output(Conv *c, ConvOutput *output) {
   pthread_mutex_unlock(&mu);
   conv_unref(c);
 }
-/* A heavy file (a UHD remux: HEAVY_MBPS or more) gets what a remux needs, and every other file is left as it was: a
-   ring of 16 MiB (48 from 2 GB) and two connections whatever the TV's memory (a TV under 1.5 GB had one connection
-   and 4 MiB, which a remux outruns: every segment late), and a thread that reads ahead (rd_read_ahead). The file's
-   rate is known once it is opened (its size over its length); the ring is replaced before any segment is read */
+/* Probe and index with one small ring. Only allocate the playback budget
+   when the converter has opened a file with a measurable input bitrate. */
 static void conv_tune(Conv *c, const SbdSrc *s, int mb) {
   const sbd_info *i = D->info((SbdSrc *)s);
-  double mbps = c->rd.size > 0 && i->dur > 0 ? (double)c->rd.size * 8 / 1e6 / i->dur : 0;
-  if (!isfinite(mbps) || mbps < HEAVY_MBPS)
+  Reader *r = &c->rd;
+  r->stop = &c->stop;
+  double mbps = r->size > 0 && i->dur > 0 ? (double)r->size * 8 / 1e6 / i->dur : 0;
+  if (!isfinite(mbps) || mbps <= 0 || c->dead)
     return;
-  int ring = mb >= 2000 ? RING_HUGE : RING_BIG;
-  unsigned char *nr = c->rd.ringSz == ring ? NULL : malloc(ring);
-  if (c->rd.ringSz != ring && !nr)
-    return;
-  NetRange *more[NPAR - 1] = { 0 };
-  for (int k = 0; k < NPAR - 1; k++)
-    if (!(more[k] = c->rd.more[k] ? c->rd.more[k] : net_range_new())) {
-      free(nr);
-      return; /* (what was made stays with the reader, and is freed with it) */
+  r->freeMB = plat_mem_free_mb();
+  r->checked = mono_s();
+  int ring = rp_ring(mb, r->freeMB, mbps);
+  if (ring > r->ringSz) {
+    unsigned char *nr = malloc(ring);
+    if (nr) {
+      /* Keep probe bytes so playback doesn't have to fetch them again. */
+      int offset = (int)(r->start % ring);
+      int copied = rd_copy(r, r->start, nr + offset, ring - offset);
+      if (copied < r->len)
+        rd_copy(r, r->start + copied, nr, r->len - copied);
+      free(r->ring);
+      r->ring = nr;
+      r->ringSz = ring;
     }
-  pthread_mutex_lock(&c->rd.lk);
-  if (nr) {
-    free(c->rd.ring);
-    c->rd.ring = nr;
-    c->rd.ringSz = ring;
   }
-  for (int k = 0; k < NPAR - 1; k++)
-    c->rd.more[k] = more[k];
-  c->rd.par = NPAR;
-  c->rd.start = 0;
-  c->rd.len = 0;
-  c->rd.contig = 0;
-  c->rd.grow = WANT_MIN;
-  c->rd.heavy = 1;
-  c->rd.needMbps = mbps;
-  pthread_mutex_unlock(&c->rd.lk);
-  fprintf(stderr, "[dts] a heavy file (%.0f Mb/s): reads ahead, %d connections, a ring of %d MiB\n", mbps, c->rd.par,
-          c->rd.ringSz >> 20);
+  r->contig = 0;
+  r->needMbps = mbps;
+  r->policy = rp_start(mbps, rp_limit(r->ringSz, r->freeMB));
+  rd_plan(r);
 }
 static void *conv_open(void *a) {
   plat_thread_background(5);
   Conv *c = a;
   char err[160] = "";
   SbdSrc *s = NULL;
-  int mb = plat_mem_total_mb(), big = mb >= 1500;
-  c->rd.ringSz = mb >= 2000 ? RING_HUGE : big ? RING_BIG : RING;
-  c->rd.grow = WANT_MIN;
-  c->rd.par = 1;
+  int mb = plat_mem_total_mb();
+  c->rd.ringSz = RING;
   net_range_info();
   c->rd.net = net_range_new();
   c->rd.ring = malloc(c->rd.ringSz);
   c->rd.stop = &c->dead;
-  if (big) {
-    c->rd.par = NPAR;
-    for (int k = 0; k < NPAR - 1; k++)
-      if (!(c->rd.more[k] = net_range_new()))
-        c->rd.par = 1;
-  }
   if (!c->rd.net || !c->rd.ring)
     snprintf(err, sizeof err, "out of memory");
   else if (!dts_load())
@@ -779,7 +801,7 @@ static void *conv_open(void *a) {
   }
   if (s)
     conv_tune(c, s, mb);
-  int initialPar = c->rd.par, heavy = c->rd.heavy; /* snapshot before a request can start prefetch */
+  int initialPar = c->rd.policy.par, adaptive = c->rd.needMbps > 0;
   pthread_mutex_lock(&mu);
   if (s) {
     c->src = s;
@@ -796,8 +818,8 @@ static void *conv_open(void *a) {
         "[dts] path: converted, %s (%s %dx%d, %d %s), %d segments of %.0f s, opened in %.1f s, %d MB; the TV has %d MB, "
         "reading on %d connection(s) into %d MiB%s\n",
         c->info.path, c->info.vcodec, c->info.width, c->info.height, c->info.inCh, c->info.acodec, c->info.nseg,
-        c->info.dur, mono_s() - c->t0, rss_mb(), mb, initialPar, c->rd.ringSz >> 20,
-        heavy ? ", ahead of the demuxer" : "");
+        c->info.dur, mono_s() - c->t0, rss_mb(), mb, adaptive ? initialPar : 1, c->rd.ringSz >> 20,
+        adaptive ? ", adaptive" : "");
   else
     fprintf(stderr, "[dts] the converter can't take this file: %s\n", c->err);
   conv_unref(c);
@@ -892,6 +914,9 @@ void hls_conv_stop(void) {
   }
   pthread_mutex_unlock(&mu);
   if (c) {
+    pthread_mutex_lock(&c->rd.lk);
+    pthread_cond_broadcast(&c->rd.cv);
+    pthread_mutex_unlock(&c->rd.lk);
     fprintf(stderr, "[dts] conversion ended (%d MB)\n", rss_mb());
     conv_unref(c);
   }
@@ -1198,7 +1223,6 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
   {
     sbd_stats st;
     char err[160] = "";
-    c->rd.stop = &c->stop;
     Wr w = { .fd = fd, .strip = !mp4 && c->info.dvIn == 8 && c->info.dvOut == 8 };
     int r;
     if (!split)
@@ -1217,7 +1241,13 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
     }
     if (r == 0 && (!chunk_out(fd, w.carry, w.cl) || !send_all(fd, "0\r\n\r\n", 5)))
       r = -2; /* (a run cut short ends without the final chunk: the player sees it incomplete) */
-    c->rd.stop = &c->dead;
+    if (c->rd.pf) {
+      pthread_mutex_lock(&c->rd.lk);
+      c->rd.idle = 1;
+      if (c->stop || r)
+        c->rd.generation++;
+      pthread_mutex_unlock(&c->rd.lk);
+    }
     if (r == -1 && !c->stop && err[0]) { /* a mux or input error ended the segment early */
       pthread_mutex_lock(&mu);
       c->copyFailed = 1;

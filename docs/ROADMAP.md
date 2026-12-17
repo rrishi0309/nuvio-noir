@@ -72,6 +72,9 @@ See [what went into 0.4.3](research/upstream-0.4.3.md) and [which changes from B
 
 The `betterstremio` remote is read-only here. Merge each upstream release into a separate branch, preserve Noir's identity, privacy and Dolby changes, then run CI before merging into the main branch.
 
-## Later, only if needed
+## Testing 0.6.0
 
-Kodi for webOS and nuvio-native feed elementary streams directly to the TV's player. Adding this kind of buffer-based playback would take weeks of work on the TV. We don't need it on webOS 26.
+- Scan the Gemini setup code on a phone. Cancel once, confirm once, then check that a second profile has no saved key.
+- Play a DD+ Atmos track on FlexConnect, switch to TV speakers and check the new output report. Try **Restart playback here** while paused. Check the time, audio language and subtitles after resuming.
+- Compare LG and experimental Starfish playback on the same SDR MKV. Test resume, long jumps, lip sync and fallback. Check a PGS track before and after seeking.
+- Compare converter input speed with the file’s estimated bitrate on a slower connection. Keep the [diagnostics](DIAGNOSTICS.md) with your notes.

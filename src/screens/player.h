@@ -29,6 +29,7 @@ int player_waiting(void);
 void player_choose_best(const char *type, const char *id, const char *vid);
 void player_shuffle_episodes(const char *type, const char *id, const cJSON *videos);
 int player_open(void);
+const char *player_ui_scene(void); /* fixed labels for frame timing, never media names */
 int player_away(void); /* pause a stream for lifecycle away; never resumes it */
 int player_nerd_lines(char (*out)[120], int max); /* Stats for nerds: what plays and how */
 #if SB_WEBOS || SB_PREVIEW

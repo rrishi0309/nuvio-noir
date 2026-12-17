@@ -1,6 +1,6 @@
 /* The phone pages: a tiny HTTP server on the TV's network address, port 8099, only while a screen has
    asked for it (15 min after the last ask it goes away). It serves only a few pages behind a random token:
-   the search page (what is typed reaches the app), the TMDB key page and the Trakt id page. It runs on its own thread;
+   search, credential setup, collection imports and reports. It runs on its own thread;
    everything here is for the main thread. */
 #ifndef SB_HTTPD_H
 #define SB_HTTPD_H
@@ -12,10 +12,15 @@ int httpd_diag_start(void); /* keeps the listener available without extending an
 int httpd_diag_url(char *out, size_t cap);
 #endif
 
+/* /gemini issues a single-use five-minute QR link. Take on the main thread
+   while its profile is still active. 1 received, 0 waiting, -1 expired. */
+int httpd_gemini_take(char *key, size_t cap);
+void httpd_gemini_cancel(void);
+double httpd_pairing_time(void); /* live monotonic seconds, including while a frame is stalled */
 /* Extend an unexpired search link. Returns 0 when it needs to be reissued. */
 int httpd_search_extend(const char *url);
 void httpd_logs_revoke(void); /* called before replacing the shared log snapshot */
-/* Start the server and issue a fresh 15-minute link for the given page. The previous link for that page expires. */
+/* Start the server and issue a fresh link (normally 15 minutes) for the given page. The previous link for that page expires. */
 int httpd_url(const char *suffix, char *out, size_t cap);
 /* the address as shown under a code, the token hidden ("/t/••••") */
 void httpd_url_shown(const char *url, char *out, size_t cap);

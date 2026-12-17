@@ -14,7 +14,8 @@ from threading import Thread
 token_path = f"/d/{secrets.token_hex(16)}/"
 status = {
     "appVersion": "test", "screen": "player",
-    "nowPlaying": {"route": "Direct", "atmosDeclaration": "atmos", "immersive": "DolbyAtmos"},
+    "nowPlaying": {"route": "Direct", "atmosDeclaration": "atmos", "immersive": "DolbyAtmos",
+                   "seekCount": 4, "rebufferCount": 0, "lastSeekConfirmMs": 123, "proxyInputAheadSeconds": 4.25},
 }
 summary = "[dv] summary route=Direct"
 calls = []
@@ -69,6 +70,9 @@ with TemporaryDirectory() as temp, HTTPServer((loopback, 0), Stub) as server:
         assert (run / "app.log").read_text() == f"1 {summary}\n"
         assert (run / "summary.md").read_text().count(summary) == 1
         assert "TV immersive — DolbyAtmos" in (run / "summary.md").read_text()
+        report = (run / "summary.md").read_text()
+        assert "Rebuffers — 0" in report and "Last confirmed seek (ms) — 123" in report
+        assert "Converter input ahead (s) — 4.25" in report and "Starfish ready events" not in report
         assert (run / "tvreport.txt").read_text() == "Nuvio Noir - This TV\n"
         base = Path(temp) / "nuvio-noir-diag"
 

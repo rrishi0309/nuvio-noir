@@ -202,6 +202,7 @@ static long each(cu8 *b, long n, long start, long end, EachFn fn, void *ctx) {
 }
 
 /* ---- the file ---- */
+enum { KIND_PGS = 3 };
 typedef struct {
   char name[64];
   int an, b, i;
@@ -213,7 +214,7 @@ typedef struct {
   char main[64];
 } AssHdr;
 typedef struct {
-  int num, type, n, kind; /* kind 0 = not text, 1 SubRip-like text, 2 ASS */
+  int num, type, n, kind; /* kind 0 unsupported, 1 SubRip-like text, 2 ASS, 3 PGS */
   char codec[32], lang[16], bcp[24], name[128];
   int def, forced, sdh, encrypted, channels;
   int dvProfile, dvEl, dvCompat; /* Dolby Vision from BlockAdditionMapping */
@@ -287,6 +288,18 @@ typedef struct {
                                                                                                                    complete
                                                                                                                  */
 
+#if SB_WEBOS
+/* Only one selected image track. A small queue of indexed pixels, never
+   RGBA canvases or a whole movie. A new display set replaces the previous. */
+typedef struct {
+  PgsDecoder *decoder;
+  PgsFrame *frame[64];
+  int num, count, pixels, reset, valid, invalid, scanned;
+  unsigned serial;
+  double time;
+} Pictures;
+#endif
+
 struct MkvSession {
   char *url;
   int p2p;
@@ -319,7 +332,11 @@ struct MkvSession {
   double scanSent[16];
   int nscanSent;
   double prunedAt;
-  int hasScan;
+  int hasScan, textScan;
+  unsigned char isPgs[256]; /* indexed track numbers */
+#if SB_WEBOS
+  Pictures pics;
+#endif
   /* scan cursor */
   struct {
     int on;
@@ -912,9 +929,10 @@ static int each_ctp(void *c_, unsigned id, long d, long long sz, long at) {
     long long room = i->size > 0 ? i->size - i->segStart : LLONG_MAX - i->segStart;
     q->p[k].cl = room > 0 && u < (unsigned long long)room ? (long long)u : -1; /* (a Cluster past the file's end: none) */
   }
-  else if (id == ID_CUEREL)
-    q->p[k].rel = (long)read_uint(q->c.b, d, sz);
-  else if (id == ID_CUEDUR)
+  else if (id == ID_CUEREL) {
+    unsigned long long u = read_uint(q->c.b, d, sz);
+    q->p[k].rel = u <= LONG_MAX ? (long)u : -1;
+  } else if (id == ID_CUEDUR)
     q->p[k].dur = (long long)read_uint(q->c.b, d, sz);
   return 0;
 }
@@ -979,6 +997,8 @@ static int each_cues(void *c_, unsigned id, long d, long long sz, long at) {
     p->d = q->p[j].dur >= 0 ? q->p[j].dur * scale : -1;
     p->cl = q->c.info->segStart + q->p[j].cl;
     p->rel = q->p[j].rel;
+    if (p->rel > LLONG_MAX - p->cl - 5 * 1024 * 1024)
+      p->rel = -1; /* leave room for Range offsets, including a long block */
     p->num = q->p[j].trk;
   }
   return 0;
@@ -1633,6 +1653,159 @@ static int make_line(MkvSession *s, TState *t, const Block *blk, double st, doub
   }
   return ok;
 }
+#if SB_WEBOS
+static void pictures_clear(Pictures *q) {
+  for (int i = 0; i < q->count; ++i)
+    free(q->frame[i]);
+  pgs_free(q->decoder);
+  *q = (Pictures){ .serial = q->serial, .time = q->time };
+}
+static int pictures_full(Pictures *q) {
+  return q->count == 64 || q->pixels > 3 * PGS_PIXELS; /* leave room for the largest next frame */
+}
+/* The worker alone resets the epoch, including after a seek during a Range.
+   A track switch or clock jump hides the previous queue immediately. */
+static void pictures_prepare(MkvSession *s, TState *selected) {
+  Pictures *q = &s->pics;
+  int num = selected && selected->tr->kind == KIND_PGS ? selected->tr->num : 0;
+  if (q->reset || q->num != num) {
+    pictures_clear(q);
+    q->num = num;
+    if (num) {
+      if (selected->scan) {
+        s->nscanned = 0;
+        s->cur.on = 0;
+        s->cur.need = 0;
+        s->hasScan = 1;
+      } else
+        for (int i = 0; i < s->nall; ++i)
+          if (s->all[i].num == num)
+            s->status[i] = s->tries[i] = 0;
+    }
+  }
+  int kept = 0;
+  for (int i = 0; i < q->count; ++i) {
+    PgsFrame *f = q->frame[i];
+    if (f->end > q->time)
+      q->frame[kept++] = f;
+    else {
+      q->pixels -= f->pixels;
+      free(f);
+    }
+  }
+  q->count = kept;
+}
+static int pick_picture(MkvSession *s) {
+  Pictures *q = &s->pics;
+  if (!q->num || pictures_full(q))
+    return -1;
+  double now = q->time;
+  int a = 0, z = s->nall;
+  while (a < z) {
+    int m = (a + z) / 2;
+    if (s->all[m].t < now - 60)
+      a = m + 1;
+    else
+      z = m;
+  }
+  /* A long cue may have only BlockDuration. Include the last preceding
+     point on a seek if its duration is unknown, then all updates/clears. */
+  int previous = -1;
+  for (; a < s->nall && s->all[a].t < now - BEHIND_S; ++a)
+    if (s->all[a].num == q->num)
+      previous = a;
+  if (previous >= 0 && !s->status[previous]) {
+    Point *p = &s->all[previous];
+    if (p->d <= 0 || p->t + p->d > now)
+      return previous;
+  }
+  for (int i = a; i < s->nall && s->all[i].t <= now + 12; ++i)
+    if (s->all[i].num == q->num && !s->status[i])
+      return i;
+  return -1;
+}
+/* Called under mu. The reader owns the decoder. Drop the lock for both
+   decompression and rasterization so a complex image can't block drawing. */
+static int add_picture(MkvSession *s, TState *t, const Block *blk, double start, double duration) {
+  Pictures *q = &s->pics;
+  if (q->reset || t->tr->num != q->num || q->num != s->sel || s->dead || pictures_full(q))
+    return 0;
+  unlock(s);
+  if (!q->decoder)
+    q->decoder = pgs_new();
+  if (blk->dur > 0)
+    duration = blk->dur * (s->info.tscale / 1e9);
+  long size = 0;
+  unsigned char *payload = blk->payload ? decode_payload(t->tr, blk->payload, blk->plen, &size) : NULL;
+  PgsFrame *f;
+  int result = pgs_decode(q->decoder, payload, size, start, duration, &f);
+  free(payload);
+  lock(s);
+  if (q->reset || s->sel != q->num || s->dead) {
+    free(f);
+    return 0;
+  }
+  if (!result)
+    return 0; /* awaiting END */
+  double at = f ? f->start : start;
+  if (q->count) {
+    PgsFrame *prev = q->frame[q->count - 1];
+    if (prev->end > at)
+      prev->end = at; /* a clear, replacement or damaged packet ends the last image */
+  }
+  if (result < 0) {
+    q->invalid = 1;
+    return 0;
+  }
+  q->valid |= f->count > 0;
+  if (!f->count || f->end <= q->time) {
+    free(f);
+    return 0;
+  }
+  f->serial = ++q->serial;
+  q->pixels += f->pixels;
+  q->frame[q->count++] = f;
+  return pictures_full(q);
+}
+static PgsFrame *picture_at(const Pictures *q, double time) {
+  for (int i = q->count - 1; i >= 0; --i) {
+    PgsFrame *f = q->frame[i];
+    if (time >= f->start)
+      return time < f->end ? f : NULL;
+  }
+  return NULL;
+}
+PgsFrame *mkv_pgs_at(MkvSession *s, int n, double time, unsigned *serial) {
+  unsigned previous = *serial;
+  *serial = 0;
+  if (!s || !isfinite(time) || time > INT_MAX)
+    return NULL;
+  lock(s);
+  Pictures *q = &s->pics;
+  TState *t = ts_by_n(s, n);
+  PgsFrame *copy = NULL;
+  if (t && t->tr->kind == KIND_PGS && t->tr->num == s->sel) {
+    PgsFrame *f = !q->reset && q->num == s->sel ? picture_at(q, time) : NULL;
+    if (s->state != MKV_CACHED && ((!f && time < q->time - .05) || fabs(time - q->time) > 2)) {
+      q->reset = 1;
+      f = NULL;
+      pthread_cond_signal(&s->cv);
+    }
+    q->time = time;
+    if (f) {
+      if (previous == f->serial)
+        *serial = previous;
+      else if ((copy = malloc(sizeof *f + f->pixels))) {
+        memcpy(copy, f, sizeof *f + f->pixels);
+        *serial = f->serial;
+      }
+    }
+  }
+  unlock(s);
+  return copy;
+}
+#endif
+
 /* a point read: its line kept (2), or not found in what came back (a short read, a P2P stream piece not there yet):
    read again up to twice later (0) before it counts as empty (3); an empty one is never taken as covered (see
    track_status) */
@@ -1646,12 +1819,25 @@ static void mark_done(MkvSession *s, int i, int got) {
   }
   s->status[i] = got ? 2 : 3;
   TState *t = ts_of(s, s->all[i].num);
-  if (t)
+#if SB_WEBOS
+  if (!got && t && t->tr->kind == KIND_PGS) {
+    Block missing = { 0 };
+    add_picture(s, t, &missing, s->all[i].t, -1);
+  }
+#endif
+  if (t && t->tr->kind != KIND_PGS)
     t->done++;
 }
 static void add_line(MkvSession *s, int i, const Block *blk) {
   Point *p = &s->all[i];
   TState *t = ts_of(s, p->num);
+#if SB_WEBOS
+  if (t && t->tr->kind == KIND_PGS) {
+    add_picture(s, t, blk, p->t, p->d);
+    mark_done(s, i, 1); /* a malformed display set is not a network retry */
+    return;
+  }
+#endif
   Line ln;
   char *raw = NULL;
   int ok = t && blk->payload && make_line(s, t, blk, p->t, p->d, &ln, &raw);
@@ -1743,6 +1929,13 @@ static void prune(MkvSession *s) {
  * languages for free. With no selection, keep the usual window for switching and Auto-sync. */
 static int pick(MkvSession *s, int *urgent) {
   double now = now_pos(s), lo = now - BEHIND_S, hi = now + (s->p2p ? P2P_AHEAD_S : AHEAD_S);
+#if SB_WEBOS
+  int picture = pick_picture(s);
+  if (picture >= 0) {
+    *urgent = 1;
+    return picture;
+  }
+#endif
   if (s->p2p && s->buffered >= 0)
     hi = now + fmin(P2P_AHEAD_S, s->buffered + P2P_MIN_AHEAD_S); /* a piece not downloaded yet blocks the read (and
                                                                     pulls the engine away from the playhead) */
@@ -1756,7 +1949,8 @@ static int pick(MkvSession *s, int *urgent) {
   }
   int i;
   for (i = a; i < s->nall && s->all[i].t <= hi; i++)
-    if (!s->status[i] && (s->sel < 0 || s->all[i].num == s->sel || s->all[i].num == s->second)) {
+    if (!s->status[i] && !s->isPgs[s->all[i].num] &&
+        (s->sel < 0 || s->all[i].num == s->sel || s->all[i].num == s->second)) {
       *urgent = 1;
       return i;
     }
@@ -1766,7 +1960,7 @@ static int pick(MkvSession *s, int *urgent) {
   for (int pass = 0; pass < 2; pass++) {
     int num = pass ? s->second : s->sel;
     TState *sel = ts_of(s, num);
-    if (!sel || sel->scan || sel->state == 2 || sel->total > FULL_TRACK_MAX)
+    if (!sel || sel->tr->kind == KIND_PGS || sel->scan || sel->state == 2 || sel->total > FULL_TRACK_MAX)
       continue;
     for (int k = i; k < s->nall; k++)
       if (!s->status[k] && s->all[k].num == num)
@@ -1782,12 +1976,14 @@ static int group(MkvSession *s, int i, int *g) {
   int n = 0;
   g[n++] = i;
   Point *p0 = &s->all[i];
+  if (s->isPgs[p0->num])
+    return n; /* decode in presentation order, including long blocks needing a second Range */
   for (int dir = -1; dir <= 1; dir += 2)
     for (int j = i + dir; j >= 0 && j < s->nall && n < 96; j += dir) {
       Point *p = &s->all[j];
       if (fabs(p->t - p0->t) > 30)
         break;
-      if (s->status[j] || p->cl != p0->cl)
+      if (s->status[j] || s->isPgs[p->num] || p->cl != p0->cl)
         continue;
       if (p0->rel < 0 || p->rel < 0) {
         if (p0->rel < 0 && p->rel < 0)
@@ -1863,7 +2059,7 @@ static int each_cluster(void *c_, unsigned id, long d, long long sz, long at) {
     Block b;
     if (!read_block(c->b, c->n, at, s->all[i].num, &b) || !b.payload)
       continue;
-    if (fabs((c->clTs + b.ts) * scale - s->all[i].t) < 0.002) {
+    if (fabs(((double)c->clTs + b.ts) * scale - s->all[i].t) < 0.002) {
       lock(s);
       add_line(s, i, &b);
       unlock(s);
@@ -1923,7 +2119,8 @@ static int fetch_group(MkvSession *s, int *g, int ng) {
   long slack = 7;
   unsigned char *b;
   long n;
-  int e = range_full(s, start, (hi - lo) + slack + BLOCK_BYTES, &b, &n, NULL);
+  long bytes = s->isPgs[p0->num] ? 16 * 1024 : BLOCK_BYTES;
+  int e = range_full(s, start, (hi - lo) + slack + bytes, &b, &n, NULL);
   if (e)
     return e; /* a CDN that ends early would lose these lines for good */
   struct {
@@ -1942,6 +2139,10 @@ static int fetch_group(MkvSession *s, int *g, int ng) {
       continue;
     }
     if (blk.len < 0) {
+      if (s->isPgs[s->all[i].num] && blk.total > PAYLOAD_MAX + 1024) {
+        add_line(s, i, &blk); /* invalid payload, don't request a multi-megabyte block */
+        continue;
+      }
       pend[np].i = i;
       pend[np].abs = start + off;
       pend[np].total = blk.total;
@@ -2217,6 +2418,10 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
     } else if (id == ID_BLOCKGROUP || id == ID_SIMPLEBLOCK) {
       int num = block_track(b, n, o, id, il, sl);
       TState *t = num > 0 ? ts_of(s, num) : NULL;
+#if SB_WEBOS
+      if (t && t->tr->kind == KIND_PGS && t->tr->num != s->pics.num)
+        goto step;
+#endif
       if (t && t->scan) {
         if (o + total > n) {
           if (total <= 1024 * 1024 && !(i->size > 0 && abs + total > i->size)) {
@@ -2229,7 +2434,20 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
         else {
           Block blk;
           if (read_block(b, n, o, num, &blk) && blk.payload && s->cur.raw >= 0) {
-            double st = (s->cur.raw + blk.ts) * scale;
+            double st = ((double)s->cur.raw + blk.ts) * scale;
+#if SB_WEBOS
+            if (t->tr->kind == KIND_PGS) {
+              lock(s);
+              int full = add_picture(s, t, &blk, st, -1);
+              unlock(s);
+              if (full) {
+                s->cur.pos = abs + total;
+                free(b);
+                return NR_OK;
+              }
+              goto step;
+            }
+#endif
             unsigned hh = 2166136261u;
             for (long q = 0; q < blk.plen; q++) {
               hh ^= blk.payload[q];
@@ -2296,6 +2514,9 @@ static void fallback(MkvSession *s, const char *why) {
   if (s->state == MKV_HARVESTING)
     for (int k = 0; k < s->nts; k++)
       cached += s->ts[k].n;
+#if SB_WEBOS
+  cached += s->pics.count;
+#endif
   s->state = cached ? MKV_CACHED : MKV_FALLBACK;
   snprintf(s->err, sizeof s->err, "%s", why);
   TState *t = ts_of(s, s->sel);
@@ -2380,6 +2601,13 @@ static int probe(MkvSession *s) {
       continue;
     t->n = sub++;
     const char *c = t->codec;
+#if SB_WEBOS
+    if (!strcmp(c, "S_HDMV/PGS") && !t->encrypted && t->num > 0 &&
+        (!t->hasComp || t->compAlgo == 0 || t->compAlgo == 3)) {
+      t->kind = KIND_PGS;
+      continue;
+    }
+#endif
     t->kind = t->encrypted                                                                               ? 0
               : (!strcmp(c, "S_TEXT/UTF8") || !strcmp(c, "S_TEXT/ASCII") || !strcmp(c, "S_TEXT/WEBVTT")) ? 1
               : (!strcmp(c, "S_TEXT/ASS") || !strcmp(c, "S_TEXT/SSA") || !strcmp(c, "S_ASS") || !strcmp(c, "S_SSA"))
@@ -2580,6 +2808,9 @@ static void classify_index(MkvSession *s) {
   idx_publish(s, k, how);
 }
 static void session_free(MkvSession *s) {
+#if SB_WEBOS
+  pictures_clear(&s->pics);
+#endif
   for (int k = 0; k < s->nts; k++) {
     for (int a = 0; a < s->ts[k].n; a++) {
       free(s->ts[k].l[a].t);
@@ -2656,6 +2887,8 @@ static void *session_main(void *arg) {
       }
       parse_ass_header(x->hdr, (const char *)t->priv);
     }
+    if (t->kind == KIND_PGS && t->num < 256)
+      s->isPgs[t->num] = 1;
     s->nts++;
     any = 1;
   }
@@ -2713,6 +2946,8 @@ static void *session_main(void *arg) {
     if (!cnt) {
       t->scan = 1;
       s->hasScan = 1;
+      if (t->tr->kind != KIND_PGS)
+        s->textScan = 1;
     } else
       t->total = cnt;
   }
@@ -2723,7 +2958,7 @@ static void *session_main(void *arg) {
   s->state = MKV_HARVESTING;
   s->prunedAt = mono();
   unlock(s);
-  fprintf(stderr, "[mkv] %d text track(s), %d index points%s\n", s->nts, s->nall,
+  fprintf(stderr, "[mkv] %d subtitle track(s), %d index points%s\n", s->nts, s->nall,
           s->hasScan ? ", scanning near the playhead for the rest" : "");
   int g[96];
   while (!s->dead) {
@@ -2737,10 +2972,21 @@ static void *session_main(void *arg) {
       continue;
     }
     lock(s);
-    int urgent = 0, i = pick(s, &urgent);
     TState *selected = ts_of(s, s->sel);
+#if SB_WEBOS
+    pictures_prepare(s, selected);
+#endif
+    int urgent = 0, i = pick(s, &urgent);
     TState *second = ts_of(s, s->second);
-    int scan = s->hasScan && (!selected || selected->scan || (second && second->scan));
+    int scan = s->hasScan && ((!selected && s->textScan) || (selected && selected->scan) || (second && second->scan));
+    double scanTime = now_pos(s);
+#if SB_WEBOS
+    if (selected && selected->scan && selected->tr->kind == KIND_PGS) {
+      scanTime = s->pics.time;
+      if (pictures_full(&s->pics))
+        scan = 0;
+    }
+#endif
     if (scan && second && !urgent)
       i = -1; /* keep a second, unindexed track ahead of distant prefetch */
     unlock(s);
@@ -2750,7 +2996,7 @@ static void *session_main(void *arg) {
         continue;
       } /* wait for the playhead */
       /* scan: the lines at the playhead are urgent; beyond that gently, never while the player's buffer is low */
-      double now = now_pos(s), lo = now - BEHIND_S, hi = now + SCAN_AHEAD_S;
+      double now = scanTime, lo = now - BEHIND_S, hi = now + SCAN_AHEAD_S;
       if (s->cur.on && ((s->cur.ts >= 0 && s->cur.ts < lo - 120) || s->cur.ts > hi + 120))
         s->cur.on = 0;
       if (s->cur.on && !s->cur.inCl && s->cur.ts > hi) {
@@ -2770,6 +3016,13 @@ static void *session_main(void *arg) {
       sent_push(s->scanSent, &s->nscanSent);
       double askedAt = mono();
       e = s->cur.on ? scan_read(s, hi, urg && !s->p2p) : scan_locate(s, now - 4 > 0 ? now - 4 : 0);
+#if SB_WEBOS
+      if (selected && selected->tr->kind == KIND_PGS && selected->scan && !e) {
+        lock(s);
+        s->pics.scanned |= !s->hasScan || s->cur.ts > s->pics.time;
+        unlock(s);
+      }
+#endif
       if (s->dead)
         break;
       if (s->jumpAt >= askedAt) {
@@ -2870,6 +3123,9 @@ MkvSession *mkv_open_index(const char *url, double startPos, int p2p, int wantIn
   s->p2p = p2p;
   s->idxWant = wantIndex; /* (before the thread: it reads this) */
   s->pos = startPos > 0 ? startPos : 0;
+#if SB_WEBOS
+  s->pics.time = s->pos;
+#endif
   s->posAt = mono();
   s->buffered = -1;
   s->sel = -1;
@@ -2950,7 +3206,8 @@ int mkv_tracks(MkvSession *s, MkvTrack *out, int max) {
         o->def = t->def;
         o->forced = t->forced;
         o->sdh = t->sdh;
-        o->text = t->kind != 0;
+        o->text = t->kind == 1 || t->kind == 2;
+        o->pgs = t->kind == KIND_PGS && ts_by_n(s, t->n);
       }
       n++;
     }
@@ -2966,6 +3223,13 @@ void mkv_select_pair(MkvSession *s, int n, int second) {
   lock(s);
   s->wantN = n;
   TState *t = n >= 0 ? ts_by_n(s, n) : NULL;
+#if SB_WEBOS
+  if (s->state != MKV_CACHED && s->sel != (t ? t->tr->num : -1) &&
+      (s->pics.num || (t && t->tr->kind == KIND_PGS))) {
+    s->pics.reset = 1;
+    s->pics.time = now_pos(s);
+  }
+#endif
   s->sel = t ? t->tr->num : -1;
   s->wantSecond = second;
   t = second >= 0 ? ts_by_n(s, second) : NULL;
@@ -3181,6 +3445,20 @@ int mkv_track_status(MkvSession *s, int n, double subtitleTime) {
     r = -1; /* not a text track */
   else if (t && (s->state == MKV_HARVESTING || s->state == MKV_CACHED)) {
     int cached = s->state == MKV_CACHED;
+#if SB_WEBOS
+    if (t->tr->kind == KIND_PGS) {
+      Pictures *q = &s->pics;
+      if (!q->reset && q->num == t->tr->num) {
+        if (cached)
+          r = picture_at(q, subtitleTime) ? 1 : -1;
+        else if (q->valid || (t->scan ? q->scanned : pick_picture(s) < 0))
+          r = q->invalid && !q->valid ? -1 : 1;
+      } else if (cached)
+        r = -1;
+      unlock(s);
+      return r;
+    }
+#endif
     /* The active reader follows playback. After it stops, coverage follows the subtitle renderer. */
     double now = cached ? subtitleTime : now_pos(s);
     double lo = now - BEHIND_S, hi = now + READY_AHEAD_S;

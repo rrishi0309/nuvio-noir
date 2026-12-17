@@ -239,9 +239,19 @@ static char *pass_email(const char *s, const char *rep) {
   return b_done(&b);
 }
 
+static char *pass_keys(const char *s);
+
 /* ---- the app log line (kept on the TV) ---- */
 char *logscrub_line(const char *line) {
   char *decoded = unescape_log(line);
+  /* A dotted key may consist entirely of runs shorter than the token limit.
+     Suppress labeled credentials before they reach the persistent log. */
+  if (strcasestr(decoded, "key") || strcasestr(decoded, "bearer") || strcasestr(decoded, "token") ||
+      strcasestr(decoded, "passw") || strcasestr(decoded, "secret")) {
+    char *clean = pass_keys(decoded);
+    free(decoded);
+    decoded = clean;
+  }
   line = decoded;
   size_t n = strlen(line);
   if (n > 2000) {
@@ -321,11 +331,12 @@ char *logscrub_line(const char *line) {
 
 /* ---- the shared bundle ---- */
 static const char *KW[] = { "authKey",       "auth_key", "apikey", "api_key", "token", "access_token",
-                            "refresh_token", "password", "passwd", "secret",  "bearer" };
+                            "refresh_token", "password", "passwd", "secret", "bearer",
+                            "x-goog-api-key", "geminiKey", "gemini_key", "api-key" };
 static int g2_ch(const unsigned char *s, int *n) {
   uint32_t cp;
   *n = u8(s, &cp);
-  return s[0] && (cp == '"' || cp == ':' || cp == '=' || js_space(cp));
+  return s[0] && (cp == '"' || cp == '\'' || cp == ':' || cp == '=' || js_space(cp));
 }
 static int g3_ch(const unsigned char *s, int *n, int *u) {
   uint32_t cp;
@@ -599,7 +610,8 @@ static size_t diag_private_field(const char *s) {
     "profileName", "email", "authorization", "cookie", "auth", "authKey", "auth_key", "apikey", "api_key",
     "token", "access_token", "accessToken", "refresh_token", "refreshToken", "debridToken", "debrid_token",
     "rd_token", "password", "passwd", "secret", "bearer", "serial", "serialNumber", "mac", "macAddress",
-    "device_name", "hardware_id", "mediaId", "sessionId", "errorText"
+    "device_name", "hardware_id", "mediaId", "sessionId", "errorText",
+    "x-goog-api-key", "geminiKey", "gemini_key", "api-key"
   };
   for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
     size_t n = strlen(keys[i]);

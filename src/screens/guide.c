@@ -4,12 +4,14 @@
 #include "screens/confirmcard.h"
 #include "core/app.h"
 #include "core/guide_ai.h"
+#include "core/httpd.h"
 #include "core/hit.h"
 #include "core/i18n.h"
 #include "core/keys.h"
 #include "core/store.h"
 #include "ui/gfx.h"
 #include "ui/icon.h"
+#include "ui/qr.h"
 #include "ui/osk.h"
 #include "ui/tedit.h"
 #include "ui/text.h"
@@ -17,8 +19,8 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { EPISODES, SETTINGS, INPUT, CLEAR, WAIT };
-enum { LOCAL, RECAP, PEOPLE, SETUP, CHANGE, ENABLE, DISABLE, REMOVE, CONFIRM, CANCEL };
+enum { EPISODES, SETTINGS, INPUT, CLEAR, WAIT, SCAN, RECEIVED };
+enum { LOCAL, RECAP, PEOPLE, SETUP, CHANGE, ENABLE, DISABLE, REMOVE, CONFIRM, CANCEL, PHONE, SAVE_PHONE };
 static Screen card;
 static unsigned generation;
 static struct {
@@ -26,18 +28,33 @@ static struct {
   int page, detail, focus, kind;
   GuideContext ctx;
   char draft[GUIDE_KEY_CAP];
+  char phone[192];
+  double confirmUntil;
   Osk osk;
   TEdit edit;
   const char *error;
 } G;
 
+static void close_phone(void) {
+  if (*G.phone) {
+    httpd_gemini_cancel();
+    qr_forget(G.phone);
+    memset(G.phone, 0, sizeof G.phone);
+  }
+}
 static void reset(void) {
+  close_phone();
   generation++;
   if (G.request)
     net_cancel(G.request);
   memset(&G, 0, sizeof G);
   if (app_overlay == &card)
     app_overlay = NULL;
+}
+void guide_guard(int away) {
+  if ((G.page == SCAN || G.page == RECEIVED || G.page == INPUT) &&
+      (away || app_overlay != &card || G.scope != store_scope_serial()))
+    reset();
 }
 static int active(void) {
   if (app_overlay != &card)
@@ -97,12 +114,18 @@ static void answer(int status, const unsigned char *body, size_t len, void *ud) 
 }
 static int actions(int *a) {
   int n = 0;
-  if (G.page == CLEAR) {
+  if (G.page == RECEIVED) {
+    a[n++] = CANCEL;
+    a[n++] = SAVE_PHONE;
+  } else if (G.page == CLEAR) {
     a[n++] = CANCEL;
     a[n++] = CONFIRM;
   } else if (G.page == SETTINGS) {
     if (guide_has_key())
       a[n++] = guide_enabled() ? DISABLE : ENABLE;
+#if SB_WEBOS
+    a[n++] = PHONE;
+#endif
     a[n++] = CHANGE;
     if (guide_has_key())
       a[n++] = REMOVE;
@@ -124,6 +147,8 @@ static const char *label(int action) {
   case RECAP: return T("Ask Gemini for a recap");
   case PEOPLE: return T("Ask Gemini about characters");
   case SETUP: return T("AI episode guide");
+  case PHONE: return T("Use your phone");
+  case SAVE_PHONE: return T("Save on this TV");
   case CHANGE: return guide_has_key() ? T("Replace Gemini API key") : T("Add Gemini API key");
   case ENABLE: return T("Allow Gemini requests");
   case DISABLE: return T("Turn off Gemini requests");
@@ -133,6 +158,7 @@ static const char *label(int action) {
   }
 }
 static void page(int p) {
+  close_phone();
   G.focus = 0;
   G.error = NULL;
   G.page = p;
@@ -147,6 +173,12 @@ static void saved(int ok) {
   page(SETTINGS);
   if (!ok)
     G.error = "Could not save this change on the device.";
+}
+static void save_key(void) {
+  int ok = guide_save_key(G.draft);
+  saved(ok);
+  if (ok)
+    G.error = "Key saved. Choose Allow Gemini requests to use it.";
 }
 static void choose(int action, int unused) {
   (void)unused;
@@ -170,6 +202,21 @@ static void choose(int action, int unused) {
     break;
   case SETUP:
   case CANCEL: page(SETTINGS); break;
+  case PHONE:
+    page(SCAN);
+    if (!httpd_url("/gemini", G.phone, sizeof G.phone)) {
+      page(SETTINGS);
+      G.error = "Couldn’t open the phone page. Check your Wi-Fi or use the keyboard.";
+    }
+    break;
+  case SAVE_PHONE:
+    if (httpd_pairing_time() < G.confirmUntil)
+      save_key();
+    else {
+      page(SETTINGS);
+      G.error = "This code expired. Open a new code to try again.";
+    }
+    break;
   case CHANGE: page(INPUT); break;
   case ENABLE:
   case DISABLE:
@@ -184,7 +231,7 @@ static void back(int a, int b) {
   (void)b;
   if (!active())
     return;
-  if (G.page == INPUT || G.page == CLEAR)
+  if (G.page == INPUT || G.page == CLEAR || G.page == SCAN || G.page == RECEIVED)
     page(SETTINGS);
   else if (G.page == SETTINGS && G.detail)
     page(EPISODES);
@@ -201,7 +248,7 @@ static int key(int k) {
       tedit_cmd(&G.edit, G.draft, sizeof G.draft - 1, TE_PASTE, 1);
     else if (osk_key(&G.osk, app_mirror_key(k), G.draft, sizeof G.draft) == 2) {
       if (guide_valid_key(G.draft))
-        saved(guide_save_key(G.draft));
+        save_key();
       else
         G.error = "Check the key and try again.";
     }
@@ -234,10 +281,31 @@ static void input(const char *s) {
     tedit_insert(&G.edit, G.draft, sizeof G.draft - 1, s);
 }
 static void tick(float dt) {
-  if (active() && G.page == INPUT)
+  if (!active())
+    return;
+  if (G.page == INPUT)
     osk_tick(&G.osk, dt);
+  if (G.page == SCAN) {
+    int r = httpd_gemini_take(G.draft, sizeof G.draft);
+    if (r > 0) {
+      close_phone();
+      G.page = RECEIVED;
+      G.focus = 1;
+      G.confirmUntil = httpd_pairing_time() + 120;
+    } else if (r < 0) {
+      page(SETTINGS);
+      G.error = "This code expired. Open a new code to try again.";
+    }
+  } else if (G.page == RECEIVED && httpd_pairing_time() >= G.confirmUntil) {
+    page(SETTINGS);
+    G.error = "This code expired. Open a new code to try again.";
+  }
 }
 static const char *description(void) {
+  if (G.page == SCAN)
+    return T("Scan with a phone on the same trusted Wi-Fi. Paste your Google AI Studio key, then confirm on the TV.");
+  if (G.page == RECEIVED)
+    return T("A key arrived from your phone. Saving it replaces any previous key in this profile. Gemini requests stay off until you allow them.");
   if (G.page == INPUT)
     return T("Enter a key from Google AI Studio. Choose Done to save it on this device.");
   if (G.page == CLEAR)
@@ -266,7 +334,8 @@ static void draw(void) {
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float x = rtl ? 1020 : 60, dir = rtl ? -1 : 1;
   icon_draw("g_spark", rtl ? x - 40 : x, 57, 40, ACC2);
-  const char *title = G.page == EPISODES ? T("Episode guide") : T("AI episode guide");
+  const char *title = G.page == EPISODES ? T("Episode guide") : G.page == RECEIVED ? T("Save this key?") :
+                      G.page == SCAN ? T("Use your phone") : T("AI episode guide");
   text_draw(title, x + dir * 58, 50, 40, 700, WHITE_A(255), 0, 650, al);
   char status[96] = "";
   if ((G.page == EPISODES || G.page == WAIT) && G.ctx.count)
@@ -274,13 +343,24 @@ static void draw(void) {
   else if (G.page == SETTINGS)
     snprintf(status, sizeof status, "%s", guide_enabled() ? T("On") : T("Off"));
   text_draw(status, 1080 - x, 60, 28, 600, ACC2, 0, 230, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
-  text_draw_wrapped(description(), x, 134, 960, 5, 27, TEXT_READING, WHITE_A(218), 0, al, 37);
+  if (G.page == SCAN) {
+    float edge = rtl ? 1020 : 60;
+    text_draw_wrapped(description(), edge, 178, 468, 7, 28, TEXT_READING, WHITE_A(235), 0, al, 38);
+    text_draw_wrapped(T("This code expires in 5 minutes."), edge, 462, 468, 2, 25, 600, ACC2, 0, al, 32);
+    text_draw_wrapped(T("Only use a network you trust. The setup page uses HTTP."), edge, 548, 468, 4, 23,
+                      TEXT_READING, WHITE_A(194), 0, al, 30);
+    if (!qr_draw(G.phone, rtl ? 60 : 572, 168, 448, 20, 36))
+      text_draw_wrapped(T("Couldn’t open the phone page. Check your Wi-Fi or use the keyboard."),
+                        rtl ? 508 : 572, 330, 448, 5, 25, TEXT_READING, WHITE_A(220), 0, al, 32);
+  } else
+    text_draw_wrapped(description(), x, 134, 960, 5, 27, TEXT_READING, WHITE_A(218), 0, al, 37);
   if (G.page == INPUT) {
     char mask[80] = "";
-    size_t n = strlen(G.draft);
+    size_t n = strnlen(G.draft, sizeof G.draft - 1);
     for (size_t i = 0; i < n && i < 20; i++)
       strcat(mask, "•");
-    snprintf(mask + strlen(mask), 16, "  (%zu)", n);
+    size_t used = strlen(mask);
+    snprintf(mask + used, sizeof mask - used, "  (%zu)", n);
     gfx_rrect(60, 228, 960, 64, 14, WHITE_A(20));
     text_draw(mask, 540, 242, 28, 600, WHITE_A(250), 0, 930, ALIGN_CENTER);
     osk_draw(&G.osk, 124, 323, 832);
@@ -297,7 +377,7 @@ static void draw(void) {
   float w = key_hint(x, 720, K_BACK, G.page == WAIT ? T("Cancel") : T("Back"), WHITE_A(215), rtl);
   hit_act(rtl ? x - w : x, 688, w, 64, back, 0, 0);
   if (G.error)
-    text_draw(T(G.error), x + dir * (w + 32), 703, 24, 500, WHITE_A(238), 0, 928 - w, al);
+    text_draw_wrapped(T(G.error), x + dir * (w + 32), 691, 928 - w, 2, 24, 500, WHITE_A(238), 0, al, 30);
   gfx_scale_pop();
   gfx_offset_pop();
 }

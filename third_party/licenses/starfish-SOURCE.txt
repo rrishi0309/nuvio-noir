@@ -1,0 +1,13 @@
+libstarfish.so is a separate, replaceable shared library. It contains an unmodified build of
+FFmpeg 9.1 under LGPL 2.1 or later (ffmpeg-LGPL-2.1.txt).
+Source https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+SHA-256 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+
+The wrapper is in src/platform/webos/starfish/demux.c. The corresponding Nuvio Noir source
+includes tools/build-starfish.sh with the complete configuration and link commands.
+Run bash tools/build-starfish.sh webos build/webos with the webOS toolchain.
+It enables the Matroska demuxer, H.264, HEVC and AC-3 parsers, and Annex B filters for
+H.264 and HEVC. FFmpeg protocols and decoders are disabled. The webOS build sets
+HAVE_SYSCTL to 0. To relink with a modified FFmpeg, edit the extracted source under
+build/starfish/ffmpeg-9.1 and rerun bash packaging/webos/pack.sh. The library is
+packaged alongside the executable.

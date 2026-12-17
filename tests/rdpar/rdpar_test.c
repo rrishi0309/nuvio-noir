@@ -1,10 +1,30 @@
 /* Use the CMAF fixture's local range reader. No network, media library or TV required. */
 #define main cmaf_proxy_main
 #define net_range_new fixture_range_new
+#define plat_mem_free_mb fixture_free_mb
+#define net_range_get fixture_range_get
 #include "../dts/cmaf_proxy.c"
 #undef net_range_new
+#undef plat_mem_free_mb
+#undef net_range_get
 #undef main
-static int fail_alloc;
+static int fail_alloc, free_mb = 512;
+int plat_mem_free_mb(void) {
+  return free_mb;
+}
+static int reads, delay_read;
+static volatile int *cancel;
+int net_range_get(NetRange *r, const char *path, long long at, long n, unsigned char **out, long *got, long long *total,
+                  int *status, int timeout) {
+  __atomic_add_fetch(&reads, 1, __ATOMIC_RELAXED);
+  if (delay_read && at == 0)
+    usleep(350000);
+  if (cancel) {
+    *cancel = 1;
+    return NR_BUSY;
+  }
+  return fixture_range_get(r, path, at, n, out, got, total, status, timeout);
+}
 NetRange *net_range_new(void) {
   return fail_alloc ? NULL : fixture_range_new();
 }
@@ -24,39 +44,68 @@ void SDL_Delay(Uint32 ms) {
 }
 
 static void policy(void) {
-  const long round = 8 << 20;
-  /* 67 Mb/s for a 50 Mb/s file. Exactly one round left is low, one byte more isn't. */
-  assert(rp_next(2, round, 1, 50, round, round) == 3);
-  assert(rp_next(2, round, 1, 50, round + 1, round) == 2);
-  assert(rp_next(2, round, 4, 50, 0, round) == 3);
-  assert(rp_next(3, round, 4, 50, 0, round) == 4);
-  assert(rp_next(4, round, 4, 50, 0, round) == 4);
-  assert(rp_next(2, 75e6 / 8, 1, 50, 0, round) == 2);
-  assert(rp_next(3, round, .5, 50, 0, round) == 3);
-  assert(rp_next(2, round, 0, 50, 0, round) == 2);
-  assert(rp_next(2, 0, 1, 50, 0, round) == 2);
-  assert(rp_next(2, round, 1, 0, 0, round) == 2);
-  assert(rp_next(0, round, 1, 50, 0, round) == 0);
-  Reader r = { .par = 2, .needMbps = 50, .size = 2 * round };
+  ReadPolicy p = rp_start(60, RP_MAX);
+  assert(p.par == 2 && p.seconds == 3);
+  rp_sample(&p, 0, 60, 1, 0, RP_MAX);
+  rp_sample(&p, NAN, 60, 1, 0, RP_MAX);
+  rp_sample(&p, 45, 0, 1, 0, RP_MAX);
+  assert(p.mbps == 0 && p.slow == 0);
+  rp_sample(&p, 30, 60, 0, 0, RP_MAX);
+  assert(p.par == 2 && p.seconds == 6 && p.slow == 0);
+  rp_sample(&p, 30, 60, 1, 0, RP_MAX);
+  assert(p.par == 2);
+  rp_sample(&p, 30, 60, 1, 0, RP_MAX);
+  assert(p.par == 3);
+  ReadPolicy weak = p;
+  rp_sample(&weak, 30, 60, 1, 0, RP_MAX); /* no gain from the third connection */
+  assert(weak.par == 2 && weak.cooldown);
+  for (int i = 0; i < 10; i++)
+    rp_sample(&weak, 30, 60, 1, 1, RP_MAX);
+  assert(weak.par == 2);
+  rp_sample(&p, 45, 60, 1, 0, RP_MAX);
+  rp_sample(&p, 45, 60, 1, 0, RP_MAX);
+  assert(p.par == RP_MAX);
+  for (int i = 0; i < 16; i++)
+    rp_sample(&p, 300, 60, 1, 0, RP_MAX);
+  assert(p.par == 1 && p.seconds == 2 && p.mbps > 290);
+  rp_sample(&p, 300, 60, 1, 1, RP_MAX);
+  assert(p.par == 1 && p.seconds == 6); /* a wait alone doesn't add load */
+  assert(rp_ring(4096, -1, 80) == RING && rp_ring(4096, 100, 80) == RING);
+  assert(rp_ring(4096, 399, 80) == 16 * RP_MIB && rp_ring(4096, 400, 80) == 48 * RP_MIB);
+  assert(rp_ring(1024, 500, 80) == 16 * RP_MIB && rp_ring(4096, 500, 10) == 16 * RP_MIB);
+  Reader r = { .policy = rp_start(25, RP_MAX), .needMbps = 25, .size = 1LL << 32,
+               .ringSz = 16 * RP_MIB, .freeMB = 512 };
+  rd_plan(&r);
+  assert(r.target == 9375000 && r.policy.par == 1);
   fail_alloc = 1;
-  rd_adapt(&r, round, 4, 0, round);
-  assert(r.par == 2 && !r.more[1]);
+  for (int i = 0; i < 2; i++)
+    rd_adapt(&r, r.want, r.want / 1e6, 0, 0, 0);
+  assert(r.policy.par == 1 && !r.more[0] && r.policy.cooldown && r.target == 12 * RP_MIB);
   fail_alloc = 0;
-  rd_adapt(&r, round - 1, 4, 0, round);
-  assert(r.par == 2 && !r.more[1]);
-  r.len = round;
-  rd_adapt(&r, round, 4, 0, round);
-  assert(r.par == 2 && !r.more[1]);
-  for (int par = 2; par <= RP_MAX; par++) {
-    r.par = par;
-    r.ringSz = RING_HUGE;
-    r.grow = WANT_MAX;
-    rd_grow(&r);
-    assert(r.grow * par <= RING_HUGE / 2);
-    r.ringSz = RING_BIG;
-    rd_grow(&r);
-    assert(r.grow * par <= RING_BIG / 2);
-  }
+  r.policy.cooldown = 0;
+  for (int i = 0; i < 2; i++)
+    rd_adapt(&r, r.want, r.want / 1e6, 0, 0, 0);
+  assert(r.policy.par == 2 && r.more[0]);
+  NetRange *kept = r.more[0];
+  rd_adapt(&r, 2 * r.want - 1, 1, 0, 0, 0);
+  assert(r.policy.par == 1 && r.policy.cooldown);
+  r.policy = rp_start(50, RP_MAX);
+  rd_plan(&r);
+  assert(r.more[0] == kept);
+  rd_adapt(&r, 2 * r.want, 1, 0, 0, 1); /* retry, even if ultimately complete */
+  assert(r.policy.par == 1 && r.policy.cooldown);
+  r.policy = rp_start(50, RP_MAX);
+  r.freeMB = 90; /* pressure after startup */
+  rd_plan(&r);
+  assert(r.policy.par == 1 && r.target == RP_MIB && r.want <= RP_MIB / 2);
+  for (int i = 0; i < 10; i++)
+    rd_adapt(&r, r.want, 1, 0, 1, 0);
+  assert(r.policy.par == 1 && r.target == RP_MIB);
+  r.len = 123;
+  r.size = r.len;
+  rd_adapt(&r, 123, 1, 0, 0, 0);
+  assert(!r.policy.cooldown); /* a short final round isn't a host failure */
+  net_range_free(kept);
 }
 
 static const sbd_info *file_info(SbdSrc *s) {
@@ -66,7 +115,7 @@ static const sbd_info *file_info(SbdSrc *s) {
 }
 
 static void read_ahead(void) {
-  /* The real prefetch loop, including an ordered four-part read, ring wrap and short final read. */
+  /* The real worker, ordered parallel ranges, ring wrap, seek and short tail. */
   static const sbd_api api = { .info = file_info };
   D = &api;
   Conv *c = calloc(1, sizeof *c);
@@ -79,36 +128,69 @@ static void read_ahead(void) {
   assert(!pthread_cond_init(&r->cv, NULL));
   r->dead = r->stop = &c->dead;
   r->net = net_range_new();
-  r->par = 1;
   r->ringSz = RING;
+  r->ring = malloc(RING);
   r->size = 10000000;
-  conv_tune(c, NULL, 1024); /* 40 Mb/s on a small TV */
-  assert(!r->heavy && r->par == 1 && r->ringSz == RING && !r->more[0]);
+  free_mb = 100;
+  conv_tune(c, NULL, 4096);
+  assert(r->needMbps == 40 && r->policy.par == 1 && r->target == RP_MIB && !r->more[0]);
+  assert(!r->pf && !reads);
   strcpy(r->url, "rdpar-XXXXXX");
   int fd = mkstemp(r->url);
   assert(fd >= 0);
-  for (unsigned char i = 0; i <= 9; i++)
-    assert(pwrite(fd, &i, 1, i * WANT_MIN) == 1);
+  for (unsigned char i = 0; i <= 35; i++)
+    assert(pwrite(fd, &i, 1, i * RP_MIB) == 1);
   r->size = lseek(fd, 0, SEEK_END);
   close(fd);
+  /* A probe that straddles both the old and new ring boundaries. */
+  r->start = 16 * RP_MIB - 1;
+  unsigned char probe[] = { 17, 18 }, copy[2];
+  assert(ring_put(r, 0, r->start, probe, sizeof probe) == 2);
+  free_mb = 512;
   conv_tune(c, NULL, 1024);
-  assert(r->heavy && r->par == 2 && r->ringSz == RING_BIG && r->needMbps > 75);
+  assert(rd_read(r, r->start, copy, sizeof copy) == 2 && !memcmp(probe, copy, sizeof copy) && !reads);
+  r->start = r->len = 0;
+  assert(r->policy.par == 2 && r->ringSz == 16 * RP_MIB && r->needMbps > 130);
   assert(r->more[0] && !r->more[1] && !r->more[2]);
-  r->needMbps = 1e12; /* even a local read is slow relative to this rate */
-  r->pf = 1;
+  for (int i = 3; i <= RP_MAX; i++) {
+    r->policy.par = i;
+    rd_plan(r);
+    assert(r->want * i <= r->target / 2 && r->target <= 3 * r->ringSz / 4);
+  }
+  r->pf = r->idle = delay_read = 1;
+  conv = c;
+  c->state = 1;
   pthread_t worker;
   assert(!pthread_create(&worker, NULL, pf_main, r));
   unsigned char b;
-  for (int i = 0; i <= 9; i++)
-    assert(rd_read(r, i * WANT_MIN, &b, 1) == 1 && b == i);
-  assert(rd_read(r, 9 * WANT_MIN + 1, &b, 1) == 0);
+  for (int i = 0; i <= 35; i++)
+    assert(rd_read(r, i * RP_MIB, &b, 1) == 1 && b == i);
+  assert(rd_read(r, 35 * RP_MIB + 1, &b, 1) == 0);
+  HlsConvStats stats = hls_conv_stats();
+  assert(stats.netMbps > 0 && stats.needMbps > 130 && stats.targetSec > 0 && stats.aheadSec == 0);
+  assert(stats.readStalls >= 1);
+  assert(stats.ringMiB == 16 && stats.parallel >= 1 && stats.parallel <= RP_MAX);
+  assert(rd_read(r, RP_MIB, &b, 1) == 1 && b == 1);
   pthread_mutex_lock(&r->lk);
-  r->pfQuit = 1;
+  assert(r->generation == 1 && r->len <= r->target);
+  c->dead = 1;
   pthread_cond_signal(&r->cv);
   pthread_mutex_unlock(&r->lk);
   assert(!pthread_join(worker, NULL));
-  assert(r->par == 4 && r->more[1] && r->more[2]);
-  assert(r->ringSz == RING_BIG && r->len == RING_BIG && r->grow * r->par <= RING_BIG / 2);
+  delay_read = 0;
+  conv = NULL;
+  assert(rd_read(r, RP_MIB, &b, 1) == -1);
+  c->dead = 0;
+  r->idle = 1;
+  int before = reads, weak = 0;
+  long got;
+  assert(rd_fetch(r, 0, 512, 4, r->generation, &got, &weak) < 0 && reads == before);
+  r->idle = 0;
+  assert(rd_fetch(r, 0, 512, 4, 0, &got, &weak) < 0 && reads == before);
+  assert(!ring_put(r, 0, r->start + r->len, probe, sizeof probe)); /* stale at an otherwise valid offset */
+  cancel = &c->stop;
+  assert(rd_fetch(r, 0, 512, 1, r->generation, &got, &weak) < 0 && reads == before + 1);
+  cancel = NULL;
   unlink(r->url);
   conv_unref(c);
 }

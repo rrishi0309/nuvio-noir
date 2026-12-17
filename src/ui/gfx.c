@@ -53,7 +53,8 @@ static int curProg = -1;
 static GLuint curTex;
 static int batchOpaque = 1, blendOn = 1;
 static GLuint vbos[3];
-static int vboCur;
+static int vboCur, clientVtx;
+static int boundProg = -1; /* attribute pointers and view uniforms, valid until the view or vertex source changes */
 static GLsizeiptr vboOff, vboCap;
 static double flushMs;
 static int flushN; /* three streaming buffers in turn: the GPU may still read the last frame's */
@@ -108,7 +109,7 @@ static const char *FS_BLUR =
     "void main(){ vec2 d = vPar.xy; vec4 c = texture2D(uTex, vUv) * 0.2270270270;\n"
     "  c += (texture2D(uTex, vUv + d * 1.3846153846) + texture2D(uTex, vUv - d * 1.3846153846)) * 0.3162162162;\n"
     "  c += (texture2D(uTex, vUv + d * 3.2307692308) + texture2D(uTex, vUv - d * 3.2307692308)) * 0.0702702703;\n"
-    "  gl_FragColor = c * vCol; }\n";
+    "  gl_FragColor = c; }\n";
 /* a glare: a soft slanted band of light across a rounded box (vPar.z = where the band is, 0 at the left edge, 1 at
    the right), inside the box's own soft edge */
 /* glass catching the light: a wide soft sweep and a thin bright streak just behind it, both slanted, stronger towards
@@ -195,11 +196,18 @@ int gfx_init(int w, int h) {
       !program(&progs[P_PLAINIMG], FS_PLAINIMG) || !program(&progs[P_BLUR], FS_BLUR) ||
       !program(&progs[P_GLARE], FS_GLARE) || !program(&progs[P_LIQUID], FS_LIQUID))
     return 0;
-  glGenBuffers(3, vbos);
-  vboCap = (GLsizeiptr)sizeof(Vtx) * MAX_VTX;
-  for (int i = 0; i < 3; i++) {
-    glBindBuffer(GL_ARRAY_BUFFER, vbos[i]);
-    glBufferData(GL_ARRAY_BUFFER, vboCap, NULL, GL_STREAM_DRAW);
+#if SB_VTX_CLIENT_ARRAYS
+  clientVtx = getenv("SB_VBO") == NULL; /* avoid mapping new driver memory on every upload */
+#else
+  clientVtx = getenv("SB_CLIENTVTX") != NULL;
+#endif
+  if (!clientVtx) {
+    glGenBuffers(3, vbos);
+    vboCap = sizeof vtx;
+    for (int i = 0; i < 3; i++) {
+      glBindBuffer(GL_ARRAY_BUFFER, vbos[i]);
+      glBufferData(GL_ARRAY_BUFFER, vboCap, NULL, GL_STREAM_DRAW);
+    }
   }
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_CULL_FACE);
@@ -251,6 +259,7 @@ void gfx_set_ui_zoom(float z) {
 void gfx_resize(int w, int h) {
   if (w <= 0 || h <= 0)
     return;
+  boundProg = -1;
   winH = h;
   int vw = w, vh = h;
 #if SB_ADAPTIVE_LAYOUT
@@ -374,6 +383,9 @@ static void va(GLint a, GLint n, GLenum t, GLboolean norm, const void *ptr) {
     glVertexAttribPointer((GLuint)a, n, t, norm, sizeof(Vtx), ptr);
 }
 static void use(int p) {
+  if (p == boundProg)
+    return;
+  boundProg = p;
   Prog *P = &progs[p];
   glUseProgram(P->prog);
   glUniform1f(P->uScale, scl);
@@ -381,16 +393,17 @@ static void use(int p) {
   if (P->uTex >= 0)
     glUniform1i(P->uTex, 0);
   va_on(P->aPos);
-  va(P->aPos, 2, GL_FLOAT, GL_FALSE, (void *)0);
+  va(P->aPos, 2, GL_FLOAT, GL_FALSE, clientVtx ? (void *)&vtx[0].x : (void *)0);
   va_on(P->aUv);
-  va(P->aUv, 2, GL_FLOAT, GL_FALSE, (void *)8);
+  va(P->aUv, 2, GL_FLOAT, GL_FALSE, clientVtx ? (void *)&vtx[0].u : (void *)8);
   va_on(P->aCol);
-  va(P->aCol, 4, GL_UNSIGNED_BYTE, GL_TRUE, (void *)16);
+  va(P->aCol, 4, GL_UNSIGNED_BYTE, GL_TRUE, clientVtx ? (void *)&vtx[0].color : (void *)16);
   va_on(P->aRect);
-  va(P->aRect, 4, GL_FLOAT, GL_FALSE, (void *)20);
+  va(P->aRect, 4, GL_FLOAT, GL_FALSE, clientVtx ? (void *)&vtx[0].cx : (void *)20);
   va_on(P->aPar);
-  va(P->aPar, 4, GL_FLOAT, GL_FALSE, (void *)36);
+  va(P->aPar, 4, GL_FLOAT, GL_FALSE, clientVtx ? (void *)&vtx[0].radius : (void *)36);
 }
+static void layer_bounds(void);
 void gfx_flush(void) {
   if (!nvtx)
     return;
@@ -400,8 +413,10 @@ void gfx_flush(void) {
   }
   if (curProg < 0)
     return;
+  if (tgtOn)
+    layer_bounds();
   use(curProg);
-  if (curProg != P_SHAPE && curProg != P_PLAIN) {
+  if (progs[curProg].uTex >= 0) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, curTex);
   }
@@ -420,24 +435,7 @@ void gfx_flush(void) {
     glFinish();
   Uint32 t0 = SDL_GetTicks();
   GLsizeiptr bytes = nvtx * (GLsizeiptr)sizeof(Vtx);
-  static int clientVtx = -1;
-  if (clientVtx < 0) {
-#if SB_VTX_CLIENT_ARRAYS
-    clientVtx =
-        getenv("SB_VBO") ==
-        NULL; /* the driver maps new memory for every buffer update: client arrays are three times cheaper per draw */
-#else
-    clientVtx = getenv("SB_CLIENTVTX") != NULL;
-#endif
-  }
   if (clientVtx) {
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    Prog *P = &progs[curProg];
-    va(P->aPos, 2, GL_FLOAT, GL_FALSE, &vtx[0].x);
-    va(P->aUv, 2, GL_FLOAT, GL_FALSE, &vtx[0].u);
-    va(P->aCol, 4, GL_UNSIGNED_BYTE, GL_TRUE, &vtx[0].color);
-    va(P->aRect, 4, GL_FLOAT, GL_FALSE, &vtx[0].cx);
-    va(P->aPar, 4, GL_FLOAT, GL_FALSE, &vtx[0].radius);
     glDrawArrays(GL_TRIANGLES, 0, nvtx);
   } else {
     if (vboOff + bytes > vboCap) {
@@ -495,6 +493,8 @@ static void apply_clip(void) {
     glDisable(GL_SCISSOR_TEST);
 }
 void gfx_invalidate_state(void) {
+  boundProg = -1;
+  glBindBuffer(GL_ARRAY_BUFFER, clientVtx ? 0 : vbos[vboCur]);
   curProg = -1;
   curTex = 0;
 } /* someone else drew with raw GL: the next batch sets everything again */
@@ -534,7 +534,8 @@ void gfx_begin(uint32_t c) {
   pool_age();
   layers_age();
   vboCur = (vboCur + 1) % 3;
-  glBindBuffer(GL_ARRAY_BUFFER, vbos[vboCur]);
+  boundProg = -1;
+  glBindBuffer(GL_ARRAY_BUFFER, clientVtx ? 0 : vbos[vboCur]);
   vboOff = 0; /* this frame's buffer: the GPU finished with it two frames ago */
   nvtx = 0;
   curProg = -1;
@@ -609,14 +610,6 @@ static float quadPad; /* the next quad's fourth parameter (vPar.w), then 0 again
 static void quad(int prog, GLuint tex, float x, float y, float w, float h, float radius, float soft, float ring,
                  float grow, uint32_t c00, uint32_t c10, uint32_t c01, uint32_t c11, float u0, float v0, float u1,
                  float v1) {
-  if (prog != curProg || (prog != P_SHAPE && prog != P_PLAIN && tex != curTex) || nvtx + 6 > MAX_VTX) {
-    gfx_flush();
-    curProg = prog;
-    curTex = tex;
-    batchOpaque = 1;
-  }
-  if ((c00 >> 24) != 255 || (c10 >> 24) != 255 || (c01 >> 24) != 255 || (c11 >> 24) != 255 || curOpac < 0.999f)
-    batchOpaque = 0;
   /* the rectangle in the current transform */
   float x0 = x, y0 = y, x1 = x + w, y1 = y + h;
   xform(&x0, &y0);
@@ -630,6 +623,22 @@ static void quad(int prog, GLuint tex, float x, float y, float w, float h, float
     c01 = c11;
     c11 = t;
   } /* (a sideways gradient turns with it) */
+  float pd = quadPad;
+  quadPad = 0;
+  /* A glass capture can draw a whole page translated into a small sheet.
+     Reject invisible pieces before they break a batch. Use the actual target
+     aspect and grown geometry, including shadow fringes and mirrored positions. */
+  float gx0 = x0 - grow, gy0 = y0 - grow, gx1 = x1 + grow, gy1 = y1 + grow;
+  if (gx0 <= gx1 && gy0 <= gy1 && (gx1 < 0 || gy1 < 0 || gx0 * scl > surfW || gy0 * scl > surfH))
+    return;
+  if (prog != curProg || (prog != P_SHAPE && prog != P_PLAIN && tex != curTex) || nvtx + 6 > MAX_VTX) {
+    gfx_flush();
+    curProg = prog;
+    curTex = tex;
+    batchOpaque = 1;
+  }
+  if ((c00 >> 24) != 255 || (c10 >> 24) != 255 || (c01 >> 24) != 255 || (c11 >> 24) != 255 || curOpac < 0.999f)
+    batchOpaque = 0;
   if (fillOn) {
     if (fillOn < 0)
       fillOn = getenv("SB_FILL") != NULL;
@@ -653,13 +662,9 @@ static void quad(int prog, GLuint tex, float x, float y, float w, float h, float
     radius = hw;
   if (radius > hh)
     radius = hh;
-  /* the quad is grown by `grow` (soft edges / outside rings) while the SDF rect stays the real one */
-  float gx0 = x0 - grow, gy0 = y0 - grow, gx1 = x1 + grow, gy1 = y1 + grow;
   Vtx *q = &vtx[nvtx];
   nvtx += 6;
   uint32_t k00 = to_abgr(c00), k10 = to_abgr(c10), k01 = to_abgr(c01), k11 = to_abgr(c11);
-  float pd = quadPad;
-  quadPad = 0;
   Vtx a = { gx0, gy0, u0, v0, k00, cx, cy, hw, hh, radius, soft, ring, pd };
   Vtx b = { gx1, gy0, u1, v0, k10, cx, cy, hw, hh, radius, soft, ring, pd };
   Vtx d = { gx0, gy1, u0, v1, k01, cx, cy, hw, hh, radius, soft, ring, pd };
@@ -719,6 +724,7 @@ static int clipped_out(float x, float y, float w, float h) {
   float x0 = x, y0 = y, x1 = x + w, y1 = y + h;
   xform(&x0, &y0);
   xform(&x1, &y1);
+  mir(&x0, &x1);
   return x1 < curClip.x || y1 < curClip.y || x0 > curClip.x + curClip.w || y0 > curClip.y + curClip.h;
 }
 
@@ -969,9 +975,9 @@ void gfx_restore_state(void) {
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   for (GLuint i = 0; i < 8; i++)
     glDisableVertexAttribArray(i); /* (use() turns on the ones each program reads) */
-  glActiveTexture(GL_TEXTURE0); /* (the program and the texture are bound again at each flush: a batch under way keeps
-                                   its own) */
-  glBindBuffer(GL_ARRAY_BUFFER, vbos[vboCur]);
+  glActiveTexture(GL_TEXTURE0);
+  boundProg = -1;
+  glBindBuffer(GL_ARRAY_BUFFER, clientVtx ? 0 : vbos[vboCur]);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 }
 #endif
@@ -1459,12 +1465,31 @@ void gfx_alpha_tex(GLuint tex, float x, float y, float w, float h, uint32_t c) {
 #define TGT_MAX 8
 typedef struct {
   GLuint fbo; /* the target this entry opened */
+  GfxLayer *layer;
   int surfW, surfH, nclip, nopac, noff, nsc;
   float scl, curOpac, curOx, curOy, curSx, curSy, curSox, curSoy;
   Clip curClip, clips[16];
   float opac[16], offx[16], offy[16], scx[16], scy[16], sox[16], soy[16], scOx[16], scOy[16];
 } TgtSaved;
 static TgtSaved saved[TGT_MAX];
+/* Only a layer being rebuilt needs bounds. All paths, including rotated glyphs
+   and shadows, have applied their transforms and edge growth by this point. */
+static void layer_bounds(void) {
+  GfxLayer *l = saved[tgtOn - 1].layer;
+  if (!l)
+    return;
+  for (int i = 0; i < nvtx; i++) {
+    float x = vtx[i].x, y = vtx[i].y;
+    if (x < l->x0)
+      l->x0 = x;
+    if (x > l->x1)
+      l->x1 = x;
+    if (y < l->y0)
+      l->y0 = y;
+    if (y > l->y1)
+      l->y1 = y;
+  }
+}
 static GLuint bound_fbo(void) {
   return tgtOn ? saved[tgtOn - 1].fbo : screenFbo;
 }
@@ -1501,31 +1526,43 @@ void gfx_target_free(GfxTarget *t) {
     gfx_tex_free(t->tex);
   memset(t, 0, sizeof *t);
 }
-/* a blur pass: src (a target's texture, w x h texels) drawn over the whole of dst, blurred along one axis; spread
-   scales the step (1 = adjacent texels) */
-int gfx_blur_pass(GfxTarget *dst, GLuint src, int w, int h, int vertical, float spread) {
-  int ok = gfx_target_begin(dst, 0);
-  float dx = vertical ? 0 : spread / (float)w, dy = vertical ? spread / (float)h : 0,
-        LH = dst->h * SB_W / (float)dst->w;
-  if (P_BLUR != curProg || src != curTex || nvtx + 6 > MAX_VTX) {
-    gfx_flush();
-    curProg = P_BLUR;
-    curTex = src;
-    batchOpaque = 1;
+/* Keep the same-size passes inside one target scope. Each still starts
+   transparent and uses the original alpha blend, including on translucent input. */
+int gfx_blur_pairs(GfxTarget *picture, GfxTarget *scratch, const float *spread, int count) {
+  if (!picture->fbo || !scratch->fbo || picture->fbo == scratch->fbo || picture->w != scratch->w ||
+      picture->h != scratch->h || count <= 0)
+    return 0;
+  if (!gfx_target_begin(scratch, 0)) {
+    gfx_target_end();
+    return 0;
   }
-  uint32_t k = to_abgr(0xFFFFFFFFu);
-  Vtx *q = &vtx[nvtx];
-  nvtx += 6;
-  Vtx a = { 0, 0, 0, 1, k, 0, 0, 0, 0, dx, dy, 0, 0 }, b = { SB_W, 0, 1, 1, k, 0, 0, 0, 0, dx, dy, 0, 0 },
-      d = { 0, LH, 0, 0, k, 0, 0, 0, 0, dx, dy, 0, 0 }, e = { SB_W, LH, 1, 0, k, 0, 0, 0, 0, dx, dy, 0, 0 };
-  q[0] = a;
-  q[1] = b;
-  q[2] = d;
-  q[3] = b;
-  q[4] = e;
-  q[5] = d;
+  float height = scratch->h * SB_W / scratch->w;
+  curProg = P_BLUR;
+  for (int i = 0; i < count; i++) {
+    for (int vertical = 0; vertical < 2; vertical++) {
+      if (i || vertical) {
+        GLuint fbo = vertical ? picture->fbo : scratch->fbo;
+        saved[tgtOn - 1].fbo = fbo;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glClear(GL_COLOR_BUFFER_BIT); /* clear colour still zero from target_begin */
+      }
+      curTex = vertical ? scratch->tex : picture->tex;
+      float dx = vertical ? 0 : spread[i] / scratch->w, dy = vertical ? spread[i] / scratch->h : 0;
+      Vtx a = { .v = 1, .radius = dx, .soft = dy }, b = a, d = a, e = a;
+      b.x = e.x = SB_W;
+      d.y = e.y = height;
+      b.u = e.u = 1;
+      d.v = e.v = 0;
+      vtx[0] = a;
+      vtx[1] = vtx[3] = b;
+      vtx[2] = vtx[5] = d;
+      vtx[4] = e;
+      nvtx = 6;
+      gfx_flush();
+    }
+  }
   gfx_target_end();
-  return ok;
+  return 1;
 }
 int gfx_mid_switches(void) {
   int n = midSwitch;
@@ -1551,6 +1588,7 @@ int gfx_target_begin(GfxTarget *t, uint32_t c) {
   }
   TgtSaved *s = &saved[tgtOn++];
   s->fbo = t->fbo;
+  s->layer = NULL;
   s->surfW = surfW;
   s->surfH = surfH;
   s->scl = scl;
@@ -1584,6 +1622,7 @@ int gfx_target_begin(GfxTarget *t, uint32_t c) {
   curOx = curOy = 0;
   curSx = curSy = 1;
   curSox = curSoy = 0;
+  boundProg = -1;
   glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
   surfW = t->w;
   surfH = t->h;
@@ -1605,6 +1644,7 @@ void gfx_target_end(void) {
   }
   if (!tgtOn)
     return;
+  boundProg = -1;
   TgtSaved *s = &saved[--tgtOn];
   glBindFramebuffer(GL_FRAMEBUFFER, bound_fbo());
   surfW = s->surfW;
@@ -1656,6 +1696,10 @@ int gfx_layer_begin(GfxLayer *l, unsigned sig) {
     gfx_target_end();
     return l->open = -1; /* (drawn straight; the picture keeps what it held) */
   }
+  saved[tgtOn - 1].layer = l;
+  l->x0 = SB_W;
+  l->y0 = surfH / scl;
+  l->x1 = l->y1 = 0;
   l->sig = sig;
   return l->open = 1;
 }
@@ -1667,6 +1711,17 @@ void gfx_layer_end(GfxLayer *l, float alpha, float x, float y) {
   if (l->open == 1)
     gfx_target_end();
   l->open = 0;
+  if (l->x1 <= l->x0 || l->y1 <= l->y0 || alpha <= 0 || curOpac <= 0.002f)
+    return;
+  /* Scissor the original quad so filtering, pixel positions and premultiplied
+     edges are unchanged. Map the target's actual aspect to the displayed one,
+     padding by two texels. Mirroring moves the full quad but keeps its UVs. */
+  int clip = !mirN && nclip < 16 && curSx > 0 && curSy > 0;
+  if (clip) {
+    float px = SB_W / l->t.w, py = SB_H / l->t.h, sy = py / px;
+    gfx_clip_push(x + l->x0 - 2 * px, y + l->y0 * sy - 2 * py, l->x1 - l->x0 + 4 * px,
+                  (l->y1 - l->y0) * sy + 4 * py);
+  }
   /* what the group drew into the layer is premultiplied (a pixel of alpha a holds a*colour: the blending above, into a
      cleared picture), so it is shown the premultiplied way, its colour scaled by the opacity too; a straight blend would
      take the alpha twice and a light edge (a white shadow's faint copies) would come out darker than the picture */
@@ -1677,6 +1732,8 @@ void gfx_layer_end(GfxLayer *l, float alpha, float x, float y) {
   gfx_image(l->t.tex, x, y, SB_W, SB_H, 0, RGBA(k, k, k, g), 0, 1, 1, 0);
   gfx_flush();
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  if (clip)
+    gfx_clip_pop();
 }
 void gfx_layer_free(GfxLayer *l) {
   if (l->t.fbo)

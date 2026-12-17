@@ -1,3 +1,4 @@
+#define SB_STARFISH 1
 /* Exercise the player's source, track and episode choices with the TV's audio capabilities. */
 #include "../../src/screens/player.c"
 #include <assert.h>
@@ -6,12 +7,45 @@ static double playback, seek_sent;
 static int seeks;
 static int previewClears, captionClears, seekNotices;
 static double noticeFrom, noticeTo;
+static VidState state;
+static int party, busy, accepted, restarts, noPicture;
+static double restartAt;
+static VidTrack active;
+static int haveActive;
+const char *T(const char *en) { return en; }
+int partyapp_active(void) { return party; }
+VidState video_state(void) { return state; }
+int video_live(void) { return !noPicture; }
+unsigned video_load_generation(void) { return 9; }
+double video_buffered_end(void) { return 0; }
+int video_has_media(void) { return 1; }
+int video_settling(void) { return busy; }
+int video_pause_intent(void) { return state == VID_PAUSED; }
+int video_restart_here(double at) {
+  restarts++;
+  restartAt = at;
+  return accepted;
+}
+int video_audio_report(VidTrack *out) {
+  *out = haveActive ? active : (VidTrack){ 0 };
+  return haveActive;
+}
+int video_audio_tracks(VidTrack *out, int max) {
+  assert(max);
+  *out = (VidTrack){ .idx = 4, .codec = "EAC3", .channels = 6, .immersive = "ATMOS", .atmos = 1 };
+  return 1;
+}
+int video_hdr(char *out, int cap) {
+  snprintf(out, cap, "Dolby Vision");
+  return 1;
+}
 void partyapp_user_seek(double from, double to) {
   noticeFrom = from;
   noticeTo = to;
   seekNotices++;
 }
 void subs_free(Cue *c, int n) { assert(!c && !n); }
+void pgssubs_clear(void) {}
 void video_select_text(int idx) {
   assert(idx == -1);
   captionClears++;
@@ -204,6 +238,133 @@ static void dolby_tv_readings(void) {
   assert(hls_video_refused("unsupported video codec", 1));
 }
 
+static void current_audio(void) {
+  memset(&P, 0, sizeof P);
+  P.curAud = 4;
+  P.liveT0 = 1;
+  playback = 10;
+  AudioTracks a = { .nNative = 1, .nFile = 1, .map = { 0 },
+                    .file = { { .codec = "A_EAC3", .lang = "eng", .name = "Atmos", .channels = 6 } } };
+  video_audio_tracks(a.native, 1);
+  char label[200], detail[120];
+  active = (VidTrack){ .idx = 4, .codec = "EAC3", .channels = 6, .immersive = "ATMOS", .atmos = 1 };
+  haveActive = 1;
+  health_update();
+  assert(strstr(P.health, "TV reports Atmos") && strstr(P.healthFormat, "DD+ Atmos"));
+  a.report = audio_current_report();
+  audio_row(&a, 0, label, sizeof label, detail, sizeof detail);
+  assert(strstr(detail, "DD+ Atmos") && !strchr(detail, '?'));
+  P.dts.immersiveAt = 1;
+  P.nchip = 2;
+  audio_clear_status();
+  haveActive = 0;
+  assert(!P.nchip && !P.health[0] && !P.healthFormat[0] && !P.dts.immersiveAt);
+  health_update(); /* same frame, stale sourceInfo still advertises Atmos */
+  assert(strstr(P.health, "Atmos not confirmed") && !strstr(P.healthFormat, "Atmos"));
+  a.report = audio_current_report();
+  audio_row(&a, 0, label, sizeof label, detail, sizeof detail);
+  assert(strstr(detail, "Atmos ?"));
+  haveActive = 1;
+  active.idx = 5;
+  a.report = audio_current_report();
+  assert(!audio_playing_report().immersive[0]);
+  audio_row(&a, 0, label, sizeof label, detail, sizeof detail);
+  assert(strstr(detail, "Atmos ?")); /* another track's current report */
+  active.idx = 4;
+  strcpy(active.codec, "AC3");
+  assert(!audio_current_report().immersive[0]);
+  strcpy(active.codec, "EAC3");
+  strcpy(active.immersive, "none");
+  playback++;
+  health_update();
+  assert(strstr(P.health, "TV reports no Atmos"));
+  passthrough = 0;
+  strcpy(a.file[0].codec, "A_TRUEHD");
+  a.report = audio_current_report();
+  audio_row(&a, 0, label, sizeof label, detail, sizeof detail);
+  assert(strstr(detail, "AC-3 conversion removes Atmos"));
+  P.dts.conv = 2;
+  P.dts.outCh = 6;
+  strcpy(active.immersive, "ATMOS"); /* a converter output cannot retain Atmos */
+  playback++;
+  health_update();
+  assert(strstr(P.health, "converted") && strstr(P.health, "No Atmos"));
+  assert(strstr(P.healthFormat, "DD 5.1") && strstr(P.healthFormat, "No Atmos"));
+  assert(!audio_playing_report().immersive[0]);
+  a.report = audio_current_report();
+  audio_row(&a, 0, label, sizeof label, detail, sizeof detail);
+  assert(strstr(detail, "5.1 (converted)") && strstr(detail, "No Atmos"));
+  assert(!strcmp(audio_immersive_label("ATMOS\nprivate"), "unreported"));
+  assert(!strcmp(audio_codec_label("private"), "other"));
+  assert(!strcmp(dv_release("LG webOS 11.2\nprivate"), "unreported"));
+  haveActive = 0;
+  memset(&P, 0, sizeof P);
+}
+
+static void restart_playback(void) {
+  memset(&P, 0, sizeof P);
+  P.open = P.started = P.live = P.didResume = 1;
+  P.seekT = -1;
+  P.curAud = 4;
+  P.audioFilePick = 6;
+  P.subMode = SUB_MANUAL;
+  strcpy(P.curSub, "emb:2");
+  P.subDelay = -0.75;
+  playback = 123.25;
+  state = VID_PAUSED;
+  assert(audio_restart_available());
+  party = 1;
+  assert(!audio_restart_here() && !restarts);
+  party = 0;
+  busy = 1;
+  assert(!audio_restart_here() && !restarts);
+  busy = 0;
+  P.loadAt = 110;
+  assert(!audio_restart_here() && !restarts);
+  P.loadAt = 0;
+  P.dts.nativeOrd = 1;
+  assert(!audio_restart_here() && !restarts);
+  P.dts.nativeOrd = 0;
+  assert(!audio_restart_here() && restarts == 1 && P.live && !P.loadAt && !P.audioRestarts);
+  accepted = 1;
+  assert(audio_restart_here() && restartAt == playback && restarts == 2 && P.audioRestarts == 1);
+  assert(!P.live && P.didResume && resume_pending() && P.loadAt == playback && P.lastPos == playback);
+  assert(!audio_restart_here() && restarts == 2);
+  assert(P.curAud == 4 && P.audioFilePick == 6 && video_pause_intent() && loading_play_key(K_PLAY));
+  assert(P.subMode == SUB_MANUAL && !strcmp(P.curSub, "emb:2") && P.subDelay == -0.75);
+  noPicture = 1;
+  assert(!native_restart_timed_out(VID_PAUSED));
+  playback += 120;
+  assert(!native_restart_timed_out(VID_PAUSED));
+  state = VID_PLAYING;
+  assert(!native_restart_timed_out(VID_LOADING));
+  playback += LW_STALL_S;
+  assert(native_restart_timed_out(VID_LOADING));
+  noPicture = 0;
+  assert(!native_restart_timed_out(VID_PLAYING) && !P.reopeningNative);
+  P.pictured = P.live = 1;
+  P.liveT0 = P.steadyAt = 1;
+  P.loadAtTries = 2;
+  noPicture = 1;
+  native_after_starfish(95.5);
+  assert(P.pictured && !P.live && !P.liveT0 && !P.steadyAt && P.didResume);
+  assert(P.loadAt == 95.5 && !P.loadAtTries && resume_pending());
+  assert(!native_restart_timed_out(VID_LOADING));
+  playback += LW_STALL_S;
+  assert(native_restart_timed_out(VID_LOADING));
+  noPicture = 0;
+  assert(!native_restart_timed_out(VID_PLAYING) && !P.reopeningNative);
+  P.live = 1;
+  P.loadAt = 0;
+  P.dts.conv = 2;
+  P.dts.convOrd = 5;
+  strcpy(P.curSub, "ext:fixture");
+  playback = 288.75;
+  assert(audio_restart_here() && restartAt == playback && !video_pause_intent());
+  assert(P.dts.conv == 2 && P.dts.convOrd == 5 && P.dts.convAt == playback && !strcmp(P.curSub, "ext:fixture"));
+  memset(&P, 0, sizeof P);
+}
+
 static void fallback_tracks(void) {
   AudioTracks a = { .nFile = 2, .nNative = 2, .map = { 0, 1 },
                     .file = { { .codec = "A_AC3", .lang = "eng", .channels = 6, .def = 1 },
@@ -228,6 +389,9 @@ static void fallback_tracks(void) {
   strcpy(a.file[0].name, "Atmos");
   a.file[0].channels = 8;
   assert(audio_file_default(&a) == 1 && audio_file_playable(&a) == 1);
+  a.file[1].channels = 0;
+  assert(audio_file_default(&a) == 1); /* a listed DD+ Atmos companion before channel count arrives */
+  a.file[1].channels = 6;
   passthrough = SOUND_PASS_TRUEHD;
   assert(audio_file_default(&a) == 0 && audio_file_playable(&a) == 0);
   strcpy(a.file[0].name, "Commentary Atmos");
@@ -266,6 +430,8 @@ int main(void) {
   skip_v4();
   atmos_source_evidence();
   dolby_tv_readings();
+  current_audio();
+  restart_playback();
   AudioTracks a = { .nFile = 2,
                     .map = { -1, -1, -1 },
                     .file = { { .codec = "A_TRUEHD", .lang = "eng", .channels = 8, .def = 1 },
@@ -315,7 +481,7 @@ int main(void) {
   labeled.native[0].atmos = 1;
   assert(audio_file_default(&labeled) == 1);
   passthrough = SOUND_PASS_TRUEHD;
-  assert(audio_file_default(&a) == 0);
+  assert(audio_file_default(&a) == 1); /* 7.1 on its own is not evidence of TrueHD Atmos */
   fallback_tracks();
   puts("player audio selection passed");
   return 0;

@@ -11,7 +11,7 @@ void applog_start(const char *dataDir);
 /* a datagram socket (-1 where there is none) whose messages join the log like stderr lines, but a full one drops them
    (send with MSG_DONTWAIT) instead of making the writer wait on the stderr lock */
 int applog_side_fd(void);
-/* the bundle as shared, before the sharing scrub: device lines and the last 400 app lines (malloc'd) */
+/* the bundle as shared, before the sharing scrub: device details, recent playback events and the last 400 app lines (malloc'd) */
 char *applog_bundle(void);
 /* Keep the last TV sample outside the rotating log and shared log bundle. */
 void applog_tvprobe(const char *report);

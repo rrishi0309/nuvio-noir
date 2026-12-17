@@ -14,7 +14,7 @@ int main(void) {
           &p,
           "{\"settings\":{\"soundOutput\":\"external_arc\",\"soundOutputDigital\":\"passThrough\",\"eArcSupport\":true}}") ==
       1);
-  assert(sound_path_caps(&p, SOUND_AUTO) == SOUND_PASS_TRUEHD);
+  assert(!sound_path_caps(&p, SOUND_AUTO));
   assert(!strcmp(p.rawOutput, "external_arc") && !strcmp(p.rawDigital, "passThrough") &&
          !strcmp(p.rawEarc, "true"));
   assert(!sound_path_caps(&p, SOUND_SPEAKERS));
@@ -51,7 +51,8 @@ int main(void) {
   sound_path_receiver(&p, "{\"arcActivation\":\"eARC\",\"earcCapability\":[\"DD+\"]}");
   assert(sound_path_caps(&p, SOUND_AUTO) == 0);
   sound_path_receiver(&p, "{\"arcActivation\":\"eARC\"}");
-  assert(sound_path_caps(&p, SOUND_AUTO) == SOUND_PASS_TRUEHD);
+  assert(!p.formatsKnown && !sound_path_caps(&p, SOUND_AUTO));
+  assert(sound_path_caps(&p, SOUND_RECEIVER) == SOUND_PASS_TRUEHD);
   sound_path_receiver(&p, "{\"arcActivation\":\"ARC\",\"earcCapability\":[\"MAT2PCM\",\"DTSHD_MA\"]}");
   assert(sound_path_caps(&p, SOUND_AUTO) == SOUND_PASS_DTS);
   sound_path_receiver(&p, "{\"arcActivation\":\"None\"}");
@@ -62,7 +63,9 @@ int main(void) {
   const char *local[] = { "tv_speaker",         "bt_soundbar",           "optical",
                           "tv_speaker_optical", "dolbyAtmosFlexConnect", "unknown_new_route" };
   for (unsigned i = 0; i < sizeof local / sizeof *local; i++) {
-    sound_path_settings(&p, local[i], "passThrough", 1);
+    assert(sound_path_settings(&p, local[i], "passThrough", 1));
+    assert(!sound_path_settings(&p, local[i], NULL, 0));
+    assert(!strcmp(p.rawOutput, local[i]));
     assert(!sound_path_caps(&p, SOUND_RECEIVER));
     assert(sound_codec_bad(SOUND_TRUEHD, sound_path_caps(&p, SOUND_AUTO), 0, 0, 0));
     assert(!sound_codec_bad(SOUND_EAC3, 0, 0, 1, 0));
@@ -74,8 +77,30 @@ int main(void) {
   assert(sound_path_settings(&p, "external_earc", "passThrough", 1));
   assert(!sound_path_settings(&p, NULL, NULL, 0));
   sound_path_receiver(&p, "{\"returnValue\":false}");
+  assert(!sound_path_caps(&p, SOUND_AUTO));
+  sound_path_receiver(&p, "{\"arcActivation\":\"eARC\",\"earcCapability\":[\"TrueHD\"]}");
   assert(sound_path_caps(&p, SOUND_AUTO) == SOUND_PASS_TRUEHD);
+  assert(sound_path_settings(&p, "earc", NULL, 0));
+  assert(!p.formatsKnown && !p.formats && !sound_path_caps(&p, SOUND_AUTO));
   assert(sound_path_settings(&p, "tv_speaker", NULL, 0));
   assert(!sound_path_caps(&p, SOUND_AUTO));
+  assert(!strcmp(sound_output_label(&p), "TV speakers or FlexConnect"));
+  assert(sound_path_notification(&p, "{\"soundOutput\":\"\"}") < 0);
+  assert(!strcmp(p.rawOutput, "tv_speaker"));
+  assert(!strcmp(sound_reported_output(&p), "tv_speaker"));
+  assert(sound_path_settings(&p, "dolbyAtmosFlexConnect", NULL, 0));
+  assert(!strcmp(sound_reported_output(&p), "dolbyAtmosFlexConnect"));
+  assert(sound_path_notification(&p, NULL) < 0);
+  assert(sound_path_notification(&p, "{\"soundOutput\":\"opaque\\nURL\",\"digitalSoundOutput\":\"secret\"}") == 1);
+  assert(!strcmp(sound_output_label(&p), "Sound output unknown"));
+  assert(!strcmp(sound_reported_output(&p), "Sound output unknown"));
+  assert(!strcmp(sound_digital_label(&p), "unreported"));
+  char longName[96];
+  memset(longName, 'x', sizeof longName - 1);
+  longName[sizeof longName - 1] = 0;
+  assert(sound_path_settings(&p, longName, NULL, 0));
+  assert(!sound_path_settings(&p, longName, NULL, 0));
+  longName[sizeof longName - 2] = 'y';
+  assert(sound_path_settings(&p, longName, NULL, 0));
   puts("sound path and conversion decisions passed");
 }
