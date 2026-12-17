@@ -513,8 +513,8 @@ static int pills_of(const StreamTags *g, RowPill *p, int max) {
   return n;
 }
 static void size_text(double mb, char *out, size_t cap) {
-  if (mb >= 1024)
-    snprintf(out, cap, "%.1f GB", mb / 1024);
+  if (mb >= 1000)
+    snprintf(out, cap, "%.1f GB", mb / 1000);
   else if (mb > 0)
     snprintf(out, cap, "%.0f MB", mb);
   else

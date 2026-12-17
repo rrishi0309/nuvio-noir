@@ -24,11 +24,10 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.6.1
+## What’s new in 0.6.2
 
-- **Home keeps your place.** New recommendations can load above the row you're browsing without pulling you back to the banner.
-- **Press Back twice quickly** to leave a video from a player menu, including Sources. With the controls hidden, one press still works.
-- **Starfish is on by default** for compatible SDR MKVs. You can switch it off in **Settings → Playback**. [Playback details](docs/releases/0.6.1.md)
+- **Dolby badges follow your setup.** If a file needs AC-3 conversion, Sources drops the Atmos badge. You can still see Dolby Vision when the picture supports it.
+- **Best for this TV** gives higher-bitrate files more weight when your connection can handle them. Look for **May buffer** beside a file that could struggle at your measured speed. [Release notes](docs/releases/0.6.2.md)
 
 ## Phone setup and playback
 
@@ -60,7 +59,11 @@ See the [0.5.0 guide](docs/releases/0.5.0.md) for watch parties and more shortcu
 
 ## Choosing a source
 
-Move through the list to compare file size, picture format and sound. Hold OK on a file to read the full addon description. The outline and badges for Dolby Vision and Atmos stay visible when you move to another row.
+Move through the list to compare file size, picture format and sound. Hold OK to read the original addon description.
+
+**Best for this TV** uses your ranking settings and the formats your setup can play. With picture ranking, a higher bitrate gives a file an edge when the other details are similar. Extra audio tracks can make a file larger without improving the picture. **May buffer** means the estimated bitrate leaves little room for peaks at your last measured connection speed.
+
+The Dolby badges and the Red button use the same playback estimate. For example, a TrueHD Atmos file that needs AC-3 conversion can still show Dolby Vision, but it loses the Atmos badge. A separate DD+ Atmos track in the same language can keep the badge. Open **Audio** during playback to see what the TV reports.
 
 - **Yellow** cycles through quality, largest first, smallest first and, when an addon supplies upload dates, newest first. Undated files come last in date order.
 - **Blue** cycles through the editions in the list, such as IMAX, Encore, Director’s cut and Remastered.

@@ -5,6 +5,11 @@
 
 /* Run the TV sheet's key and pointer handlers without a display or a library. */
 #define SB_STREAMS_TEST 1
+static int converted;
+void player_source_playback(FmtFactsInput *in) {
+  if (converted)
+    fmtfacts_set_playback(in, FMT_ROUTE_LOCAL, 0, "HDR10", "AC3 5.1");
+}
 static int watched;
 #define lib_toggle_watched(it, videos) ((void)(it), watched++)
 #pragma GCC diagnostic push
@@ -25,6 +30,13 @@ void sglass_bake(SGlass *g, float x, float y, float w, float h) {}
 void audiolang_prefetch(const char *type, const char *id) {}
 static BestLangs wanted;
 static int originalOrder;
+static unsigned passthrough;
+static int noAtmos;
+static double measuredMbps;
+int text_line_height(int px) { return px; }
+float text_width(const char *s, int px, int weight, float tracking) { return strlen(s) * px / 2; }
+int text_wrap_count(const char *s, float w, int lines, int px, int weight, float tracking) { return !!*s; }
+const char *stream_cache_icon(const Stream *s) { return NULL; }
 void audiolang_langs(const char *type, const char *id, BestLangs *out) { *out = wanted; }
 unsigned audiolang_version(void) { return 0; }
 void best_only_langs_sig(char sig[96]) { sig[0] = 0; }
@@ -33,9 +45,13 @@ const TvCaps *best_caps(void) {
   static const TvCaps panel = { .maxRes = 2160, .hdr = 1, .dv = 1 };
   return &panel;
 }
-double best_net_mbps(void) { return 0; }
+double best_net_mbps(void) { return measuredMbps; }
 int best_dur(const cJSON *meta, const char *type) { return 45; }
-FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) { return (FmtFactsInput){ .caps = best_caps(), .durMin = durMin }; }
+int best_runtime(const cJSON *meta) { return 45; }
+FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
+  return (FmtFactsInput){ .caps = best_caps(), .durMin = durMin, .pass = passthrough, .noAtmos = noAtmos,
+                          .mbps = measuredMbps };
+}
 
 static cJSON *fixtureAddons;
 static double now;
@@ -237,14 +253,35 @@ static void picker_labels(void) {
   FmtFactsInput setup = fmtfacts_setup(90, "eng");
   SourceLabel sound = { 0 };
   source_label(&sound, &title, &setup, 1);
-  assert(!strcmp(format_tag(&sound), "File · Dolby Atmos"));
-  assert(loses_atmos(&sound, &title, &setup));
+  assert(!sound.atmos && !*format_tag(&sound));
   setup.pass = SOUND_PASS_TRUEHD;
-  assert(!loses_atmos(&sound, &title, &setup));
+  source_label(&sound, &title, &setup, 1);
+  assert(!strcmp(format_tag(&sound), "File · Dolby Atmos"));
   setup.pass = 0;
   strcpy(title.title, "Film 2160p TrueHD Atmos / DD+ Atmos");
   source_label(&sound, &title, &setup, 0);
-  assert(!loses_atmos(&sound, &title, &setup)); /* original companion */
+  assert(sound.atmos && strstr(sound.badges, "DD+ Atmos")); /* original companion */
+  /* A later original DD+ Atmos track beats an AC-3 core in the same language. */
+  cJSON *entry = cJSON_Parse("{\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"TrueHD\",\"atmos\":true,\"lang\":\"eng\"},"
+      "{\"codec\":\"AC3\",\"lang\":\"eng\"},"
+      "{\"codec\":\"EAC3\",\"profile\":\"JOC\",\"lang\":\"en\"}]}}");
+  assert(entry);
+  Stream multi = { .url = "https://fixture.invalid/multi.mkv" };
+  addon_stream_labels(entry, &multi);
+  source_label(&sound, &multi, &setup, 0);
+  assert(sound.atmos && !sound.losesAtmos && strstr(sound.badges, "DD+ Atmos"));
+  cJSON *last = cJSON_GetArrayItem(js_arr(js_obj(entry, "behaviorHints"), "audioTracks"), 2);
+  cJSON_AddStringToObject(last, "title", "Director Commentary");
+  addon_stream_labels(entry, &multi);
+  source_label(&sound, &multi, &setup, 0);
+  assert(!sound.atmos && !sound.losesAtmos);
+  cJSON_DeleteItemFromObject(last, "title");
+  cJSON_ReplaceItemInObject(last, "lang", cJSON_CreateString("fra"));
+  addon_stream_labels(entry, &multi);
+  source_label(&sound, &multi, &setup, 0);
+  assert(!sound.atmos && !sound.losesAtmos);
+  cJSON_Delete(entry);
   SourceLabel row = { .edition = EDITION_IMAX | EDITION_ENCORE, .badges = "Dolby Vision", .caption = "North" };
   row_prefixes(&row, 20261004);
   assert(!strcmp(row.badges, "IMAX · Encore · Dolby Vision"));
@@ -269,6 +306,75 @@ static void picker_labels(void) {
 }
 
 static int switches;
+static void picker_bitrate(void) {
+  const char *files = "{\"streams\":["
+    "{\"url\":\"https://fixture.invalid/small.mkv\",\"title\":\"2160p HEVC DD+ 9 GB\"},"
+    "{\"url\":\"https://fixture.invalid/large.mkv\",\"title\":\"2160p HEVC DD+ 18 GB\"}]}";
+  measuredMbps = 100;
+  streams_show("series", "test", "test:1:16", "Title", "Episode 16");
+  finish(issued, 200, files);
+  unsigned before = issued;
+  layout();
+  assert(S.n == 2 && S.kind[0] == R_BEST && strstr(S.items[0]->url, "small"));
+  assert(!S.rows[0].mayBuffer && !strcmp(S.rows[1].bitrate, "53 Mb/s"));
+  assert(S.rows[1].mayBuffer && strstr(S.rows[1].caption, "May buffer"));
+  streams_close(1);
+  measuredMbps = 300;
+  streams_show("series", "test", "test:1:16", "Title", "Episode 16");
+  layout();
+  assert(issued == before && S.kind[0] == R_BEST && strstr(S.items[0]->url, "large"));
+  assert(!S.rows[0].mayBuffer && !S.rows[1].mayBuffer);
+  streams_close(1);
+  measuredMbps = 0;
+}
+static void picker_dolby(void) {
+  const char *files = "{\"streams\":["
+    "{\"url\":\"https://fixture.invalid/remux.mkv\",\"title\":\"2160p DV TrueHD Atmos 7.1\"},"
+    "{\"url\":\"https://fixture.invalid/web.mkv\",\"title\":\"1080p DV DD+ Atmos 5.1\"}]}";
+  streams_show("series", "test", "test:1:15", "Title", "Episode 15");
+  finish(issued, 200, files);
+  unsigned before = issued;
+  for (int view = 0; view < 2; view++) {
+    if (view)
+      chip_go(1);
+    layout();
+    assert(S.n == 2);
+    int remux = strstr(S.items[0]->url, "remux") ? 0 : 1;
+    const SourceLabel *r = &S.rows[remux];
+    assert(r->dv && !r->atmos && !strcmp(format_tag(r), "Dolby Vision"));
+    assert(strstr(r->badges, "AC-3 conversion removes Atmos") && !strstr(r->badges, "TrueHD Atmos"));
+    assert(S.rows[1 - remux].dv && S.rows[1 - remux].atmos);
+    key(K_RED);
+    assert(S.format == FILTER_DV && S.n == 2);
+    key(K_RED);
+    assert(S.format == FILTER_ATMOS && S.n == 1 && strstr(S.items[0]->url, "web"));
+    key(K_RED);
+    assert(S.format == (FILTER_DV | FILTER_ATMOS) && S.n == 1 && strstr(S.items[0]->url, "web"));
+    key(K_RED);
+  }
+  streams_close(1);
+  passthrough = SOUND_PASS_TRUEHD;
+  streams_show("series", "test", "test:1:15", "Title", "Episode 15");
+  key(K_RED);
+  key(K_RED);
+  layout();
+  assert(S.format == FILTER_ATMOS && S.n == 2 && S.rows[0].atmos && S.rows[1].atmos);
+  assert(!strstr(S.rows[0].badges, "conversion") && !strstr(S.rows[1].badges, "conversion"));
+  noAtmos = 1;
+  refresh_formats();
+  rebuild();
+  layout();
+  assert(!S.format && S.n == 2 && !S.rows[0].atmos && !S.rows[1].atmos);
+  streams_close(1);
+  passthrough = 0;
+  noAtmos = 1;
+  streams_show("series", "test", "test:1:15", "Title", "Episode 15");
+  layout();
+  assert(!S.format && S.formats == (1u << FILTER_DV) && S.n == 2);
+  assert(!S.rows[0].atmos && !S.rows[1].atmos && issued == before);
+  noAtmos = 0;
+  streams_close(1);
+}
 static void switched(const Stream *s, const char *vid) {
   assert(!streams_over_video() && !strcmp(vid, "test:1:7"));
   assert(best_edition(s) == EDITION_ENCORE);
@@ -329,8 +435,20 @@ static void picker(void) {
   assert(!S.formats && !S.format && S.n == 1);
   streams_close(1);
   unsigned before = issued;
+  converted = 1;
+  streams_in_video("series", "test", "test:1:7", "Title", "", &current, switched);
+  layout();
+  assert(playing_row(0) && !S.rows[0].dv && !S.rows[0].atmos && !S.formats);
+  assert(strstr(S.rows[0].badges, "HDR10") && strstr(S.rows[0].badges, "DD 5.1"));
+  chip_go(1);
+  layout();
+  assert(!S.formats);
+  streams_close(1);
+  converted = 0;
   streams_in_video("series", "test", "test:1:7", "Title", "", &current, switched);
   assert(streams_over_video() && before == issued && S.n == 3 && S.idx == 0 && S.kind[0] == R_RESUME);
+  layout();
+  assert(S.rows[0].dv && S.rows[0].atmos && S.formats);
   key(K_YELLOW);
   assert(S.sort == SORT_LARGE && S.kind[0] == R_PLAIN && playing_row(0));
   play(0);
@@ -618,6 +736,8 @@ int main(void) {
   assert(sb_addon_stats(stream_addon_key(fixtureAddons->child)).streams.requests == 4);
   retry_empty();
   picker_labels();
+  picker_bitrate();
+  picker_dolby();
   picker();
   filters_and_health();
   late_focus();

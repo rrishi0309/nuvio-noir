@@ -6,6 +6,10 @@
 void player_warm_skips(const char *type, const char *id, const char *vid);
 #include "core/stremio.h"
 #include "core/party.h"
+#if SB_WEBOS
+#include "core/fmtfacts.h"
+void player_source_playback(FmtFactsInput *in);
+#endif
 void player_party_local(PartyLocal *l);
 int player_party_describe(PartyMedia *m);
 void player_party_set_rate(float rate);

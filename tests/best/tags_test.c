@@ -172,7 +172,7 @@ int main(void) {
   eq("codec", t.codec, "HEVC");
   eq("langs", t.langs, "ES \xc2\xb7 EN");
   eq("release", t.release, "2026 2160p WEB-DL DV HDR10+ DDP Atmos 5.1 H265-BTM");
-  num("size", t.sizeMB, 22630);
+  num("size", t.sizeMB, 22100);
   num("seeds", t.seeds, 5);
   /* SELection: symbols before each line, the size in bytes, the languages as capitals */
   Stream b =

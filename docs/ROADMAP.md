@@ -41,6 +41,7 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 - **[0.6.0](releases/0.6.0.md)** adds phone setup for Gemini, audio recovery, PGS subtitles, adaptive buffering and experimental Starfish playback.
 
 - **[0.6.1](releases/0.6.1.md)** keeps Home focus steady as rows load, adds a double press of Back to exit playback and enables Starfish by default for compatible files.
+- **[0.6.2](releases/0.6.2.md)** accounts for audio conversion and HDR fallback in Sources, improves bitrate ranking and flags files that may buffer.
 
 ## Next C6 playback test
 

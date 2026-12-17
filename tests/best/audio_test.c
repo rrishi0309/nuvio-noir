@@ -289,6 +289,12 @@ static void current_audio(void) {
   playback++;
   health_update();
   assert(strstr(P.health, "converted") && strstr(P.health, "No Atmos"));
+  P.live = 1;
+  FmtFactsInput in = { 0 };
+  player_source_playback(&in);
+  assert(in.observed && in.immersive == 0 && !strcmp(in.convertedAudio, "AC3 5.1"));
+  assert(in.playedRange && !strcmp(in.playedRange, "Dolby Vision"));
+  P.live = 0;
   assert(strstr(P.healthFormat, "DD 5.1") && strstr(P.healthFormat, "No Atmos"));
   assert(!audio_playing_report().immersive[0]);
   a.report = audio_current_report();

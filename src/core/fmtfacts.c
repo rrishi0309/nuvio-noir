@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #ifndef SB_BEST_PURE
 #include "core/hproxy.h"
 #include "core/store.h"
@@ -26,9 +27,8 @@ FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
                (best_dv_prefer() || !strcmp(store_get("dv7Convert", "true"), "false")));
   in.forceDvRestream = !in.noConverter && strcmp(route, "auto") && strcmp(route, "direct");
   const SoundPath *path = best_sound_path();
-  in.noAtmos = (path->out == SOUND_OUT_UNKNOWN && !strcmp(store_get("soundSystem", "auto"), "auto")) ||
-               path->out == SOUND_OUT_ARC || path->link == SOUND_LINK_ARC ||
-               (path->out == SOUND_OUT_EARC && path->digital == SOUND_DIGITAL_PCM);
+  in.noAtmos = path->out == SOUND_OUT_UNKNOWN ? !strcmp(store_get("soundSystem", "auto"), "auto")
+                                              : !sound_path_allows_atmos(path);
 #endif
   return in;
 }
@@ -145,23 +145,27 @@ static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const c
       chip(c, FMT_FALLBACK, base, played);
     else
       chip(c, FMT_EXACT, played, NULL);
-    return reportedDv && c->state == FMT_EXACT;
+    return reportedDv;
   }
   if (dv) {
-    if (route == FMT_ROUTE_LOCAL) {
+    if (in->caps && !in->caps->dv) {
+      if (in->caps->hdr && (base || p7))
+        chip(c, FMT_FALLBACK, p7 ? "DV 7" : "DV", "HDR10");
+      else
+        chip(c, FMT_UNKNOWN, name, NULL);
+    } else if (route == FMT_ROUTE_LOCAL) {
       int seen = picture_lesson(in, !strcmp(prof, "5"));
       if (seen == 0 && (p7 || base))
         chip(c, FMT_FALLBACK, p7 ? "DV 7" : "DV", "HDR10");
-      else if (seen == 1 && p7)
+      else if (seen == 1 && p7) {
         chip(c, FMT_FALLBACK, "DV 7", "8.1");
-      else
+        return 1;
+      } else
         chip(c, seen == 1 ? FMT_EXACT : FMT_UNKNOWN, seen == 1 || p7 ? name : "DV", NULL);
     } else if (p7 && in->caps && in->caps->hdr && route == FMT_ROUTE_DIRECT)
       chip(c, FMT_FALLBACK, "DV 7", "HDR10");
     else if (in->caps && in->caps->dv && route == FMT_ROUTE_DIRECT && *prof && !p7)
       chip(c, FMT_EXACT, name, NULL);
-    else if (base && in->caps && !in->caps->dv && in->caps->hdr)
-      chip(c, FMT_FALLBACK, "DV", "HDR10");
     else
       chip(c, FMT_UNKNOWN, p7 ? "DV 7" : "DV", NULL);
   } else if (!strcmp(hdr, "HDR10+") && in->caps && in->caps->hdr)
@@ -206,17 +210,15 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
       return 0;
     }
     dolby_word(other ? companion : best_converted_audio(audio), plays, sizeof plays, 1);
-    if (other && route == FMT_ROUTE_LOCAL && strstr(plays, "Atmos") && immersive <= 0) {
-      char *at = strstr(plays, " Atmos");
-      if (immersive == 0)
-        memmove(at, at + 6, strlen(at + 6) + 1);
-      else {
-        chip(c, FMT_UNKNOWN, name, NULL);
-        return 0;
-      }
+    char *at = strstr(plays, " Atmos");
+    if (other && at && (immersive == 0 || (in->caps && in->caps->noeac3)))
+      memmove(at, at + 6, strlen(at + 6) + 1);
+    else if (other && at && immersive < 0 && (route != FMT_ROUTE_DIRECT || in->observed)) {
+      chip(c, FMT_UNKNOWN, name, NULL);
+      return 0;
     }
     chip(c, FMT_FALLBACK, name, plays);
-    return 0;
+    return other && strstr(plays, " Atmos") != NULL;
   }
   if ((codec == SOUND_AC3 && in->caps && in->caps->noac3) || (codec == SOUND_EAC3 && in->caps && in->caps->noeac3)) {
     chip(c, FMT_UNKNOWN, name, NULL);
@@ -273,10 +275,64 @@ void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, con
   in->convertedAudio = audio;
   in->observed = route != FMT_ROUTE_AUTO || immersive >= 0 || range || audio;
 }
+/* A row, its filters and its score all describe the same playback route. */
+static FmtRoute source_route(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in, FmtFacts *out) {
+  const char *hdr = fmt->hdr, *audio = fmt->audio, *prof = dv_profile_name(fmt->dvProfile);
+  int codec = sound_codec(audio), receiver = !!(in->pass & SOUND_PASS_TRUEHD);
+  int dts = codec == SOUND_DTS || codec == SOUND_DTSHD, dl = dts ? lesson(in, "dts") : -1;
+  int nativeDts = !receiver && (dl == 1 || (dl < 0 && in->caps && in->caps->dts));
+  int convert = (codec == SOUND_TRUEHD && !(in->pass & SOUND_PASS_TRUEHD) && !(in->caps && in->caps->truehd)) ||
+                (dts && sound_codec_bad(codec, in->pass, in->dtsMode,
+                                        !nativeDts && (receiver || in->dtsUnavailable || dl == 0), 0));
+  int namedCompanion = convert && fmt->companion[0];
+  char label[2048] = "";
+  int dv = !strncmp(hdr, "DV", 2);
+  if (!*prof && fmt->dv7Hint && codec == SOUND_TRUEHD && receiver)
+    prof = "7";
+  if (dv && in->route == FMT_ROUTE_AUTO)
+    best_stream_info(s, label, sizeof label);
+  int localAudio = convert && !namedCompanion && !fmt->otherAudio && !in->noConverter &&
+                   *s->url && !extension(s->url, ".m3u8", 1);
+  FmtRoute route = in->route == FMT_ROUTE_AUTO
+                       ? route_of(s, in, label, dv, prof, localAudio)
+                       : in->route;
+  if (!in->observed && !strcmp(prof, "7") && codec == SOUND_TRUEHD && receiver)
+    route = FMT_ROUTE_DIRECT;
+  out->dvHere = picture(&out->range, in, hdr, prof, route);
+  FmtFactsInput prediction = *in;
+  if (!prediction.observed && route == FMT_ROUTE_LOCAL) {
+    prediction.immersive = atmos_lesson(in, prof);
+    prediction.observed = prediction.immersive >= 0;
+  }
+  int noTrack = convert && !namedCompanion && !localAudio;
+  if (noTrack && !in->observed)
+    chip(&out->audio, FMT_UNKNOWN, audio, NULL);
+  else
+    out->atmosHere = sound(&out->audio, &prediction, audio, fmt->companion, convert, route);
+  if (dts && !convert && !nativeDts && !sound_codec_passes(codec, in->pass) && !in->convertedAudio)
+    chip(&out->audio, FMT_UNKNOWN, audio, NULL);
+  const char *track = convert ? fmt->companion : audio;
+  int outputAtmos = !in->noAtmos && !(in->convertedAudio && *in->convertedAudio) &&
+                    !(prediction.observed && prediction.immersive == 0);
+  int usable = sound_codec(track) == SOUND_TRUEHD ? receiver : !(in->caps && in->caps->noeac3);
+  int videoOut = fmt->hi10 || (in->caps && ((!strcmp(fmt->codec, "AV1") && !in->caps->av1) ||
+                                            (fmt->dvProfile == 5 && !in->caps->dv)));
+  out->highlight.unplayable = videoOut || (noTrack && !fmt->otherAudio) ||
+      (in->caps && !fmt->otherAudio && ((codec == SOUND_EAC3 && in->caps->noeac3) ||
+                                       (codec == SOUND_AC3 && in->caps->noac3)));
+  out->highlight.dv = out->dvHere || (dv && out->range.state == FMT_UNKNOWN && (!in->caps || in->caps->dv));
+  out->highlight.atmos = outputAtmos && usable && (out->atmosHere || strstr(track, "Atmos"));
+  int ac3 = in->convertedAudio && sound_codec(in->convertedAudio) == SOUND_AC3;
+  out->highlight.losesAtmos = (in->observed ? ac3 : localAudio) && codec == SOUND_TRUEHD && strstr(audio, "Atmos");
+  return route;
+}
+FmtSource fmtfacts_source_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in) {
+  FmtFacts f = { 0 };
+  source_route(s, fmt, in, &f);
+  return f.highlight;
+}
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   *out = (FmtFacts){ .observed = in->observed };
-  char label[2048];
-  best_stream_info(s, label, sizeof label);
   StreamFormat fmt;
   best_stream_format(s, &fmt);
   const char *hdr = fmt.hdr, *audio = fmt.audio;
@@ -297,19 +353,6 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     snprintf(out->labelRange + strlen(out->labelRange), sizeof out->labelRange - strlen(out->labelRange),
              " CID%d", fmt.dvCompat);
   dolby_word(audio, out->labelAudio, sizeof out->labelAudio, 0);
-  int codec = sound_codec(audio), receiver = !!(in->pass & SOUND_PASS_TRUEHD);
-  int dts = codec == SOUND_DTS || codec == SOUND_DTSHD, dl = dts ? lesson(in, "dts") : -1;
-  int nativeDts = !receiver && (dl == 1 || (dl < 0 && in->caps && in->caps->dts));
-  int convert = (codec == SOUND_TRUEHD && !(in->pass & SOUND_PASS_TRUEHD) && !(in->caps && in->caps->truehd)) ||
-                (dts && sound_codec_bad(codec, in->pass, in->dtsMode,
-                                        !nativeDts && (receiver || in->dtsUnavailable || dl == 0), 0));
-  int namedCompanion = convert && fmt.companion[0];
-  FmtRoute route = in->route == FMT_ROUTE_AUTO
-                       ? route_of(s, in, label, !strncmp(hdr, "DV", 2), prof,
-                                  convert && !namedCompanion && !in->noConverter)
-                       : in->route;
-  if (!in->observed && !strcmp(prof, "7") && codec == SOUND_TRUEHD && receiver)
-    route = FMT_ROUTE_DIRECT;
   const char *res = fmt.res;
   chip(&out->res, *res ? FMT_EXACT : FMT_UNKNOWN, res, NULL);
   if (*res && in->caps && in->caps->maxRes) {
@@ -317,17 +360,7 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     if (pixels > in->caps->maxRes)
       out->out = 1;
   }
-  int dvHere = picture(&out->range, in, hdr, prof, route);
-  FmtFactsInput prediction = *in;
-  if (!prediction.observed && route == FMT_ROUTE_LOCAL) {
-    prediction.immersive = atmos_lesson(in, prof);
-    prediction.observed = prediction.immersive >= 0;
-  }
-  int atmosHere = sound(&out->audio, &prediction, audio, fmt.companion, convert, route);
-  out->dvHere = dvHere || (out->range.state == FMT_FALLBACK && !strcmp(out->range.text, "DV 7 > 8.1"));
-  out->atmosHere = atmosHere;
-  if (dts && !convert && !nativeDts && !sound_codec_passes(codec, in->pass) && !in->convertedAudio)
-    chip(&out->audio, FMT_UNKNOWN, audio, NULL);
+  FmtRoute route = source_route(s, &fmt, in, out);
   int av1 = !strcmp(tags.codec, "AV1");
   int hi10 = fmt.hi10;
   if (av1 || hi10)
@@ -338,26 +371,27 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   const TvCaps anyPanel = { .maxRes = 2160, .hdr = 1, .dv = 1, .av1 = 1, .dts = 1, .truehd = 1 };
   BestRate rate;
   int eligible = best_rate(s, in->caps ? in->caps : &anyPanel, in->mbps, in->durMin, &rate);
-  int dv5WithoutDv = !strcmp(prof, "5") && in->caps && !in->caps->dv;
-  out->out |= hi10 || dv5WithoutDv || (av1 && in->caps && !in->caps->av1) ||
-              (!out->needsDownload && !eligible) || (eligible && rate.mute && out->audio.state == FMT_UNKNOWN);
+  out->out |= out->highlight.unplayable || (!out->needsDownload && !eligible) ||
+              (eligible && rate.mute && out->audio.state == FMT_UNKNOWN);
   snprintf(out->release, sizeof out->release, "%s", tags.release);
   snprintf(out->source, sizeof out->source, "%s", tags.source);
   snprintf(out->codec, sizeof out->codec, "%s", tags.codec);
   snprintf(out->languages, sizeof out->languages, "%s", tags.langs);
   snprintf(out->addon, sizeof out->addon, "%s", s->addon);
-  double unit = s->size > 0 && s->size < 1e14 ? 1000 : 1024;
-  if (tags.sizeMB >= unit)
-    snprintf(out->size, sizeof out->size, "%.1f GB", tags.sizeMB / unit);
+  if (tags.sizeMB >= 1000)
+    snprintf(out->size, sizeof out->size, "%.1f GB", tags.sizeMB / 1000);
   else if (tags.sizeMB > 0)
     snprintf(out->size, sizeof out->size, "%.0f MB", tags.sizeMB);
   double need = tags.sizeMB > 0 && in->durMin > 0 ? tags.sizeMB * 8 / (in->durMin * 60) : 0;
+  out->mayBuffer = eligible && !out->out && in->mbps > 0 && need > 0 && !s->p2p &&
+                   (!strncasecmp(s->url, "https://", 8) || !strncasecmp(s->url, "http://", 7)) &&
+                   !best_rate_fits(&rate);
   if (need > 0)
     snprintf(out->bitrate, sizeof out->bitrate, "%.0f Mb/s", need);
   if (s->p2p && tags.seeds >= 0)
     snprintf(out->service, sizeof out->service, "%d", tags.seeds);
   if (!out->out && !out->needsDownload && s->url[0])
-    why_line(out->why, sizeof out->why, dvHere, atmosHere, route == FMT_ROUTE_DIRECT, out->instant,
+    why_line(out->why, sizeof out->why, out->dvHere, out->atmosHere, route == FMT_ROUTE_DIRECT, out->instant,
              eligible && in->mbps > 0 && need > 0 && best_rate_fits(&rate),
              langs.pri[0] && best_lang_tier(s, &langs) == 0);
 }
@@ -373,7 +407,7 @@ static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
   /* Attribute unverified claims to the file once. Observations always
      take precedence and a known fallback still gets its arrow. */
   int claims[] = { f->range.state == FMT_UNKNOWN &&
-                   (!strncmp(labels[0], "DV", 2) || !strncmp(labels[0], "HDR10", 5)),
+                   ((f->highlight.dv && !strncmp(labels[0], "DV", 2)) || !strncmp(labels[0], "HDR10", 5)),
                    f->audio.state == FMT_UNKNOWN && !strncmp(labels[1], "DD+", 3), 0 };
   size_t used = 0;
   int listing = !source && !f->observed && (claims[0] || claims[1]);
@@ -388,19 +422,39 @@ static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
     const FmtChip *c = chips[i];
     int claim = listing && claims[i];
     int details = i == 0 && !f->observed && (strstr(labels[0], " L") || strstr(labels[0], " CID"));
-    int named = claim || (source && (f->out || c->state == FMT_UNKNOWN)) || (details && c->state == FMT_EXACT);
+    int named = claim || (source && c->state == FMT_UNKNOWN) || (details && c->state == FMT_EXACT);
+    if (i == 0 && c->state == FMT_UNKNOWN && !f->highlight.dv && !strncmp(labels[i], "DV", 2))
+      continue;
     const char *word = named ? labels[i] : c->text;
     if (!*word || (c->state == FMT_UNKNOWN && !named) || (!source && !strcmp(word, "HDR")))
       continue;
     const char *sep = used ? " · " : "";
     const char *arrow = strstr(word, " > ");
+    /* Keep the effective track on a fallback. The original addon text
+       is still available in Details. */
+    char plain[64];
+    if (i == 1 && !f->highlight.atmos) {
+      if (arrow && (!strncmp(word, "DD+", 3) || !strcmp(arrow + 3, "TrueHD"))) {
+        word = arrow + 3;
+        arrow = NULL;
+      }
+      if (!arrow) {
+        if (!strncmp(word, "Atmos", 5))
+          continue;
+        const char *at = strstr(word, " Atmos");
+        if (at) {
+          snprintf(plain, sizeof plain, "%.*s%s", (int)(at - word), word, at + 6);
+          word = plain;
+        }
+      }
+    }
     int n;
     if (!named && i == 0 && f->dvHere)
       n = snprintf(out + used, cap - used, "%sDolby Vision%s", sep, arrow ? " (8.1)" : "");
     else if (arrow) {
       const char *from = strstr(word, " Atmos");
       n = snprintf(out + used, cap - used, "%s%.*s → %s", sep,
-                   (int)((!source && from && from < arrow ? from : arrow) - word),
+                   (int)((from && from < arrow ? from : arrow) - word),
                    word, arrow + 3);
     } else
       n = snprintf(out + used, cap - used, "%s%s", sep, claim && !strcmp(word, "DV") ? "Dolby Vision" : word);
@@ -416,41 +470,6 @@ void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap) {
 }
 void fmtfacts_source_badges(const FmtFacts *f, char *out, size_t cap) {
   badges(f, out, cap, 1);
-}
-
-const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
-                           int preferDvAtmos) {
-  if (n <= 0)
-    return NULL;
-  const Stream **eligible = calloc((size_t)n * 2, sizeof *eligible);
-  if (!eligible)
-    return NULL;
-  const Stream **preferred = eligible + n;
-  int count = 0, nDolby = 0;
-  for (int i = 0; i < n; i++) {
-    const Stream *s = list[i];
-    if (!s || !s->url[0])
-      continue;
-    FmtFacts f;
-    fmtfacts(s, in, &f);
-    if (f.out || f.needsDownload)
-      continue;
-    eligible[count++] = s;
-    if (preferDvAtmos && f.dvHere && f.atmosHere)
-      preferred[nDolby++] = s;
-  }
-  BestRate baseRate, dolbyRate;
-  BestOrder order;
-  best_order_load(&order);
-  const Stream *best = best_pick_o(eligible, count, in->durMin, in->caps, in->mbps, &baseRate, langs, &order);
-  const Stream *dolby = best_pick_o(preferred, nDolby, in->durMin, in->caps, in->mbps, &dolbyRate, langs, &order);
-  /* A playable special edition chosen by the ranking should stay visible at the top. */
-  int edition = best && (baseRate.edition & best_edition_mask(&order)) &&
-                !baseRate.weak && !baseRate.mute && best_rate_fits(&baseRate);
-  if (dolby && !edition && (!best || !best_rate_fits(&baseRate) || best_rate_fits(&dolbyRate)))
-    best = dolby;
-  free(eligible);
-  return best;
 }
 
 /* ---- the player (SPEC 5.5): the TV's reports first, then the app's decisions; the label alone is unknown ---- */

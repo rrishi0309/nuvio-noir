@@ -1,4 +1,4 @@
-/* The ranking order (Settings > Playback > Automatic pick): "picture" keeps the web app's score, "lang" and "custom"
+/* The ranking order (Settings > Playback > Automatic pick): "picture" balances quality and playback, "lang" and "custom"
    rank by criteria in the user's order, and the order setting is read the same way everywhere. tests/best/rank.sh
    builds and runs it. */
 #include "core/best.h"
@@ -136,8 +136,30 @@ static void editions(void) {
   o.edition = best_edition_preference("unknown");
   want("unknown preference defaults to auto", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[0], 1);
 }
+static void bitrate(void) {
+  Stream pair[] = { mk("A", "Film 2160p HEVC BluRay REMUX HDR10 DD+ 5.1", 42, 0),
+                    mk("B", "Film 2160p HEVC BluRay REMUX HDR10 DD+ 5.1", 72, 0) };
+  pair[0].uploadDay = 20261104;
+  want("picture: higher bitrate above the old 45 Mbps cap", pick("picture", "", NULL, pair, 2), 1);
+  lineMbps = 180;
+  want("picture: keep peak headroom for a large file", pick("picture", "", NULL, pair, 2), 0);
+  lineMbps = 500;
+  pair[0] = mk("A", "Film 1080p HEVC BluRay DD+ 5.1 12 GB", 0, 0);
+  pair[1] = mk("B", "Film 1080p HEVC BluRay DD+ 5.1 16 GB", 0, 0);
+  want("picture: larger comparable HD encode", pick("picture", "", NULL, pair, 2), 1);
+  pair[1].size = 12.1e9;
+  want("picture: exact bytes versus rounded GB", pick("picture", "", NULL, pair, 2), 1);
+  pair[0] = mk("A", "Film 1080p HEVC BluRay DD+ 5.1 12 GiB", 0, 0);
+  pair[1].size = 12.6e9;
+  want("picture: GiB uses binary units", pick("picture", "", NULL, pair, 2), 0);
+  pair[0] = mk("A", "Film 2160p WEB-DL DV DD+ Atmos 5.1", 16, 0);
+  pair[1] = mk("B", "Film 2160p BluRay REMUX DV DD+ 5.1", 72, 0);
+  want("picture: a larger file can lose playable Atmos", pick("picture", "", NULL, pair, 2), 0);
+  want("custom size first: largest playable file", pick("custom", "size", NULL, pair, 2), 1);
+}
 int main(void) {
   editions();
+  bitrate();
   {
     Stream movie[] = { mk("A", "Movie 2160p WEB-DL Dolby Vision EAC3 Atmos English", 18, 0),
                        mk("B", "Movie.IMAX.Enhanced.2160p.WEB-DL.English", 15, 0) };
