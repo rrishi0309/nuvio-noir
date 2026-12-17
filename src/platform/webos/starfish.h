@@ -1,6 +1,8 @@
 #ifndef NOIR_STARFISH_H
 #define NOIR_STARFISH_H
 
+#define STARFISH_PLAYBACK_DEFAULT "true"
+
 /* The film screen marks only a first, direct load. Consumed by the next load,
    even if the setting is off, the source is unsupported or the load fails. */
 void video_starfish_candidate(void);

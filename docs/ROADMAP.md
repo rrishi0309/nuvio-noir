@@ -38,6 +38,10 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 
 - **[0.5.0](releases/0.5.0.md)** adds Watch Together, replay with captions, saved scenes, dialogue search, a sleep timer, My List statuses and an optional Gemini episode guide.
 
+- **[0.6.0](releases/0.6.0.md)** adds phone setup for Gemini, audio recovery, PGS subtitles, adaptive buffering and experimental Starfish playback.
+
+- **[0.6.1](releases/0.6.1.md)** keeps Home focus steady as rows load, adds a double press of Back to exit playback and enables Starfish by default for compatible files.
+
 ## Next C6 playback test
 
 1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.

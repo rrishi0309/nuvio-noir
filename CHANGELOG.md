@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1](docs/releases/0.6.1.md)
+
+- Home keeps the selected shelf in view when recommendations or addon catalogues refresh.
+- Press Back twice quickly to exit playback from a player menu or Sources. One press still leaves unobstructed video.
+- Starfish is on by default for compatible SDR MKVs. Turn it off under **Settings → Playback** to use the regular LG player.
+
 ## [0.6.0](docs/releases/0.6.0.md)
 
 - Scan a QR code to paste a Gemini key from your phone. The TV asks before saving it, and you choose separately whether to allow requests.

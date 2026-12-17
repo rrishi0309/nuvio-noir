@@ -24,7 +24,13 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.6.0
+## What’s new in 0.6.1
+
+- **Home keeps your place.** New recommendations can load above the row you're browsing without pulling you back to the banner.
+- **Press Back twice quickly** to leave a video from a player menu, including Sources. With the controls hidden, one press still works.
+- **Starfish is on by default** for compatible SDR MKVs. You can switch it off in **Settings → Playback**. [Playback details](docs/releases/0.6.1.md)
+
+## Phone setup and playback
 
 - **Paste your Gemini key from your phone.** Open **Settings → Keys → AI episode guide → Use your phone**, scan the code and tap **Send to TV** after pasting your key. Confirm on the TV, then select **Allow Gemini requests**. Use trusted Wi-Fi. [How the TV stores your key](docs/privacy.md#episode-guide)
 - **If only Noir goes silent**, open **Audio → Restart playback here** during a movie or episode. It keeps your place and track choices.
@@ -77,7 +83,7 @@ If your preferred addon often finishes last, turn on **Settings → Autoplay →
 
 An addon can list Atmos even when the TV plays a different audio track. Open Audio to check what webOS reports. If you switch speakers, give the TV time to send a fresh report. Converting to AC-3 removes Atmos.
 
-The LG player is the default. You can try [Starfish playback](docs/compatibility.md#starfish-playback) for some SDR MKVs under **Settings → Playback**.
+Noir tries [Starfish playback](docs/compatibility.md#starfish-playback) first on compatible SDR MKVs. To use the usual LG player for those files, turn off **Starfish playback** under **Settings → Playback** and reopen the video.
 
 Much of the Dolby Vision and Dolby Atmos work targets the LG C6 with LG FlexConnect speakers. Some combinations still need a check on that setup. See [what the C6 reports](docs/C6-CAPABILITIES.md) and [how to test a file](docs/DOLBY.md).
 

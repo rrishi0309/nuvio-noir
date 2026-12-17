@@ -1,38 +1,58 @@
 {
-  "version": "0.6.0",
+  "version": "0.6.1",
   "items": [
     {
-      "icon": "set_keys",
-      "title": "Paste your Gemini key from your phone",
-      "text": "Go to Settings → Keys → AI episode guide → Use your phone. Scan the code on trusted Wi-Fi, paste your key and confirm on the TV."
-    },
-    {
-      "icon": "g_spark",
-      "title": "Changed speakers and lost sound?",
-      "text": "If only Noir is silent, open Audio and choose Restart playback here. The player keeps your place and your tracks."
+      "icon": "g_dpad",
+      "title": "Keep your place on Home",
+      "text": "As you move down, new recommendations and addon updates no longer send you back to the banner."
     },
     {
       "icon": "p_src",
-      "title": "Check for Atmos",
-      "text": "The Audio menu shows when the TV reports Atmos and warns when conversion to AC-3 removes it."
-    },
-    {
-      "icon": "p_subs",
-      "title": "Blu-ray subtitles",
-      "text": "Look for PGS in Subtitles when an MKV includes picture captions. They keep their original colours and placement."
-    },
-    {
-      "icon": "g_dpad",
-      "title": "Buffering adjusts as you watch",
-      "text": "When converting a file, Noir adjusts how much it reads ahead as the connection speed and free memory change."
+      "title": "Press Back twice to leave a video",
+      "text": "In a player menu or Sources, press Back once to go up one level. Press it again quickly to stop playback."
     },
     {
       "icon": "g_spark",
-      "title": "Try another player",
-      "text": "Settings → Playback has an experimental Starfish option for some SDR files. Leave it off to keep using the usual LG player."
+      "title": "Starfish is on by default",
+      "text": "Noir tries Starfish first for compatible SDR MKVs. To use the usual LG player, turn off Starfish in Settings → Playback and reopen the video."
     }
   ],
   "releases": [
+    {
+      "version": "0.6.0",
+      "items": [
+        {
+          "icon": "set_keys",
+          "title": "Paste your Gemini key from your phone",
+          "text": "Go to Settings → Keys → AI episode guide → Use your phone. Scan the code on trusted Wi-Fi, paste your key and confirm on the TV."
+        },
+        {
+          "icon": "g_spark",
+          "title": "Changed speakers and lost sound?",
+          "text": "If only Noir is silent, open Audio and choose Restart playback here. The player keeps your place and your tracks."
+        },
+        {
+          "icon": "p_src",
+          "title": "Check for Atmos",
+          "text": "The Audio menu shows when the TV reports Atmos and warns when conversion to AC-3 removes it."
+        },
+        {
+          "icon": "p_subs",
+          "title": "Blu-ray subtitles",
+          "text": "Look for PGS in Subtitles when an MKV includes picture captions. They keep their original colours and placement."
+        },
+        {
+          "icon": "g_dpad",
+          "title": "Buffering adjusts as you watch",
+          "text": "When converting a file, Noir adjusts how much it reads ahead as the connection speed and free memory change."
+        },
+        {
+          "icon": "g_spark",
+          "title": "Try another player",
+          "text": "Settings → Playback has an experimental Starfish option for some SDR files. Leave it off to keep using the usual LG player."
+        }
+      ]
+    },
     {
       "version": "0.5.0",
       "items": [

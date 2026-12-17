@@ -1,0 +1,213 @@
+/* Run Home's real key handling and rebuilds with delayed addon replies. */
+#define SB_BOARD_NAV_TEST 1
+#include "../../src/screens/board.c"
+#include <assert.h>
+
+Scr SCR = SCR_HOME;
+TopNav topNav;
+unsigned anim_moves;
+int app_splash_done = 1;
+static unsigned scope = 1;
+static int billboard = 1, picks = 1, reversed, held, pinned, cw;
+static void *pending[2];
+
+static void cards(ItemList *l, int count, const char *prefix) {
+  *l = (ItemList){ .items = calloc(count, sizeof(Item)), .n = count, .total = count };
+  assert(l->items);
+  for (int i = 0; i < count; ++i)
+    snprintf(l->items[i].id, sizeof l->items[i].id, "%s%d", prefix, i);
+}
+int recs_billboard_k(int pg, ItemList *l) {
+  *l = (ItemList){ 0 };
+  if (billboard)
+    cards(l, 1, "hero");
+  return l->n;
+}
+int recs_rows_k(int pg) { return picks; }
+int recs_row_info_k(int pg, int i, char *title, size_t cap, int *rank, int *count) {
+  snprintf(title, cap, "Row %d", picks - i);
+  *rank = 0;
+  *count = 3;
+  return 1;
+}
+int recs_row_items_k(int pg, int i, ItemList *l) {
+  cards(l, 3, "pick");
+  return l->n;
+}
+int sb_home_defs_all(CatalogDef *out, int max) {
+  assert(max >= 2);
+  out[reversed] = (CatalogDef){ .title = "Trending", .type = "movie", .url = "A", .skip = 1 };
+  out[!reversed] = (CatalogDef){ .title = "Trending", .type = "movie", .url = "B", .skip = 1 };
+  return 2;
+}
+void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemList *, int, void *), void *ud) {
+  if (!strcmp(url, "pin")) {
+    static int loaded;
+    if (!loaded++) {
+      ItemList *l = calloc(1, sizeof *l);
+      cards(l, 2, "pin");
+      cb(l, 1, ud);
+    }
+    return;
+  }
+  assert(cb == on_home_catalog && (*url == 'A' || *url == 'B'));
+  pending[*url - 'A'] = ud;
+}
+static void answer(int source) {
+  ItemList *l = calloc(1, sizeof *l);
+  assert(l && pending[source]);
+  cards(l, 16, source ? "B" : "A");
+  on_home_catalog(l, 0, pending[source]);
+  pending[source] = NULL;
+}
+static void refresh(Board *b) {
+  load_catalog_rows(b, 0, 0);
+  rows_window(b);
+}
+static void check_late_rows(Board *b) {
+  /* Continue Watching and an earlier catalogue arrive during a glide. */
+  tween_set(&b->hostY, -3 * row_h(&b->rows[1]));
+  tween_to(&b->hostY, -4 * row_h(&b->rows[1]), GLIDE_DUR, GLIDE_EASE);
+  tween_tick(&b->hostY, .05f);
+  Tween before = b->hostY;
+  cw = 1;
+  board_cw_refresh(b);
+  assert(b->hostY.v == before.v - row_h(&b->rows[0]));
+  assert(b->hostY.to == before.to - row_h(&b->rows[0]) && b->hostY.velocity == before.velocity);
+  cw = 0;
+  board_cw_refresh(b);
+  assert(fabsf(b->hostY.v - before.v) < .001f && b->hostY.to == before.to);
+  assert(b->hostY.on && b->hostY.velocity == before.velocity);
+}
+int main(void) {
+  Board *b = &boards[0];
+  refresh(b);
+  assert(spotOn(b));
+  assert(key_home(K_DOWN) && key_home(K_RIGHT));
+  assert(!spotOn(b) && b->rowIdx == 1 && b->rows[1].col == 1);
+  refresh(b);
+  assert(!spotOn(b) && b->rowIdx == 1 && b->rows[1].col == 1);
+  /* Insert recommendations above the selected row while an arrow is held. */
+  held = 1;
+  picks = 4;
+  refresh(b);
+  assert(!spotOn(b) && b->rowIdx == 4 && b->rows[4].col == 1);
+  assert(b->hostY.v == -3 * row_h(&b->rows[1]));
+  answer(1);
+  assert(key_home(K_DOWN) && key_home(K_RIGHT));
+  check_late_rows(b);
+  float before = b->hostY.v;
+  answer(0);
+  assert(b->hostY.v == before - row_h(&b->rows[5]));
+  assert(!strcmp(focused_of(b)->id, "B1"));
+  assert(adjacent_row(b) == 5);
+  void *old = (void *)b->rows[b->rowIdx].homeRequest;
+  reversed = 1;
+  refresh(b);
+  assert(!spotOn(b) && b->rowIdx == 5 && !strcmp(focused_of(b)->id, "B1"));
+  assert(!home_reply(old) && home_reply((void *)b->rows[5].homeRequest));
+  answer(0);
+  assert(adjacent_row(b) == 6);
+  assert(key_home(K_UP) && b->rowIdx == 4);
+  held = 0;
+  assert(!key_home(K_BACK) && spotOn(b));
+  /* A different profile starts fresh. A late billboard can't take the first row. */
+  scope++;
+  billboard = 0;
+  refresh(b);
+  assert(!spotOn(b) && b->rowIdx == 0 && !b->rows[5].items.n);
+  board_from_bar();
+  assert(b->rowIdx == 1 && b->rows[1].col == 0);
+  billboard = 1;
+  refresh(b);
+  assert(!spotOn(b) && b->rowIdx == 1);
+  assert(key_home(K_UP) && spotOn(b));
+  pinned = 1;
+  picks = 1;
+  refresh(b);
+  assert(key_home(K_DOWN) && key_home(K_DOWN) && key_home(K_RIGHT));
+  assert(!strcmp(focused_of(b)->id, "pin1"));
+  refresh(b);
+  assert(!spotOn(b) && !strcmp(focused_of(b)->id, "pin1"));
+  for (int i = 0; i < b->n; ++i)
+    row_clear(&b->rows[i]);
+  puts("Home arrows, refresh, delayed shelves and profile changes passed");
+}
+
+int app_key_held(void) { return held; }
+unsigned store_scope_serial(void) { return scope; }
+double app_now(void) { return 1; }
+int text_line_height(int px) { return px; }
+void itemlist_clear(ItemList *l) { free(l->items); *l = (ItemList){ 0 }; }
+void itemlist_free(ItemList *l) { itemlist_clear(l); free(l); }
+int lib_cw_items_k(ItemList *out, int kind) {
+  *out = (ItemList){ 0 };
+  if (cw)
+    cards(out, 1, "cw");
+  return out->n;
+}
+const char *T(const char *en) { return en; }
+const char *store_get(const char *k, const char *def) { return def; }
+cJSON *store_node(const char *k) { return NULL; }
+int app_ptr_hold(void) { return 0; }
+int form_touch(void) { return 0; }
+int plat_mem_total_mb(void) { return 1024; }
+unsigned recs_version(void) { return 1; }
+unsigned lib_version(void) { return 1; }
+unsigned lib_anime_version(void) { return 1; }
+void focus_pop(FocusPop *p) {}
+void nudge_start(Nudge *n, int key) {}
+void topnav_focus(void) { topNav.active = 1; }
+void accent_scope(const char *id, const char *poster, const char *logo) {}
+void accent_tint_fetch(const char *id, const char *poster, const char *logo) {}
+const char *sb_poster_of(const Item *it, char *buf, size_t cap) { return ""; }
+const char *sb_logo_of(const Item *it, char *buf, size_t cap) { return ""; }
+int net_link_down(void) { return 0; }
+void net_link_reset(void) {}
+int sb_pinned_defs(CatalogDef *out, int max) {
+  if (pinned)
+    out[0] = (CatalogDef){ .title = "Pinned", .type = "movie", .url = "pin" };
+  return pinned;
+}
+void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) { assert(0); }
+
+/* The board also hosts other tabs. No requests to them should be made. */
+void app_go(Scr s, const void *p, int clear) { assert(0); }
+void app_open_item(const Item *it) { assert(0); }
+void board_live_options(void) { assert(0); }
+int app_anime_on(void) { return 0; }
+int anilist_request_count(void) { return 0; }
+void anime_meta_ask(const char *type, const char *id) { assert(0); }
+void anime_page_ask(const AnimeRow *r, AlCb cb, void *ud) { assert(0); }
+int anime_page_billboard(ItemList *out) { return 0; }
+int anime_page_def(const AnimeRow *r, CatalogDef *d) { return 0; }
+void anime_page_open(void) { assert(0); }
+int anime_page_plan(AnimeRow *r, int max, int *mode) { return 0; }
+unsigned anime_page_sig(void) { return 0; }
+const ColSet *colstore(void) { return NULL; }
+void img_prefetch_pri(const char *url, int w, int h) {}
+cJSON *lib_all(void) { return NULL; }
+int lib_item_is_anime(const cJSON *item) { return 0; }
+int lib_watch_again_items(ItemList *l, int noAnime, int max) { return 0; }
+int recs_on(void) { return 0; }
+int recs_page_ready(int pg) { return 0; }
+int tmdb_has_key(void) { return 0; }
+const TmdbLoc *tmdb_peek(const char *id) { return NULL; }
+void nv_row_key(char out[20], char kind, const char *name, const char *type, const char *id) { assert(0); }
+const cJSON *saved_collections(void) { return NULL; }
+const char *saved_collection_name(const cJSON *c) { return ""; }
+int saved_collection_items(const cJSON *c, ItemList *out) { return 0; }
+void sb_fill_item(Item *it, const cJSON *m, const char *type) { assert(0); }
+int sb_home_defs(CatalogDef *out, int max) { return 0; }
+int sb_all_defs(CatalogDef *out, int max) { return 0; }
+int sb_live_defs(CatalogDef *out, int max) { return 0; }
+int sb_disc_defs(CatalogDef *out, int max, const char *type, int own) { return 0; }
+int sb_kind_defs(CatalogDef *out, int max, const char *type, int low) { return 0; }
+int sb_name_defs(const char *title, CatalogDef *out, int max) { return 0; }
+int sb_search_defs(const char *q, CatalogDef *out, int max) { return 0; }
+int sb_source_def(const char *a, const char *b, const char *t, const char *c, const char *g, const char *s,
+                  CatalogDef *d) { return 0; }
+void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) { assert(0); }
+void sb_catalog_url_no_anime(const char *u, const char *t, int n, void (*cb)(ItemList *, int, void *), void *ud) {
+  assert(0);
+}

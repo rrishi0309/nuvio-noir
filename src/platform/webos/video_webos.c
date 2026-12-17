@@ -1461,7 +1461,8 @@ static void start_load(int requireMute) {
     apply_plane(); /* the exported window gets its frame and place before the load */
 #if SB_STARFISH
   if (candidate && !timed.on && !requireMute && !resume.on && !acb && expWin[0] && sdlExpSet &&
-      !strcmp(store_get("starfishPlayback", "false"), "true") && sf_start(mine, url, SB_APP_ID, expWin, loadStart)) {
+      !strcmp(store_get("starfishPlayback", STARFISH_PLAYBACK_DEFAULT), "true") &&
+      sf_start(mine, url, SB_APP_ID, expWin, loadStart)) {
     pthread_mutex_lock(&mu);
     S.starfish = 1;
     S.pos = loadStart;
