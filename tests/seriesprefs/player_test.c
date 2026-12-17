@@ -2,6 +2,7 @@
 #include <assert.h>
 
 /* These preference fixtures never load subtitle text. */
+void pgssubs_clear(void) {}
 void subs_free(Cue *c, int n) { assert(!c && !n); }
 static VidTrack native[3];
 static int selected, nNative;

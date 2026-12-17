@@ -23,6 +23,6 @@ cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
   -DSB_APP_ID='"test"' -DSB_WEBOS=1 ${gl_es} -I"$sdl_include" -I"$ROOT/src/platform/desktop" -include target.h \
   -Dtime=player_test_time "$ROOT/src/core/stremio.c" "$ROOT/src/core/upnext.c" "$ROOT/src/core/reltime.c" \
-  "$ROOT/tests/best/audio_test.c" "$ROOT/build/audio_test_best.o" "$ROOT/src/core/soundpath.c" "$ROOT/src/core/subs_lang.c" \
+  "$ROOT/tests/best/audio_test.c" "$ROOT/build/audio_test_best.o" "$ROOT/src/core/soundpath.c" "$ROOT/src/core/subs_lang.c" "$ROOT/src/core/fmtfacts.c" \
   "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lz -lm -o "$ROOT/build/audio_test"
 "$ROOT/build/audio_test"

@@ -25,6 +25,7 @@
 #include "core/p2p.h"
 #include "core/store.h"
 #include "core/subs.h"
+#include "core/video.h"
 #include "platform/plat.h"
 #include <pthread.h>
 #include <time.h>
@@ -2358,7 +2359,7 @@ static struct {
 static SoundPath soundPath;
 static struct {
   SoundPath reply;
-  unsigned gen, replyGen, key;
+  unsigned replyGen, key;
   int ready, busy, answered;
   unsigned long sub;
   Uint32 subscribedAt, probedAt;
@@ -2374,12 +2375,21 @@ static int sound_mode(void) {
   const char *mode = store_get("soundSystem", "auto");
   return !strcmp(mode, "receiver") ? SOUND_RECEIVER : !strcmp(mode, "speakers") ? SOUND_SPEAKERS : SOUND_AUTO;
 }
+static void sound_changed(int invalidate) {
+  if (invalidate)
+    video_audio_output_changed();
+  fprintf(stderr, "[sound] revision=%u output=%s digital=%s eARC=%s formats=%s mask=%u report=%s\n",
+          soundPath.revision, sound_reported_output(&soundPath), sound_digital_label(&soundPath),
+          sound_earc_label(&soundPath), soundPath.formatsKnown ? "listed" : "unknown",
+          sound_path_caps(&soundPath, sound_mode()), invalidate ? "reset" : "unchanged");
+}
 static void on_sound(const char *payload, void *ud) {
+  (void)ud;
   int changed = sound_path_notification(&soundPath, payload);
   sound.answered = changed >= 0;
   if (changed > 0) {
-    sound.gen++;
     sound.probedAt = 0;
+    sound_changed(1);
   }
 }
 const SoundPath *best_sound_path(void) {
@@ -2396,6 +2406,20 @@ static void *sound_worker(void *arg) {
   sound.ready = 1;
   pthread_mutex_unlock(&mailMu);
   return NULL;
+}
+static void sound_receiver_reply(const SoundPath *p, unsigned revision) {
+  if (revision != soundPath.revision || p->link == SOUND_LINK_UNKNOWN ||
+      (soundPath.link == p->link && soundPath.formatsKnown == p->formatsKnown && soundPath.formats == p->formats))
+    return;
+  /* A first capability list fills in the current route. A different active link
+     (or a new set of advertised codecs) can mean a receiver was swapped. */
+  int changed = soundPath.link != SOUND_LINK_UNKNOWN &&
+                (soundPath.link != p->link || (soundPath.formatsKnown && p->formatsKnown && soundPath.formats != p->formats));
+  soundPath.link = p->link;
+  soundPath.formatsKnown = p->formatsKnown;
+  soundPath.formats = p->formats;
+  soundPath.revision++;
+  sound_changed(changed);
 }
 static void sound_tick(void) {
   Uint32 now = SDL_GetTicks();
@@ -2417,18 +2441,14 @@ static void sound_tick(void) {
     if (!ready)
       return;
     sound.busy = 0;
-    if (gen == sound.gen && p.link != SOUND_LINK_UNKNOWN) {
-      soundPath.link = p.link;
-      soundPath.formatsKnown = p.formatsKnown;
-      soundPath.formats = p.formats;
-    }
+    sound_receiver_reply(&p, gen);
   }
   if (soundPath.out < SOUND_OUT_ARC ||
       (sound.probedAt && now - sound.probedAt < (soundPath.link == SOUND_LINK_INACTIVE ? 3000u : 10000u)))
     return;
   pthread_t t;
   sound.probedAt = now ? now : 1;
-  if (!pthread_create(&t, NULL, sound_worker, (void *)(uintptr_t)sound.gen)) {
+  if (!pthread_create(&t, NULL, sound_worker, (void *)(uintptr_t)soundPath.revision)) {
     sound.busy = 1;
     pthread_detach(t);
   }

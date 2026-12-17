@@ -63,6 +63,9 @@ int net_pipe_sync(const char *u, const char *h, const char *range, int head, Net
   (void)sec;
   return -1;
 }
+int plat_mem_free_mb(void) {
+  return -1;
+}
 int plat_mem_total_mb(void) {
   return -1;
 }

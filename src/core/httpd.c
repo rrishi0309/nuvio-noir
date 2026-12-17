@@ -1,4 +1,7 @@
 #include "core/httpd.h"
+#include "core/guide_ai.h"
+#include "core/phone_gemini_js.h"
+#include "sbcrypto.h"
 #include "core/collections.h"
 #include "core/app.h"
 #include "core/i18n.h"
@@ -45,14 +48,14 @@ typedef struct {
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int alive, nconn, nupload;
-typedef enum { PHONE_SEARCH, PHONE_TMDB, PHONE_TRAKT, PHONE_COLLECTIONS, PHONE_LOGS, PHONE_REPORT, PHONE_COUNT } Phone;
+typedef enum { PHONE_SEARCH, PHONE_TMDB, PHONE_TRAKT, PHONE_COLLECTIONS, PHONE_LOGS, PHONE_REPORT, PHONE_GEMINI, PHONE_COUNT } Phone;
 #define PHONE_TOKEN_LEN 32
 static struct {
   char token[PHONE_TOKEN_LEN + 1];
   double deadline;
   char *snapshot;
 } shares[PHONE_COUNT];
-static const char *const phonePages[] = { "", "/tmdb", "/trakt", "/collections", "/logs", "/tvprobe" };
+static const char *const phonePages[] = { "", "/tmdb", "/trakt", "/collections", "/logs", "/tvprobe", "/gemini" };
 static const struct {
   const char *suffix;
   Phone purpose;
@@ -61,6 +64,7 @@ static const struct {
   { "/q", PHONE_SEARCH, 0 },
   { "/tmdb/set", PHONE_TMDB, 1 },
   { "/trakt/set", PHONE_TRAKT, 1 },
+  { "/gemini/set", PHONE_GEMINI, 1 },
   { "/collections/set", PHONE_COLLECTIONS, 1 },
   { "/collections/clear", PHONE_COLLECTIONS, 1 },
 };
@@ -69,6 +73,19 @@ static struct {
   char text[400];
 } typed;
 static unsigned hits;
+/* Only the QR code carries the random encryption key. The phone submits
+   hex(IV | ciphertext | tag) and the token in the path authenticates the pairing as AAD.
+   As the page itself uses HTTP, use a trusted network. */
+static struct {
+  unsigned char secret[32];
+  char pending[GUIDE_KEY_CAP];
+  double expires;
+} gemini;
+static void wipe(void *p, size_t n) {
+  volatile unsigned char *b = p;
+  while (n--)
+    *b++ = 0;
+}
 static int (*keyFn)(const char *key), (*traktFn)(const char *key);
 
 /* the pages speak the app's language: its translations of these, taken when a screen asks for the server
@@ -100,7 +117,14 @@ static const char *PK[] = {
   "Client ID",
   "Trakt didn\xe2\x80\x99t accept this id.",
   "The TV could not reach Trakt. Try again in a moment.",
-  "The TV could not save the Trakt Client ID."
+  "The TV could not save the Trakt Client ID.",
+  "Gemini API key",
+  "Paste a key from Google AI Studio. Use this page only on a trusted network.",
+  "Open Google AI Studio",
+  "Send to TV",
+  "Sent. Confirm on your TV.",
+  "Scan a new code on the TV and try again.",
+  "Check the key and try again."
 };
 #define NPK (int)(sizeof PK / sizeof PK[0])
 static struct {
@@ -144,6 +168,8 @@ static int phone_route(const char *rest, int post) {
 }
 
 static void clear_share(Phone purpose) { /* mu held */
+  if (purpose == PHONE_GEMINI)
+    wipe(&gemini, sizeof gemini);
   shares[purpose].token[0] = 0;
   shares[purpose].deadline = 0;
   free(shares[purpose].snapshot);
@@ -160,6 +186,8 @@ static void take_strings(void) {
     if (n > 300 * 4)
       n = 300 * 4;
     str.t[i] = malloc(n + 1);
+    if (!str.t[i])
+      continue;
     memcpy(str.t[i], v, n);
     str.t[i][n] = 0;
   }
@@ -290,6 +318,34 @@ static void search_page(Buf *b) {
       "q.addEventListener(\"compositionend\",function(){composing=false;queue();});"
       "q.addEventListener(\"input\",function(e){if(!e.isComposing)queue();});"
       "q.addEventListener(\"keydown\",function(e){if(e.key===\"Enter\"&&!composing&&!e.isComposing&&e.keyCode!==229){clearTimeout(t);send();q.blur();}});</script></body></html>");
+}
+static void gemini_page(Buf *b) {
+  head(b, pt("Gemini API key"));
+  b_s(b, "<h1>");
+  hx(b, pt("Gemini API key"));
+  b_s(b, "</h1><p>");
+  hx(b, pt("Paste a key from Google AI Studio. Use this page only on a trusted network."));
+  b_s(b, "<br><a href=\"https://aistudio.google.com/apikey\" target=\"_blank\" rel=\"noreferrer noopener\">");
+  hx(b, pt("Open Google AI Studio"));
+  b_s(b, "</a></p><form id=\"setup\" autocomplete=\"off\" style=\"width:100%;max-width:520px\">"
+         "<input id=\"key\" dir=\"ltr\" type=\"password\" required autocomplete=\"off\" "
+         "autocorrect=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"");
+  hx(b, pt("Gemini API key"));
+  b_s(b, "\" placeholder=\"");
+  hx(b, pt("API key"));
+  b_s(b, "\"><button disabled type=\"submit\" id=\"send\">");
+  hx(b, pt("Send to TV"));
+  b_s(b, "</button></form><small role=\"status\" id=\"status\" data-sent=\"");
+  hx(b, pt("Sent. Confirm on your TV."));
+  b_s(b, "\" data-expired=\"");
+  hx(b, pt("Scan a new code on the TV and try again."));
+  b_s(b, "\" data-invalid=\"");
+  hx(b, pt("Check the key and try again."));
+  b_s(b, "\" data-busy=\"");
+  hx(b, pt("Checking…"));
+  b_s(b, "\"></small><script>");
+  b_s(b, phoneGeminiJS);
+  b_s(b, "</script></body></html>");
 }
 static void tmdb_page(Buf *b) {
   head(b, pt("Titles and descriptions"));
@@ -447,6 +503,60 @@ static int read_body(const HttpRequest *request, char *out, size_t cap) {
   }
   out[n] = 0;
   return n == want && !memchr(out, 0, n);
+}
+/* An upload can finish after Back, a profile switch, or a new scan.
+   Validate against the still-active link after reading the entire body. */
+static int gemini_upload(const HttpRequest *request, const char *token) {
+  unsigned char packet[12 + GUIDE_KEY_CAP - 1 + 16];
+  char hex[2 * sizeof packet + 1];
+  if (!read_body(request, hex, sizeof hex))
+    return 400;
+  size_t len = strlen(hex);
+  if (len < 2 * (12 + 20 + 16) || len % 2 || strspn(hex, "0123456789abcdef") != len)
+    return 400;
+  for (size_t i = 0; i < len / 2; i++) {
+    unsigned hi = hex[2 * i], lo = hex[2 * i + 1];
+    packet[i] = (unsigned char)(((hi <= '9' ? hi - '0' : hi - 'a' + 10) << 4) |
+                               (lo <= '9' ? lo - '0' : lo - 'a' + 10));
+  }
+  size_t n = len / 2 - 12 - 16;
+  int status = 404;
+  pthread_mutex_lock(&mu);
+  if (phone_valid(PHONE_GEMINI, token)) {
+    unsigned char key[GUIDE_KEY_CAP] = { 0 };
+    status = 400;
+    if (sbc_gcm_decrypt(gemini.secret, 256, packet, (const unsigned char *)token, PHONE_TOKEN_LEN,
+                        packet + 12, n, packet + 12 + n, key) &&
+        !memchr(key, 0, n) && guide_valid_key((const char *)key)) {
+      memcpy(gemini.pending, key, n + 1);
+      wipe(gemini.secret, sizeof gemini.secret);
+      shares[PHONE_GEMINI].token[0] = 0; /* no second submission, even while confirmation is open */
+      status = 204;
+    }
+    wipe(key, sizeof key);
+  }
+  pthread_mutex_unlock(&mu);
+  return status;
+}
+double httpd_pairing_time(void) { return mono(); }
+void httpd_gemini_cancel(void) {
+  pthread_mutex_lock(&mu);
+  clear_share(PHONE_GEMINI);
+  pthread_mutex_unlock(&mu);
+}
+int httpd_gemini_take(char *key, size_t cap) {
+  int result = 0;
+  pthread_mutex_lock(&mu);
+  if (gemini.expires <= mono() || cap < sizeof gemini.pending) {
+    result = -1;
+  } else if (gemini.pending[0]) {
+    memcpy(key, gemini.pending, sizeof gemini.pending);
+    result = 1;
+  }
+  if (result)
+    clear_share(PHONE_GEMINI);
+  pthread_mutex_unlock(&mu);
+  return result;
 }
 static void col_set(const HttpRequest *request, const char *token) {
   int fd = request->fd;
@@ -724,6 +834,11 @@ static void handle(HttpRequest *request) {
     return;
   }
   pthread_mutex_unlock(&mu);
+  if (purpose == PHONE_GEMINI && (post || q)) {
+    int status = q ? 400 : gemini_upload(request, token);
+    reply(fd, status, NULL, NULL, 0);
+    return;
+  }
   if (!strcmp(rest, "/collections/set")) {
     col_set(request, token);
     return;
@@ -773,7 +888,9 @@ static void handle(HttpRequest *request) {
   Buf b = { 0 };
   pthread_mutex_lock(&mu);
   hits++; /* a code was opened */
-  if (!strcmp(rest, "/tmdb"))
+  if (purpose == PHONE_GEMINI)
+    gemini_page(&b);
+  else if (!strcmp(rest, "/tmdb"))
     tmdb_page(&b);
   else if (!strcmp(rest, "/trakt"))
     trakt_page(&b);
@@ -782,7 +899,12 @@ static void handle(HttpRequest *request) {
   else
     search_page(&b);
   pthread_mutex_unlock(&mu);
-  reply(fd, 200, "Content-Type: text/html; charset=utf-8\r\n", b.p, b.n);
+  const char *html = purpose == PHONE_GEMINI
+      ? "Content-Type: text/html; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n"
+        "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'\r\n"
+      : "Content-Type: text/html; charset=utf-8\r\n";
+  reply(fd, 200, html, b.p, b.n);
   free(b.p);
 }
 static void *conn_main(void *arg) {
@@ -860,7 +982,7 @@ static void *srv_main(void *arg) {
     for (int i = 0; i < PHONE_COUNT; i++)
       if (shares[i].deadline > now)
         active = 1;
-      else if (shares[i].token[0])
+      else if (shares[i].token[0] || (i == PHONE_GEMINI && gemini.expires))
         clear_share(i);
     if (!active
 #if SB_WEBOS || SB_PREVIEW || defined(SB_DIAG_TEST)
@@ -1031,6 +1153,17 @@ int httpd_url(const char *suffix, char *out, size_t cap) {
     out[0] = 0;
     return 0;
   }
+  unsigned char secret[32] = { 0 };
+  if (purpose == PHONE_GEMINI) {
+    if (cap - (size_t)length < 2 + 2 * sizeof secret || !plat_random(secret, sizeof secret)) {
+      out[0] = 0;
+      wipe(secret, sizeof secret);
+      return 0;
+    }
+    out[length++] = '#';
+    for (size_t i = 0; i < sizeof secret; i++)
+      snprintf(out + length + 2 * i, 3, "%02x", secret[i]);
+  }
   char *snapshot = purpose == PHONE_REPORT ? tvprobe_read(NULL, NULL) : NULL;
   take_strings();
   pthread_mutex_lock(&mu);
@@ -1039,10 +1172,15 @@ int httpd_url(const char *suffix, char *out, size_t cap) {
     memcpy(shares[purpose].token, token, sizeof token);
     shares[purpose].deadline = mono() + IDLE_SEC;
     shares[purpose].snapshot = snapshot;
+    if (purpose == PHONE_GEMINI) {
+      gemini.expires = shares[purpose].deadline = mono() + 300;
+      memcpy(gemini.secret, secret, sizeof secret);
+    }
   }
   pthread_mutex_unlock(&mu);
+  wipe(secret, sizeof secret);
   if (!ok) {
-    out[0] = 0;
+    wipe(out, cap);
     free(snapshot);
   }
   return ok;

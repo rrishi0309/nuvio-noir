@@ -1,48 +1,83 @@
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "items": [
     {
-      "icon": "g_dpad",
-      "title": "Missed a line?",
-      "text": "Press Red to replay ten seconds with captions. Green toggles subtitles. You can change the colour buttons under Settings → Playback."
-    },
-    {
-      "icon": "p_subs",
-      "title": "Find a scene by its dialogue",
-      "text": "Open More → Search dialogue. Pick a line to jump to it. In Subtitles, you can also choose a second language to show at the top."
-    },
-    {
-      "icon": "ph_more",
-      "title": "Save a scene or set a timer",
-      "text": "Yellow saves your place in a film or episode. Find it again under More → Saved scenes. Blue sets a sleep timer, including a stop at the end of this video."
-    },
-    {
-      "icon": "p_src",
-      "title": "Narrow down the list of sources",
-      "text": "Filter by resolution, cached files or preferred audio. Open Addon health to see which addons replied and retry one that failed."
-    },
-    {
-      "icon": "lib_calendar",
-      "title": "Organise My List",
-      "text": "Press Blue on a saved Nuvio title to set its status. Use the filters above My List to find a film that fits the time you have."
-    },
-    {
-      "icon": "g_stack",
-      "title": "Make Home your own",
-      "text": "Go to Settings → Appearance → Home rows to pin collections or rearrange catalogues. On Live TV, press Yellow to choose an addon or category."
+      "icon": "set_keys",
+      "title": "Paste your Gemini key from your phone",
+      "text": "Go to Settings → Keys → AI episode guide → Use your phone. Scan the code on trusted Wi-Fi, paste your key and confirm on the TV."
     },
     {
       "icon": "g_spark",
-      "title": "Catch up on a show",
-      "text": "Episode guide shows summaries for episodes you’ve watched. For AI recaps and character notes, add your own Gemini key under Settings → Keys."
+      "title": "Changed speakers and lost sound?",
+      "text": "If only Noir is silent, open Audio and choose Restart playback here. The player keeps your place and your tracks."
     },
     {
-      "icon": "set_acct",
-      "title": "Watch Together",
-      "text": "Turn on Watch Together under Settings → Account with Nuvio. Start a party from the player or join with a code. Each viewer needs their own source."
+      "icon": "p_src",
+      "title": "Check for Atmos",
+      "text": "The Audio menu shows when the TV reports Atmos and warns when conversion to AC-3 removes it."
+    },
+    {
+      "icon": "p_subs",
+      "title": "Blu-ray subtitles",
+      "text": "Look for PGS in Subtitles when an MKV includes picture captions. They keep their original colours and placement."
+    },
+    {
+      "icon": "g_dpad",
+      "title": "Buffering adjusts as you watch",
+      "text": "When converting a file, Noir adjusts how much it reads ahead as the connection speed and free memory change."
+    },
+    {
+      "icon": "g_spark",
+      "title": "Try another player",
+      "text": "Settings → Playback has an experimental Starfish option for some SDR files. Leave it off to keep using the usual LG player."
     }
   ],
   "releases": [
+    {
+      "version": "0.5.0",
+      "items": [
+        {
+          "icon": "g_dpad",
+          "title": "Missed a line?",
+          "text": "Press Red to replay ten seconds with captions. Green toggles subtitles. You can change the colour buttons under Settings → Playback."
+        },
+        {
+          "icon": "p_subs",
+          "title": "Find a scene by its dialogue",
+          "text": "Open More → Search dialogue. Pick a line to jump to it. In Subtitles, you can also choose a second language to show at the top."
+        },
+        {
+          "icon": "ph_more",
+          "title": "Save a scene or set a timer",
+          "text": "Yellow saves your place in a film or episode. Find it again under More → Saved scenes. Blue sets a sleep timer, including a stop at the end of this video."
+        },
+        {
+          "icon": "p_src",
+          "title": "Narrow down the list of sources",
+          "text": "Filter by resolution, cached files or preferred audio. Open Addon health to see which addons replied and retry one that failed."
+        },
+        {
+          "icon": "lib_calendar",
+          "title": "Organise My List",
+          "text": "Press Blue on a saved Nuvio title to set its status. Use the filters above My List to find a film that fits the time you have."
+        },
+        {
+          "icon": "g_stack",
+          "title": "Make Home your own",
+          "text": "Go to Settings → Appearance → Home rows to pin collections or rearrange catalogues. On Live TV, press Yellow to choose an addon or category."
+        },
+        {
+          "icon": "g_spark",
+          "title": "Catch up on a show",
+          "text": "Episode guide shows summaries for episodes you’ve watched. For AI recaps and character notes, add your own Gemini key under Settings → Keys."
+        },
+        {
+          "icon": "set_acct",
+          "title": "Watch Together",
+          "text": "Turn on Watch Together under Settings → Account with Nuvio. Start a party from the player or join with a code. Each viewer needs their own source."
+        }
+      ]
+    },
     {
       "version": "0.4.6",
       "items": [

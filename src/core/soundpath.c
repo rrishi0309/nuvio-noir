@@ -7,31 +7,42 @@
 
 int sound_path_settings(SoundPath *p, const char *out, const char *digital, int earc) {
   int o = p->out, d = p->digital, e = p->earc;
-  if (out && *out)
+  uint64_t id = p->outputId;
+  if (out && *out) {
+    /* LG may use distinct names for outputs with the same playback rules. */
+    id = UINT64_C(14695981039346656037);
+    for (const unsigned char *s = (const unsigned char *)out; *s; s++)
+      id = (id ^ *s) * UINT64_C(1099511628211);
+    snprintf(p->rawOutput, sizeof p->rawOutput, "%s", out);
     o = !strcasecmp(out, "external_earc") || !strcasecmp(out, "earc") ? SOUND_OUT_EARC
         : !strcasecmp(out, "external_arc") || !strcasecmp(out, "arc") ? SOUND_OUT_ARC
                                                                       : SOUND_OUT_LOCAL;
-  if (digital && *digital)
+  }
+  if (digital && *digital) {
+    snprintf(p->rawDigital, sizeof p->rawDigital, "%s", digital);
     d = !strcasecmp(digital, "passThrough") ? SOUND_DIGITAL_PASS
         : !strcasecmp(digital, "auto")      ? SOUND_DIGITAL_AUTO
         : !strcasecmp(digital, "pcm")       ? SOUND_DIGITAL_PCM
                                             : SOUND_DIGITAL_UNKNOWN;
+  }
   if (earc)
     e = earc;
-  if (o == p->out && d == p->digital && e == p->earc)
+  if (id == p->outputId && o == p->out && d == p->digital && e == p->earc)
     return 0;
-  if (o != p->out || e != p->earc) {
+  if (id != p->outputId || o != p->out || e != p->earc) {
     p->link = SOUND_LINK_UNKNOWN;
     p->formatsKnown = 0;
     p->formats = 0;
   }
+  p->revision++;
+  p->outputId = id;
   p->out = o;
   p->digital = d;
   p->earc = e;
   return 1;
 }
 int sound_path_notification(SoundPath *p, const char *payload) {
-  cJSON *j = cJSON_Parse(payload);
+  cJSON *j = payload ? cJSON_Parse(payload) : NULL;
   if (!j)
     return -1;
   const cJSON *s = cJSON_GetObjectItemCaseSensitive(j, "settings");
@@ -48,17 +59,51 @@ int sound_path_notification(SoundPath *p, const char *payload) {
                                                                                                          : 0;
   int result = -1;
   if (!cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "returnValue")) &&
-      !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "subscribed")) && (out || digital || value || earc)) {
+      !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "subscribed")) && ((out && *out) || (digital && *digital) || earc)) {
     result = sound_path_settings(p, out, digital, earc);
-    if (out)
-      snprintf(p->rawOutput, sizeof p->rawOutput, "%s", out);
-    if (digital)
-      snprintf(p->rawDigital, sizeof p->rawDigital, "%s", digital);
-    if (value || cJSON_IsBool(e))
+    if (earc)
       snprintf(p->rawEarc, sizeof p->rawEarc, "%s", value ? value : cJSON_IsTrue(e) ? "true" : "false");
   }
   cJSON_Delete(j);
   return result;
+}
+const char *sound_output_label(const SoundPath *p) {
+  if (p->out == SOUND_OUT_LOCAL) {
+    if (!strcasecmp(p->rawOutput, "tv_speaker") || !strcasecmp(p->rawOutput, "dolbyAtmosFlexConnect"))
+      return "TV speakers or FlexConnect";
+    if (!strcasecmp(p->rawOutput, "bt_soundbar") || !strcasecmp(p->rawOutput, "bluetooth"))
+      return "Bluetooth";
+    if (!strcasecmp(p->rawOutput, "optical") || !strcasecmp(p->rawOutput, "external_optical"))
+      return "Optical";
+  }
+  if (p->out == SOUND_OUT_ARC || p->out == SOUND_OUT_EARC) {
+    if (p->link == SOUND_LINK_INACTIVE)
+      return "Sound output unknown";
+    if (p->link == SOUND_LINK_EARC || (p->out == SOUND_OUT_EARC && p->link == SOUND_LINK_UNKNOWN))
+      return "HDMI eARC";
+    return "HDMI ARC";
+  }
+  return "Sound output unknown";
+}
+/* Separate explicit firmware values for troubleshooting. A TV that only
+   reports tv_speaker cannot tell us whether physical speakers are paired. */
+const char *sound_reported_output(const SoundPath *p) {
+  if (p->out == SOUND_OUT_LOCAL) {
+    if (!strcasecmp(p->rawOutput, "dolbyAtmosFlexConnect"))
+      return "dolbyAtmosFlexConnect";
+    if (!strcasecmp(p->rawOutput, "tv_speaker"))
+      return "tv_speaker";
+    if (!strcasecmp(p->rawOutput, "tv_speaker_optical"))
+      return "tv_speaker_optical";
+  }
+  return sound_output_label(p);
+}
+const char *sound_digital_label(const SoundPath *p) {
+  return p->digital == SOUND_DIGITAL_PCM ? "PCM" : p->digital == SOUND_DIGITAL_AUTO ? "Auto" :
+         p->digital == SOUND_DIGITAL_PASS ? "Pass through" : "unreported";
+}
+const char *sound_earc_label(const SoundPath *p) {
+  return p->earc > 0 ? "on" : p->earc < 0 ? "off" : "unreported";
 }
 /* Names used in getARCState's two representations of the receiver's audio descriptors. */
 static unsigned receiver_format(const char *s) {
@@ -114,7 +159,8 @@ unsigned sound_path_caps(const SoundPath *p, int mode) {
   int earc = p->earc >= 0 && p->link != SOUND_LINK_ARC &&
              (p->link == SOUND_LINK_EARC || p->out == SOUND_OUT_EARC || p->earc > 0 || receiver);
   unsigned caps = p->formats & (earc ? SOUND_PASS_DTS | SOUND_PASS_DTSHD : SOUND_PASS_DTS);
-  if (earc && (receiver || !p->formatsKnown || (p->formats & SOUND_PASS_TRUEHD)))
+  /* A link alone says nothing about TrueHD. Keep the explicit receiver override. */
+  if (earc && (receiver || (p->formatsKnown && (p->formats & SOUND_PASS_TRUEHD))))
     caps |= SOUND_PASS_TRUEHD;
   return caps;
 }

@@ -54,6 +54,39 @@ static int ringHead, ringN;
 static uint64_t logSeq, fileSeq;
 static char *summaries[SUMMARIES];
 static unsigned summaryHead, summaryN;
+/* Keep significant transitions in this session even after routine frame and
+   provider messages have displaced them from the last 400 lines. Protected by mu. */
+enum { PLAY_EVENTS = 24 };
+static char *events[PLAY_EVENTS], *frameStats;
+static unsigned eventHead, eventN;
+static void remember_playback(const char *line) {
+  const char *text = strchr(line, ' ');
+  if (!text)
+    return;
+  text++;
+  if (!strncmp(text, "[frame] ", 8) && strstr(text, "UI work p99/max")) {
+    free(frameStats);
+    frameStats = strdup(line);
+    return;
+  }
+  static const char *const prefixes[] = {
+    "[playback] ", "[sound] ", "[starfish] ", "[player] first picture ", "[dts] input ",
+    "[dv] summary ", "[life] away:", "[life] back:", "[video] error ", "[player] the TV's player "
+  };
+  for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++) {
+    if (strncmp(text, prefixes[i], strlen(prefixes[i])))
+      continue;
+    char *copy = strdup(line);
+    if (!copy)
+      return;
+    free(events[eventHead]);
+    events[eventHead] = copy;
+    eventHead = (eventHead + 1) % PLAY_EVENTS;
+    if (eventN < PLAY_EVENTS)
+      eventN++;
+    break;
+  }
+}
 static char *read_file(const char *p, size_t max);
 
 static int write_all(int fd, const char *p, size_t n) {
@@ -161,9 +194,15 @@ static void take_line(const char *line) {
   if (!*line)
     return;
   char *s = logscrub_line(line), ts[32];
+  if (!s)
+    return;
   iso_now(ts);
   size_t n = strlen(ts) + 1 + strlen(s) + 1;
   char *e = malloc(n + 1);
+  if (!e) {
+    free(s);
+    return;
+  }
   snprintf(e, n + 1, "%s %s\n", ts, s);
   free(s);
   pthread_mutex_lock(&mu);
@@ -182,6 +221,7 @@ static void take_line(const char *line) {
   logSeq++;
   e[n - 1] = 0;
   remember_summary(e);
+  remember_playback(e);
   if (ringN == RING) {
     free(ring[ringHead]);
     ring[ringHead] = e;
@@ -332,7 +372,8 @@ static void on_signal(int sig, siginfo_t *si, void *uc) {
             }
             ln[ll] = 0;
             if (strstr(ln, "r-xp") && (strstr(ln, "stremioorigin") || strstr(ln, "libsbengine") ||
-                                       strstr(ln, "libsbdts") || strstr(ln, "libc-") || strstr(ln, "libstdc"))) {
+                                       strstr(ln, "libsbdts") || strstr(ln, "libstarfish") ||
+                                       strstr(ln, "libseekpreview") || strstr(ln, "libc-") || strstr(ln, "libstdc"))) {
               ln[ll] = '\n';
               write_all(fileFd, "[crash] map ", 12);
               write_all(fileFd, ln, ll + 1);
@@ -619,7 +660,7 @@ static void bundle_head(Buf *bp) {
   Buf b = *bp;
   char ts[32], l[512];
   iso_now(ts);
-  snprintf(l, sizeof l, "Origin logs - %s\n", ts);
+  snprintf(l, sizeof l, "Nuvio Noir logs - %s\n", ts);
   b_add(&b, l);
   snprintf(l, sizeof l, "app %s %s (build %.12s)", SB_APP_ID, update_current(), buildId + 10);
   b_add(&b, l);
@@ -666,6 +707,17 @@ char *applog_bundle(void) {
     b_add(&b, l);
   }
 #endif
+  pthread_mutex_lock(&mu);
+  if (eventN || frameStats) {
+    b_add(&b, "\n\n== playback this session (UTC) ==\n");
+    for (unsigned i = 0; i < eventN; i++) {
+      b_add(&b, events[(eventHead + PLAY_EVENTS - eventN + i) % PLAY_EVENTS]);
+      b_add(&b, "\n");
+    }
+    if (frameStats)
+      b_add(&b, frameStats);
+  }
+  pthread_mutex_unlock(&mu);
   b_add(&b, "\n\n== app ==\n");
   /* the last 400 lines of the kept file (each scrubbed again, as the helper did), else the ones in memory */
   char *f = fileFd >= 0 ? read_file(filePath, APPLOG_MAX + 65536) : NULL, *p = NULL;

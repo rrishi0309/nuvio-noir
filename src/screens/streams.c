@@ -110,6 +110,9 @@ static struct {
   FPill pill;
   float itemH[MAXITEMS], itemY[MAXITEMS], headY[MAXITEMS];
   int laid;
+#if SB_WEBOS
+  unsigned soundRevision;
+#endif
   double nwAt[MAXITEMS];
   double enterAt; /* the rows rise in one after another from here (opening, a new filter) */
   const Stream *seen[MAXITEMS];
@@ -935,6 +938,9 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.langVer = audiolang_version();
   fprintf(stderr, "[streams] audio languages %s%s%s\n", S.langs.pri[0] ? S.langs.pri : "(none)",
           S.langs.fb[0] ? ", then " : "", S.langs.fb);
+#if SB_WEBOS
+  S.soundRevision = best_sound_path()->revision;
+#endif
   S.filter = -1;
   S.chipIdx = 0;
   S.nchips = 0;
@@ -1603,9 +1609,12 @@ static float head_h(void) {
   return 15 + text_line_height(23) + 8;
 }
 static const char *format_tag(const SourceLabel *r) {
-  if (r->dv && r->atmos)
-    return "Dolby Vision  ·  Atmos";
-  return r->dv ? "Dolby Vision" : r->atmos ? "Dolby Atmos" : "";
+  if (!r->atmos)
+    return r->dv ? "Dolby Vision" : "";
+  /* These badges describe the listing. Only the playing track can get a TV report. */
+  static char tag[96];
+  snprintf(tag, sizeof tag, "%s · %s", T("File"), r->dv ? "Dolby Vision · Atmos" : "Dolby Atmos");
+  return tag;
 }
 static float tag_width(const SourceLabel *r) {
   return r->dv || r->atmos ? text_width(format_tag(r), 20, 700, 0) + 30 : 0;
@@ -1640,6 +1649,16 @@ static void row_prefixes(SourceLabel *row, int uploadDay) {
     prepend_label(row->caption, sizeof row->caption, date);
   }
 }
+#if SB_WEBOS || SB_STREAMS_TEST
+static int loses_atmos(const SourceLabel *row, const Stream *s, const FmtFactsInput *in) {
+  if (!row->atmos || (in->pass & SOUND_PASS_TRUEHD) || (in->caps && in->caps->truehd) ||
+      in->noConverter || !*s->url || strcasestr(s->url, ".m3u8"))
+    return 0;
+  StreamFormat format;
+  best_stream_format(s, &format);
+  return sound_codec(format.audio) == SOUND_TRUEHD && !format.otherAudio && !format.companion[0];
+}
+#endif
 static void layout(void) {
   if (S.laid)
     return;
@@ -1652,12 +1671,9 @@ static void layout(void) {
 #if SB_WEBOS
   const SoundPath *path = best_sound_path();
   const char *mode = store_get("soundSystem", "auto");
-  if (path->out == SOUND_OUT_LOCAL || (path->out == SOUND_OUT_UNKNOWN && !strcmp(mode, "speakers")))
+  sound = T(sound_output_label(path));
+  if (path->out == SOUND_OUT_UNKNOWN && !strcmp(mode, "speakers"))
     sound = T("TV speakers or FlexConnect");
-  else if (path->out == SOUND_OUT_ARC || path->link == SOUND_LINK_ARC)
-    sound = T("HDMI ARC");
-  else if (path->out == SOUND_OUT_EARC)
-    sound = T("HDMI eARC");
   else if (path->out == SOUND_OUT_UNKNOWN && !strcmp(mode, "receiver"))
     sound = T("eARC selected");
 #elif SB_PREVIEW
@@ -1676,6 +1692,10 @@ static void layout(void) {
     lastQuality = S.quality[i];
     SourceLabel *row = &S.rows[i];
     source_label(row, S.items[i], &in, S.kind[i] != R_PLAIN);
+#if SB_WEBOS
+    if (loses_atmos(row, S.items[i], &in))
+      prepend_label(row->badges, sizeof row->badges, T("AC-3 conversion removes Atmos"));
+#endif
     if (S.kind[i] == R_BEST) {
       snprintf(S.bestName, sizeof S.bestName, "%s", row->name);
       snprintf(row->name, sizeof row->name, "%s", T("Best for this TV"));
@@ -1716,6 +1736,20 @@ static void tick(float dt) {
   qt_tick(&S.listY, dt);
   fpill_tick(&S.pill, dt);
   sglass_tick(&S.glass, dt);
+#if SB_WEBOS
+  if (S.open && S.soundRevision != best_sound_path()->revision) {
+    S.soundRevision = best_sound_path()->revision;
+    /* The recommended file can also be the one retained at the provider cap. */
+    focus_save();
+    for (int g = 0; g < S.ng; g++) {
+      Group *group = &S.groups[g];
+      group->bestOk = 0;
+      if (!group->resume && group->nsrc > group->n)
+        derive(g);
+    }
+    rebuild();
+  }
+#endif
   if (S.open && audiolang_version() != S.langVer && langs_refresh()) { /* the title's original language came in */
     count_redo();
     render_chips();

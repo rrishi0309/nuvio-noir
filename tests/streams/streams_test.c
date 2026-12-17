@@ -233,6 +233,18 @@ static void stream_inputs(void) {
 }
 
 static void picker_labels(void) {
+  Stream title = { .title = "Film 2160p TrueHD Atmos", .url = "https://fixture.invalid/film.mkv" };
+  FmtFactsInput setup = fmtfacts_setup(90, "eng");
+  SourceLabel sound = { 0 };
+  source_label(&sound, &title, &setup, 1);
+  assert(!strcmp(format_tag(&sound), "File · Dolby Atmos"));
+  assert(loses_atmos(&sound, &title, &setup));
+  setup.pass = SOUND_PASS_TRUEHD;
+  assert(!loses_atmos(&sound, &title, &setup));
+  setup.pass = 0;
+  strcpy(title.title, "Film 2160p TrueHD Atmos / DD+ Atmos");
+  source_label(&sound, &title, &setup, 0);
+  assert(!loses_atmos(&sound, &title, &setup)); /* original companion */
   SourceLabel row = { .edition = EDITION_IMAX | EDITION_ENCORE, .badges = "Dolby Vision", .caption = "North" };
   row_prefixes(&row, 20261004);
   assert(!strcmp(row.badges, "IMAX · Encore · Dolby Vision"));

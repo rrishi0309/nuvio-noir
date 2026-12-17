@@ -22,6 +22,10 @@
    - the TV's screen saver does not count the GL-composed video as video: its request is answered
      "no" while a film plays. */
 #include "core/video.h"
+#include "starfish.h"
+#if SB_STARFISH
+#include "starfish/backend.h"
+#endif
 #include "core/soundpath.h"
 #include "core/store.h"
 #include "core/json.h"
@@ -29,6 +33,7 @@
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,12 +119,23 @@ static struct {
   int declarationMode, audioChanged, audioSelected;
   Uint32 loadedAt;
   VidDolbyReport dolby;
-  int hasAudioReport;
+  int hasAudioReport, awaitingAudio;
+  unsigned audioRoute;
+  int starfish;
+#if SB_STARFISH
+  int framesReady, framesDropped;
+#endif
   VidTrack audioReport;
   int bindWanted, died;
   int muteGate, muteOk, silentInFlight, silentFailed, muteTries;
   Uint32 silentSince;
 } S;
+#if SB_STARFISH
+static int starCandidate;
+static char *deferredNative;
+static Uint32 deferredAt;
+static double pendingFallback = -1, fallbackAt = -1;
+#endif
 static int silentNext; /* the next load plays only once its volume 0 is confirmed (under mu) */
 static char url[8192];
 static int pauseWanted;
@@ -154,8 +170,11 @@ static void log_payload(const char *what, const char *p) {
   if (!p)
     return;
   cJSON *json = cJSON_Parse(p);
-  fprintf(stderr, "[video] %s: return=%s error=%.0f\n", what,
-          js_bool(json, "returnValue", 0) ? "true" : "unconfirmed", js_num(json, "errorCode", 0));
+  double code = js_num(json, "errorCode", 0);
+  if (code)
+    fprintf(stderr, "[video] error action=%s code=%.0f\n", what, code);
+  else if (strcmp(what, "event") && (strcmp(what, "reply") || !js_bool(json, "returnValue", 0)))
+    fprintf(stderr, "[video] %s: return=%s\n", what, js_bool(json, "returnValue", 0) ? "true" : "unconfirmed");
   cJSON_Delete(json);
 }
 static bool log_reply(LSHandle *h, LSMessage *m, void *u) {
@@ -264,7 +283,7 @@ static SDL_Rect to_plane(int x, int y, int w, int h) {
   return r;
 }
 static int screensaverHeld(void) {
-  return S.mediaId[0] && S.playing && !S.pausedByUs && !S.ended && !S.error;
+  return (S.mediaId[0] || S.starfish) && S.playing && !S.pausedByUs && !S.ended && !S.error;
 }
 
 /* ---- the video plane on webOS 3/4 ---- */
@@ -394,14 +413,18 @@ static int audio_evidence_locked(void) {
   return S.tvAtmos & audio_track_bit(idx) ? ATMOS_TV : VID_ATMOS_UNPROVEN;
 }
 static void acb_tell_audio(unsigned sess) {
-  static const char *const reasons[] = { "no DD+ Atmos evidence", "track name", "source label", "JOC packet",
-                                         "TV audioInfo", "Always for DD+", "None setting", "Don't send setting" };
+  static const char *const reasons[] = {
+    "no DD+ Atmos evidence", "track name",     "source label", "JOC packet",
+    "TV audioInfo",          "Always for DD+", "None setting", "Don't send setting"
+  };
   char mid[64];
   pthread_mutex_lock(&mu);
   snprintf(mid, sizeof mid, "%s", S.mediaId);
+  unsigned route = S.audioRoute;
+  int waiting = S.awaitingAudio;
   int evidence = audio_evidence_locked();
   pthread_mutex_unlock(&mu);
-  if (session != sess || !mid[0])
+  if (session != sess || !mid[0] || waiting)
     return;
   int available = acb && acbAudioData;
   int sent = available && evidence != ATMOS_OMITTED, result = 0;
@@ -416,7 +439,7 @@ static void acb_tell_audio(unsigned sess) {
   } else
     fprintf(stderr, "[video] setMediaAudioData %s (%s)\n", declared, reasons[evidence]);
   pthread_mutex_lock(&mu);
-  if (session == sess) {
+  if (session == sess && route == S.audioRoute && !strcmp(mid, S.mediaId)) {
     S.dolby.declared = declared;
     S.dolby.evidence = reasons[evidence];
     S.dolby.hasResult = sent;
@@ -675,6 +698,17 @@ static void apply_plane(void) { /* the window or the crop, now (after the bind, 
 static double since_load_locked(void) {
   return (SDL_GetTicks() - S.loadedAt) / 1000.0;
 }
+static const char *immersive_label(const char *raw) {
+  SoundImmersive v = sound_immersive(raw);
+  return v == SOUND_IMMERSIVE_ATMOS ? "Atmos" : v == SOUND_IMMERSIVE_NONE ? "none" : "unknown";
+}
+static const char *hdr_label(const char *raw) {
+  static const char *const known[] = { "none", "SDR", "HDR10", "HDR10+", "HLG", "DolbyVision", "Dolby Vision", "DV" };
+  for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+    if (!strcasecmp(raw, known[i]))
+      return known[i];
+  return "unknown";
+}
 static void source_immersive_locked(void) {
   int idx = !S.audioSelected && S.atmosHint.idx < 0 && S.hasAudioReport ? S.audioReport.idx : S.curAud;
   const VidTrack *t = audio_source_track_locked(idx);
@@ -682,7 +716,7 @@ static void source_immersive_locked(void) {
   if (strcmp(S.dolby.sourceImmersive, raw)) {
     snprintf(S.dolby.sourceImmersive, sizeof S.dolby.sourceImmersive, "%s", raw);
     S.dolby.sourceAt = since_load_locked();
-    fprintf(stderr, "[video] sourceInfo immersive=\"%s\" at %.1f s\n", raw, S.dolby.sourceAt);
+    fprintf(stderr, "[video] sourceInfo immersive=\"%s\" at %.1f s\n", immersive_label(raw), S.dolby.sourceAt);
   }
 }
 static void parse_tracks(const char *p) {
@@ -775,7 +809,7 @@ static void parse_video_info(const char *payload) {
     const char *hdr = js_str(info, "hdrType", NULL);
     if (hdr && strcmp(S.hdr, hdr)) {
       snprintf(S.hdr, sizeof S.hdr, "%s", hdr);
-      fprintf(stderr, "[video] hdrType=\"%s\" at %.1f s\n", S.hdr, since_load_locked());
+      fprintf(stderr, "[video] hdrType=\"%s\" at %.1f s\n", hdr_label(S.hdr), since_load_locked());
     }
     if (S.dolby.firstDolbyAt < 0 && (strcasestr(S.hdr, "dolby") || !strcasecmp(S.hdr, "DV")))
       S.dolby.firstDolbyAt = since_load_locked();
@@ -791,8 +825,14 @@ static void parse_audio_info(const char *payload) {
     const cJSON *channels = cJSON_GetObjectItemCaseSensitive(a, "channels");
     const char *codec = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "codec"));
     const char *immersive = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(a, "immersive"));
-    S.audioReport = (VidTrack){ .idx = cJSON_IsNumber(idx) && idx->valueint >= 0 ? idx->valueint : S.curAud,
-                                .channels = cJSON_IsNumber(channels) ? channels->valueint : 0 };
+    int track = cJSON_IsNumber(idx) && idx->valueint >= 0 ? idx->valueint : S.curAud;
+    if ((S.audioSelected && track != S.curAud) || strcmp(js_str(a, "mediaId", S.mediaId), S.mediaId)) {
+      cJSON_Delete(j);
+      return;
+    }
+    S.audioChanged |= S.awaitingAudio;
+    S.awaitingAudio = 0;
+    S.audioReport = (VidTrack){ .idx = track, .channels = cJSON_IsNumber(channels) ? channels->valueint : 0 };
     snprintf(S.audioReport.codec, sizeof S.audioReport.codec, "%s", codec ? codec : "");
     snprintf(S.audioReport.immersive, sizeof S.audioReport.immersive, "%s", immersive ? immersive : "");
     S.audioReport.atmos = sound_immersive(S.audioReport.immersive) == SOUND_IMMERSIVE_ATMOS;
@@ -804,7 +844,8 @@ static void parse_audio_info(const char *payload) {
     if (strcmp(S.dolby.audioImmersive, S.audioReport.immersive)) {
       snprintf(S.dolby.audioImmersive, sizeof S.dolby.audioImmersive, "%s", S.audioReport.immersive);
       S.dolby.audioAt = since_load_locked();
-      fprintf(stderr, "[video] audioInfo immersive=\"%s\" at %.1f s\n", S.dolby.audioImmersive, S.dolby.audioAt);
+      fprintf(stderr, "[video] audioInfo immersive=\"%s\" at %.1f s\n", immersive_label(S.dolby.audioImmersive),
+              S.dolby.audioAt);
     }
     source_immersive_locked();
     S.audioChanged |= wasAtmos != audio_evidence_locked();
@@ -824,33 +865,41 @@ static void hold_on(void) {
 static double pos_now(void);
 static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   (void)h;
+  pthread_mutex_lock(&mu);
+  unsigned route = S.audioRoute;
+  pthread_mutex_unlock(&mu);
   const char *p = lsPayload(m);
   if (!p)
     return true;
   if ((unsigned)(uintptr_t)ctx != session)
     return true;
-  {
-    static Uint32 lastClock;
-    int clock = strstr(p, "\"currentTime\"") || strstr(p, "\"bufferRange\"") || strstr(p, "streamingInfo") ||
-                strstr(p, "subtitlePosition");
-    if (!clock || SDL_GetTicks() - lastClock > 30000 || strstr(p, "rror\"")) {
-      if (clock)
-        lastClock = SDL_GetTicks();
-      log_payload("ev", p);
-    }
-  } /* the clock events come every ~200 ms: one of them every 30 s in the log */
+  /* Avoid reparsing the clock and repeating empty acknowledgements.
+     Only fixed labels and numeric statuses belong in the shared log. */
+  if (strstr(p, "\"errorCode\"") || strstr(p, "\"errorText\""))
+    log_payload("event", p);
   pthread_mutex_lock(&mu);
   if ((unsigned)(uintptr_t)ctx != session) { /* (a new load began since the check above: S is that one's now) */
     pthread_mutex_unlock(&mu);
     return true;
   }
-  if (strstr(p, "sourceInfo"))
+  if (strstr(p, "\"mediaId\"")) {
+    cJSON *j = cJSON_Parse(p);
+    int stale = !j || strcmp(js_str(j, "mediaId", S.mediaId), S.mediaId) ||
+                strcmp(js_str(js_obj(j, "sourceInfo"), "mediaId", S.mediaId), S.mediaId);
+    cJSON_Delete(j);
+    if (stale) {
+      pthread_mutex_unlock(&mu);
+      return true;
+    }
+  }
+  if (route == S.audioRoute && strstr(p, "sourceInfo"))
     parse_tracks(p);
-  if (strstr(p, "\"audioInfo\""))
+  if (route == S.audioRoute && strstr(p, "\"audioInfo\""))
     parse_audio_info(p);
   if (strstr(p, "videoInfo"))
     parse_video_info(p);
   if (strstr(p, "loadCompleted")) {
+    fprintf(stderr, "[video] loadCompleted generation=%u\n", (unsigned)(uintptr_t)ctx);
     S.loaded = 1;
     if (acb)
       S.bindWanted = 1;
@@ -861,6 +910,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
       S.bufEnd = e + S.offset;
   }
   if (strstr(p, "bufferingStart")) {
+    fprintf(stderr, "[video] bufferingStart generation=%u\n", (unsigned)(uintptr_t)ctx);
     if (S.st == VID_PLAYING || S.st == VID_LOADING)
       S.st = VID_BUFFERING;
     if (!hold) {
@@ -870,10 +920,12 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     }
   }
   if (strstr(p, "bufferingEnd")) {
+    fprintf(stderr, "[video] bufferingEnd generation=%u\n", (unsigned)(uintptr_t)ctx);
     if (S.st == VID_BUFFERING)
       S.st = S.pausedByUs ? VID_PAUSED : VID_PLAYING;
   }
   if (strstr(p, "\"playing\"")) {
+    fprintf(stderr, "[video] playing generation=%u\n", (unsigned)(uintptr_t)ctx);
     S.pos = pos_now();
     posAt = SDL_GetTicks() / 1000.0;
     S.playing = 1;
@@ -883,6 +935,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
       S.bindWanted |= 2;
   } /* the plane's rectangle again with the stream running */
   if (strstr(p, "\"paused\"")) {
+    fprintf(stderr, "[video] paused generation=%u\n", (unsigned)(uintptr_t)ctx);
     S.pos = pos_now();
     posAt = SDL_GetTicks() / 1000.0;
     S.playing = 0;
@@ -890,11 +943,13 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
       S.st = VID_PAUSED;
   }
   if (strstr(p, "endOfStream")) {
+    fprintf(stderr, "[video] endOfStream generation=%u\n", (unsigned)(uintptr_t)ctx);
     S.playing = 0;
     S.ended = 1;
     S.st = VID_ENDED;
   }
   if (strstr(p, "seekDone")) {
+    fprintf(stderr, "[video] seekDone generation=%u\n", (unsigned)(uintptr_t)ctx);
     seekRefusedTries = 0;
     seekRetryAt = 0;
     seekWait = 0;
@@ -916,10 +971,12 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     } else if (code != 0) {
       size_t l = S.error ? strlen(S.err) : 0;
       const char *kind = strcasestr(txt, "video codec or format not supported") ||
-                         strcasestr(txt, "unsupported video codec") || strcasestr(txt, "video codec not supported")
+                                 strcasestr(txt, "unsupported video codec") ||
+                                 strcasestr(txt, "video codec not supported")
                              ? "unsupported video codec"
-                         : strstr(txt, "Network") ? "Network"
-                         : strcasestr(txt, "codec") ? "Codec" : "";
+                         : strstr(txt, "Network")   ? "Network"
+                         : strcasestr(txt, "codec") ? "Codec"
+                                                    : "";
       if (l < sizeof S.err - 8)
         snprintf(S.err + l, sizeof S.err - l, "%s%d %s", l ? "; " : "", code, kind);
       if (!S.error)
@@ -1266,6 +1323,13 @@ int video_init(const char *ignored) {
   return 1;
 }
 static void stop_session(void) {
+#if SB_STARFISH
+  sf_stop(session);
+  fallbackAt = pendingFallback = -1;
+  if (deferredNative)
+    cJSON_free(deferredNative);
+  deferredNative = NULL;
+#endif
   pthread_mutex_lock(&mu);
   char mid[64];
   snprintf(mid, sizeof mid, "%s", S.mediaId);
@@ -1286,6 +1350,9 @@ static void stop_session(void) {
     media_unload(mid);
 }
 void video_unload(void) {
+#if SB_STARFISH
+  starCandidate = 0;
+#endif
   pauseWanted = 0;
   resume.on = 0;
   timed.on = 0;
@@ -1333,7 +1400,29 @@ done:
   cJSON_Delete(root);
   return out;
 }
+static void native_load(unsigned mine) {
+  char *payload = load_json();
+  if (!payload) {
+    load_failed(mine, "out of memory");
+    return;
+  }
+#if SB_STARFISH
+  /* The previous Starfish decoder can still be returning its resources.
+     Keep processing input while it unloads. stop_session cancels this too. */
+  if (sf_releasing()) {
+    deferredNative = payload;
+    deferredAt = SDL_GetTicks();
+    return;
+  }
+#endif
+  media_load(payload, mine);
+  cJSON_free(payload);
+}
 static void start_load(int requireMute) {
+#if SB_STARFISH
+  int candidate = starCandidate;
+  starCandidate = 0;
+#endif
   if (!ready && !video_init(NULL)) {
     pthread_mutex_lock(&mu);
     S.st = VID_ERROR;
@@ -1347,7 +1436,7 @@ static void start_load(int requireMute) {
   const char *declaration = store_get("atmosDeclaration", "auto");
   pthread_mutex_lock(&mu);
   S.loadedAt = SDL_GetTicks();
-  S.declarationMode = !strcmp(declaration, "omit")      ? DECL_OMIT
+  S.declarationMode = !strcmp(declaration, "omit")     ? DECL_OMIT
                       : !strcmp(declaration, "none")   ? DECL_NONE
                       : !strcmp(declaration, "always") ? DECL_ALWAYS
                                                        : DECL_AUTO;
@@ -1368,16 +1457,45 @@ static void start_load(int requireMute) {
   unsigned mine = session;
   cropSX = -1;
   noCrop = 0;
-  char *payload = load_json();
-  if (!payload) {
-    load_failed(mine, "out of memory");
-    return;
-  }
   if (expWin[0])
     apply_plane(); /* the exported window gets its frame and place before the load */
-  media_load(payload, mine);
-  cJSON_free(payload);
+#if SB_STARFISH
+  if (candidate && !timed.on && !requireMute && !resume.on && !acb && expWin[0] && sdlExpSet &&
+      !strcmp(store_get("starfishPlayback", "false"), "true") && sf_start(mine, url, SB_APP_ID, expWin, loadStart)) {
+    pthread_mutex_lock(&mu);
+    S.starfish = 1;
+    S.pos = loadStart;
+    S.framesReady = S.framesDropped = -1;
+    pthread_mutex_unlock(&mu);
+    return;
+  }
+#endif
+  native_load(mine);
 }
+#if SB_STARFISH
+void video_starfish_candidate(void) {
+  starCandidate = 1;
+}
+int video_starfish_take_fallback(double *at) {
+  if (fallbackAt < 0)
+    return 0;
+  *at = fallbackAt;
+  fallbackAt = -1;
+  return 1;
+}
+int video_starfish_active(void) {
+  pthread_mutex_lock(&mu);
+  int active = S.starfish && S.loaded;
+  pthread_mutex_unlock(&mu);
+  return active;
+}
+void video_starfish_frames(int *presented, int *dropped) {
+  pthread_mutex_lock(&mu);
+  *presented = S.starfish ? S.framesReady : -1;
+  *dropped = S.starfish ? S.framesDropped : -1;
+  pthread_mutex_unlock(&mu);
+}
+#endif
 void video_buffer_ahead(int secs) { /* (this player buffers on its own) */
   (void)secs;
 }
@@ -1429,6 +1547,35 @@ void video_load_timed_at(const char *base, double durSec, double start, int paus
   }
   start_load(take_silent_next());
 }
+static void remember_restart_locked(void) {
+  resume.on = 1;
+  resume.at = 0;
+  resume.aud = !S.audioSelected && S.hasAudioReport ? S.audioReport.idx : S.curAud;
+  resume.audioSelected = S.audioSelected || resume.aud > 0;
+  resume.txt = S.curTxt;
+  resume.atmosHint = S.atmosHint;
+  resume.tvAtmos = 0;
+}
+int video_restart_here(double at) {
+  if (!url[0] || !isfinite(at) || at < 0 || at > 7 * 86400.0)
+    return 0;
+  pthread_mutex_lock(&mu);
+  if ((!S.mediaId[0] && !(S.starfish && S.loaded)) || S.error || S.ended || (S.dur > 0 && at >= S.dur)) {
+    pthread_mutex_unlock(&mu);
+    return 0;
+  }
+  remember_restart_locked();
+  int mute = S.muteGate;
+  pthread_mutex_unlock(&mu);
+  if (timed.on) {
+    timed.off = at;
+    snprintf(url, sizeof url, "%s?t=%.3f", timed.base, at);
+  } else
+    loadStart = at;
+  start_load(mute);
+  loadStart = 0;
+  return 1;
+}
 int video_take_load_error(unsigned *gen, char *txt, int cap) {
   pthread_mutex_lock(&mu);
   int e = S.loadErr ? S.loadErr : S.error ? -1 : 0; /* (-1: failed with no code, a refused load; kept while it lasts) */
@@ -1452,6 +1599,12 @@ int video_pause_intent(void) {
   return p;
 }
 static void media_command_locked(const char *method) {
+#if SB_STARFISH
+  if (S.starfish) {
+    sf_pause(session, S.pausedByUs);
+    return;
+  }
+#endif
   if (S.muteGate && !S.muteOk && !strcmp(method, "play"))
     return;
   char mid[64];
@@ -1476,7 +1629,7 @@ void video_play(void) {
 /* the stream's own volume (0-100), reached over easeMs (the media service's own ease: no steps of ours) */
 int video_has_media(void) {
   pthread_mutex_lock(&mu);
-  int h = S.mediaId[0] != 0;
+  int h = S.mediaId[0] || (S.starfish && S.loaded);
   pthread_mutex_unlock(&mu);
   return h;
 }
@@ -1595,6 +1748,14 @@ static void pump_seek(double sec) {
   }
   seekWait = 1;
   seekWaitAt = now;
+#if SB_STARFISH
+  if (S.starfish) {
+    sf_seek(session, sec);
+    lastCT = -1;
+    pthread_mutex_unlock(&mu);
+    return;
+  }
+#endif
   char mid[64];
   snprintf(mid, sizeof mid, "%s", S.mediaId);
   pthread_mutex_unlock(&mu);
@@ -1609,6 +1770,8 @@ static void pump_seek(double sec) {
    while buffering and from a seek until the picture moves again (a set that reports rarely: let go after 10 s of play)
  */
 static double pos_now(void) {
+  if (S.starfish)
+    return S.pos; /* FRAMEREADY supplies the actual presentation clock. */
   if (hold && S.st == VID_PLAYING && seekTarget < 0 && !seekWait && SDL_GetTicks() / 1000.0 - holdAt > 10) {
     hold = 0;
     posAt = SDL_GetTicks() / 1000.0;
@@ -1747,6 +1910,30 @@ int video_audio_current(void) {
   int idx = S.curAud;
   pthread_mutex_unlock(&mu);
   return idx;
+}
+void video_audio_output_changed(void) {
+  pthread_mutex_lock(&mu);
+  /* Track choice and the file's own hint survive. The TV must report again
+     on the new route before an ACB declaration can be trusted or reissued. */
+  if (!S.audioSelected && S.hasAudioReport)
+    S.curAud = S.audioReport.idx;
+  S.hasAudioReport = S.audioChanged = 0;
+  S.audioReport = (VidTrack){ 0 };
+  S.tvAtmos = resume.tvAtmos = 0;
+  S.audioRoute++;
+  S.awaitingAudio = 1;
+  for (int i = 0; i < S.naud; i++) {
+    VidTrack *t = &S.aud[i];
+    t->immersive[0] = 0;
+    if (t->atmos) {
+      char *suffix = strstr(t->name, " Atmos");
+      if (suffix)
+        *suffix = 0;
+    }
+    t->atmos = 0;
+  }
+  S.dolby = (VidDolbyReport){ .sourceAt = -1, .audioAt = -1, .firstDolbyAt = S.dolby.firstDolbyAt };
+  pthread_mutex_unlock(&mu);
 }
 void video_audio_atmos_hint(int idx, int eac3, int evidence) {
   pthread_mutex_lock(&mu);
@@ -1894,12 +2081,104 @@ int video_set_crop(int sx, int sy, int sw, int sh, float dx, float dy, float dw,
   winW = useFb ? fbW : iw;
   winH = useFb ? fbH : ih;
   pthread_mutex_lock(&mu);
-  int have = S.mediaId[0] != 0;
+  int have = S.mediaId[0] || S.starfish;
   pthread_mutex_unlock(&mu);
   if (have)
     apply_plane();
   return !noCrop;
 }
+#if SB_STARFISH
+static int pump_starfish(void) {
+  if (deferredNative) {
+    if (!sf_releasing()) {
+      media_load(deferredNative, session);
+      if (video_state() != VID_ERROR)
+        fallbackAt = pendingFallback;
+    } else if (SDL_GetTicks() - deferredAt >= 4500)
+      load_failed(session, "Starfish decoder release timeout");
+    else
+      return 1;
+    cJSON_free(deferredNative);
+    deferredNative = NULL;
+    pendingFallback = -1;
+  }
+  pthread_mutex_lock(&mu);
+  if (!S.starfish) {
+    pthread_mutex_unlock(&mu);
+    return 0;
+  }
+  SfStatus r;
+  sf_poll(session, &r);
+  if (S.atmosHint.evidence > VID_ATMOS_UNPROVEN)
+    r.failure = "immersive track hint";
+  if (r.failure) {
+    double at = seekTarget >= 0 ? seekTarget : S.pos;
+    int wasLive = S.live;
+    if (wasLive)
+      remember_restart_locked();
+    S.starfish = S.loaded = 0;
+    S.naud = S.w = S.h = S.playing = 0;
+    S.dur = S.bufEnd = S.fps = 0;
+    S.codec[0] = 0;
+    S.st = pauseWanted ? VID_PAUSED : VID_LOADING;
+    S.live = S.clockSeen = seekWait = hold = 0;
+    seekTarget = lastCT = -1;
+    posAt = 0;
+    pthread_mutex_unlock(&mu);
+    fprintf(stderr, "[starfish] native playback at %.2f s (%s)\n", at, r.failure);
+    sf_stop(session);
+    loadStart = at;
+    if (wasLive)
+      start_load(0);
+    else
+      native_load(session); /* retain the resume-error watch for a declined first load */
+    loadStart = 0;
+    if (deferredNative)
+      pendingFallback = at;
+    else if (video_state() != VID_ERROR)
+      fallbackAt = at;
+    return 1;
+  }
+  int plane = 0;
+  if (!S.loaded && r.loaded) {
+    const SfFormat *f = &r.format;
+    const char *audio = f->audio == SF_AAC ? "AAC" : f->audio == SF_AC3 ? "AC3" : "EAC3";
+    S.loaded = 1;
+    S.w = f->width;
+    S.h = f->height;
+    S.fps = (double)f->fpsNum / f->fpsDen;
+    S.dur = f->duration;
+    snprintf(S.codec, sizeof S.codec, "%s", f->hevc ? "HEVC" : "H264");
+    S.naud = 1;
+    S.aud[0] = (VidTrack){ .channels = f->channels };
+    snprintf(S.aud[0].name, sizeof S.aud[0].name, "%s", audio);
+    snprintf(S.aud[0].codec, sizeof S.aud[0].codec, "%s", audio);
+    snprintf(S.aud[0].lang, sizeof S.aud[0].lang, "%s", f->language);
+    plane = 1;
+  }
+  S.framesReady = r.presented;
+  S.framesDropped = r.dropped;
+  S.bufEnd = r.buffered;
+  if (r.time >= 0 && seekTarget < 0) {
+    plane |= !S.live;
+    S.live = S.clockSeen = 1;
+    S.pos = lastCT = r.time;
+    hold = seekWait = 0;
+  }
+  S.ended = r.ended;
+  S.playing = S.live && !S.ended && !pauseWanted;
+  S.st = S.ended                   ? VID_ENDED
+         : pauseWanted             ? VID_PAUSED
+         : !S.live                 ? VID_LOADING
+         : r.buffering || seekWait ? VID_BUFFERING
+                                   : VID_PLAYING;
+  pthread_mutex_unlock(&mu);
+  if (plane)
+    apply_plane();
+  pump_seek(-1);
+  return 1;
+}
+#endif
 void video_pump(void) {
   if (ssRefused == 1) {
     ssRefused = 2;
@@ -1908,6 +2187,10 @@ void video_pump(void) {
     fprintf(stderr, "[video] screen saver requests through the app's luna handle: %s\n",
             plat_luna_subscribe(SS_REGISTER, b, on_screensaver_app, NULL) ? "asked" : "not possible");
   }
+#if SB_STARFISH
+  if (pump_starfish())
+    return;
+#endif
   int bind = 0, again = 0, died = 0, audioChanged;
   unsigned sess = 0;
   double pos = 0;

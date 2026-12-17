@@ -7,6 +7,7 @@
 #include "ui/etc.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 int gfx_in_target(void); /* (gfx.c's own) */
@@ -23,13 +24,22 @@ static int fails;
 /* ---- the GL: state, and one record per draw ---- */
 static GLuint curFbo, curTex, names = 100;
 static GLint vp[4], sc[4];
-static int scOn;
+static int scOn, useCount, bindCount, clearCount, allocCount, attrCount, uploadCount;
+static GLuint boundBuffer;
+static GLenum blendSrc, blendDst;
+static const void *clientData;
+static uint32_t color;
+static float dx, dy;
+static int client;
 static float uScale, uView[2];
 static float firstX, firstY; /* the first vertex of the last upload (Vtx starts with x, y) */
 typedef struct {
   GLuint fbo, tex;
   GLint vp[4], sc[4];
   int scOn;
+  GLenum blendSrc, blendDst;
+  uint32_t color;
+  float dx, dy;
   float scale, vw, vh, x, y;
 } Draw;
 static Draw draws[256];
@@ -41,20 +51,33 @@ enum { LOC_SCALE = 1, LOC_VIEW, LOC_TEX };
 
 void glActiveTexture(GLenum t) { (void)t; }
 void glAttachShader(GLuint p, GLuint s) { (void)p, (void)s; }
-void glBindBuffer(GLenum t, GLuint b) { (void)t, (void)b; }
-void glBindFramebuffer(GLenum t, GLuint f) { (void)t, curFbo = f; }
+void glBindBuffer(GLenum t, GLuint b) { (void)t, boundBuffer = b; }
+void glBindFramebuffer(GLenum t, GLuint f) { (void)t, curFbo = f, bindCount++; }
 void glBindTexture(GLenum t, GLuint x) { (void)t, curTex = x; }
-void glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) { (void)a, (void)b, (void)c, (void)d; }
-void glBufferData(GLenum t, GLsizeiptr n, const void *d, GLenum u) { (void)t, (void)n, (void)d, (void)u; }
+void glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) {
+  blendSrc = a;
+  blendDst = b;
+  CHECK(c == GL_ONE && d == GL_ONE_MINUS_SRC_ALPHA);
+}
+void glBufferData(GLenum t, GLsizeiptr n, const void *d, GLenum u) {
+  (void)t, (void)n, (void)d, (void)u;
+  allocCount++;
+}
+static void record_vertex(const void *d) {
+  memcpy(&firstX, d, sizeof(float));
+  memcpy(&firstY, (const char *)d + 4, sizeof(float));
+  memcpy(&color, (const char *)d + 16, sizeof color);
+  memcpy(&dx, (const char *)d + 36, sizeof dx);
+  memcpy(&dy, (const char *)d + 40, sizeof dy);
+}
 void glBufferSubData(GLenum t, GLintptr o, GLsizeiptr n, const void *d) {
   (void)t, (void)o;
-  if (n >= (GLsizeiptr)(2 * sizeof(float))) {
-    memcpy(&firstX, d, sizeof(float));
-    memcpy(&firstY, (const char *)d + sizeof(float), sizeof(float));
-  }
+  CHECK(!client && boundBuffer && n >= 44);
+  uploadCount++;
+  record_vertex(d);
 }
 GLenum glCheckFramebufferStatus(GLenum t) { return (void)t, GL_FRAMEBUFFER_COMPLETE; }
-void glClear(GLbitfield m) { (void)m; }
+void glClear(GLbitfield m) { (void)m, clearCount++; }
 void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { (void)r, (void)g, (void)b, (void)a; }
 void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { (void)r, (void)g, (void)b, (void)a; }
 void glCompileShader(GLuint s) { (void)s; }
@@ -79,6 +102,13 @@ void glDrawArrays(GLenum m, GLint f, GLsizei n) {
   if (nd == 256)
     return;
   Draw *d = &draws[nd++];
+  if (client && clientData)
+    record_vertex(clientData);
+  d->color = color;
+  d->dx = dx;
+  d->dy = dy;
+  d->blendSrc = blendSrc;
+  d->blendDst = blendDst;
   d->fbo = curFbo;
   d->tex = curTex;
   memcpy(d->vp, vp, sizeof vp);
@@ -104,7 +134,7 @@ static void gen(GLsizei n, GLuint *o) {
 void glGenBuffers(GLsizei n, GLuint *b) { gen(n, b); }
 void glGenFramebuffers(GLsizei n, GLuint *f) { gen(n, f); }
 void glGenTextures(GLsizei n, GLuint *t) { gen(n, t); }
-GLint glGetAttribLocation(GLuint p, const GLchar *n) { return (void)p, (void)n, 0; }
+GLint glGetAttribLocation(GLuint p, const GLchar *n) { return (void)p, !strcmp(n, "aPos") ? 0 : 1; }
 void glGetIntegerv(GLenum p, GLint *d) {
   if (p == GL_VIEWPORT)
     memcpy(d, vp, sizeof vp);
@@ -140,9 +170,13 @@ void glUniform2f(GLint l, GLfloat a, GLfloat b) {
   if (l == LOC_VIEW)
     uView[0] = a, uView[1] = b;
 }
-void glUseProgram(GLuint p) { (void)p; }
+void glUseProgram(GLuint p) { (void)p, useCount++; }
 void glVertexAttribPointer(GLuint i, GLint n, GLenum t, GLboolean k, GLsizei s, const void *p) {
-  (void)i, (void)n, (void)t, (void)k, (void)s, (void)p;
+  (void)n, (void)t, (void)k, (void)s;
+  attrCount++;
+  CHECK(client ? (!boundBuffer && p) : !!boundBuffer);
+  if (!i)
+    clientData = p;
 }
 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { vp[0] = x, vp[1] = y, vp[2] = w, vp[3] = h; }
 
@@ -252,8 +286,66 @@ static void nested(void) {
   gfx_target_free(&snap);
 }
 
+static void glass(void) {
+  GfxTarget outer, pic, tmp;
+  CHECK(gfx_target_create(&outer, 800, 700));
+  CHECK(gfx_target_create(&pic, 240, 135));
+  CHECK(gfx_target_create(&tmp, 240, 135));
+  gfx_begin(0);
+  CHECK(gfx_target_begin(&outer, 0));
+  gfx_clip_push(10, 10, 1000, 1000);
+  gfx_offset_push(30, 40);
+  draw_one();
+  int binds = bindCount, clears = clearCount, uses = useCount, n = nd;
+  const float spread[] = { 1, 1.4f, 1.8f, 2.6f };
+  CHECK(!gfx_blur_pairs(&pic, &outer, spread, 4));
+  CHECK(gfx_blur_pairs(&pic, &tmp, spread, 4));
+  CHECK(bindCount - binds == 9 && clearCount - clears == 8 && useCount - uses == 1 && nd == n + 8);
+  for (int i = 0; i < 8; i++) {
+    const Draw *d = &draws[n + i];
+    CHECK(d->fbo == (i % 2 ? pic.fbo : tmp.fbo) && d->tex == (i % 2 ? tmp.tex : pic.tex));
+    CHECK(!d->scOn && d->vw == 240 && d->vh == 135 && d->blendSrc == GL_SRC_ALPHA);
+    CHECK(d->dx == (i % 2 ? 0 : spread[i / 2] / 240) && d->dy == (i % 2 ? spread[i / 2] / 135 : 0));
+  }
+  draw_one();
+  CHECK(last()->fbo == outer.fbo && last()->scOn && last()->x == 230 && last()->y == 240 && last()->vh == 700);
+  gfx_offset_pop();
+  gfx_clip_pop();
+  gfx_target_end();
+  gfx_end();
+  gfx_target_free(&tmp);
+  gfx_target_free(&pic);
+  gfx_target_free(&outer);
+}
+static void batching(void) {
+  gfx_begin(0);
+  int n = nd, uses = useCount, attrs = attrCount;
+  gfx_image(31, 0, 0, 40, 40, 0, RED, 0, 1, 1, 0);
+  gfx_rect(-100, 50, 30, 20, RED); /* wholly outside: must not flush the images */
+  gfx_image(31, 0, 20, 40, 40, 0, RED, 0, 1, 1, 0);
+  gfx_image(32, 0, 30, 40, 40, 0, RED, 0, 1, 1, 0);
+  gfx_flush();
+  CHECK(nd == n + 2 && gfx_quads() == 3 && useCount == uses + 1 && attrCount == attrs + 5);
+  gfx_invalidate_state();
+  gfx_image(32, 0, 30, 40, 40, 0, RED, 0, 1, 1, 0);
+  gfx_flush();
+  CHECK(useCount == uses + 2 && attrCount == attrs + 10);
+  gfx_shadow(-25, 10, 20, 20, 4, 10, RED); /* the shadow reaches the viewport */
+  gfx_flush();
+  CHECK(nd == n + 4);
+  gfx_mirror_push(960);
+  gfx_clip_push(20, 20, 120, 100);
+  gfx_rect(30, 30, 40, 40, RED);
+  gfx_clip_pop();
+  gfx_mirror_pop();
+  CHECK(nd == n + 5 && last()->x == 1850);
+  gfx_end();
+}
+
 int main(void) {
+  client = getenv("SB_CLIENTVTX") != NULL;
   CHECK(gfx_init(1920, 1080));
+  CHECK(allocCount == (client ? 0 : 3));
 
   /* 1. nested, on the window, then on a hidden window's picture letterboxed in a wider surface */
   nested();
@@ -273,9 +365,15 @@ int main(void) {
   int n = nd;
   gfx_layer_end(&sub, .5f, 300, 150);
   CHECK(nd == n + 1 && last()->tex == sub.t.tex && last()->fbo == scrFbo && last()->x == 310 && last()->y == 170);
+  CHECK(last()->scOn && last()->sc[0] == 548 && last()->sc[1] == 668 && last()->sc[2] == 44 && last()->sc[3] == 44);
+  CHECK(last()->blendSrc == GL_ONE && last()->blendDst == GL_ONE_MINUS_SRC_ALPHA && last()->color == 0x80808080u);
   CHECK(gfx_layer_begin(&sub, 8) == 0);
   n = nd;
+  gfx_opacity_push(.5f);
   gfx_layer_end(&sub, .5f, 300, 150);
+  gfx_opacity_pop();
+  CHECK(last()->scOn && last()->sc[2] == 44 && last()->sc[3] == 44 && last()->color == 0x40404040u);
+  CHECK(blendSrc == GL_SRC_ALPHA && blendDst == GL_ONE_MINUS_SRC_ALPHA);
   CHECK(nd == n + 1 && last()->tex == sub.t.tex && last()->fbo == scrFbo && last()->x == 310 && last()->y == 170);
   on_screen(__LINE__);
   gfx_offset_pop();
@@ -331,10 +429,13 @@ int main(void) {
   gfx_clip_pop();
   gfx_end();
 
+  glass();
+  batching();
+  CHECK(client ? !uploadCount : uploadCount == nd);
   if (fails) {
     fprintf(stderr, "gfxnest: %d failed\n", fails);
     return 1;
   }
-  puts("gfxnest: ok");
+  puts(client ? "gfxnest: client arrays ok" : "gfxnest: VBO ok");
   return 0;
 }

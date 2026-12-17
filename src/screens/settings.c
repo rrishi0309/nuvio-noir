@@ -390,7 +390,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[19], playS[19];
+static Setting playBase[20], playS[20];
 static Setting subsS[15];
 static Setting audS[5];
 static Setting lookS[12];
@@ -1132,6 +1132,9 @@ static void play_layout(void) {
     playS[n++] = playBase[12];
   }
   playS[n++] = playBase[14];
+#if SB_WEBOS && SB_STARFISH
+  playS[n++] = playBase[19];
+#endif
   if (!form_touch())
     for (int i = 15; i < 19; i++)
       playS[n++] = playBase[i];
@@ -1330,6 +1333,10 @@ static void build(void) {
 #if SB_SEEK_PREVIEW
   set_s(&playBase[13], "seekPreviews", "Seek previews",
         "Show a thumbnail while seeking. Uses extra data on supported streams.", OO, 2, "false");
+#endif
+#if SB_WEBOS && SB_STARFISH
+  set_s(&playBase[19], "starfishPlayback", "Starfish playback (experimental)",
+        "Try a different player for compatible SDR files. Takes effect the next time you play.", OO, 2, "false");
 #endif
   set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
         "true");
@@ -2030,7 +2037,8 @@ static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
          !strcmp(o->k, "prefEdition") || !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") ||
-         !strcmp(o->k, "preserveAddonOrder") || !strcmp(o->k, "__homeRows") || !strcmp(o->k, "__episodeGuide") ||
+         !strcmp(o->k, "starfishPlayback") || !strcmp(o->k, "preserveAddonOrder") ||
+         !strcmp(o->k, "__homeRows") || !strcmp(o->k, "__episodeGuide") ||
          !strcmp(o->k, "magicPointer") || !strcmp(o->k, "rememberSeriesTracks") || !strcmp(o->k, "__forgetSeriesTracks") ||
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
          !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") || !strcmp(o->k, "__nvSync") ||

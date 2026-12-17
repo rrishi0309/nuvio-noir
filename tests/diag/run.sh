@@ -4,6 +4,9 @@ cd "$(dirname "$0")/../.."
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 sdl_include="$(sdl2-config --prefix)/include"
+cc -std=c11 -Isrc -Wall -Wextra -Werror -O1 -g ${SB_ASAN:+-fsanitize=address,undefined} \
+  tests/diag/metrics_test.c -lm -o "$tmp/metrics"
+"$tmp/metrics"
 tp=third_party
 for name in sha256 aes sbcrypto ecc; do
   cc -w -O1 -I"$tp/crypto" -c "$tp/crypto/$name.c" -o "$tmp/$name.o"

@@ -13,7 +13,7 @@ enum { MKV_STARTING = 0, MKV_HARVESTING = 1, MKV_CACHED = 2, MKV_FALLBACK = -1 }
 typedef struct {
   int n;
   char lang[16], name[128], codec[32];
-  int def, forced, sdh, text;
+  int def, forced, sdh, text, pgs;
 } MkvTrack; /* n = order among the file's subtitle tracks */
 typedef struct {
   double s, e;
@@ -76,6 +76,12 @@ void mkv_select_pair(MkvSession *s, int n, int second);
 void mkv_select(MkvSession *s, int n); /* -1 = none; any time (kept until the index is read) */
 void mkv_set_pos(MkvSession *s, double t,
                  double bufferedAhead); /* the player, every second or so (bufferedAhead -1 unknown) */
+#if SB_WEBOS
+#include "core/pgs.h"
+/* Query every frame with the delay-adjusted clock. A change returns a malloc'd
+   picture. NULL keeps the old texture only when *serial is still nonzero. */
+PgsFrame *mkv_pgs_at(MkvSession *s, int n, double subtitleTime, unsigned *serial);
+#endif
 int mkv_lines_at(MkvSession *s, int n, double t, MkvLine *out, int max, char *textBuf,
                  int textCap); /* the lines showing at t */
 int mkv_lines_in(MkvSession *s, int n, double lo, double hi, MkvLine *out, int max, char *textBuf,

@@ -26,6 +26,10 @@ SB_SHOW=1 tools/build.sh mac --run
 
 The preview runs from `build/desktop/stremioorigin`. Use the arrow keys to move, Enter to select and Escape to go back.
 
+To test Starfish on a Mac, run `bash tools/build-starfish.sh desktop build/desktop`, then `bash tests/starfish/run.sh`. With FFmpeg on your path, the suite generates real Matroska clips. A test double stands in for LG firmware.
+
+The Gemini phone page runs offline. Regular builds use the checked-in JavaScript. If you change `tools/phone/gemini.js`, run `bash tools/phone/bundle.sh` with npm installed. With Node available, `bash tests/httpd/run.sh` checks that the TV can read a submission from the bundled script.
+
 To test thumbnails on a Mac, run `bash tools/build-seek-preview.sh desktop build/desktop` and restart the preview. The **Seek previews** switch appears under Playback when the decoder is beside the executable. With FFmpeg on your path, run `bash tests/seekpreview/run.sh build/desktop/libseekpreview.dylib` to test H.264 and HEVC clips.
 
 ## webOS ARMv7 package
@@ -58,7 +62,7 @@ tools/build-ffmpeg.sh webos
 bash packaging/webos/pack.sh
 ```
 
-You'll find the IPK and its SHA-256 checksum in `dist/`. The packager includes the engine and converter you built from this checkout. It also builds a separate FFmpeg library for seek previews. The first build downloads and verifies the source archive. Run `tools/build.sh webos` to build just the app. If the converter API changes, rebuild the converter along with the app.
+You'll find the IPK and its SHA-256 checksum in `dist/`. The packager includes the engine and converter you built from this checkout. It also builds separate FFmpeg libraries for seek previews and the experimental Starfish reader. The first build downloads and verifies the source archive. Run `tools/build.sh webos` to build just the app. If the converter API changes, rebuild the converter along with the app.
 
 To check playback on a Mac, run `tools/build-ffmpeg.sh mac`, then `bash tests/dts/compat.sh` and `bash tests/dts/cmaf.sh`. The tests generate short clips. They need FFmpeg with libx264, libx265 and libopus, plus ffprobe and Python 3.
 

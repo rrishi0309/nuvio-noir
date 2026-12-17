@@ -1,6 +1,7 @@
 #!/bin/bash
-# Build the app and seek decoder, and package them with this checkout's engine and converter.
+# Build the app, seek decoder and Starfish packet reader, and package them with this checkout's engine and converter.
 set -euo pipefail
+# shellcheck source=tools/paths.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../../tools/paths.sh"
 V="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 OUT="${OUT:-$ROOT/dist}"
@@ -11,7 +12,9 @@ for lib in "$ENGINE" "$DTS"; do
 done
 
 "$ROOT/tools/build.sh" webos "$@"
-BUILD_ROOT="$BUILD_ROOT" bash "$ROOT/tools/build-seek-preview.sh" webos "$BUILD_ROOT/webos"
+export BUILD_ROOT
+bash "$ROOT/tools/build-seek-preview.sh" webos "$BUILD_ROOT/webos"
+bash "$ROOT/tools/build-starfish.sh" webos "$BUILD_ROOT/webos"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/app"
@@ -29,6 +32,7 @@ cp "$BUILD_ROOT/webos/stremioorigin" "$APP/"
 cp "$ENGINE" "$APP/libsbengine.so"
 cp "$DTS" "$APP/libsbdts.so"
 cp "$BUILD_ROOT/webos/libseekpreview.so" "$APP/"
+cp "$BUILD_ROOT/webos/libstarfish.so" "$APP/"
 cp "$ROOT/packaging/webos/"{icon,largeIcon}.png "$APP/"
 cp -R "$ROOT/assets" "$APP/assets"
 cp -R "$ROOT/third_party/licenses" "$APP/licenses"

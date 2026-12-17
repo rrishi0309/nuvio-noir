@@ -30,6 +30,14 @@ char *tvprobe_read(unsigned *revision, int *busy) {
   return strdup("report fixture");
 }
 
+/* Read concurrently. The bundled phone form exceeds some socketpair buffers. */
+static void *respond(void *data) {
+  HttpRequest *request = data;
+  handle(request);
+  close(request->fd);
+  return NULL;
+}
+
 /* Send the header tail and any initial body bytes together, then the rest after parsing. */
 static const char *exchange(const char *method, const char *url, const char *override, const char *tail,
                             const char *rest, size_t size, int status) {
@@ -38,7 +46,7 @@ static const char *exchange(const char *method, const char *url, const char *ove
   const char *target = strstr(url, "/t/");
   assert(target);
   char req[MAX_REQ];
-  static char res[8192];
+  static char res[32768];
   int length = snprintf(req, sizeof req, "%s %.*s%s HTTP/1.1\r\n%s", method,
                         override ? 3 + PHONE_TOKEN_LEN : (int)strlen(target), target, override ? override : "", tail);
   assert(length > 0 && length < (int)sizeof req);
@@ -48,9 +56,10 @@ static const char *exchange(const char *method, const char *url, const char *ove
   if (size)
     assert(write(sockets[0], rest, size) == (ssize_t)size);
   assert(!shutdown(sockets[0], SHUT_WR));
-  handle(&parsed);
-  close(sockets[1]);
+  pthread_t responder;
+  assert(!pthread_create(&responder, NULL, respond, &parsed));
   ssize_t n = recv(sockets[0], res, sizeof res - 1, MSG_WAITALL);
+  assert(!pthread_join(responder, NULL));
   assert(n > 0);
   res[n] = 0;
   int actual;
@@ -68,6 +77,56 @@ static void post(const char *url, const char *path, const char *tail, int status
   exchange("POST", url, path, tail, NULL, 0, status);
 }
 
+static void gemini_keys(const char *other) {
+  char url[192], key[GUIDE_KEY_CAP] = "", small[96];
+  assert(!httpd_url("/gemini", small, sizeof small) && !*small);
+  assert(httpd_url("/gemini", url, sizeof url));
+  char *fragment = strchr(url, '#');
+  assert(fragment && strlen(fragment + 1) == 64);
+  *fragment++ = 0; /* fragments never travel in the HTTP request */
+  const char *page = exchange("GET", url, NULL, "\r\n", NULL, 0, 200);
+  assert(strstr(page, "type=\"password\"") && strstr(page, "no-referrer") && strstr(page, "no-store"));
+  assert(strstr(page, "aistudio.google.com/apikey") && !strstr(page, fragment));
+  assert(!httpd_gemini_take(key, sizeof key) && !*key);
+  request("GET", url, "/gemini/set?key=test", 404, NULL);
+  post(url, "/tmdb/set", "Content-Length: 4\r\n\r\ntest", 404);
+  post(url, "/gemini/set?key=test", "Content-Length: 4\r\n\r\ntest", 400);
+  post(url, "/gemini/set", "Content-Length: 4\r\n\r\ntest", 400);
+  post(other, "/gemini/set", "Content-Length: 4\r\n\r\ntest", 404);
+
+  const char value[] = "fixture_key_1234567890_AB";
+  unsigned char packet[12 + sizeof value - 1 + 16] = { 0 };
+  const unsigned char *token = (const unsigned char *)strstr(url, "/t/") + 3;
+  sbc_gcm_encrypt(gemini.secret, 256, packet, token, PHONE_TOKEN_LEN, (const unsigned char *)value,
+                  sizeof value - 1, packet + 12, packet + sizeof packet - 16);
+  char wire[sizeof packet * 2 + 1], headers[64];
+  for (size_t i = 0; i < sizeof packet; i++)
+    snprintf(wire + i * 2, 3, "%02x", packet[i]);
+  snprintf(headers, sizeof headers, "Content-Length: %zu\r\n\r\n", strlen(wire));
+  assert(!strstr(wire, value));
+  char a = wire[0];
+  wire[0] = 'a';
+  exchange("POST", url, "/gemini/set", headers, wire, strlen(wire), 400);
+  wire[0] = a;
+  assert(!httpd_gemini_take(key, sizeof key));
+  exchange("POST", url, "/gemini/set", headers, wire, strlen(wire), 204);
+  exchange("POST", url, "/gemini/set", headers, wire, strlen(wire), 404);
+  request("GET", url, NULL, 404, NULL);
+  assert(httpd_gemini_take(key, sizeof key) == 1 && !strcmp(key, value));
+  assert(!gemini.pending[0] && httpd_gemini_take(key, sizeof key) == -1);
+  assert(httpd_url("/gemini", url, sizeof url));
+  *strchr(url, '#') = 0;
+  exchange("POST", url, "/gemini/set", headers, wire, strlen(wire), 400); /* new pairing */
+  assert(gemini.expires <= mono() + 300);
+  gemini.expires = shares[PHONE_GEMINI].deadline = mono() - 1;
+  exchange("POST", url, "/gemini/set", headers, wire, strlen(wire), 404);
+  assert(httpd_gemini_take(key, sizeof key) == -1);
+  assert(httpd_url("/gemini", url, sizeof url));
+  *strchr(url, '#') = 0;
+  httpd_gemini_cancel();
+  request("GET", url, NULL, 404, NULL);
+  assert(httpd_gemini_take(key, sizeof key) == -1 && !gemini.pending[0] && !gemini.secret[0]);
+}
 static int tmdbSaves, traktSaves;
 static int save_tmdb(const char *key) {
   assert(!strcmp(key, "test+key"));
@@ -173,7 +232,7 @@ static void slow_headers(const char *url) {
   assert(!pthread_join(server, NULL));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
   alive = 1;
   char logs[256], next[256], report[256], tmdb[256], collections[256];
   assert(httpd_url("/logs", logs, sizeof logs));
@@ -181,6 +240,16 @@ int main(void) {
   assert(httpd_url("/tmdb", tmdb, sizeof tmdb));
   assert(httpd_url("/collections", collections, sizeof collections));
   phone_keys(tmdb);
+  gemini_keys(tmdb);
+  if (argc == 2) {
+    char url[192], headers[64], key[GUIDE_KEY_CAP];
+    fixture = 0xa9; /* deterministic token and QR secret shared with phone.cjs */
+    assert(httpd_url("/gemini", url, sizeof url));
+    *strchr(url, '#') = 0;
+    snprintf(headers, sizeof headers, "Content-Length: %zu\r\n\r\n", strlen(argv[1]));
+    exchange("POST", url, "/gemini/set", headers, argv[1], strlen(argv[1]), 204);
+    assert(httpd_gemini_take(key, sizeof key) == 1 && !strcmp(key, "fixture_key_1234567890_AB"));
+  }
   request("GET", logs, NULL, 200, "log fixture");
   request("GET", logs, "/tvprobe", 404, NULL);
   request("GET", logs, "/tmdb/set?key=fixture", 404, NULL);

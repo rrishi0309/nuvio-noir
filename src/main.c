@@ -261,6 +261,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "core/gamepad.h"
 #endif
 #include "ui/gfx.h"
+#include "ui/gfxtiming.h"
 #include "ui/text.h"
 #include "ui/img.h"
 #include "ui/nerds.h"
@@ -1095,7 +1096,8 @@ int main(int argc, char **argv) {
   int tvIdle = 0;
 #endif
   const int presentLog = getenv("SB_PRESENT_LOG") != NULL;
-  const double perfMs = presentLog ? 1000.0 / SDL_GetPerformanceFrequency() : 0;
+  const double perfMs = 1000.0 / SDL_GetPerformanceFrequency();
+  gfx_timing_init();
   Uint32 resumeAt = 0;
   int wasAway = 0;
   if (presentLog)
@@ -1126,6 +1128,7 @@ int main(int argc, char **argv) {
         app_edit(TE_SELALL);
     }
 #endif
+    Uint64 workStart = SDL_GetPerformanceCounter();
     Uint32 tEv0 = SDL_GetTicks();
     while (SDL_PollEvent(&e)) {
 #if SB_GAMEPAD
@@ -1669,6 +1672,7 @@ int main(int argc, char **argv) {
     OledDim dim = oled_idle(&screenIdle, nowUi, fmax(nowUi - app_idle(), inputAt), oledMinutes,
                            player_open() || video_state() != VID_IDLE || !app_splash_done);
     Uint32 tA = SDL_GetTicks();
+    gfx_timing_begin();
     Uint64 presentDraw = presentFrame ? SDL_GetPerformanceCounter() : 0;
     gfx_begin(player_live() ? RGBA(0, 0, 0, 0) : PAGE); /* the video plane shows through the transparent window */
     {
@@ -1759,19 +1763,25 @@ int main(int argc, char **argv) {
     if (dim.shade > 0)
       gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(255 * dim.shade)));
     gfx_end();
+    gfx_timing_end();
     Uint64 presentDrawEnd = presentFrame ? SDL_GetPerformanceCounter() : 0;
     Uint32 tC = SDL_GetTicks();
     accEnd += tC - tB;
     img_release_unused(0);
     Uint32 tCpu1 = SDL_GetTicks();
     accPump += tCpu1 - tC;
+    Uint64 workEnd = SDL_GetPerformanceCounter();
+    const char *uiScene = player_open() ? player_ui_scene() : stress_screen();
+    gfx_timing_work((workEnd - workStart) * perfMs, uiScene);
     static int glFinishDev = -1;
     if (glFinishDev < 0)
-      glFinishDev = getenv("SB_GLFINISH") != NULL; /* development: the GPU's own time shows as "gpu" */
-    Uint64 tG0 = SDL_GetPerformanceCounter();
-    if (glFinishDev)
+      glFinishDev = getenv("SB_GLFINISH") != NULL;
+    double finishMs = 0;
+    if (glFinishDev) { /* development only: time spent waiting for queued GL work */
+      Uint64 before = SDL_GetPerformanceCounter();
       glFinish();
-    Uint64 tG1 = SDL_GetPerformanceCounter();
+      finishMs = (SDL_GetPerformanceCounter() - before) * perfMs;
+    }
 #if SB_TV_IDLE
     /* Decide after tick and draw, when new animations and image requests are visible.
        Leave pace_period() alone: trailers, slides and motion use the panel clock. */
@@ -1958,7 +1968,6 @@ int main(int argc, char **argv) {
         slowLog = getenv("SB_SLOWLOG") != NULL;
       int nerdLog = !slowLog && nerds_on(); /* (Stats for nerds on: only the frames a viewer would see stutter) */
       if (slowLog || nerdLog) {
-        double hz = (double)SDL_GetPerformanceFrequency(), gpu = (tG1 - tG0) * 1000.0 / hz;
         double tot = (double)(tSwap - tCpu0) + accPreFrame;
         static Uint32 logT;
         static int logN;
@@ -1969,8 +1978,8 @@ int main(int argc, char **argv) {
         if (tot > (nerdLog ? 26.0 : 15.0) && logN++ < 20)
           fprintf(
               stderr,
-              "[slow] f%d %s %.0f ms: pumps %.0f (events %u net %u pictures %u) tick %u draw %u end %u evict %u gpu %.1f swap %u | %d calls %d quads\n",
-              frame, stress_screen(), tot, accPreFrame, tEv, tNet, tImg, tA - tCpu0, tB - tA, tC - tB, tCpu1 - tC, gpu,
+              "[slow] f%d %s %.0f ms: pumps %.0f (events %u net %u pictures %u) tick %u draw %u end %u evict %u finishWait %.1f swap %u | %d calls %d quads\n",
+              frame, uiScene, tot, accPreFrame, tEv, tNet, tImg, tA - tCpu0, tB - tA, tC - tB, tCpu1 - tC, finishMs,
               tSwap - tCpu1, gfx_draw_calls(), gfx_quads());
       }
     }
@@ -2032,12 +2041,14 @@ int main(int argc, char **argv) {
         img_queue_stats(&q, &w);
         fprintf(stderr, "[frame] pictures: %d queued, %d to upload\n", q, w);
       }
+      char timing[160];
+      gfx_timing_report(timing, sizeof timing);
       fprintf(
           stderr,
-          "[frame] %d drawn, %d fps, %d MB of pictures, cpu %.1f ms (pumps %.1f tick %.1f draw %.1f flush %.1f evict %.1f), swap %.1f ms, %d calls %d quads\n",
+          "[frame] %d drawn, %d fps, %d MB of pictures, cpu %.1f ms (pumps %.1f tick %.1f draw %.1f flush %.1f evict %.1f), swap %.1f ms, %d calls %d quads, %s\n",
           frame, fps, img_used_mb(), accN ? accCpu / accN : 0, accN ? accPre / accN : 0, accN ? accTick / accN : 0,
           accN ? accDraw / accN : 0, accN ? accEnd / accN : 0, accN ? accPump / accN : 0, accN ? accSwap / accN : 0,
-          gfx_draw_calls(), gfx_quads());
+          gfx_draw_calls(), gfx_quads(), timing);
       {
         char pr[256];
         pace_report(pr, sizeof pr);
@@ -2113,6 +2124,7 @@ int main(int argc, char **argv) {
   partyapp_stop();
   p2p_shutdown(); /* the engine's threads end and its buffer files go */
   store_flush();
+  gfx_timing_close();
   GL_FREE(ctx);
   SDL_DestroyWindow(win);
 #if SB_GAMEPAD

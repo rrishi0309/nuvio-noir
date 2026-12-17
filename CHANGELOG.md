@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](docs/releases/0.6.0.md)
+
+- Scan a QR code to paste a Gemini key from your phone. The TV asks before saving it, and you choose separately whether to allow requests.
+- Restart the current file from the Audio menu if sound drops out. Changing speakers clears stale Atmos readings. Auto checks receiver formats before choosing TrueHD.
+- Select embedded PGS subtitles on supported MKVs. Noir keeps the original lettering, colours and position.
+- Converted streams adjust read-ahead to connection speed and available memory. The experimental Starfish player is off by default.
+- Shared logs keep recent sound changes, buffering and seek timings together. Translucent panels and subtitles use fewer graphics operations.
+
 ## [0.5.0](docs/releases/0.5.0.md)
 
 - Replay a line with temporary captions, search dialogue, display two subtitle tracks or save a scene. Blue sets a sleep timer.

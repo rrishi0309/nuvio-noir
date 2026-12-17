@@ -51,6 +51,13 @@ typedef struct {
 } QrCached;
 static QrCached cache[4];
 static int next;
+void qr_forget(const char *text) {
+  for (int i = 0; i < 4; i++)
+    if (cache[i].tex && !strcmp(cache[i].text, text)) {
+      gfx_tex_free(cache[i].tex);
+      memset(&cache[i], 0, sizeof cache[i]);
+    }
+}
 static QrCached *qr_get(const char *text) {
   for (int i = 0; i < 4; i++)
     if (cache[i].tex && !strcmp(cache[i].text, text))
@@ -61,6 +68,8 @@ static QrCached *qr_get(const char *text) {
     return NULL;
   int n = qrcodegen_getSize(qr), sz = n * QM;
   unsigned char *px = malloc((size_t)sz * sz);
+  if (!px)
+    return NULL;
   for (int y = 0; y < sz; y++)
     for (int x = 0; x < sz; x++)
       px[y * sz + x] = (unsigned char)(cover(qr, n, (x + 0.5f) / QM, (y + 0.5f) / QM) * 255 + 0.5f);
@@ -69,6 +78,11 @@ static QrCached *qr_get(const char *text) {
   if (c->tex)
     gfx_tex_free(c->tex);
   c->tex = gfx_tex_create(px, sz, sz, 1, 1);
+  if (!c->tex) {
+    memset(c, 0, sizeof *c);
+    free(px);
+    return NULL;
+  }
   c->n = n;
   snprintf(c->text, sizeof c->text, "%s", text);
   free(px);

@@ -21,6 +21,10 @@ typedef struct {
 typedef struct {
   unsigned playlists, inits, video, audio, cuts;
   char packError[160];
+  /* Converter input estimates, not the TV playback buffer. Zero when unavailable. */
+  double netMbps, needMbps, aheadSec, targetSec;
+  int parallel, ringMiB;
+  unsigned readStalls; /* demuxer waits of at least 250 ms */
 } HlsConvStats;
 enum {
   HC_NOINDEX = 1,

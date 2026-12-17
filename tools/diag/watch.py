@@ -126,6 +126,8 @@ def shown(value):
 
 WATCH_FIELDS = {
     "route": "Route",
+    "soundOutput": "TV sound output",
+    "rebufferCount": "Rebuffers",
     "atmosDeclaration": "Atmos declaration",
     "immersive": "TV immersive",
     "fallback": "Fallback",
@@ -142,9 +144,21 @@ PLAYBACK_FIELDS = {
     "proxyCuts": "Proxy cuts", "fallback": "Fallback", "lastError": "Last error",
     "videoErrorCode": "Video service error code",
 }
+MEASUREMENTS = {
+    "sourceSequence": "Source number", "width": "Video width", "height": "Video height",
+    "timeToFirstPictureMs": "First picture including selection (ms)", "seekCount": "Seeks",
+    "lastSeekConfirmMs": "Last confirmed seek (ms)", "seekTimeouts": "Seek timeouts",
+    "rebufferCount": "Rebuffers", "rebufferSeconds": "Time rebuffering (s)",
+    "playerBufferAheadSeconds": "Player buffer ahead (s)",
+    "videoFramesReady": "Starfish ready events", "videoFramesDropped": "Starfish dropped frames",
+    "proxyRingMiB": "Converter input capacity (MiB)", "proxyConnections": "Range connections",
+    "proxyReadWaits": "Converter input waits", "proxyNetworkMbps": "Measured input (Mb/s)",
+    "proxyDemandMbps": "Estimated demand (Mb/s)", "proxyInputAheadSeconds": "Converter input ahead (s)",
+    "proxyTargetSeconds": "Converter input target (s)",
+}
 STATUS_OBJECTS = {"nowPlaying", "soundPath", "caps", "settings", "dolbyVisionLessons"}
 PLAYBACK_NUMBERS = {"fps", "audioChannels", "audioTrackIndex", "positionSeconds", "durationSeconds",
-                    "proxyRequests", "proxyCuts", "videoErrorCode"}
+                    "proxyRequests", "proxyCuts", "videoErrorCode"} | MEASUREMENTS.keys()
 
 
 def number(value):
@@ -173,7 +187,7 @@ def validate_status(status):
     if uptime is not None and (not number(uptime) or uptime < 0):
         raise ValueError("invalid uptime")
     for key, value in (status.get("nowPlaying") or {}).items():
-        if value is None or key not in PLAYBACK_FIELDS:
+        if value is None or (key not in PLAYBACK_FIELDS and key not in MEASUREMENTS):
             continue
         if key == "buffering":
             valid = isinstance(value, bool)
@@ -294,6 +308,9 @@ class Session:
         lines += ["## Now playing", ""]
         lines += ([f"- {label} — {shown(now.get(key))}" for key, label in PLAYBACK_FIELDS.items()]
                   if now else ["Playback is idle."])
+        if now:
+            lines += [f"- {label} — {shown(now[key])}" for key, label in MEASUREMENTS.items()
+                      if now.get(key) is not None]
         lines += ["", "## Dolby Vision summaries", ""]
         lines += [f"    {line}" for line in sorted(self.summaries)] or ["No playback summaries received yet."]
         with self.open("summary.tmp", "w") as file:
