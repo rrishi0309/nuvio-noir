@@ -205,6 +205,7 @@ static void cancellations(void) {
   switch_profile();
   assert(!profiles[profile]);
 }
+static int sawFullMask;
 static void manual_entry(void) {
   guide_settings();
   offline = 1;
@@ -217,6 +218,12 @@ static void manual_entry(void) {
   app_overlay->text("short");
   press(K_OK);
   assert(guide_key_input() && !guide_has_key());
+  char padding[GUIDE_KEY_CAP - sizeof "short" + 1];
+  memset(padding, 'x', sizeof padding - 1);
+  padding[sizeof padding - 1] = 0;
+  app_overlay->text(padding);
+  app_overlay->draw();
+  assert(sawFullMask);
   press(K_BACK);
   cleared();
   press(K_DOWN);
@@ -295,6 +302,11 @@ static void check_text(const char *s) {
 }
 float text_draw(const char *s, float x, float y, int px, int weight, uint32_t c, float tracking, float w, int align) {
   check_text(s);
+  if (guide_key_input() && strlen(G.draft) == GUIDE_KEY_CAP - 1) {
+    assert(!strstr(s, "short") && !strstr(s, "xxxxx"));
+    if (!strcmp(s, "••••••••••••••••••••  (255)"))
+      sawFullMask = 1;
+  }
   return 0;
 }
 int text_draw_wrapped(const char *s, float x, float y, float w, int lines, int px, int weight, uint32_t c,

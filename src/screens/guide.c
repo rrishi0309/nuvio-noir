@@ -356,10 +356,11 @@ static void draw(void) {
     text_draw_wrapped(description(), x, 134, 960, 5, 27, TEXT_READING, WHITE_A(218), 0, al, 37);
   if (G.page == INPUT) {
     char mask[80] = "";
-    size_t n = strlen(G.draft);
+    size_t n = strnlen(G.draft, sizeof G.draft - 1);
     for (size_t i = 0; i < n && i < 20; i++)
       strcat(mask, "•");
-    snprintf(mask + strlen(mask), 16, "  (%zu)", n);
+    size_t used = strlen(mask);
+    snprintf(mask + used, sizeof mask - used, "  (%zu)", n);
     gfx_rrect(60, 228, 960, 64, 14, WHITE_A(20));
     text_draw(mask, 540, 242, 28, 600, WHITE_A(250), 0, 930, ALIGN_CENTER);
     osk_draw(&G.osk, 124, 323, 832);
