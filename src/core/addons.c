@@ -1,6 +1,7 @@
 #include "core/addons.h"
 #include "core/stremio.h"
 #include "core/json.h"
+#include "core/subs.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -35,6 +36,27 @@ static void audio_track(const cJSON *track, char *out, size_t cap) {
   const char *channels = count == 8 ? "7.1" : count == 6 ? "5.1" : count == 2 ? "2.0" :
                          js_str(track, "channels", "");
   snprintf(out, cap, "%.24s %.16s %.8s", codec, immersive, channels);
+}
+static int mentions(const char *text, const char *word) {
+  size_t n = strlen(word);
+  for (; *text; text++)
+    if (!strncasecmp(text, word, n))
+      return 1;
+  return 0;
+}
+/* The player looks for an original, playable soundtrack in the selected
+   language. An AC-3 core can precede a better DD+ track in the same MKV. */
+static int companion_rank(const cJSON *track, const cJSON *primary, const char *label) {
+  const char *lang = js_str(track, "language", js_str(track, "lang", ""));
+  const char *want = js_str(primary, "language", js_str(primary, "lang", ""));
+  if ((*lang && *want && !subs_lang_match(lang, want)) || js_bool(track, "commentary", 0) ||
+      mentions(js_str(track, "title", ""), "commentary") || mentions(js_str(track, "name", ""), "commentary"))
+    return 0;
+  const char *codec = js_str(track, "codec", "");
+  if (!strcasecmp(codec, "EAC3") || !strcasecmp(codec, "E-AC-3") || !strcasecmp(codec, "E-AC3") ||
+      !strcasecmp(codec, "A_EAC3") || !strcasecmp(codec, "DD+") || !strcasecmp(codec, "DDP"))
+    return mentions(label, "Atmos") || mentions(label, "JOC") ? 3 : 2;
+  return !strcasecmp(codec, "AC3") || !strcasecmp(codec, "AC-3") || !strcasecmp(codec, "A_AC3");
 }
 /* A label such as "5.1 channels" is not a numeric Dolby Vision field. */
 static double dv_field(const cJSON *data, const char *key, double missing) {
@@ -80,17 +102,21 @@ static void media_fields(const cJSON *e, const cJSON *hints, Stream *out) {
   }
   audio_track(audio, out->audioTrack, sizeof out->audioTrack);
   const cJSON *track;
-  int n = 0;
+  int n = 0, best = 0;
+  out->companionTrack[0] = 0;
   cJSON_ArrayForEach(track, js_arr(media, "audioTracks")) {
     if (++n > 16)
       break;
     if (track == audio)
       continue;
-    const char *codec = js_str(track, "codec", "");
-    if (!strcasecmp(codec, "EAC3") || !strcasecmp(codec, "E-AC-3") || !strcasecmp(codec, "A_EAC3") ||
-        !strcasecmp(codec, "DD+") || !strcasecmp(codec, "AC3") || !strcasecmp(codec, "A_AC3")) {
-      audio_track(track, out->companionTrack, sizeof out->companionTrack);
-      break;
+    char label[sizeof out->companionTrack] = "";
+    audio_track(track, label, sizeof label);
+    int rank = companion_rank(track, audio, label);
+    if (rank > best) {
+      snprintf(out->companionTrack, sizeof out->companionTrack, "%s", label);
+      best = rank;
+      if (best == 3)
+        break;
     }
   }
 }

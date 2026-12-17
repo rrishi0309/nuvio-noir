@@ -107,4 +107,17 @@ The webOS CLI may warn about a missing `requiredACG` field. Noir keeps the base 
 
 On Ubuntu or macOS, install a C compiler, Python 3, SDL2 headers, libcurl and zlib. On macOS, use Homebrew SDL2 for the full suite. Make sure `sdl2-config` and `curl-config` are on your path, then run `SB_ASAN=1 bash tests/run-all.sh`.
 
+LG's [webOS TV Simulator](https://webostv.developer.lge.com/develop/tools/simulator-introduction) only runs web apps. Noir is a native ARM app. For a quick check of source selection, audio fallback and the in-player picker, run these offline tests from the project root.
+
+```bash
+(
+  export KEYS=/dev/null SB_ASAN=1
+  for test in streams/run fmtfacts/run best/rank best/early dts/sound webos-video/run; do
+    bash "tests/$test.sh" || exit 1
+  done
+)
+```
+
+After packaging, `ares-package -i "$IPK"` reads the app ID, architecture and version without installing anything. Use `ares-setup-device --list` to check for a paired TV. A physical TV and the intended sound output are still needed to verify Dolby Vision and Atmos.
+
 To format C code, use `tools/format.sh` with clang-format 19.1.7.

@@ -1,23 +1,43 @@
 {
-  "version": "0.6.1",
+  "version": "0.6.2",
   "items": [
     {
-      "icon": "g_dpad",
-      "title": "Keep your place on Home",
-      "text": "As you move down, new recommendations and addon updates no longer send you back to the banner."
+      "icon": "p_aud",
+      "title": "Check which files can play Atmos",
+      "text": "Sources drops the Atmos badge when audio needs AC-3 conversion. A separate DD+ Atmos track can keep it."
     },
     {
       "icon": "p_src",
-      "title": "Press Back twice to leave a video",
-      "text": "In a player menu or Sources, press Back once to go up one level. Press it again quickly to stop playback."
+      "title": "Compare similar 4K files",
+      "text": "Best for this TV now gives higher bitrates more weight when your connection can handle them. Press Yellow to sort by size."
     },
     {
-      "icon": "g_spark",
-      "title": "Starfish is on by default",
-      "text": "Noir tries Starfish first for compatible SDR MKVs. To use the usual LG player, turn off Starfish in Settings → Playback and reopen the video."
+      "icon": "g_bolt",
+      "title": "Look for “May buffer”",
+      "text": "Noir compares the file size and runtime with your last speed test to flag files that could pause during busy scenes."
     }
   ],
   "releases": [
+    {
+      "version": "0.6.1",
+      "items": [
+        {
+          "icon": "g_dpad",
+          "title": "Keep your place on Home",
+          "text": "As you move down, new recommendations and addon updates no longer send you back to the banner."
+        },
+        {
+          "icon": "p_src",
+          "title": "Press Back twice to leave a video",
+          "text": "In a player menu or Sources, press Back once to go up one level. Press it again quickly to stop playback."
+        },
+        {
+          "icon": "g_spark",
+          "title": "Starfish is on by default",
+          "text": "Noir tries Starfish first for compatible SDR MKVs. To use the usual LG player, turn off Starfish in Settings → Playback and reopen the video."
+        }
+      ]
+    },
     {
       "version": "0.6.0",
       "items": [

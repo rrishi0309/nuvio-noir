@@ -148,6 +148,12 @@ void sound_path_receiver(SoundPath *p, const char *payload) {
   }
   cJSON_Delete(j);
 }
+/* ARC can carry DD+ with Atmos. TrueHD passthrough is checked separately. */
+int sound_path_allows_atmos(const SoundPath *p) {
+  if (p->out == SOUND_OUT_LOCAL)
+    return !strcasecmp(p->rawOutput, "tv_speaker") || !strcasecmp(p->rawOutput, "dolbyAtmosFlexConnect");
+  return p->out >= SOUND_OUT_ARC && p->link != SOUND_LINK_INACTIVE && p->digital != SOUND_DIGITAL_PCM;
+}
 unsigned sound_path_caps(const SoundPath *p, int mode) {
   if (mode == SOUND_SPEAKERS || p->out == SOUND_OUT_LOCAL || p->digital == SOUND_DIGITAL_PCM ||
       p->link == SOUND_LINK_INACTIVE)

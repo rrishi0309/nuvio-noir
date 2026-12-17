@@ -336,6 +336,16 @@ static void dolby_lessons(void) {
 }
 
 static void dolby_addon_flow(void) {
+  for (int fast = 0; fast < 2; fast++) {
+    start(fast ? "500" : "180");
+    caps.maxRes = 2160;
+    caps.hdr = caps.dv = 1;
+    want_order("picture", "");
+    offer_as("Film 2160p HEVC BluRay REMUX HDR10 DD+ 5.1 42 GB", 0);
+    offer_as("Film 2160p HEVC BluRay REMUX HDR10 DD+ 5.1 72 GB", 1);
+    on_done(2, (void *)(uintptr_t)1);
+    assert(calls == 1 && strstr(lastTitle, fast ? "72 GB" : "42 GB"));
+  }
   start("300");
   caps.maxRes = 2160;
   caps.hdr = caps.dv = 1;

@@ -5,6 +5,7 @@
    source, size (with the running time: its bitrate), seeds. Debrid files are taken at the best quality the
    TV and the line carry, P2P streams need live peers. Picture mode also considers marked editions and upload dates. */
 #include "core/best.h"
+#include "core/fmtfacts.h"
 #include "core/playpolicy.h"
 #include "core/soundpath.h"
 #include "core/i18n.h"
@@ -500,7 +501,7 @@ void best_audio_of(const char *label, char *out, size_t cap) {
   snprintf(out, cap, "%s%s%s", a, ch[0] ? " " : "", ch);
 }
 /* the file size in MB from "29.26 GB", "700 MB", "1,4 GiB" */
-static double size_mb(const char *t, int decimal) {
+static double size_mb(const char *t) {
   for (const char *p = t; *p; p++) {
     if (!is_dig((unsigned char)*p))
       continue;
@@ -533,10 +534,7 @@ static double size_mb(const char *t, int decimal) {
     if (c)
       *c = '.';
     double v = atof(num);
-    /* Sorting compares label-only results with exact byte counts. Keep the scoring heuristic unchanged. */
-    if (decimal)
-      return v * (u[0] == 'g' ? (ul == 3 ? 1073.741824 : 1000) : (ul == 3 ? 1.048576 : 1));
-    return u[0] == 'g' ? v * 1024 : v;
+    return v * (u[0] == 'g' ? (ul == 3 ? 1073.741824 : 1000) : (ul == 3 ? 1.048576 : 1));
   }
   return 0;
 }
@@ -1152,11 +1150,12 @@ double best_size_mb(const Stream *s) {
     return s->size / 1e6;
   char label[2048];
   best_stream_info(s, label, sizeof label);
-  double mb = size_mb(label, 1);
+  double mb = size_mb(label);
   return isfinite(mb) && mb > 0 && mb <= 1e8 ? mb : 0;
 }
 
-static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestRate *o, int *resOut) {
+static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestRate *o,
+                const FmtFactsInput *setup) {
   char t[2048], l[2048];
   best_stream_info(s, t, sizeof t);
   best_fold_label(t, l, sizeof l);
@@ -1197,19 +1196,26 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   if (hd[0] && strcmp(hd, "SDR"))
     sc += c->hdr ? 12 : -10;
   int dv = !strncmp(hd, "DV", 2), hdrBase = fmt.hdrBase;
-  int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL, dm = best_dts_mode();
+  int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL;
+  int dm = setup ? setup->dtsMode : best_dts_mode();
   int thd = codec == SOUND_TRUEHD, truehdPass = sound_codec_passes(codec, c->pass);
-  int profile7 = fmt.dv7Hint;
-  int profile7Hdr = dv && thd && truehdPass && profile7;
-  if (profile7Hdr) {
-    dv = 0; /* The player uses the HDR10 base for profile 7 with TrueHD passthrough. */
+  FmtSource route = { 0 };
+  if (setup) {
+    route = fmtfacts_source_formats(s, &fmt, setup);
+    if (route.unplayable)
+      return 0;
+  }
+  int profile7Hdr = dv && thd && truehdPass && fmt.dv7Hint;
+  int fallbackHdr = profile7Hdr || (dv && setup && !route.dv && c->hdr && (hdrBase || fmt.dvProfile == 7));
+  if (fallbackHdr) {
+    dv = 0;
     hdrBase = 1;
   }
   int weak = dv && !c->dv && !hdrBase;
   int hdr10First =
       c->dv && c->hdr && best_dv_prefer(); /* (the setting: HDR10 streams stand where Dolby Vision ones did;
                                               only on a display that reports HDR10 too: else DV stays first) */
-  weak |= profile7Hdr && c->dv && !hdr10First;
+  weak |= fallbackHdr && c->dv && !hdr10First;
   if (dv)
     sc += c->dv ? (hdr10First ? 0 : 92) : (hdrBase ? -5 : -30); /* the TV's own Dolby Vision first; without it the HDR
                                                                    base plays */
@@ -1221,11 +1227,16 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   int dd = !dts && !thd &&
            ((!strcmp(a0, "EAC3") && c->noeac3) ||
             (!strcmp(a0, "AC3") && c->noac3)); /* Dolby Digital (Plus) on a device without it (some Android ones) */
+  int alternate = (thd && !truehd) || (dts && !cdts);
+  int companion = alternate && fmt.companion[0];
+  int nativePlus = companion && sound_codec(fmt.companion) == SOUND_EAC3 && !c->noeac3;
   int mute =
       ((dts && !cdts && dm != 1) || (thd && !truehd) || dd) &&
       !fmt.otherAudio; /* nothing else named: the sound is the one this TV can't decode (DTS set to Convert: it will be) */
   if ((dts && cdts) || (thd && truehd))
     sc += 16; /* the TV decodes the special track: the best sound it can give */
+  else if (nativePlus)
+    sc += 12;
   else if (dts || thd || dd) {
     sc -= 45; /* the file's other tracks have to stand in */
     weak = 1;
@@ -1237,26 +1248,33 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     sc += 8;
   else if (!strcmp(a0, "Opus") || !strcmp(a0, "FLAC"))
     sc -= 15;
+  /* Reward Atmos on the track this route can use, including an original DD+
+     companion. A TrueHD label alone earns nothing on a conversion path. */
   char fallback[32] = "";
-  if (thd && atm && !truehd) {
-    snprintf(fallback, sizeof fallback, "%s", fmt.companion[0] ? fmt.companion : best_converted_audio(au));
-    sc += strstr(fallback, "Atmos") && !c->noeac3 ? 34 : -18;
-  } else if (atm && codec == SOUND_EAC3 && !c->noeac3) {
+  if (companion || (thd && !truehd && atm && !fmt.otherAudio))
+    snprintf(fallback, sizeof fallback, "%s", companion ? fmt.companion : best_converted_audio(au));
+  int atmos = setup ? route.atmos : companion ? strstr(fallback, "Atmos") != NULL : atm;
+  if (atmos && !c->noeac3 && (companion || codec == SOUND_EAC3))
     sc += 34;
-  } else if (atm && thd) {
-    sc += (c->pass & SOUND_PASS_TRUEHD) ? 52 : -18;
-  }
+  else if (atmos && thd && truehdPass)
+    sc += 52;
+  else if (atm && thd && !truehdPass && !companion)
+    sc -= 18;
   if (!strcmp(fmt.codec, "AV1") && !c->av1) {
     sc -= 200; /* nothing to fall back to: the picture won't decode */
     weak = 1;
   }
   sc += lang_score(t, l); /* the user's languages (settings) */
-  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t, 0);
+  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t);
   if (!isfinite(mb) || mb < 0 || mb > 1e8)
     mb = 0; /* a size no file has (a label's "99999999999 GB" too): none */
   double need = mb > 0 ? mb * 8 / (dur * 60) : by_res(rr, 22, 12, 8, 4, 2);
-  if (mb > 0)
-    sc += fmin(18, need / by_res(rr, 20, 10, 6, 3, 1.5) * 8); /* more bitrate for the same picture: better */
+  if (mb > 0) {
+    /* File bitrate includes audio and extras. Give it diminishing weight, with
+       the same 8 points at the reference rate and no flat cutoff for remuxes. */
+    double reference = by_res(rr, 20, 10, 6, 3, 1.5);
+    sc += 24 * need / (2 * reference + need);
+  }
   double line = mbps ? mbps : (p2p ? 40 : 100),
          cap = p2p ? fmin(line, sd > 0 ? 2 + sd * 1.5 : 4) : line; /* a swarm gives roughly 1.5 Mbps a seed */
   sc +=
@@ -1278,14 +1296,14 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   o->edition = best_edition(s);
   o->place = 0;
   o->cache = cache;
-  if (resOut)
-    *resOut = r;
   /* the summary: "4K  ·  DV HDR10  ·  EAC3 Atmos 5.1  ·  29.3 GB  ·  484 seeds" */
   char parts[5][48];
   int np = 0;
   if (*rl)
     snprintf(parts[np++], 48, "%s", rl);
-  if (hd[0]) {
+  if (fallbackHdr)
+    snprintf(parts[np++], 48, "HDR10");
+  else if (hd[0]) {
     char h2[32];
     size_t k = 0;
     for (const char *p = hd; *p && k + 1 < sizeof h2;) {
@@ -1298,16 +1316,25 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     h2[k] = 0;
     snprintf(parts[np++], 48, "%s", h2);
   }
+  if (setup && !atmos) {
+    char *at = strstr(fallback, " Atmos");
+    if (at)
+      memmove(at, at + 6, strlen(at + 6) + 1);
+    at = strstr(fmt.audio, " Atmos");
+    if (at)
+      memmove(at, at + 6, strlen(at + 6) + 1);
+    else if (!strncmp(fmt.audio, "Atmos", 5))
+      fmt.audio[0] = 0;
+  }
   if (fallback[0]) {
     int ac3 = !strncmp(fallback, "AC3", 3);
     snprintf(parts[np++], 48, "%s%s", ac3 ? "DD" : "DD+", fallback + (ac3 ? 3 : 4));
   } else if (au[0])
     snprintf(parts[np++], 48, "%s", au);
   if (mb) {
-    double unit = s->size > 0 && s->size < 1e14 ? 1000 : 1024;
-    if (mb >= unit) {
+    if (mb >= 1000) {
       char f[64];
-      to_fixed1(mb / unit, f, sizeof f);
+      to_fixed1(mb / 1000, f, sizeof f);
       snprintf(parts[np++], 48, "%.40s GB", f);
     } else
       snprintf(parts[np++], 48, "%.0f MB", floor(mb + 0.5));
@@ -1586,7 +1613,7 @@ static int better_by(const BestRate *candidate, const BestRate *best, const Best
   return !ord || ord->picture || !ord->n ? better_rate(candidate, best, ord) : better_ord(candidate, best, ord);
 }
 static const Stream *pick_ord(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps,
-                              BestRate *out, const BestOrder *ord) {
+                              BestRate *out, const BestOrder *ord, const FmtFactsInput *setup) {
   if (!c) {
     c = best_caps();
     if (!c)
@@ -1601,7 +1628,7 @@ static const Stream *pick_ord(const Stream *const *list, int n, double durMin, c
   curOrd = ord;
   for (int i = 0; i < n; i++)
     if (list[i] && list[i]->url[0] && !(ord && ord->stype == 1 && is_p2p(list[i])) &&
-        rate(list[i], c, mbps, durMin, &candidate, NULL) && better_by(&candidate, &best, ord))
+        rate(list[i], c, mbps, durMin, &candidate, setup) && better_by(&candidate, &best, ord))
       best = candidate;
   curOrd = wasOrd;
   if (best.s && out)
@@ -1609,13 +1636,27 @@ static const Stream *pick_ord(const Stream *const *list, int n, double durMin, c
   return best.s;
 }
 const Stream *best_pick(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out) {
-  return pick_ord(list, n, durMin, c, mbps, out, NULL);
+  return pick_ord(list, n, durMin, c, mbps, out, NULL, NULL);
 }
 const Stream *best_pick_o(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out,
                           const BestLangs *langs, const BestOrder *ord) {
   const BestLangs *was = curLangs;
   curLangs = langs;
-  const Stream *s = pick_ord(list, n, durMin, c, mbps, out, ord);
+  const Stream *s = pick_ord(list, n, durMin, c, mbps, out, ord, NULL);
+  curLangs = was;
+  return s;
+}
+/* Use the same route-aware comparison for the pinned row, warm badges and
+   autoplay. A separate Dolby shortlist used to override resolution and custom
+   priorities, and could yield different picks when replies were grouped. */
+const Stream *best_pick_for_setup(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs) {
+  BestOrder order;
+  best_order_load(&order);
+  TvCaps panel = in->caps ? *in->caps : FALLBACK;
+  panel.pass = in->pass;
+  const BestLangs *was = curLangs;
+  curLangs = langs;
+  const Stream *s = pick_ord(list, n, in->durMin, &panel, in->mbps, NULL, &order, in);
   curLangs = was;
   return s;
 }
@@ -2199,7 +2240,7 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
   char b[2048];
   snprintf(b, sizeof b, "%s", l);
   blank(b, "._-[]()");
-  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t, 0);
+  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t);
   o->sizeMB = isfinite(mb) && mb > 0 && mb <= 1e8 ? mb : 0;
   o->seeds = seeds_of(t);
   /* the audio languages named, the user's first (those only as subtitles are left out by langs_named) */
@@ -2978,6 +3019,7 @@ static struct {
   int n, cap;
   int graceScanned, ranked, winner, skipRevision;
   TvCaps rankCaps;
+  int rankNoAtmos;
   double rankMbps;
   BestRate rank;
   int (*prefer)(const Stream *s);
@@ -3102,12 +3144,16 @@ static void decide(int force) {
       curOrd = savedOrd;
       return;
     }
-    if (!c)
-      c = &FALLBACK;
-    if (F.ranked && (F.rankMbps != mbps || memcmp(&F.rankCaps, c, sizeof *c) || F.skipRevision != nSkipped))
+    FmtFactsInput setup = fmtfacts_setup(F.dur, F.langs.pri);
+    TvCaps panel = c ? *c : FALLBACK;
+    panel.pass = setup.pass;
+    c = &panel;
+    if (F.ranked && (F.rankMbps != mbps || memcmp(&F.rankCaps, c, sizeof *c) ||
+                     F.rankNoAtmos != setup.noAtmos || F.skipRevision != nSkipped))
       F.ranked = 0;
     if (!F.ranked) {
       F.rankCaps = *c;
+      F.rankNoAtmos = setup.noAtmos;
       F.rankMbps = mbps;
       F.skipRevision = nSkipped;
       F.winner = -1;
@@ -3119,7 +3165,7 @@ static void decide(int force) {
     for (; F.ranked < F.n; F.ranked++) {
       const Stream *s = &F.all[F.ranked];
       BestRate candidate;
-      if (s->url[0] && first_usable_and_fresh(s) && rate(s, c, mbps, F.dur, &candidate, NULL)) {
+      if (s->url[0] && first_usable_and_fresh(s) && rate(s, c, mbps, F.dur, &candidate, &setup)) {
         candidate.place = F.ranked < F.placeCap ? F.place[F.ranked] : 0;
         if (candidate.tier == 0 || candidate.tier == 1)
           F.hasLang = 1;

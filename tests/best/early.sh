@@ -3,7 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; mkdir -p "$ROOT/build"
 cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -Wall -Wextra -Wno-unused-parameter -O1 -g ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
-  "$ROOT/tests/best/early_test.c" "$ROOT/src/core/best.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" -lm -o "$ROOT/build/early_test"
+  "$ROOT/tests/best/early_test.c" "$ROOT/src/core/best.c" "$ROOT/src/core/fmtfacts.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" -lm -o "$ROOT/build/early_test"
 "$ROOT/build/early_test"
 # Link the production autoplay callbacks and discard unrelated app entry points.
 # player.c pulls in the GL headers: the Mac's own OpenGL there, GLES2 (as on the TV) elsewhere.
@@ -14,7 +14,7 @@ esac
 sdl_include="$(sdl2-config --prefix)/include"
 cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" -I"$sdl_include" \
-  ${gl_es} "$ROOT/tests/best/early_flow_test.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$ROOT/build/early_flow_test"
+  ${gl_es} "$ROOT/tests/best/early_flow_test.c" "$ROOT/src/core/fmtfacts.c" "$ROOT/src/core/soundpath.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$ROOT/build/early_flow_test"
 "$ROOT/build/early_flow_test"
 cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -ffunction-sections -fdata-sections \
   ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \

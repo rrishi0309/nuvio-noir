@@ -25,24 +25,30 @@ typedef struct {
   const char *playedRange, *convertedAudio;
   int observed; /* set by fmtfacts_set_playback() */
 } FmtFactsInput;
+/* Highlight a listed format unless the selected route rules it out.
+   A highlight is a candidate, not confirmation from the decoder. */
+typedef struct {
+  int dv, atmos, losesAtmos, unplayable;
+} FmtSource;
 typedef struct {
   FmtChip res, range, audio, video; /* video is for codec warnings and Info, empty when unlabelled */
   char size[24], bitrate[24], service[24], release[256], addon[96], why[128];
   char source[12], codec[8], languages[40];
   char labelRange[48], labelAudio[32]; /* formats named by the addon */
-  int out, needsDownload, instant;
+  int out, needsDownload, instant, mayBuffer;
   int dvHere, atmosHere, observed;
+  FmtSource highlight;
 } FmtFacts;
 
 /* Keep the observations with the stream/selected track. Reset with AUTO, -1, NULL, NULL.
    range is the TV's HDR name, audio the converter output (e.g. "AC3 5.1"); strings live through fmtfacts(). */
 void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio);
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out);
+FmtSource fmtfacts_source_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in);
 void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap);
 /* Source rows also show named formats while a playback route is unknown. */
 void fmtfacts_source_badges(const FmtFacts *f, char *out, size_t cap);
-const Stream *fmtfacts_pick(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
-                           int preferDvAtmos);
+const Stream *best_pick_for_setup(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs);
 
 #ifndef SB_BEST_PURE
 FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang);

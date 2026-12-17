@@ -4,6 +4,7 @@
 #define SB_WINDOWED 0 /* target.h: 1 on a desktop window */
 #endif
 #include "screens/streams.h"
+#include "screens/player.h"
 #include "screens/source_label.h"
 #include <SDL2/SDL.h>
 #include "screens/sheet.h"
@@ -79,6 +80,7 @@ typedef struct {
 static struct {
   StreamPick pick; /* while choosing over live video, use the player's position-preserving switch */
   int playing;
+  FmtFactsInput playback;
   int open, zone; /* 0 list, 1 addons, 2 watched, 3 sort/edition/format, 4 quick filters */
   Tween x,
       op; /* the panel's slide and fade: an even ease-out (the quick-tween curve put it all in the first two frames) */
@@ -117,7 +119,7 @@ static struct {
   double enterAt; /* the rows rise in one after another from here (opening, a new filter) */
   const Stream *seen[MAXITEMS];
   int nseen;
-  char bestSum[192], resumeSum[192], setup[240], bestName[256], resumeName[256];
+  char setup[240], bestName[256], resumeName[256];
   int bestShown;
   /* the tabs: the focus highlight and the current tab's underline glide from tab to tab (in the row's own x) */
   FPill chipPill;
@@ -128,7 +130,7 @@ static struct {
   int holding;
   double holdAt;
   int info, infoKind;
-  char infoSum[192];
+  char infoSum[220];
   Tween infoK;
   QT infoY;
   float infoH, infoW, infoFrom[4], infoTo[4];
@@ -253,6 +255,7 @@ static void group_quality(int n, double *arrived) {
     arrived[j] = at;
   }
 }
+static unsigned char filter_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in);
 static void rebuild(void) {
   const Stream *sel = S.idx < S.n ? S.items[S.idx] : NULL;
   int selKind = S.idx < S.n ? S.kind[S.idx] : 0;
@@ -273,13 +276,32 @@ static void rebuild(void) {
      under their tabs, #18) */
   int take[MAXG], available[MAXG], offset[MAXG];
   unsigned char duplicate[STREAMS_MAX_KEPT + 1] = { 0 };
+  unsigned char availableFormats[STREAMS_MAX_KEPT + 1];
+  /* Keep the provider cache independent of the playing track. A filtered
+     view can replace the Now playing row with the same file under its addon. */
+  S.playback = (FmtFactsInput){ 0 };
+#if SB_WEBOS || SB_STREAMS_TEST
+  if (S.playing && S.groups[0].n) {
+    S.playback = fmtfacts_setup(best_runtime(sb_meta_cached(S.type, S.id)), S.langs.pri);
+    S.playback.title = S.title;
+    player_source_playback(&S.playback);
+  }
+#endif
   const Stream *releases[STREAMS_MAX_KEPT + 1];
   int nr = 0;
   const Stream *keep = selKind != R_RESUME ? sel : NULL;
   for (int g = 0; g < S.ng; g++) {
     offset[g] = nr;
-    for (int i = 0; i < S.groups[g].n; i++)
-      releases[nr++] = S.groups[g].resume ? NULL : &S.groups[g].items[i];
+    for (int i = 0; i < S.groups[g].n; i++) {
+      const Stream *s = S.groups[g].resume ? NULL : &S.groups[g].items[i];
+      availableFormats[nr] = S.groups[g].formats[i];
+      if (s && S.playback.observed && same_route(s, &S.groups[0].items[0])) {
+        StreamFormat fmt;
+        best_stream_format(s, &fmt);
+        availableFormats[nr] = filter_formats(s, &fmt, &S.playback);
+      }
+      releases[nr++] = s;
+    }
   }
   best_stream_duplicates(releases, nr, duplicate);
   /* A later provider may return a cached route to the same file. Leave that
@@ -333,7 +355,7 @@ static void rebuild(void) {
       if ((group->flags[j] & S.quick) != S.quick)
         continue;
       for (int f = 0; f < 4; f++)
-        if ((group->formats[j] & f) == f) {
+        if ((availableFormats[i] & f) == f) {
           tags[f] |= group->editions[j];
           formats |= 1u << f;
         }
@@ -360,7 +382,7 @@ static void rebuild(void) {
         continue;
       }
       if ((S.edition && !(group->editions[j] & edition_bit(S.edition))) ||
-          (group->formats[j] & S.format) != S.format || (S.pick && !releases[i]->url[0]))
+          (availableFormats[i] & S.format) != S.format || (S.pick && !releases[i]->url[0]))
         duplicate[i] = 1;
       unsigned flags = group->flags[j];
       if (!duplicate[i] && (S.filter < 0 || g == S.filter)) {
@@ -482,7 +504,7 @@ static void rebuild(void) {
         int k = 0;
         for (int i = 0; i < G->n && k < 40; i++)
           one[k++] = &G->items[i];
-        G->best = fmtfacts_pick(one, k, &in, &S.langs, !best_dv_prefer());
+        G->best = best_pick_for_setup(one, k, &in, &S.langs);
         G->bestPass = in.pass;
         G->bestOk = 1, G->bestDur = dur, G->bestMbps = mbps, G->bestCapsOn = cp != NULL, G->bestCaps = caps;
       }
@@ -493,15 +515,14 @@ static void rebuild(void) {
         for (int i = 0; i < G->n; i++)
           if (!duplicate[offset[g] + i])
             one[k++] = &G->items[i];
-        pick = fmtfacts_pick(one, k, &in, &S.langs, !best_dv_prefer());
+        pick = best_pick_for_setup(one, k, &in, &S.langs);
       }
       if (pick) {
         provider[m] = g;
         list[m++] = pick;
       }
     }
-    BestRate r;
-    const Stream *b = fmtfacts_pick(list, m, &in, &S.langs, !best_dv_prefer());
+    const Stream *b = best_pick_for_setup(list, m, &in, &S.langs);
     if (b && !(S.playing && S.groups[0].n && same_route(b, &S.groups[0].items[0]))) {
       int at = S.playing && S.kind[0] == R_RESUME ? 1 : 0;
       memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items);
@@ -516,8 +537,6 @@ static void rebuild(void) {
       nw[at] = S.bestShown || was_seen(b) ? 0 : now;
       S.bestShown = 1;
       n++;
-      if (best_rate(b, cp, mbps, dur, &r))
-        snprintf(S.bestSum, sizeof S.bestSum, "%s", r.sum);
     }
   }
   /* A pinned recommendation already represents its file. Keep the provider view complete. */
@@ -625,6 +644,10 @@ static int src_add(Group *g, const Stream *arr, int n) {
   }
   return 1;
 }
+static unsigned char filter_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in) {
+  FmtSource f = fmtfacts_source_formats(s, fmt, in);
+  return (f.dv ? FILTER_DV : 0) | (f.atmos ? FILTER_ATMOS : 0);
+}
 static void derive(int gIdx) {
   Group *g = &S.groups[gIdx];
   int lim = S.per + (gIdx <= S.extra), ord[SRC_MAX], m = 0;
@@ -644,14 +667,14 @@ static void derive(int gIdx) {
     ord[j] = i;
   }
   int k = m < lim ? m : lim;
+  FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
   if (k && k < m && S.sort != SORT_ADDON) {
     const Stream *all[SRC_MAX];
     int na = 0;
     for (int i = 0; i < g->nsrc; i++)
       if (g->tier[i] != BEST_TIER_HIDDEN)
         all[na++] = &g->src[i];
-    FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
-    const Stream *b = fmtfacts_pick(all, na, &in, &S.langs, !best_dv_prefer());
+    const Stream *b = best_pick_for_setup(all, na, &in, &S.langs);
     int bi = b ? (int)(b - g->src) : -1, kept = 0;
     for (int i = 0; i < k; i++)
       if (ord[i] == bi)
@@ -672,8 +695,7 @@ static void derive(int gIdx) {
     g->flags[i] = (!strcmp(fmt.res, "4K") ? Q_4K : !strcmp(fmt.res, "1080p") ? Q_HD : 0) |
                   (best_stream_cache(&g->items[i], NULL, 0) == STREAM_CACHE_READY ? Q_CACHED : 0) |
                   (S.langs.pri[0] && g->tier[ord[i]] == 0 ? Q_LANG : 0);
-    g->formats[i] = (!strncmp(fmt.hdr, "DV", 2) ? FILTER_DV : 0) |
-                    (strstr(fmt.audio, "Atmos") ? FILTER_ATMOS : 0);
+    g->formats[i] = filter_formats(&g->items[i], &fmt, &in);
   }
   g->n = k;
   g->bestOk = 0;
@@ -684,6 +706,30 @@ static void derive(int gIdx) {
       fprintf(stderr, "[langlog] %s row %d: tier %d, sent #%d of %d | %.90s\n", g->name, i, g->tier[ord[i]],
               g->sord[ord[i]], g->nsrc, t);
     }
+}
+/* Reuse the replies when the viewer changes speakers or playback settings. Only
+   a clipped provider needs to reconsider which files to keep. */
+static void refresh_formats(void) {
+#if SB_WEBOS
+  S.soundRevision = best_sound_path()->revision;
+#endif
+  FmtFactsInput in = fmtfacts_setup(0, NULL);
+  focus_save();
+  for (int g = 0; g < S.ng; g++) {
+    Group *group = &S.groups[g];
+    if (group->resume)
+      continue;
+    group->bestOk = 0;
+    if (group->nsrc > group->n) {
+      derive(g);
+      continue;
+    }
+    for (int i = 0; i < group->n; i++) {
+      StreamFormat fmt;
+      best_stream_format(&group->items[i], &fmt);
+      group->formats[i] = filter_formats(&group->items[i], &fmt, &in);
+    }
+  }
 }
 /* the languages for this title, again (the settings, or its original language came in): 1 when the rows changed */
 static int langs_refresh(void) {
@@ -773,10 +819,6 @@ static int resume_load(Stream *r) {
   S.resumeVer = sb_resume_version();
   if (!sb_resume_stream(S.id, S.vid, r))
     return 0;
-  BestRate br;
-  memset(&br, 0, sizeof br);
-  best_rate(r, NULL, -1, 100, &br);
-  snprintf(S.resumeSum, sizeof S.resumeSum, "%s", br.sum);
   snprintf(r->name, sizeof r->name, "%s", T("Resume last stream"));
   return 1;
 }
@@ -885,10 +927,10 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   /* minimised and reopened: keep the results (and the focus) instead of asking every addon again */
   unsigned scope = store_stream_scope();
   if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
-    for (int g = 0; g < S.ng; g++)
-      S.groups[g].bestOk = 0; /* (what the TV plays or the settings may have changed since: scored again) */
     if (langs_refresh())
       count_redo();
+    else
+      refresh_formats();
     /* Always open the player picker on the actual file, even after a filtered selection. */
     if (pick) {
       S.n = S.idx = S.chipIdx = S.edition = S.format = S.control = S.quick = S.fixOn = 0;
@@ -903,7 +945,6 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
     }
     focus_save();
     S.groups[0].n = 0;
-    S.resumeSum[0] = 0;
     Stream saved;
     if (S.playing || resume_load(&saved)) {
       add(S.playing ? playing : &saved, 1, 0, T("Last used"), 1);
@@ -955,7 +996,6 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   qt_set(&S.chipsX, 0);
   qt_set(&S.listY, 0);
   Stream r;
-  S.resumeSum[0] = 0;
   if (S.playing || resume_load(&r)) {
     add(S.playing ? playing : &r, 1, 0, T("Last used"), 1);
   } else
@@ -1065,6 +1105,7 @@ static float info_measure(const Stream *s, float w) {
   }
   return h;
 }
+static void layout(void);
 static void info_open(void);
 /* a desktop's right button on the best or resume row: its details, as holding OK does */
 static int sheet_menu(void) {
@@ -1081,8 +1122,8 @@ static void info_open(void) {
   S.infoCopy = *s;
   S.infoS = &S.infoCopy;
   S.infoKind = playing_row(S.idx) ? R_RESUME : S.kind[S.idx];
-  snprintf(S.infoSum, sizeof S.infoSum, "%s",
-           S.infoKind == R_PLAIN ? "" : S.infoKind == R_RESUME ? S.resumeSum : S.bestSum);
+  layout();
+  snprintf(S.infoSum, sizeof S.infoSum, "%s", S.rows[S.idx].badges);
   S.info = 1;
   qt_set(&S.infoY, 0);
   /* its width: the widest line, between a minimum and the sheet's content; its height: the words, within the screen's
@@ -1611,7 +1652,7 @@ static float head_h(void) {
 static const char *format_tag(const SourceLabel *r) {
   if (!r->atmos)
     return r->dv ? "Dolby Vision" : "";
-  /* These badges describe the listing. Only the playing track can get a TV report. */
+  /* The file label indicates a candidate. Only the audio tray confirms it. */
   static char tag[96];
   snprintf(tag, sizeof tag, "%s · %s", T("File"), r->dv ? "Dolby Vision · Atmos" : "Dolby Atmos");
   return tag;
@@ -1649,23 +1690,14 @@ static void row_prefixes(SourceLabel *row, int uploadDay) {
     prepend_label(row->caption, sizeof row->caption, date);
   }
 }
-#if SB_WEBOS || SB_STREAMS_TEST
-static int loses_atmos(const SourceLabel *row, const Stream *s, const FmtFactsInput *in) {
-  if (!row->atmos || (in->pass & SOUND_PASS_TRUEHD) || (in->caps && in->caps->truehd) ||
-      in->noConverter || !*s->url || strcasestr(s->url, ".m3u8"))
-    return 0;
-  StreamFormat format;
-  best_stream_format(s, &format);
-  return sound_codec(format.audio) == SOUND_TRUEHD && !format.otherAudio && !format.companion[0];
-}
-#endif
 static void layout(void) {
   if (S.laid)
     return;
   S.laid = 1;
   float y = 0;
   int lastQuality = -2;
-  FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
+  /* Only quote a bitrate or warn about buffering when we have a runtime. */
+  FmtFactsInput in = fmtfacts_setup(best_runtime(sb_meta_cached(S.type, S.id)), S.langs.pri);
   in.title = S.title;
   const char *sound = T("Sound output unknown");
 #if SB_WEBOS
@@ -1691,9 +1723,10 @@ static void layout(void) {
     }
     lastQuality = S.quality[i];
     SourceLabel *row = &S.rows[i];
-    source_label(row, S.items[i], &in, S.kind[i] != R_PLAIN);
-#if SB_WEBOS
-    if (loses_atmos(row, S.items[i], &in))
+    const FmtFactsInput *setup = S.playback.observed && playing_row(i) ? &S.playback : &in;
+    source_label(row, S.items[i], setup, S.kind[i] != R_PLAIN);
+#if SB_WEBOS || SB_STREAMS_TEST
+    if (row->losesAtmos)
       prepend_label(row->badges, sizeof row->badges, T("AC-3 conversion removes Atmos"));
 #endif
     if (S.kind[i] == R_BEST) {
@@ -1704,6 +1737,8 @@ static void layout(void) {
       snprintf(row->name, sizeof row->name, "%s", T(S.playing ? "Now playing" : "Resume"));
     }
     row_prefixes(row, S.sort == SORT_NEW ? S.items[i]->uploadDay : 0);
+    if (row->mayBuffer)
+      prepend_label(row->caption, sizeof row->caption, T("May buffer"));
     const char *nm = row->name;
     const char *ds = row_desc(i);
     int ico = S.kind[i] != R_PLAIN;
@@ -1738,15 +1773,7 @@ static void tick(float dt) {
   sglass_tick(&S.glass, dt);
 #if SB_WEBOS
   if (S.open && S.soundRevision != best_sound_path()->revision) {
-    S.soundRevision = best_sound_path()->revision;
-    /* The recommended file can also be the one retained at the provider cap. */
-    focus_save();
-    for (int g = 0; g < S.ng; g++) {
-      Group *group = &S.groups[g];
-      group->bestOk = 0;
-      if (!group->resume && group->nsrc > group->n)
-        derive(g);
-    }
+    refresh_formats();
     rebuild();
   }
 #endif
@@ -2026,7 +2053,8 @@ static void inspector(int rtl) {
           gfx_rect(edge, y + 26, 1, 74, WHITE_A(48));
         float tx = edge + (rtl ? -25 : 25);
         text_draw(labels[j], tx, y + 22, 22, 500, WHITE_A(187), 0, part - 42, al);
-        text_draw(values[j], tx, y + 57, 30, 650, WHITE_A(255), -.25f, part - 42, al);
+        text_draw(values[j], tx, y + 57, 30, 650, j == 2 && r->mayBuffer ? RGB(255, 199, 114) : WHITE_A(255),
+                  -.25f, part - 42, al);
       }
       y += 161;
     }

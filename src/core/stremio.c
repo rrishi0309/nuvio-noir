@@ -4060,7 +4060,6 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
   const Stream *picks[PREFETCH_STREAMS];
   Stream best[PREFETCH_STREAMS];
   FmtFactsInput in = fmtfacts_setup(durMin, langs->pri);
-  const int prefer = !best_dv_prefer();
   int n = 0;
   Stream *items = calloc(40, sizeof *items);
   if (!items)
@@ -4071,7 +4070,7 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
     int count = display_streams(arr, own || !arr ? "" : warmStreams.group[i]->addon, items, 40, 0, 1, 0);
     for (int j = 0; j < count; j++)
       list[j] = &items[j];
-    const Stream *pick = fmtfacts_pick(list, count, &in, langs, prefer);
+    const Stream *pick = best_pick_for_setup(list, count, &in, langs);
     if (pick) {
       best[n] = *pick;
       picks[n] = &best[n];
@@ -4079,7 +4078,7 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
     }
   }
   free(items);
-  const Stream *pick = fmtfacts_pick(picks, n, &in, langs, prefer);
+  const Stream *pick = best_pick_for_setup(picks, n, &in, langs);
   if (pick) {
     FmtFacts f;
     fmtfacts(pick, &in, &f);

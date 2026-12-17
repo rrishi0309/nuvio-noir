@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.2](docs/releases/0.6.2.md)
+
+- The Dolby badges and Red button filters now account for AC-3 conversion, HDR10 fallback and changes to your sound output.
+- Sources checks for a separate DD+ Atmos track even when an addon lists plain AC-3 first.
+- Picture ranking favours higher bitrates among similar files that fit your connection. **May buffer** flags files with little room for bitrate peaks.
+
 ## [0.6.1](docs/releases/0.6.1.md)
 
 - Home keeps the selected shelf in view when recommendations or addon catalogues refresh.

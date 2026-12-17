@@ -24,6 +24,7 @@ const char *sound_output_label(const SoundPath *p);
 const char *sound_reported_output(const SoundPath *p);
 const char *sound_digital_label(const SoundPath *p);
 const char *sound_earc_label(const SoundPath *p);
+int sound_path_allows_atmos(const SoundPath *p);
 unsigned sound_path_caps(const SoundPath *p, int mode);
 int sound_codec(const char *codec);
 int sound_codec_passes(int codec, unsigned caps);

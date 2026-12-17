@@ -3074,6 +3074,23 @@ static VidTrack audio_current_report(void) {
   }
   return report;
 }
+/* The picker can be opened after a track switch or a decoder fallback.
+   Only the running source gets these observations. All strings are static. */
+void player_source_playback(FmtFactsInput *in) {
+  if (!P.live || P.dts.conv == 1)
+    return;
+  char hdr[32] = "";
+  video_hdr(hdr, sizeof hdr);
+  const char *range = dv_range_label(hdr);
+  VidTrack report = audio_current_report();
+  SoundImmersive kind = sound_immersive(report.immersive);
+  int converted = P.dts.conv == 2 && !P.dts.copyA;
+  const char *audio = !converted ? NULL : P.dts.outCh == 6 ? "AC3 5.1" : P.dts.outCh == 2 ? "AC3 2.0" : "AC3";
+  int immersive = converted ? 0 : kind == SOUND_IMMERSIVE_ATMOS ? 1 :
+                  kind == SOUND_IMMERSIVE_NONE && P.liveT0 && now_() - P.liveT0 >= 5 ? 0 : -1;
+  fmtfacts_set_playback(in, P.dts.conv == 2 ? FMT_ROUTE_LOCAL : FMT_ROUTE_DIRECT, immersive,
+                        *range ? range : NULL, audio);
+}
 #endif
 static VidTrack audio_playing_report(void) {
   VidTrack report = { 0 };
