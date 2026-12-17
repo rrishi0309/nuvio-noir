@@ -7,7 +7,7 @@
 
 static Counts *counts;
 static const char *address = "https://test/film.mkv?token=PRIVATE";
-static int enabled, nativeLoads, nativeStart, nativeAudio, nativeText;
+static int disabled, nativeLoads, nativeStart, nativeAudio, nativeText;
 static char nativeUrl[256];
 static atomic_int busyNetwork, holdNetwork, networkReads, badRange;
 static atomic_uint advance;
@@ -24,7 +24,7 @@ void SDL_free(void *p) {
   free(p);
 }
 const char *store_get(const char *k, const char *def) {
-  return enabled && !strcmp(k, "starfishPlayback") ? "true" : def;
+  return disabled && !strcmp(k, "starfishPlayback") ? "false" : def;
 }
 unsigned long plat_luna_subscribe(const char *uri, const char *payload, PlatLunaCb cb, void *ud) {
   return 0;
@@ -118,10 +118,11 @@ static void loaded(void) {
   video_pump();
 }
 static void native(void) {
+  disabled = 1;
   video_starfish_candidate();
   video_load(address);
   assert(nativeLoads == 1 && !video_starfish_active());
-  enabled = 1;
+  disabled = 0;
   video_load(address); /* one-shot eligibility */
   video_starfish_candidate();
   video_load("https://user:pass@test/file.mkv");

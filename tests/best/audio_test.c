@@ -423,7 +423,38 @@ static void skip_v4(void) {
   warmSkipGen = 11;
   assert(warm_skip_slot(45) == 1 && warm_skip_slot(41) < 0);
 }
+static void remote_back(void) {
+  memset(&P, 0, sizeof P);
+  playback = 10;
+  assert(!double_back(K_BACK, 1, 0));
+  assert(!double_back(K_BACK, 0, 0));
+  playback += .4;
+  assert(double_back(K_BACK, 1, 0));
+  assert(!double_back(K_BACK, 0, 0));
+  assert(!double_back(K_BACK, 1, 0));
+  assert(!double_back(K_BACK, 1, 1)); /* a hold is not another tap */
+  assert(!double_back(K_BACK, 0, 0));
+  assert(!double_back(K_BACK, 1, 0));
+  assert(!double_back(K_BACK, 0, 0));
+  playback += .8;
+  assert(!double_back(K_BACK, 1, 0)); /* two slower presses step back normally */
+  assert(!double_back(K_BACK, 0, 0));
+  assert(!double_back(K_DOWN, 1, 0));
+  assert(!double_back(K_BACK, 1, 0));
+  assert(!double_back(K_BACK, 0, 0));
+  P.ssOn = 1;
+  assert(!double_back(K_BACK, 1, 0));
+  P.ssOn = 0;
+  assert(!double_back(K_BACK, 0, 0));
+  assert(!double_back(K_BACK, 1, 0));
+  P.locked = 1;
+  assert(!double_back(K_BACK, 0, 0));
+  assert(!double_back(K_BACK, 1, 0));
+  memset(&P, 0, sizeof P);
+  playback = 0;
+}
 int main(void) {
+  remote_back();
   seek_feedback();
   next_episode_release();
   source_labels();

@@ -21,7 +21,7 @@ See [preview sound settings](previews.md) to adjust menu previews independently 
 
 ## Starfish playback
 
-**Settings → Playback → Starfish playback (experimental)** takes effect the next time you open a file. Start with it off. For a comparison, try the same file twice and check the playback route in your log.
+Noir tries Starfish first for compatible files. If you notice stuttering, sound out of sync or trouble seeking, turn off **Settings → Playback → Starfish playback (experimental)** and reopen the file. The playback log shows which route ran. In version 0.6.0, Starfish was off by default.
 
 On compatible LG firmware, Noir can read a direct MKV and feed the compressed audio and video to the TV. It needs a server that honours byte ranges and a file with one 8-bit SDR H.264 or HEVC video track and one AAC-LC, AC-3 or plain E-AC-3 audio track. Dolby Vision, HDR, Atmos, multiple soundtracks, live channels and converted streams use the usual playback routes.
 

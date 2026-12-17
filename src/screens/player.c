@@ -364,6 +364,8 @@ static struct {
   SceneList scenes;
   SleepTimer sleep;
   double subHold, replayUntil, replayWait, stingerCheck;
+  double backUntil;
+  int backReleased;
   int replayMode, stingers, stingerShown;
   int seekDir, rep, skm, skOn;
   char seekTxt[48];
@@ -675,6 +677,7 @@ const char *player_ui_scene(void) {
 }
 int player_away(void) {
   P.subHold = 0;
+  P.backUntil = 0;
   if (!P.open || P.closing)
     return 0;
   if (partyapp_active() && (!P.started || P.resolving || P.dts.deferUntil)) {
@@ -7666,7 +7669,38 @@ static int loading_play_key(int k) {
   return P.started && !P.live && !P.failed && !P.closing && !P.dts.nativeOrd &&
          (k == K_PLAY || k == K_PLAYPAUSE || k == K_OK) && video_pause_intent();
 }
+/* A first Back keeps its usual action. Only a separate press after release
+   can skip the remaining layers, even if the first closed Sources. */
+static int double_back(int k, int down, int repeat) {
+  if (!down) {
+    if (k == K_BACK)
+      P.backReleased = 1;
+    return 0;
+  }
+  if (k != K_BACK || repeat || P.closing || P.locked || P.ssOn) {
+    P.backUntil = 0;
+    return 0;
+  }
+  double now = now_();
+  int exit = P.backReleased && P.backUntil > now;
+  P.backReleased = 0;
+  P.backUntil = exit ? 0 : now + 0.75;
+  return exit;
+}
 void player_key(int k, int down) {
+  if (!form_touch() && double_back(k, down, app_key_held())) {
+    app_touch();
+    close_player(0, 0);
+    return;
+  }
+  if (streams_over_video() && app_overlay && k != K_PLAY && k != K_PAUSE && k != K_PLAYPAUSE && k != K_STOP &&
+      k != K_EXIT) {
+    if (down) {
+      app_touch();
+      app_overlay->key(app_mirror_key(k));
+    }
+    return;
+  }
   if (P.subHold && (down || k == K_OK)) {
     P.subHold = 0;
     if (!down && P.open && captions_focused())
@@ -12712,6 +12746,8 @@ static float btn_ptr_w(int i) {
 }
 void player_ptr(int type, float x, float y) {
   P.subHold = 0;
+  if (type == 1)
+    P.backUntil = 0;
   if (!P.open || P.closing || !P.live)
     return; /* the art is up (resolving): nothing to point at */
   if (P.prompt.k == PR_DV_ATMOS) {

@@ -2527,7 +2527,7 @@ void app_key(int k, int down, int repeat) {
       PTR.eatOk = 1;
     return;
   } /* the key that wakes the screensaver does nothing else */
-  if (down && k >= K_LEFT && k <= K_DOWN) {
+  if (down && ((k >= K_LEFT && k <= K_DOWN) || (k == K_BACK && player_open() && !form_touch()))) {
     app_pointer_rest();
   } /* every arrow re-arms it, hidden or not; ptr_hide alone is the app's hover: the arrow on screen is the TV's */
   key_core(k, down, repeat);
@@ -2576,14 +2576,6 @@ static void key_core(int k, int down, int repeat) {
   if (k == K_OK)
     okDown = down;
   if (player_open()) {
-    if (streams_over_video() && app_overlay && k != K_PLAY && k != K_PAUSE && k != K_PLAYPAUSE && k != K_STOP &&
-        k != K_EXIT) {
-      if (down && !(k == K_OK && repeat)) {
-        idle_touch();
-        app_overlay->key(app_mirror_key(k));
-      }
-      return;
-    }
     if (!(k == K_OK && repeat && down))
       player_key(k, down);
     return;

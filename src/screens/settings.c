@@ -17,6 +17,9 @@
 #include "screens/streams.h"
 #include "core/playtools.h"
 #include "platform/plat.h"
+#if SB_WEBOS && SB_STARFISH
+#include "platform/webos/starfish.h"
+#endif
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/bgtrailer.h"
@@ -1336,7 +1339,8 @@ static void build(void) {
 #endif
 #if SB_WEBOS && SB_STARFISH
   set_s(&playBase[19], "starfishPlayback", "Starfish playback (experimental)",
-        "Try a different player for compatible SDR files. Takes effect the next time you play.", OO, 2, "false");
+        "Try a different player for compatible SDR files. Takes effect the next time you play.", OO, 2,
+        STARFISH_PLAYBACK_DEFAULT);
 #endif
   set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
         "true");
