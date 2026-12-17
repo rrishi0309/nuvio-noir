@@ -36,6 +36,8 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 
 - **[0.4.6](releases/0.4.6.md)** brings the same source list to Home and the player. You can filter by edition, change how the Magic Remote pointer responds and open the LG keyboard in Search.
 
+- **[0.5.0](releases/0.5.0.md)** adds Watch Together, replay with captions, saved scenes, dialogue search, a sleep timer, My List statuses and an optional Gemini episode guide.
+
 ## Next C6 playback test
 
 1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.
@@ -45,7 +47,16 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
 6. Compare seeking with thumbnails on and off on a high-bitrate MKV. Check memory use and listen for audio dropouts. Change episodes and confirm the player selects the right languages even if the track order changes.
 
-## 0.5.0
+## Testing 0.5.0
+
+See the [release notes](releases/0.5.0.md) for the new controls.
+
+- Join a Watch Together room from a second device. Rewind as a guest, catch up, then let the host switch episodes.
+- Change a list status on the phone and TV in both orders. Check the calendar after putting a series on hold.
+- Try two subtitle languages on an episode with an extra scene. Check dialogue jumps on either side of the cut.
+- Open Sources over a playing movie, retry one addon and let the controls fade. Check that the picture keeps its size and the pointer disappears.
+
+## Planned TV work
 
 - Show TMDB's approved logo beside the About acknowledgment.
 - If apps can read the panel's HDR mode and the FlexConnect output, compare both with the playback badge.

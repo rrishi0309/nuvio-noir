@@ -1945,6 +1945,9 @@ static int same_release(const Stream *a, const Stream *b, const ReleaseKey *ka, 
     return 0;
   if (ka->fmt.dvProfile && kb->fmt.dvProfile && ka->fmt.dvProfile != kb->fmt.dvProfile)
     return 0;
+  if ((ka->fmt.dvCompat >= 0 && kb->fmt.dvCompat >= 0 && ka->fmt.dvCompat != kb->fmt.dvCompat) ||
+      (ka->fmt.dvLevel && kb->fmt.dvLevel && ka->fmt.dvLevel != kb->fmt.dvLevel))
+    return 0;
   if (*ka->fmt.res && *kb->fmt.res && strcmp(ka->fmt.res, kb->fmt.res))
     return 0;
   if (a->releaseFile[0] && b->releaseFile[0])
@@ -2062,8 +2065,58 @@ static const char *codec_of(const char *l) {
     return "AVC";
   return "";
 }
+/* Codec strings are profile.level. Compatibility must be named separately,
+   never guessed from the level, extension or the audio channel count. */
+static int dv_number(const char *p, int min, int max) {
+  size_t n = strspn(p, "0123456789");
+  if (!n || n > 2 || wch((unsigned char)p[n]) || (p[n] == '.' && is_dig((unsigned char)p[n + 1])))
+    return -1;
+  int v = p[0] - '0';
+  if (n == 2)
+    v = 10 * v + p[1] - '0';
+  return v >= min && v <= max ? v : -1;
+}
+static void dv_details(const char *text, StreamFormat *o) {
+  for (const char *p = text; *p; p++) {
+    if (p != text && wch((unsigned char)p[-1]))
+      continue;
+    if ((!strncmp(p, "dvhe.0", 6) || !strncmp(p, "dvh1.0", 6)) &&
+        (p[6] == '5' || p[6] == '7' || p[6] == '8') && p[7] == '.') {
+      int level = dv_number(p + 8, 1, 15);
+      if (level > 0)
+        o->dvLevel = level;
+      continue;
+    }
+    int compat = 0;
+    const char *v = p;
+    if (!strncmp(v, "dv", 2))
+      v += 2 + strspn(v + 2, " ._-");
+    if (!strncmp(v, "compatibility", 13) || !strncmp(v, "compat", 6)) {
+      v += !strncmp(v, "compatibility", 13) ? 13 : 6;
+      v += strspn(v, " ._-");
+      if (!strncmp(v, "id", 2))
+        v += 2;
+      compat = 1;
+    } else if (!strncmp(v, "cid", 3))
+      v += 3, compat = 1;
+    else if (!strncmp(v, "level", 5))
+      v += 5;
+    else if (*v == 'l' && is_dig((unsigned char)v[1]))
+      v++;
+    else
+      continue;
+    v += strspn(v, " ._:=");
+    int value = dv_number(v, compat ? 0 : 1, 15);
+    if (value < 0)
+      continue;
+    if (compat)
+      o->dvCompat = value;
+    else if (!o->dvLevel)
+      o->dvLevel = value;
+  }
+}
 void best_stream_format(const Stream *s, StreamFormat *o) {
-  *o = (StreamFormat){ .res = "", .source = "", .codec = "" };
+  *o = (StreamFormat){ .dvCompat = -1, .res = "", .source = "", .codec = "" };
   const char *filename = s->filename;
   for (const char *p = filename; *p; p++)
     if (*p == '/' || *p == '\\')
@@ -2095,6 +2148,8 @@ void best_stream_format(const Stream *s, StreamFormat *o) {
       rangeAt = (int)i;
       o->hdrBase = hdr_base_named(flat);
       o->dvProfile = profile;
+      if (!strncmp(hdr, "DV", 2))
+        dv_details(t, o);
       o->dv7Hint = has_word(flat, "fel") || has_word(flat, "mel");
     } else if (rangeAt > 0 && !strcmp(o->hdr, "HDR") && !strncmp(hdr, "HDR10", 5)) {
       snprintf(o->hdr, sizeof o->hdr, "%s", hdr);
@@ -2906,8 +2961,7 @@ static struct {
   double rankMbps;
   BestRate rank;
   int (*prefer)(const Stream *s);
-  int preferred;
-  Stream preferredStream;
+  int episodeRank;
   BestStatusCb status;
   BestDoneCb cb;
   void *ud;
@@ -2963,6 +3017,20 @@ static int order_allows_early(const BestOrder *o) {
   best_order_parse("lang,res,quality,size,direct,addon", &lang);
   return o->n == lang.n && !memcmp(o->c, lang.c, sizeof(int) * (size_t)lang.n);
 }
+/* Only next-episode choices use this ordering. A named primary or fallback audio
+   match outranks continuity. Within one language keep the pack, then the release.
+   Unknown languages leave the usual ranking intact for otherwise equal files. */
+static int episode_rank(const Stream *s, int tier) {
+  if (!F.prefer)
+    return 0;
+  return (tier == 0 ? 8 : tier == 1 ? 4 : 0) + F.prefer(s);
+}
+static int wait_episode(double elapsed, int force) {
+  if (!F.prefer || F.done || force || elapsed >= 12)
+    return 0;
+  int definitive = F.langs.pri[0] && best_lang_known(F.langs.pri) ? 11 : 3;
+  return F.episodeRank != definitive;
+}
 static void decide(int force) {
   if (!F.on || F.fin || (F.waitingCaps && !F.t30))
     return;
@@ -2973,16 +3041,11 @@ static void decide(int force) {
   double now = app_now(), el = now - F.t0;
   BestRate r;
   const Stream *b;
-  if (F.prefer && !F.done && !force && el < 12 && F.preferred < 2)
-    return; /* another addon may still have the same pack */
-  if (F.preferred && first_usable_and_fresh(&F.preferredStream)) {
-    memset(&r, 0, sizeof r);
-    b = &F.preferredStream;
-    snprintf(r.sum, sizeof r.sum, "%s", b->addon);
-    fprintf(stderr, "[best] next episode: same %s\n", F.preferred == 2 ? "season pack" : "release");
-  } else if (F.first) {
+  if (F.first) {
+    if (wait_episode(el, force))
+      return;
     int at = 0;
-    b = best_first_ready(&F.fs, F.done || force || el >= 12, &at);
+    b = best_first_ready(&F.fs, F.done || force || el >= 12 || F.prefer, &at);
     if (b && !sb_playback_allows(b))
       b = NULL;
     if (b) {
@@ -2995,7 +3058,7 @@ static void decide(int force) {
       fprintf(stderr, "[best] first in addon %d's list\n", at + 1);
     }
   } else {
-    int early = !F.done && !force && el < 12;
+    int early = !F.prefer && !F.done && !force && el < 12;
     double mbps = best_net_mbps();
     const TvCaps *c = best_caps();
     const BestOrder *savedOrd = curOrd;
@@ -3028,6 +3091,7 @@ static void decide(int force) {
       F.rankMbps = mbps;
       F.skipRevision = nSkipped;
       F.winner = -1;
+      F.episodeRank = 0;
       F.hasLang = 0;
     }
     /* Reallocation can move the streams. The index survives and supplies the current pointer. */
@@ -3039,7 +3103,9 @@ static void decide(int force) {
         candidate.place = F.ranked < F.placeCap ? F.place[F.ranked] : 0;
         if (candidate.tier == 0 || candidate.tier == 1)
           F.hasLang = 1;
-        if (better_by(&candidate, &F.rank, &F.ord)) {
+        int priority = episode_rank(s, candidate.tier);
+        if (priority > F.episodeRank || (priority == F.episodeRank && better_by(&candidate, &F.rank, &F.ord))) {
+          F.episodeRank = priority;
           F.rank = candidate;
           F.winner = F.ranked;
         }
@@ -3047,6 +3113,8 @@ static void decide(int force) {
     }
     curLangs = saved;
     curOrd = savedOrd;
+    if (wait_episode(el, force))
+      return;
     r = F.rank;
     b = r.s;
     if (early) {
@@ -3072,7 +3140,7 @@ static void decide(int force) {
   /* No stream names the wanted language and the user would rather choose (autoBestNoLang "list"): nothing is played.
      Only here, on the final choice (an early pick has tier 0, so it never gets this far), and only when NO rated
      stream names it (F.hasLang), not when the winner just is not in it */
-  if (b != &F.preferredStream && !F.first && F.noLangList && F.langs.pri[0] && best_lang_known(F.langs.pri)) {
+  if (!F.first && F.noLangList && F.langs.pri[0] && best_lang_known(F.langs.pri)) {
     if (!F.hasLang) {
       BestRate none;
       memset(&none, 0, sizeof none);
@@ -3105,19 +3173,24 @@ static void decide(int force) {
 static void on_part(StreamGroup *g, int gi, void *ud) {
   if (F.on && !F.fin && (unsigned)(uintptr_t)ud == F.tok) {
     g->n = best_hide_filter(g->items, g->n, NULL); /* a source in another audio language is never a candidate */
-    if (F.prefer)
-      for (int i = 0; i < g->n; i++) {
-        const Stream *s = &g->items[i];
-        if (!s->url[0] || !first_usable_and_fresh(s))
-          continue;
-        int match = F.prefer(s);
-        if (match > F.preferred) {
-          F.preferred = match;
-          F.preferredStream = *s;
+    if (F.first) {
+      if (!F.prefer)
+        best_first_offer(&F.fs, g->items, g->n, gi, first_usable_and_fresh);
+      else {
+        best_first_answered(&F.fs, gi);
+        for (int i = 0; i < g->n; i++) {
+          const Stream *s = &g->items[i];
+          if (!s->url[0] || !first_usable_and_fresh(s))
+            continue;
+          int priority = episode_rank(s, best_lang_tier(s, &F.langs));
+          if (!F.fs.have || priority > F.episodeRank || (priority == F.episodeRank && gi < F.fs.at)) {
+            F.episodeRank = priority;
+            F.fs.pick = *s;
+            F.fs.at = gi;
+            F.fs.have = 1;
+          }
         }
       }
-    if (F.first) {
-      best_first_offer(&F.fs, g->items, g->n, gi, first_usable_and_fresh);
       if (g->n > 0 && g->n <= INT_MAX - F.n)
         F.n += g->n;
     } else if (g->n > 0 && g->n <= INT_MAX - F.n) {

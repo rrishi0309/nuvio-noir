@@ -171,11 +171,47 @@ static void want_order(const char *rank, const char *l) {
 }
 static int prefer_episode(const Stream *s) {
   if (strstr(s->title, "Season pack"))
-    return 2;
+    return strstr(s->title, "Other") ? 2 : 3;
   return strstr(s->title, "Same release") != NULL;
 }
 
 static void next_episode_flow(void) {
+  for (int first = 0; first < 2; first++) {
+    start("100");
+    F.first = first;
+    F.prefer = prefer_episode;
+    want_lang("por", 0);
+    offer_as("Season pack English 1080p WEB-DL 4 GB", 1);
+    offer_as("Same release English 1080p WEB-DL 4 GB", 0);
+    assert(!calls);
+    offer_as("Portuguese 720p WEB-DL 2 GB", 2);
+    on_done(3, (void *)(uintptr_t)1);
+    assert(calls == 1 && strstr(lastTitle, "Portuguese"));
+
+    start("100");
+    F.first = first;
+    F.prefer = prefer_episode;
+    want_lang("por", 0);
+    offer_as("Other Season pack Portuguese 1080p WEB-DL 4 GB", 0);
+    assert(!calls);
+    offer_as("Season pack Portuguese 720p WEB-DL 2 GB", 1);
+    assert(calls == 1 && !strstr(lastTitle, "Other"));
+  }
+  start("100");
+  F.prefer = prefer_episode;
+  want_lang("por", 1);
+  offer_as("Same release English 1080p WEB-DL 4 GB", 1);
+  on_done(1, (void *)(uintptr_t)1);
+  assert(!calls && listed == 1);
+
+  start("100");
+  F.prefer = prefer_episode;
+  offer_as("Other Season pack 720p WEB-DL 2 GB", 0);
+  assert(!calls);
+  now = 12.2;
+  tick();
+  assert(calls == 1);
+
   start("100");
   F.prefer = prefer_episode;
   offer_as("Other 1080p WEB-DL 4 GB", 0);

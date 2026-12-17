@@ -796,17 +796,8 @@ static void drain(void) {
     free(j);
   }
 }
-static int is_imdb(const char *id) {
-  if (!id || strncmp(id, "tt", 2))
-    return 0;
-  size_t n = 0;
-  for (const char *p = id + 2; *p; p++, n++)
-    if (*p < '0' || *p > '9')
-      return 0;
-  return n >= 5 && n <= 10;
-}
 static int anime_id(const char *id) { /* main thread only (the AniList map) */
-  return is_imdb(id) && app_anime_on() && anime_map_alid(id) > 0; /* (the map is read only with the Anime tab on) */
+  return tmdb_imdb_id(id) && app_anime_on() && anime_map_alid(id) > 0; /* (the map is read only with the Anime tab on) */
 }
 static void enqueue(const char *type, const char *id, int light, int first) {
   Job *j = calloc(1, sizeof *j);
@@ -1035,14 +1026,14 @@ unsigned tmdb_generation(void) {
 }
 int tmdb_wanted(const char *id) {
   drain();
-  return key[0] && strcmp(i18n_lang(), "en") && is_imdb(id);
+  return key[0] && strcmp(i18n_lang(), "en") && tmdb_imdb_id(id);
 }
 static int logo_only(const char *id) { /* English UI: an anime's logo is asked for, nothing else */
   drain();
   return key[0] && !strcmp(i18n_lang(), "en") && anime_id(id);
 }
 static int map_pending(const char *id) { /* English, Anime tab on, the AniList map still being read: not known yet */
-  return key[0] && !strcmp(i18n_lang(), "en") && is_imdb(id) && app_anime_on() && !anime_map_ready();
+  return key[0] && !strcmp(i18n_lang(), "en") && tmdb_imdb_id(id) && app_anime_on() && !anime_map_ready();
 }
 static Ent *ask(const char *type, const char *id, int light) {
   if (!tmdb_wanted(id)) {
@@ -1083,7 +1074,7 @@ const TmdbLoc *tmdb_loc(const char *type, const char *id, int light) {
 }
 const TmdbLoc *tmdb_peek(const char *id) {
   drain();
-  Ent *e = is_imdb(id) ? find(id, 0) : NULL;
+  Ent *e = tmdb_imdb_id(id) ? find(id, 0) : NULL;
   return e && e->v ? &e->v->pub : NULL;
 }
 void tmdb_first(const char *type, const char *id, int light) {

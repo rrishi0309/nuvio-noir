@@ -270,12 +270,27 @@ static void restored_and_forgotten(const char *base) {
   put(d, "state.json.unreadable", keep);
   store_init(d);
   store_remove("authKey");
-  store_flush();
+  char blocked[1400];
+  snprintf(blocked, sizeof blocked, "%s/state.json", d);
+  remove(blocked);
+  CHECK(!mkdir(blocked, 0700) && !store_flush(), "simulate a failed sign-out write");
   store_forget_copies();
+  CHECK(exists(d, "state.json.bak") && exists(d, "state.json.unreadable"), "keep recovery copies until saved");
+  CHECK(!rmdir(blocked) && store_flush(), "retry sign-out write");
   CHECK(!exists(d, "state.json.bak") && !exists(d, "state.json.corrupt") && !exists(d, "state.json.unreadable"),
         "a sign-out removes state.json.bak, .corrupt and .unreadable");
   CHECK(has(d, "state.json", "{\"uiLang\":\"de\"}"), "state.json stays, without the key");
-  store_forget_copies(); /* (none there: nothing to do, nothing breaks) */
+  snprintf(blocked, sizeof blocked, "%s/state.json.bak", d);
+  CHECK(!mkdir(blocked, 0700), "block removal with nonempty directory");
+  put(blocked, "busy", "x");
+  store_forget_copies();
+  CHECK(exists(d, "state.json.bak"), "temporary cleanup failure");
+  char busy[1500];
+  snprintf(busy, sizeof busy, "%s/busy", blocked);
+  remove(busy);
+  ticks += 5001;
+  store_pump();
+  CHECK(!exists(d, "state.json.bak"), "cleanup retried from pump");
   store_init(d);
   CHECK(!store_get("authKey", NULL) && has(d, "state.json.bak", "{\"uiLang\":\"de\"}"),
         "the next start makes the .bak from the signed-out state: no key in it");
@@ -433,6 +448,20 @@ int main(int argc, char **argv) {
     CHECK(cJSON_GetObjectItem(store_node("lib"), "tt2") != NULL, "B's title");
   }
   free(before);
+  CHECK(store_scope_remove("nv-x-p1", "nvLastSync", 0), "retire a private setting from a retained copy");
+  CHECK(!store_scope_remove("../invalid", "lib", 0), "refuse invalid scope");
+  const char *other = "{\"spProfile\":\"3\",\"episodeGuide\":true}";
+  put(argv[1], "acct/stremio.json", other);
+  CHECK(store_scope_remove("stremio", "episodeGuide", 2) && has(argv[1], "acct/stremio.json", other),
+        "leave another viewer's saved key alone");
+  CHECK(store_scope_remove("stremio", "episodeGuide", 3) && has(argv[1], "acct/stremio.json", "{\"spProfile\":\"3\"}"),
+        "retire the key when the saved account belongs to this viewer");
+  put(argv[1], "acct/stremio.json", "{\"episodeGuide\":true}");
+  CHECK(store_scope_remove("stremio", "episodeGuide", 1) && has(argv[1], "acct/stremio.json", "{}"),
+        "the default account belongs to the main viewer");
+  store_scope_forget("stremio.");
+  store_scope_swap("nv-x-p2", "nv-x-p1", K, 3);
+  CHECK(!store_node("nvLastSync") && store_node("lib"), "other fields survive a profile copy cleanup");
   store_scope_forget("nv-");
   char p[1200];
   struct stat st;

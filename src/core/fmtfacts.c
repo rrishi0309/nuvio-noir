@@ -290,6 +290,12 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
     snprintf(out->labelRange, sizeof out->labelRange, "DV %s%.16s", prof, hdr + 2);
   else
     snprintf(out->labelRange, sizeof out->labelRange, "%s", hdr);
+  if (fmt.dvLevel)
+    snprintf(out->labelRange + strlen(out->labelRange), sizeof out->labelRange - strlen(out->labelRange),
+             " L%d", fmt.dvLevel);
+  if (fmt.dvCompat >= 0)
+    snprintf(out->labelRange + strlen(out->labelRange), sizeof out->labelRange - strlen(out->labelRange),
+             " CID%d", fmt.dvCompat);
   dolby_word(audio, out->labelAudio, sizeof out->labelAudio, 0);
   int codec = sound_codec(audio), receiver = !!(in->pass & SOUND_PASS_TRUEHD);
   int dts = codec == SOUND_DTS || codec == SOUND_DTSHD, dl = dts ? lesson(in, "dts") : -1;
@@ -381,7 +387,8 @@ static void badges(const FmtFacts *f, char *out, size_t cap, int source) {
   for (size_t i = 0; i < sizeof chips / sizeof *chips; i++) {
     const FmtChip *c = chips[i];
     int claim = listing && claims[i];
-    int named = claim || (source && (f->out || c->state == FMT_UNKNOWN));
+    int details = i == 0 && !f->observed && (strstr(labels[0], " L") || strstr(labels[0], " CID"));
+    int named = claim || (source && (f->out || c->state == FMT_UNKNOWN)) || (details && c->state == FMT_EXACT);
     const char *word = named ? labels[i] : c->text;
     if (!*word || (c->state == FMT_UNKNOWN && !named) || (!source && !strcmp(word, "HDR")))
       continue;

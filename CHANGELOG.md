@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0](docs/releases/0.5.0.md)
+
+- Replay a line with temporary captions, search dialogue, display two subtitle tracks or save a scene. Blue sets a sleep timer.
+- Filter sources by resolution, cache status and language. Retry an addon that failed. Next episode selection takes the audio language and previous provider into account.
+- Set a Nuvio list status, filter by runtime and sort by IMDb rating. Pin collections to Home and use the channel keys on Live TV.
+- Watch Together lets a Nuvio profile host or join a room. Each viewer opens their own copy.
+- Read summaries of watched episodes or ask Gemini for a recap with your own key. Movie pages can flag scenes in the credits.
+- Fixed stalled webOS loads, a pointer left over the picture, nested glass panels, low-memory image handling and failed saves during sign-out.
+
 ## [0.4.6](docs/releases/0.4.6.md)
 
 - Hold OK on a movie or a Continue Watching episode to open **Choose source**. The same picker is available during playback, with the current file marked **Now playing**.

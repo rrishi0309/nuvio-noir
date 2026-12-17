@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "core/hit.h"
 #include "core/stremio.h"
 #include "core/streamid.h"
@@ -35,15 +36,17 @@
 #define PADX 42.0f
 #define LW (SW - 2 * PADX) /* its content */
 #define CHIPS_Y 136.0f
-#define CLIP_Y 286.0f
+#define CLIP_Y 350.0f
 #define LIST_PAD                                                                                                    \
   14.0f /* the list starts this far under its clip: a held row's line runs outside the row, and the first one's top \
            was cut */
 #define DS_MAX 1 /* a row's words: at most this many lines, then an ellipsis */
 enum { R_PLAIN, R_RESUME, R_BEST };
-enum { SORT_QUALITY, SORT_LARGE, SORT_SMALL, SORT_NEW };
-static const char *const orderNames[] = { "Quality", "Largest first", "Smallest first", "Newest first" };
+enum { SORT_QUALITY, SORT_LARGE, SORT_SMALL, SORT_NEW, SORT_ADDON, SORT_COUNT };
+static const char *const orderNames[] = { "Quality", "Largest first", "Smallest first", "Newest first", "Addon order" };
 enum { CTRL_SORT, CTRL_EDITION, CTRL_FORMAT, CTRL_REFRESH, CTRL_COUNT };
+enum { QUICK_4K, QUICK_HD, QUICK_CACHED, QUICK_LANG, QUICK_HEALTH, QUICK_COUNT };
+enum { Q_4K = 1, Q_HD = 2, Q_CACHED = 4, Q_LANG = 8 };
 enum { FILTER_DV = 1, FILTER_ATMOS = 2 };
 static const char *const formatNames[] = { "All formats", "Dolby Vision", "Dolby Atmos", "DV + Atmos" };
 static const char *edition_name(int index) {
@@ -71,12 +74,12 @@ typedef struct {
   signed char tier[SRC_MAX];
   int sord[SRC_MAX], iord[SRC_MAX];
   unsigned editions[SRC_MAX];
-  unsigned char formats[SRC_MAX];
+  unsigned char formats[SRC_MAX], flags[SRC_MAX];
 } Group;
 static struct {
   StreamPick pick; /* while choosing over live video, use the player's position-preserving switch */
   int playing;
-  int open, zone; /* 0 list, 1 chips */
+  int open, zone; /* 0 list, 1 addons, 2 watched, 3 sort/edition/format, 4 quick filters */
   Tween x,
       op; /* the panel's slide and fade: an even ease-out (the quick-tween curve put it all in the first two frames) */
   Tween out;
@@ -85,13 +88,16 @@ static struct {
   Group groups[MAXG];
   int ng, per, extra; /* streams kept per addon, plus one for the first extra addons */
   unsigned tok, request, scope, resumeVer; /* resumeVer: sb_resume_version() when the Resume row was read */
-  int loading;
+  int loading, providers, health, original;
+  StreamAddon provider[ADDONS_MAX];
+  AddonReply replies[ADDONS_MAX];
   double t;
   char key[160];
   char type[16], id[64], vid[80], title[256], ep[400];
   int requestTruncated;
   int filter, chipIdx;
-  int sort, dates, edition, format, control;
+  int sort, dates, edition, format, control, quickFocus;
+  unsigned quick, options;
   unsigned editions, formats, preferred;
   int chips[MAXG + 1];
   int nchips;
@@ -208,6 +214,8 @@ static int source_quality(const Stream *s) {
 /* Sort a provider before allocating its share of All, then merge those shares in the same
    order. Unknown sizes and dates stay at the end in both directions. Equal keys stay stable. */
 static double sort_key(const Stream *s) {
+  if (S.sort == SORT_ADDON)
+    return 0;
   if (S.sort == SORT_NEW)
     return s->uploadDay ? -s->uploadDay : 1e12;
   if (S.sort == SORT_QUALITY)
@@ -247,7 +255,7 @@ static void rebuild(void) {
   int selKind = S.idx < S.n ? S.kind[S.idx] : 0;
   if (S.fixOn) { /* the rows were taken again: the focused one by who it is, not where it was */
     S.fixOn = 0;
-    if (selKind == R_PLAIN) {
+    if (selKind != R_RESUME && S.fixG >= 0) {
       sel = NULL;
       for (int j = 0; S.fixG >= 0 && S.fixG < S.ng && j < S.groups[S.fixG].n; j++)
         if (S.groups[S.fixG].iord[j] == S.fixOrd)
@@ -264,13 +272,19 @@ static void rebuild(void) {
   unsigned char duplicate[STREAMS_MAX_KEPT + 1] = { 0 };
   const Stream *releases[STREAMS_MAX_KEPT + 1];
   int nr = 0;
-  const Stream *keep = selKind == R_PLAIN ? sel : NULL;
+  const Stream *keep = selKind != R_RESUME ? sel : NULL;
   for (int g = 0; g < S.ng; g++) {
     offset[g] = nr;
     for (int i = 0; i < S.groups[g].n; i++)
       releases[nr++] = S.groups[g].resume ? NULL : &S.groups[g].items[i];
   }
   best_stream_duplicates(releases, nr, duplicate);
+  /* A later provider may return a cached route to the same file. Leave that
+     route available and keep the focused one until the user moves away. */
+  if (keep && S.filter < 0)
+    for (int i = 0; i < nr; i++)
+      if (releases[i] == keep)
+        duplicate[i] = 0;
   int total = 0;
   S.dates = 0;
   for (int i = 0; i < nr; i++) {
@@ -290,6 +304,21 @@ static void rebuild(void) {
   /* Only offer combinations present in this tab. A DV + Atmos file is eligible for
      both individual filters too. Re-evaluate if a later reply replaces a row. */
   unsigned tags[4] = { 0 }, formats = 0;
+  /* A late reply can replace a duplicate, or metadata can change the wanted
+     audio. Keep the active filters together whenever any such row survives. */
+  int matched = !S.quick;
+  for (int g = 0; !matched && g < S.ng; g++) {
+    if (S.filter >= 0 && S.filter != g)
+      continue;
+    for (int j = 0; j < S.groups[g].n; j++) {
+      int i = offset[g] + j;
+      if (releases[i] && !duplicate[i] && (!S.pick || releases[i]->url[0]) &&
+          (S.groups[g].flags[j] & S.quick) == S.quick)
+        matched = 1;
+    }
+  }
+  if (!matched)
+    S.quick = 0;
   for (int g = 0; g < S.ng; g++) {
     Group *group = &S.groups[g];
     if (S.filter >= 0 && S.filter != g)
@@ -297,6 +326,8 @@ static void rebuild(void) {
     for (int j = 0; j < group->n; j++) {
       int i = offset[g] + j;
       if (!releases[i] || duplicate[i] || (S.pick && !releases[i]->url[0]))
+        continue;
+      if ((group->flags[j] & S.quick) != S.quick)
         continue;
       for (int f = 0; f < 4; f++)
         if ((group->formats[j] & f) == f) {
@@ -314,18 +345,37 @@ static void rebuild(void) {
   for (int f = 1; f < 4; f++)
     if (!S.edition || (tags[f] & edition_bit(S.edition)))
       S.formats |= formats & (1u << f);
+  S.options = S.quick | (S.providers ? 1u << QUICK_HEALTH : 0);
   if ((S.control == CTRL_EDITION && !S.editions) || (S.control == CTRL_FORMAT && !S.formats))
     S.control = CTRL_SORT;
   for (int g = 0; g < S.ng; g++) {
     Group *group = &S.groups[g];
     for (int j = 0; j < group->n; j++) {
       int i = offset[g] + j;
-      if (!releases[i] ? S.edition || S.format || S.sort :
-          (S.edition && !(group->editions[j] & edition_bit(S.edition))) ||
+      if (!releases[i]) {
+        duplicate[i] = S.edition || S.format || S.quick || (S.sort && !(S.playing && S.sort == SORT_ADDON));
+        continue;
+      }
+      if ((S.edition && !(group->editions[j] & edition_bit(S.edition))) ||
           (group->formats[j] & S.format) != S.format || (S.pick && !releases[i]->url[0]))
+        duplicate[i] = 1;
+      unsigned flags = group->flags[j];
+      if (!duplicate[i] && (S.filter < 0 || g == S.filter)) {
+        if ((flags & (S.quick & ~(Q_4K | Q_HD))) == (S.quick & ~(Q_4K | Q_HD)))
+          S.options |= flags & (Q_4K | Q_HD);
+        if ((flags & S.quick) == S.quick)
+          S.options |= flags;
+      }
+      if ((flags & S.quick) != S.quick)
         duplicate[i] = 1;
     }
   }
+  if (!(S.options & (1u << S.quickFocus)) || (S.quickFocus == QUICK_HEALTH && S.zone != 4))
+    for (int i = 0; i < QUICK_COUNT; i++)
+      if (S.options & (1u << i)) {
+        S.quickFocus = i;
+        break;
+      }
   for (int g = 0; g < S.ng; g++) {
     available[g] = S.groups[g].n;
     for (int i = 0; i < S.groups[g].n; i++)
@@ -335,13 +385,21 @@ static void rebuild(void) {
   int keepG = -1, keepI = 0;
   if (keep) {
     int g = S.itemGroup[S.idx];
-    for (int i = 0; g >= 0 && g < S.ng && i < S.groups[g].n && keepG < 0; i++) {
-      if (duplicate[offset[g] + i])
-        continue;
-      if (&S.groups[g].items[i] == keep)
-        keepG = g;
-      else
-        keepI++;
+    if (g >= 0 && g < S.ng && total >= MAXITEMS - 1) {
+      double selectedKey = sort_key(keep);
+      int before = 1;
+      for (int i = 0; i < S.groups[g].n; i++) {
+        const Stream *s = &S.groups[g].items[i];
+        if (duplicate[offset[g] + i])
+          continue;
+        if (s == keep) {
+          keepG = g;
+          before = 0;
+        } else {
+          double key = sort_key(s);
+          keepI += key < selectedKey || (before && key == selectedKey);
+        }
+      }
     }
   }
   for (int pass = 0; S.filter < 0 && pass < 2; pass++) {
@@ -397,10 +455,11 @@ static void rebuild(void) {
       n++;
     }
   } /* rows new to the list fade in (never pop) */
-  if (S.filter < 0 && n && !S.edition && !S.format && !S.sort) {
+  if (S.filter < 0 && n && !S.edition && !S.format && !S.quick && !S.sort) {
     /* every stream that came, not only the rows shown: each addon's own best, then the best of those (the same
        pick: the overall best is also the best of its addon, and the order stays the addons' order) */
     const Stream *list[MAXG];
+    int provider[MAXG];
     int m = 0, dur = best_dur(sb_meta_cached(S.type, S.id), S.type);
     double mbps = best_net_mbps();
     FmtFactsInput in = fmtfacts_setup(dur, S.langs.pri);
@@ -433,8 +492,10 @@ static void rebuild(void) {
             one[k++] = &G->items[i];
         pick = fmtfacts_pick(one, k, &in, &S.langs, !best_dv_prefer());
       }
-      if (pick)
+      if (pick) {
+        provider[m] = g;
         list[m++] = pick;
+      }
     }
     BestRate r;
     const Stream *b = fmtfacts_pick(list, m, &in, &S.langs, !best_dv_prefer());
@@ -445,7 +506,9 @@ static void rebuild(void) {
       memmove(S.kind + at + 1, S.kind + at, (n - at) * sizeof *S.kind);
       memmove(nw + at + 1, nw + at, (n - at) * sizeof *nw);
       S.items[at] = b;
-      S.itemGroup[at] = -1;
+      for (int i = 0; i < m; i++)
+        if (list[i] == b)
+          S.itemGroup[at] = provider[i];
       S.kind[at] = R_BEST;
       nw[at] = S.bestShown || was_seen(b) ? 0 : now;
       S.bestShown = 1;
@@ -493,7 +556,7 @@ static void rebuild(void) {
   int k = -1;
   if (sel)
     for (int i = 0; i < S.n; i++)
-      if ((S.items[i] == sel || selKind == R_BEST) && S.kind[i] == selKind) /* (one best row: kept on it) */
+      if (S.items[i] == sel) /* Follow the file even when another recommendation takes its place. */
         k = i;
   S.idx = k >= 0 ? k : (S.idx < S.n ? S.idx : (S.n ? S.n - 1 : 0));
   /* The recommendation can change between OK down and OK up. Follow the pressed
@@ -524,7 +587,7 @@ static void focus_save(void) {
     return; /* (one already waits for the rebuild: the same stream) */
   S.fixOn = 1;
   S.fixG = -1;
-  if (S.idx >= S.n || S.kind[S.idx] != R_PLAIN)
+  if (S.idx >= S.n || S.kind[S.idx] == R_RESUME)
     return;
   int g = S.itemGroup[S.idx];
   if (g < 0 || g >= S.ng || S.groups[g].resume)
@@ -562,19 +625,23 @@ static int src_add(Group *g, const Stream *arr, int n) {
 static void derive(int gIdx) {
   Group *g = &S.groups[gIdx];
   int lim = S.per + (gIdx <= S.extra), ord[SRC_MAX], m = 0;
-  for (int t = 0; t < BEST_TIER_HIDDEN; t++) /* each tier in the order the addon sent it */
-    for (int pass = 0, last = -1; pass < g->nsrc; pass++) {
-      int pick = -1;
-      for (int i = 0; i < g->nsrc; i++)
-        if (g->tier[i] == t && g->sord[i] > last && (pick < 0 || g->sord[i] < g->sord[pick]))
-          pick = i;
-      if (pick < 0)
+  /* Both orders respect the language exclusion. The original order skips
+     language promotion and the quality substitution at the provider cap. */
+  for (int i = 0; i < g->nsrc; i++) {
+    if (g->tier[i] == BEST_TIER_HIDDEN)
+      continue;
+    int j = m++;
+    while (j) {
+      int prev = ord[j - 1];
+      int byTier = S.sort != SORT_ADDON && g->tier[prev] != g->tier[i];
+      if (byTier ? g->tier[prev] < g->tier[i] : g->sord[prev] < g->sord[i])
         break;
-      ord[m++] = pick;
-      last = g->sord[pick];
+      ord[j--] = prev;
     }
+    ord[j] = i;
+  }
   int k = m < lim ? m : lim;
-  if (k && k < m) {
+  if (k && k < m && S.sort != SORT_ADDON) {
     const Stream *all[SRC_MAX];
     int na = 0;
     for (int i = 0; i < g->nsrc; i++)
@@ -599,6 +666,9 @@ static void derive(int gIdx) {
     g->editions[i] = best_edition(&g->items[i]);
     StreamFormat fmt;
     best_stream_format(&g->items[i], &fmt);
+    g->flags[i] = (!strcmp(fmt.res, "4K") ? Q_4K : !strcmp(fmt.res, "1080p") ? Q_HD : 0) |
+                  (best_stream_cache(&g->items[i], NULL, 0) == STREAM_CACHE_READY ? Q_CACHED : 0) |
+                  (S.langs.pri[0] && g->tier[ord[i]] == 0 ? Q_LANG : 0);
     g->formats[i] = (!strncmp(fmt.hdr, "DV", 2) ? FILTER_DV : 0) |
                     (strstr(fmt.audio, "Atmos") ? FILTER_ATMOS : 0);
   }
@@ -640,6 +710,7 @@ static int langs_refresh(void) {
 }
 /* "Show all sources": the streams the language setting hid are listed for this list (the setting itself is kept) */
 static void show_all(void) {
+  focus_save();
   S.showAll = 1;
   for (int g = 0; g < S.ng; g++) {
     Group *G = &S.groups[g];
@@ -720,12 +791,19 @@ static void on_part(StreamGroup *g, int gi, void *ud) {
   }
   free(g->items);
 } /* the part is ours: add() keeps copies */
+static void on_reply(int idx, AddonReply reply, void *ud) {
+  if ((unsigned)(uintptr_t)ud == S.tok && idx >= 0 && idx < S.providers)
+    S.replies[idx] = reply;
+}
 static void on_done(int total, void *ud) {
   (void)total;
   if ((unsigned)(uintptr_t)ud != S.tok)
     return;
   S.request = 0;
   S.loading = 0;
+  for (int i = 0; i < S.providers; i++)
+    if (!S.replies[i].state)
+      S.replies[i].state = ADDON_FAILED;
   if (S.open)
     rebuild();
 }
@@ -765,12 +843,14 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
 void streams_in_video(const char *type, const char *id, const char *vid, const char *title, const char *epLabel,
                       const Stream *playing, StreamPick pick) {
   S.pick = pick;
+  S.health = 0;
   S.playing = playing && playing->url[0];
   S.holding = S.info = 0;
   tween_set(&S.infoK, 0);
   emptyNote[0] = 0;
   char k[160];
-  int keyLen = snprintf(k, sizeof k, "%d|%s|%s", sb_debrid_only(), type, vid);
+  S.original = !strcmp(store_get("preserveAddonOrder", "false"), "true");
+  int keyLen = snprintf(k, sizeof k, "%d|%d|%s|%s", sb_debrid_only(), S.original, type, vid);
   if (keyLen < 0 || (size_t)keyLen >= sizeof k)
     k[0] = 0;
   float cur = pick ? 0 : S.closing ? S.out.v : S.open ? S.op.v : 0;
@@ -808,7 +888,12 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
       count_redo();
     /* Always open the player picker on the actual file, even after a filtered selection. */
     if (pick) {
-      S.n = S.idx = S.chipIdx = S.edition = S.format = S.control = S.sort = S.fixOn = 0;
+      S.n = S.idx = S.chipIdx = S.edition = S.format = S.control = S.quick = S.fixOn = 0;
+      int before = S.sort;
+      S.sort = S.original ? SORT_ADDON : SORT_QUALITY;
+      if (before != S.sort)
+        for (int g = 1; g < S.ng; g++)
+          derive(g);
       S.filter = -1;
       qt_set(&S.listY, 0);
       qt_set(&S.chipsX, 0);
@@ -836,7 +921,9 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.nseen = 0;
   S.bestShown = 0;
   S.showAll = 0;
-  S.sort = S.edition = S.format = S.control = 0;
+  S.sort = S.original ? SORT_ADDON : SORT_QUALITY;
+  S.quick = S.edition = S.format = S.control = 0;
+  S.quickFocus = 0;
   best_only_langs_sig(S.onlySig);
   groups_clear();
   snprintf(S.type, sizeof S.type, "%s", type);
@@ -852,7 +939,9 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.chipIdx = 0;
   S.nchips = 0;
   /* Cap the total even when every addon returns a full list. The resume row has its own slot. */
-  int na = sb_stream_addons(type, vid, NULL, ADDONS_MAX);
+  memset(S.replies, 0, sizeof S.replies);
+  int na = sb_stream_addons(type, vid, S.provider, ADDONS_MAX);
+  S.providers = na && S.provider[0].key ? na : 0;
   S.per = na > STREAMS_MAX_KEPT / 40 ? STREAMS_MAX_KEPT / na : 40;
   S.extra = S.per < 40 ? STREAMS_MAX_KEPT % na : 0;
   S.tok++;
@@ -865,7 +954,7 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
     add(S.playing ? playing : &r, 1, 0, T("Last used"), 1);
   } else
     rebuild();
-  S.request = sb_streams(type, vid, on_part, on_done, (void *)(uintptr_t)S.tok);
+  S.request = sb_streams_sources(type, vid, -1, 0, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
 }
 void streams_close(int instant) {
   if (!S.open && !instant)
@@ -876,7 +965,7 @@ void streams_close(int instant) {
   }
   S.pick = NULL;
   S.playing = 0;
-  S.open = 0;
+  S.open = S.health = 0;
   if (app_overlay == &sheet)
     app_overlay = NULL;
   S.info = 0;
@@ -973,7 +1062,7 @@ static float info_measure(const Stream *s, float w) {
 static void info_open(void);
 /* a desktop's right button on the best or resume row: its details, as holding OK does */
 static int sheet_menu(void) {
-  if (!S.open || S.info || S.zone != 0 || S.idx >= S.n)
+  if (!S.open || S.health || S.info || S.zone != 0 || S.idx >= S.n)
     return 0;
   S.holding = 0;
   info_open();
@@ -1058,7 +1147,7 @@ static int chip_cur(void) {
 static void chip_go(int i) {
   S.chipIdx = i;
   S.filter = S.chips[i];
-  S.edition = S.format = 0;
+  S.quick = S.edition = S.format = 0;
   S.idx = 0;
   S.n = 0; /* (no focused row to find again: the new list starts at its first one) */
   qt_set(&S.listY, 0);
@@ -1086,7 +1175,8 @@ static void retry_act(int a, int rev) {
   S.loading = 1;
   tween_set(&S.msgA, 0);
   tween_set(&S.spA, 1);
-  S.request = sb_streams_retry(S.type, S.vid, on_part, on_done, (void *)(uintptr_t)S.tok);
+  memset(S.replies, 0, sizeof S.replies);
+  S.request = sb_streams_sources(S.type, S.vid, -1, 1, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
 }
 static void show_all_act(int a, int b) {
   (void)a;
@@ -1094,11 +1184,17 @@ static void show_all_act(int a, int b) {
   show_all();
 }
 static void control_act(int which, int rev) {
-  if (rev != S.rev || !S.open || S.info || S.holding)
+  if (rev != S.rev || !S.open || S.health || S.info || S.holding)
     return;
-  if (which == CTRL_SORT)
-    S.sort = (S.sort + 1) % (S.dates ? 4 : 3);
-  else if (which == CTRL_EDITION) {
+  if (which == CTRL_SORT) {
+    int before = S.sort;
+    S.sort = (S.sort + 1) % SORT_COUNT;
+    if (S.sort == SORT_NEW && !S.dates)
+      S.sort = SORT_ADDON;
+    if (before == SORT_ADDON || S.sort == SORT_ADDON)
+      for (int g = 1; g < S.ng; g++)
+        derive(g);
+  } else if (which == CTRL_EDITION) {
     if (!S.editions)
       return;
     do {
@@ -1121,7 +1217,7 @@ static void control_act(int which, int rev) {
     }
     S.ng = S.groups[0].items ? 1 : 0;
     S.filter = -1;
-    S.edition = S.format = S.chipIdx = S.nseen = S.fixOn = S.bestShown = 0;
+    S.quick = S.edition = S.format = S.chipIdx = S.nseen = S.fixOn = S.bestShown = 0;
     S.loading = 1;
     S.t = app_now();
     S.tok++;
@@ -1132,16 +1228,231 @@ static void control_act(int which, int rev) {
   S.enterAt = app_now();
   qt_set(&S.listY, 0);
   rebuild();
-  if (which == CTRL_REFRESH)
-    S.request = sb_streams_retry(S.type, S.vid, on_part, on_done, (void *)(uintptr_t)S.tok);
+  if (which == CTRL_REFRESH) {
+    memset(S.replies, 0, sizeof S.replies);
+    S.request = sb_streams_sources(S.type, S.vid, -1, 1, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+  }
 }
 static void control_focus(int which, int rev) {
-  if (rev == S.rev && !S.info && !S.holding) {
+  if (rev == S.rev && !S.health && !S.info && !S.holding) {
     S.zone = 3;
     S.control = which;
   }
 }
+/* The same panel opens over Settings (session totals) and over Sources
+   (this title's replies). Only the latter owns a video that can be retried. */
+static struct {
+  StreamAddon addons[ADDONS_MAX];
+  int n, idx, title;
+  unsigned scope;
+} H;
+static int health_key(int k);
+static void health_draw(void);
+static Screen healthSheet = { .key = health_key, .instantClose = 1,
+#ifndef SB_STREAMS_TEST
+                              .draw = health_draw
+#endif
+};
+void streams_addon_health(void) {
+  H.scope = store_stream_scope();
+  H.n = sb_addon_health(H.addons, ADDONS_MAX);
+  H.title = H.idx = 0;
+  app_overlay = &healthSheet;
+}
+static int health_retryable(int i) {
+  if (!H.title || !S.open || !S.health || i < 0 || i >= H.n || S.loading || S.requestTruncated ||
+      S.scope != store_stream_scope() || emptyNote[0])
+    return 0;
+  return !S.groups[i + 1].nsrc;
+}
+static void health_close(int a, int b) {
+  (void)a;
+  (void)b;
+  if (H.title) {
+    S.health = 0;
+    S.rev++;
+  } else if (app_overlay == &healthSheet)
+    app_overlay = NULL;
+}
+static void health_focus(int i, int rev) {
+  if (i >= 0 && i < H.n && rev == S.rev)
+    H.idx = i;
+}
+static void health_act(int i, int rev) {
+  if (rev != S.rev || !health_retryable(i))
+    return;
+  StreamAddon check[ADDONS_MAX];
+  if (sb_stream_addons(S.type, S.vid, check, ADDONS_MAX) != H.n || check[i].key != H.addons[i].key)
+    return;
+  S.replies[i] = (AddonReply){0};
+  S.loading = 1;
+  S.tok++;
+  S.rev++;
+  S.request = sb_streams_sources(S.type, S.vid, i, 1, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+}
+static int health_key(int k) {
+  if (k == K_BACK || k == K_LEFT || H.scope != store_stream_scope())
+    health_close(0, 0);
+  else if (k == K_OK)
+    health_act(H.idx, S.rev);
+  else if (H.n) {
+    int step = k == K_UP ? -1 : k == K_DOWN ? 1 : k == K_CH_UP ? -5 : k == K_CH_DOWN ? 5 : 0;
+    H.idx += step;
+    H.idx = H.idx < 0 ? 0 : H.idx >= H.n ? H.n - 1 : H.idx;
+  }
+  return 1;
+}
+/* Never render response bodies, transport addresses, or a configured
+   address masquerading as a provider name. */
+static const char *public_name(const char *name) {
+  if (!*name || strpbrk(name, "/\\?=@&#\r\n:"))
+    return T("Addon");
+  for (const char *p = name; *p; ) {
+    size_t n = strcspn(p, " .");
+    if (n >= 32)
+      return T("Addon");
+    p += n;
+    if (*p)
+      p++;
+  }
+  return name;
+}
+static void reply_text(AddonReply reply, int waiting, char *out, size_t cap) {
+  const char *msg = "";
+  char count[24];
+  switch (reply.state) {
+  case ADDON_IDLE:
+    snprintf(out, cap, "%s", waiting ? T("Waiting…") : T("No activity"));
+    return;
+  case ADDON_EMPTY: msg = T("No results"); break;
+  case ADDON_TIMEOUT: msg = T("Timed out"); break;
+  case ADDON_INVALID: msg = T("Invalid response"); break;
+  case ADDON_FAILED:
+    if (reply.status == 429)
+      msg = T("Rate limited");
+    else if (reply.status > 0) {
+      snprintf(count, sizeof count, "HTTP %d", reply.status);
+      msg = count;
+    } else
+      msg = T("Connection failed");
+    break;
+  case ADDON_OK:
+    snprintf(count, sizeof count, "%d", reply.results);
+    msg = reply.results ? T1("{n} found", "n", count) : T("Successful");
+    break;
+  }
+  snprintf(out, cap, "%s · %.2f s", msg, reply.seconds);
+}
+static void success_text(long long last, char *out, size_t cap) {
+  time_t t = (time_t)last;
+  struct tm tm;
+  snprintf(out, cap, "—");
+  if (last && localtime_r(&t, &tm))
+    strftime(out, cap, "%m-%d %H:%M", &tm);
+}
+static void health_draw(void) {
+  if (H.scope != store_stream_scope()) {
+    health_close(0, 0);
+    return;
+  }
+  int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, end = rtl ? ALIGN_LEFT : ALIGN_RIGHT;
+  float w = 1200, x = (SB_W - w) / 2, left = rtl ? x + w - 56 : x + 56, right = rtl ? x + 56 : x + w - 56;
+  hit_act(0, 0, SB_W, SB_H, health_close, 0, 0);
+  hit_shield(x, 72, w, 936);
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(145));
+  gfx_rrect_v(x, 72, w, 936, 42, RGB(33, 42, 59), RGB(13, 18, 28));
+  gfx_ring(x, 72, w, 936, 42, 1.5f, WHITE_A(48));
+  text_draw(T("Addon health"), left, 105, 36, TEXT_DISPLAY, WHITE_A(255), -.5f, 760, al);
+  char line[400];
+  snprintf(line, sizeof line, "%s  ·  %d / %d", H.title ? T("This title") : T("This session"), H.n ? H.idx + 1 : 0, H.n);
+  text_draw(line, right, 114, 23, 600, WHITE_A(202), 0, 320, end);
+  if (!H.n)
+    text_draw(T("No addons"), left, 200, 26, 500, WHITE_A(200), 0, 990, al);
+  int first = H.idx > 2 ? H.idx - 2 : 0;
+  if (first > 0 && first > H.n - 5)
+    first = H.n > 5 ? H.n - 5 : 0;
+  for (int i = first; i < H.n && i < first + 5; i++) {
+    float y = 175 + 160 * (i - first);
+    int focus = i == H.idx;
+    AddonHealth a = sb_addon_stats(H.addons[i].key);
+    AddonStats stats = a.streams;
+    AddonReply reply = H.title ? S.replies[i] : stats.last;
+    char status[144], date[32], manifest[144];
+    reply_text(reply, H.title, status, sizeof status);
+    reply_text(a.manifest.last, 0, manifest, sizeof manifest);
+    if (H.title && reply.state == ADDON_OK && !S.groups[i + 1].n)
+      snprintf(status, sizeof status, "%s · %.2f s", T("No matching sources"), reply.seconds);
+    success_text(stats.lastSuccess > a.manifest.lastSuccess ? stats.lastSuccess : a.manifest.lastSuccess,
+                 date, sizeof date);
+    hit_add(x + 28, y, w - 56, 148, health_focus, health_act, i, S.rev);
+    gfx_rrect(x + 28, y, w - 56, 148, 24, focus ? acc_a(.24f) : WHITE_A(13));
+    if (focus)
+      gfx_ring(x + 28, y, w - 56, 148, 24, 2, ACC);
+    text_draw(public_name(H.addons[i].name), left, y + 13, 27, 700, WHITE_A(255), 0, 540, al);
+    text_draw(status, right, y + 14, 24, 600, reply.state >= ADDON_INVALID ? RGB(255, 163, 155) : WHITE_A(230), 0, 520, end);
+    snprintf(line, sizeof line, "%s  %s", T("Last success"), date);
+    text_draw(line, left, y + 57, 22, 500, WHITE_A(210), 0, 510, al);
+    if (a.manifest.requests)
+      snprintf(line, sizeof line, "%s  %s  ·  %u/%u", T("Manifest"), manifest,
+               a.manifest.succeeded, a.manifest.requests);
+    else
+      snprintf(line, sizeof line, "%s  %s", T("Manifest"), manifest);
+    text_draw(line, right, y + 57, 22, 500, WHITE_A(210), 0, 560, end);
+    snprintf(line, sizeof line, "%s  ·  %s %u  ·  %s %u  ·  %s %u  ·  %s %u", T("Sources"), T("Requests"), stats.requests,
+             T("Successful"), stats.succeeded, T("Empty"), stats.empty, T("Failed"), stats.requests - stats.succeeded);
+    text_draw(line, left, y + 99, 21, 500, WHITE_A(180), 0, health_retryable(i) ? 810 : 1080, al);
+    if (health_retryable(i))
+      text_draw(T("OK to retry"), right, y + 99, 21, 700, ACC2, 0, 250, end);
+  }
+}
+static void quick_focus(int which, int rev) {
+  if (rev == S.rev && !S.health && !S.info && !S.holding && (S.options & (1u << which))) {
+    S.zone = 4;
+    S.quickFocus = which;
+  }
+}
+static void quick_act(int which, int rev) {
+  if (rev != S.rev || !S.open || S.health || S.info || S.holding || !(S.options & (1u << which)))
+    return;
+  if (which == QUICK_HEALTH) {
+    H.scope = S.scope;
+    H.n = S.providers;
+    memcpy(H.addons, S.provider, H.n * sizeof *H.addons);
+    H.idx = S.filter > 0 && S.filter <= H.n ? S.filter - 1 : 0;
+    H.title = S.health = 1;
+    S.rev++;
+    return;
+  }
+  S.quick ^= 1u << which;
+  if (which == QUICK_4K || which == QUICK_HD)
+    S.quick &= ~(which == QUICK_4K ? Q_HD : Q_4K);
+  S.idx = S.n = 0;
+  qt_set(&S.listY, 0);
+  S.enterAt = app_now();
+  rebuild();
+}
 static int key(int k) {
+  if (S.health)
+    return health_key(k);
+  if (S.zone == 4 && k != K_YELLOW && k != K_BLUE && k != K_RED && k != K_GREEN) {
+    if (k == K_OK)
+      quick_act(S.quickFocus, S.rev);
+    else if (k == K_UP)
+      S.zone = S.n ? 3 : is_ep_list() ? 2 : 0;
+    else if (k == K_DOWN)
+      S.zone = 0;
+    else if (k == K_BACK)
+      streams_close(0);
+    else if (k == K_RIGHT || k == K_LEFT) {
+      int step = k == K_RIGHT ? 1 : -1;
+      for (int i = S.quickFocus + step; i >= 0 && i < QUICK_COUNT; i += step)
+        if (S.options & (1u << i)) {
+          S.quickFocus = i;
+          break;
+        }
+    }
+    return 1;
+  }
   if (S.holding) {
     if (k == K_BACK)
       S.holding = 0;
@@ -1158,7 +1469,7 @@ static int key(int k) {
     else if (k == K_UP)
       S.zone = S.nchips > 1 ? 1 : is_ep_list() ? 2 : 0;
     else if (k == K_DOWN)
-      S.zone = 0;
+      S.zone = 4;
     else if (k == K_BACK)
       streams_close(0);
     else if (k == K_RIGHT || k == K_LEFT) {
@@ -1175,6 +1486,8 @@ static int key(int k) {
   if (S.zone == 2) { /* the Watched pill */
     if (k == K_OK)
       ep_toggle();
+    else if (k == K_UP && !S.n && !emptyNote[0] && S.providers)
+      S.zone = 4;
     else if (k == K_DOWN) {
       S.zone = S.nchips > 1 ? 1 : 0;
     } else if (k == K_BACK || k == K_LEFT)
@@ -1241,8 +1554,8 @@ static int key(int k) {
   } else if (k == K_UP) {
     if (S.idx > 0)
       S.idx--;
-    else if (!emptyNote[0] && S.n)
-      S.zone = 3;
+    else if (!emptyNote[0] && (S.n || (!is_ep_list() && S.providers)))
+      S.zone = 4;
     else if (S.nchips > 1)
       S.zone = 1;
     else if (is_ep_list()) {
@@ -1250,7 +1563,9 @@ static int key(int k) {
     } else
       nudge_start(&S.nudge, k);
   } else if (k == K_RIGHT) {
-    if (chip_cur() < S.nchips - 1)
+    if (!S.n && S.providers && !emptyNote[0])
+      S.zone = 4;
+    else if (chip_cur() < S.nchips - 1)
       chip_go(chip_cur() + 1); /* the next source, without going up to the tabs (#36) */
     else
       nudge_start(&S.nudge, k);
@@ -1443,7 +1758,7 @@ static void tick(float dt) {
 }
 static void chip_focus(int i, int b) {
   (void)b;
-  if (S.holding || S.info)
+  if (S.health || S.holding || S.info)
     return;
   if (S.zone != 1 || S.chipIdx != i) {
     S.zone = 1;
@@ -1452,7 +1767,7 @@ static void chip_focus(int i, int b) {
 }
 static void chip_act(int i, int b) {
   (void)b;
-  if (S.holding || S.info)
+  if (S.health || S.holding || S.info)
     return;
   if (i >= 0 && i < S.nchips && S.filter != S.chips[i]) {
     S.zone = 1;
@@ -1460,7 +1775,7 @@ static void chip_act(int i, int b) {
   }
 }
 static void item_focus(int i, int b) {
-  if (S.info || S.holding || b != S.rev || i >= S.n)
+  if (S.health || S.info || S.holding || b != S.rev || i >= S.n)
     return;
   if (S.zone != 0 || S.idx != i) {
     S.zone = 0;
@@ -1468,7 +1783,7 @@ static void item_focus(int i, int b) {
   }
 }
 static void item_act(int i, int b) {
-  if (S.info || S.holding || b != S.rev || i >= S.n)
+  if (S.health || S.info || S.holding || b != S.rev || i >= S.n)
     return;
   S.zone = 0;
   S.idx = i;
@@ -1497,7 +1812,7 @@ static void chip_text(int i, char *lbl, size_t lc, char *cnt, size_t cc) {
     snprintf(lbl, lc, "%s", T("All"));
     snprintf(cnt, cc, "%d", count());
   } else {
-    snprintf(lbl, lc, "%s", S.groups[g].name);
+    snprintf(lbl, lc, "%s", public_name(S.groups[g].name));
     snprintf(cnt, cc, "%d", S.groups[g].n);
   }
 }
@@ -1739,7 +2054,36 @@ static void controls(float x0, int rtl) {
     pos += w + 12;
   }
 }
+static void quick_controls(float x0, int rtl) {
+  const char *labels[] = { "4K", "1080p", T("Cached"), T("Preferred audio"), T("Addon health") };
+  const float widths[] = { 104, 144, 180, 245, LW - 721 };
+  float pos = 0;
+  for (int i = 0; i < QUICK_COUNT; i++) {
+    float w = widths[i], x = rtl ? x0 + LW - pos - w : x0 + pos, y = 281;
+    int focused = S.zone == 4 && S.quickFocus == i;
+    int active = (S.quick & (1u << i)) != 0;
+    int enabled = (S.options & (1u << i)) != 0;
+    if (S.open && enabled)
+      hit_add(x, y, w, 50, quick_focus, quick_act, i, S.rev);
+    if (focused)
+      lglass_accent(x, y, w, 50, 25, 1);
+    else
+      lglass_shell(x, y, w, 50, 25, active ? acc_a(.33f) : WHITE_A(13), enabled ? .8f : .35f);
+    if (active)
+      gfx_circle(rtl ? x + w - 18 : x + 18, y + 25, 5, focused ? ACC_FG : ACC2);
+    int px = 22;
+    while (px > 18 && text_width(labels[i], px, 600, 0) > w - 35)
+      px--;
+    text_draw(labels[i], x + w / 2 + (active ? (rtl ? -6 : 6) : 0), y + (50 - text_line_height(px)) / 2,
+              px, 600, focused ? ACC_FG : WHITE_A(enabled ? 242 : 117), 0, w - 35, ALIGN_CENTER);
+    pos += w + 12;
+  }
+}
 static void draw(void) {
+  if (S.health && S.open) {
+    health_draw();
+    return;
+  }
   float a = S.closing ? S.out.v : S.open ? S.op.v : 0;
   if (a <= 0.001f)
     return;
@@ -1789,6 +2133,8 @@ static void draw(void) {
     draw_chip_row(x0, CHIPS_Y, rtl);
   if (!emptyNote[0] && (S.n || S.zone == 3))
     controls(x0, rtl);
+  if (!emptyNote[0] && (S.n || S.providers))
+    quick_controls(x0, rtl);
   /* the list */
   gfx_clip_push(x0 - 16, CLIP_Y, LW + 32, SB_H - CLIP_Y - 70);
   gfx_offset_push(0, CLIP_Y + LIST_PAD + S.listY.v); /* (room at the sides for a held row's line too) */
@@ -1796,6 +2142,16 @@ static void draw(void) {
     const char *m = S.filter >= 0  ? T("No streams from this provider yet…")
                     : emptyNote[0] ? emptyNote
                                    : T("No streams found.");
+    char failure[200];
+    if (!emptyNote[0] && S.filter < 0)
+      for (int i = 0; i < S.providers; i++)
+        if (S.replies[i].state >= ADDON_INVALID) {
+          char status[112];
+          reply_text(S.replies[i], 0, status, sizeof status);
+          snprintf(failure, sizeof failure, "%.72s · %s", public_name(S.provider[i].name), status);
+          m = failure;
+          break;
+        }
     if (all_hidden()) { /* every source is in a language the setting leaves out: said, with the way to see them */
       char cnt[16];
       snprintf(cnt, sizeof cnt, "%d", S.hidden);
@@ -1806,7 +2162,7 @@ static void draw(void) {
       float th = 40, w = 36 + 10 + text_width(lb, 21, 600, 0) + 22, py = my + nl * 36 + 18,
             px = rtl ? lx - w : lx;
       hit_act(px, py, w, th, show_all_act, 0, 0);
-      draw_pill(px, py, w, th, S.zone != 2, WHITE_A(20), "eye", lb, rtl, al); /* (focused unless the Watched pill is) */
+      draw_pill(px, py, w, th, S.zone == 0, WHITE_A(20), "eye", lb, rtl, al);
     } else {
       text_draw(m, rtl ? lx - 22 : lx + 22, 28 + 8 * (1 - S.msgA.v), 26, 400, WHITE_A((int)(199 * S.msgA.v)), 0,
                 LW - 44, al);

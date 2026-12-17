@@ -68,6 +68,13 @@ int sb_home_defs(CatalogDef *out, int max); /* the first 8: every row is asked a
 int sb_home_defs_all(CatalogDef *out, int max); /* all of them, up to max: the rows are asked as the focus nears */
 int sb_disc_defs(CatalogDef *out, int max, const char *type,
                  int own); /* type NULL, "series" or "movie"; own: Cinemeta's rows only (no installed addon's) */
+/* A detached copy for Settings. Manifests can be replaced while the picker is open. */
+typedef struct {
+  char key[20], title[96], addon[96];
+  int selected;
+} BoardChoice;
+int sb_home_choices(BoardChoice *out, int max);
+int sb_live_choices(BoardChoice *out, int max, int *addonCount);
 int sb_live_defs(CatalogDef *out, int max);
 int sb_live_available(void);
 int sb_all_defs(CatalogDef *out, int max); /* every installed catalogue (the Catalogue tab) */
@@ -193,6 +200,30 @@ typedef struct {
 } StreamGroup;
 typedef void (*StreamPartCb)(StreamGroup *g, int groupIdx, void *ud);
 typedef void (*StreamDoneCb)(int total, void *ud);
+/* Session only. Never retain request URLs, payloads or error text here. */
+typedef enum { ADDON_IDLE, ADDON_OK, ADDON_EMPTY, ADDON_INVALID, ADDON_TIMEOUT, ADDON_FAILED } AddonState;
+typedef struct {
+  AddonState state;
+  int status, results;
+  double seconds;
+} AddonReply;
+typedef struct {
+  AddonReply last;
+  unsigned requests, succeeded, empty;
+  long long lastSuccess;
+} AddonStats;
+typedef struct {
+  unsigned long long key;
+  AddonStats streams, manifest;
+} AddonHealth;
+void sb_manifest_health(const char *url, int status, int valid, double elapsed);
+int sb_addon_health(StreamAddon *addons, int max);
+AddonHealth sb_addon_stats(unsigned long long key);
+/* Report the outcome for this particular title, including cached responses.
+   only = -1 requests every addon. refresh drops the matching prefetch. */
+typedef void (*StreamReplyCb)(int idx, AddonReply reply, void *ud);
+unsigned sb_streams_sources(const char *type, const char *vid, int only, int refresh, StreamPartCb part,
+                            StreamDoneCb done, StreamReplyCb reply, void *ud);
 void sb_streams_warm(const char *type, const char *vid);
 void sb_streams_warm_clear(void); /* leave the detail target; foreground readers keep their requests */
 unsigned sb_streams_warm_version(void);

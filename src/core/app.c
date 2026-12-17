@@ -1,3 +1,4 @@
+#include "core/partyapp.h"
 #include "core/app.h"
 #include "platform/plat.h"
 #include "core/bgtrailer.h"
@@ -582,8 +583,7 @@ static int toast_kind_of(const char *m) {
       return TK_OK;
   return TK_NONE;
 }
-void toast(const char *msg, int ms, const char *key) {
-  fprintf(stderr, "[toast] %s\n", msg); /* the kept log shows what the screen said */
+static void show_toast(const char *msg, int ms, const char *key) {
   if (toastOn && strcmp(toastMsg, msg))
     timer_start(&toastNew, 0.25f); /* a new message over an old one: the words fade in, the card stays */
   snprintf(toastMsg, sizeof toastMsg, "%s", msg);
@@ -594,6 +594,14 @@ void toast(const char *msg, int ms, const char *key) {
     toastOn = 1;
     tween_to(&toastA, 1, 0.4f, EASE_CSS_EASE);
   }
+}
+void toast(const char *msg, int ms, const char *key) {
+  fprintf(stderr, "[toast] %s\n", msg); /* the kept log shows what the screen said */
+  show_toast(msg, ms, key);
+}
+void partyapp_toast(const char *msg, int ms) {
+  /* Invite codes, member names and viewing activity stay out of the log. */
+  show_toast(msg, ms, NULL);
 }
 /* notices (one style everywhere): an opaque card, bottom centre; it comes up from below and goes back down (a calm
    'ease': a notice is read, not chased); a leading mark says what it is (working, done, failed); a key badge in the
@@ -1498,16 +1506,20 @@ static int bg_bake(BgLayer *l) {
     return l->bakedOk && !strcmp(l->bakedUrl, l->url); /* the picture is reloading: the last bake of it stays */
   int bw, bh;
   gfx_screen_target_size(BGW, BGH, &bw, &bh);
-  if (l->baked.fbo && (l->baked.w != bw || l->baked.h != bh))
+  if (l->baked.fbo && (l->baked.w != bw || l->baked.h != bh)) {
     gfx_target_free(&l->baked);
+    l->bakedOk = 0; /* (the last bake went with it) */
+  }
   if (!l->baked.fbo && !gfx_target_create(&l->baked, bw, bh)) {
     bgBakeBroken = 1;
     return 0;
   }
-  gfx_target_begin(&l->baked, PAGE);
+  int ok = gfx_target_begin(&l->baked, PAGE);
   bg_picture(l, 1);
   bg_shading(l->mode, 1);
   gfx_target_end();
+  if (!ok)
+    return 0; /* (begun inside too many other pictures: drawn straight now, made next time) */
   snprintf(l->bakedUrl, sizeof l->bakedUrl, "%s", l->url);
   l->bakedMode = l->mode;
   l->bakedRtl = app_rtl();
@@ -2472,8 +2484,18 @@ void app_pointer_system(int show) {
 static int text_taker(void) {
   return (app_overlay && app_overlay->text) || (!app_overlay && screens[SCR] && screens[SCR]->text);
 }
+/* Ignore the immediate cursor-show echo until the remote actually moves. */
+void app_pointer_rest(void) {
+  ptr_hide();
+  PTR.arrowHid = 1;
+  PTR.arrowAt = NOW;
+  PTR.anchor = 0;
+  plat_cursor_visible(0);
+}
 void app_key(int k, int down, int repeat) {
   if (k == K_ERASE) {
+    if (down && player_open() && !streams_over_video() && player_dialogue_text("\b"))
+      return;
     if (text_taker() && !player_open()) {
       if (down)
         app_text("\b");
@@ -2505,11 +2527,7 @@ void app_key(int k, int down, int repeat) {
     return;
   } /* the key that wakes the screensaver does nothing else */
   if (down && k >= K_LEFT && k <= K_DOWN) {
-    ptr_hide();
-    PTR.arrowHid = 1;
-    PTR.arrowAt = NOW;
-    PTR.anchor = 0;
-    plat_cursor_visible(0);
+    app_pointer_rest();
   } /* every arrow re-arms it, hidden or not; ptr_hide alone is the app's hover: the arrow on screen is the TV's */
   key_core(k, down, repeat);
 }
@@ -2722,6 +2740,10 @@ int app_edit(int cmd) {
 }
 void app_text(const char *utf8) {
   idle_touch();
+  if (player_open() && !streams_over_video()) {
+    player_dialogue_text(utf8);
+    return;
+  }
   if (app_overlay && app_overlay->text)
     app_overlay->text(utf8);
   else if (screens[SCR] && screens[SCR]->text)
@@ -2797,6 +2819,7 @@ void app_away_tick(void) {
     webos_ime_close();
 #endif
     int stream = player_away();
+    partyapp_stop(); /* Stop after the player has cancelled pending room loads. */
     /* The TV can terminate a background app without another tick. Include the progress just saved. */
     if (!store_flush())
       fprintf(stderr, "[life] away: the state could not be saved\n");
@@ -2855,6 +2878,7 @@ void app_tick(float dt) {
   topnav_tick(dt);
   bg_tick(dt);
   sync_tick();
+  partyapp_tick();
   recs_tick();
   anilist_tick();
   if (app_splash_done && !player_open() && app_anime_on())

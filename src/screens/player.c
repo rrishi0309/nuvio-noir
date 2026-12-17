@@ -1,4 +1,6 @@
 #include "platform/tizen/alternate_audio.h"
+#include "core/loadwatch.h"
+#include "core/playtools.h"
 #include "core/subedge.h"
 #include "core/subpos.h"
 #include "core/subsize.h"
@@ -21,6 +23,7 @@
 #include "core/net.h"
 #include "core/prefetch.h"
 #include "core/playpolicy.h"
+#include "core/partyapp.h"
 #include "core/reltime.h"
 #include "core/seekpreview.h"
 #include "core/store.h"
@@ -53,6 +56,9 @@
 #include "core/stallwatch.h"
 #include "core/addons.h"
 #include "core/subsync.h"
+#include "core/dialogue.h"
+#include "core/hit.h"
+#include "ui/osk.h"
 #include "ui/asssubs.h"
 #include "core/form.h"
 #include "screens/phone.h"
@@ -239,7 +245,7 @@ static float kf(double at, float dur, const float *c, float delay) {
 }
 
 /* ---- state ---- */
-#define MAXBTN 9
+#define MAXBTN 11
 #define MAXROW 64
 #define AUDIO_MAX MAXROW /* the Matroska reader keeps up to 64 track entries */
 typedef struct {
@@ -275,12 +281,15 @@ typedef struct {
   } b[2];
 } PPrompt;
 static struct {
+  float partyRate;
   int open, closing, live, failed, started;
   double openedAt;
   double playRequested, sourceReady; /* duration diagnostics only, cleared at the first picture */
   char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], saddon[96], url[SB_URL_MAX],
       alt[SB_URL_MAX];
   int altTried, p2pRetried;
+  int viaApp, nlGaveUp;
+  LoadWatch nl;
 #if SB_WEBOS || SB_PREVIEW
   const char *diagFallback;
   DiagError diagError;
@@ -343,6 +352,10 @@ static struct {
   } chip[8];
   int nchip; /* old, xAt, oldW: the words before a change, crossfading */
   double seekT, seekFrom, seekCommitAt, lastKeyAt;
+  SceneList scenes;
+  SleepTimer sleep;
+  double subHold, replayUntil, replayWait, stingerCheck;
+  int replayMode, stingers, stingerShown;
   int seekDir, rep, skm, skOn;
   char seekTxt[48];
   double seekTxtUntil;
@@ -626,8 +639,14 @@ int player_open(void) {
   return P.open;
 }
 int player_away(void) {
+  P.subHold = 0;
   if (!P.open || P.closing)
     return 0;
+  if (partyapp_active() && (!P.started || P.resolving || P.dts.deferUntil)) {
+    /* A source callback can run while webOS pumps network events in the background. */
+    player_profile_locked();
+    return 0;
+  }
   VidState s = video_state();
   int playing = s == VID_PLAYING || s == VID_BUFFERING || s == VID_LOADING;
   if (playing) {
@@ -900,10 +919,76 @@ static const char *fail_reason(void) {
   if (tv_code(tv, 201, 201) || tv_code(tv, 203, 203) || strstr(tv, "Codec"))
     return T(form_touch() ? "The video format isn’t supported by this device"
                           : "The video format isn’t supported by this TV");
-  if (tv_code(tv, 202, 202))
+  if (tv_code(tv, 202, 202) || P.nlGaveUp)
     return T(form_touch() ? "The device couldn’t open the video" : "The TV couldn’t open the video");
   return T("Playback error");
 }
+
+#if SB_WEBOS
+static void pl_load_resume(const char *u);
+/* The TV's player reads a stream's link itself, with the TV's own connection, clock and certificates. Some links it
+   never opens (no error and no picture, the loading ring turns for ever) or refuses at once, where the app's own
+   connection reads them: the subtitle reader and the converter already do. Once per stream, before any picture, the
+   same moment is loaded through the app's local address, as Tizen does. The TV's codes 200, 201 and 203 say it read the
+   link and not the format: another connection does not change that. */
+/* a link the TV's player reads itself: not P2P, and not already the app's local address (a stream with its own headers) */
+static int native_remote_source(void) {
+  return !P.isP2p && strcmp(P.type, "tv") && !strncmp(P.url, "http", 4) && !strstr(P.url, "://127.0.0.1:");
+}
+static int own_connection_retry(const char *why) {
+  if (P.viaApp || P.altTried || P.dts.fellBack || P.pictured || P.isTrailer || P.isHls || P.dts.conv || P.r81.on || !native_remote_source() ||
+      tv_code(why, 200, 201) || tv_code(why, 203, 203))
+    return 0;
+  char u[SB_URL_MAX];
+  if (!hproxy_url(P.url, NULL, NULL, u, sizeof u) || !strstr(u, "://127.0.0.1:"))
+    return 0;
+  P.viaApp = 1;
+  fprintf(stderr, "[player] the TV's player did not open the link (%s): once more through the app's own connection\n",
+          why && *why ? "load failed" : "no answer");
+  /* the place asked and not yet reached, else the last one reached: loaded there the resume's way, so the saved place
+     stays guarded (save_progress) until resume_verify sees the TV there */
+  double at = P.loadAt > 0 ? P.loadAt : P.lastPos;
+  P.loadAt = 0;
+  lw_reset(&P.nl);
+  if (at > 0) {
+    P.startAt = at;
+    P.didResume = 0;
+    P.live = 0;
+    P.liveT0 = 0;
+    pl_load_resume(u);
+  } else
+    pl_load(u);
+  return 1;
+}
+/* A load the TV's player never answers (core/loadwatch.h): no picture, and nothing more buffered for a while. 1 when
+   the wait is over and the stream is given up */
+static int native_load_watch(VidState vs) {
+  /* (a resume load still watched for #81's 702 is watched here too: r81_tick returns before this while it holds one) */
+  if (P.failed || !P.started || P.pictured || P.dts.suspended || !native_remote_source() || P.dts.conv || P.dts.deferUntil ||
+      P.dts.nativeOrd || P.r81.on || P.isTrailer || P.isHls || P.resolving || paused() || video_pause_intent() ||
+      video_live() || (vs != VID_LOADING && vs != VID_BUFFERING && vs != VID_PLAYING)) {
+    /* (VID_PLAYING without a picture: the TV's "bufferingEnd" before its first "playing") */
+    lw_reset(&P.nl);
+    return 0;
+  }
+  double t = now_(), b = video_buffered_end();
+  if (!lw_tick(&P.nl, t, video_load_generation(), b, 0))
+    return 0;
+  char why[80];
+  snprintf(why, sizeof why, "no picture after %.0f s", t - P.nl.t0);
+  fprintf(stderr, "[player] the TV's player has shown no picture for %.0f s (%.0f s buffered): %s\n", t - P.nl.t0,
+          b > 0 ? b : 0, vs == VID_LOADING ? "still loading" : "buffering");
+  if (own_connection_retry(why))
+    return 0;
+  P.nlGaveUp = 1;
+  return 1;
+}
+#else
+static inline int own_connection_retry(const char *why) {
+  (void)why;
+  return 0;
+}
+#endif
 
 /* ---- library / progress ---- */
 /* episodes: a series, or any title whose metadata lists videos and where a video (not the title itself) plays (anime
@@ -1106,7 +1191,7 @@ static void pl_load_resume(const char *u) {
   if (!video_load_at(u, sec))
     return;
   if (SB_WEBOS && !P.dts.fellBack && !P.isP2p && !P.isHls && !P.isTrailer && !strncmp(u, "http", 4) &&
-      !strcmp(u, P.url)) {
+      (!strcmp(u, P.url) || P.viaApp)) {
     P.r81.armed = 1;
     P.r81.holding = 0;
     P.r81.gen = video_load_generation();
@@ -1331,7 +1416,102 @@ static void emb_label(int i, char *out, size_t cap) {
   emb_language(i, out, cap);
   subtitle_flags(out, cap, emb_flags(i));
 }
+/* The second track belongs to this playback only. It never participates in automatic
+   choices, series preferences, the TV decoder or the primary track's sync job. */
+static struct {
+  unsigned token;
+  int embedded, list, wait, n;
+  double checkAt;
+  char url[1024], addon[128], lang[24];
+  Cue *cues;
+} secondSub = { .embedded = -1 };
+static void dialogue_close(void);
+static void dialogue_search(void);
+static void sub_reader_select(void) {
+  int primary = SL.mkv && !strncmp(P.curSub, "emb:", 4) ? atoi(P.curSub + 4) : -1;
+  int second = secondSub.embedded;
+  if (mkv)
+    mkv_select_pair(mkv, primary >= 0 ? primary : second, primary >= 0 ? second : -1);
+}
+static void second_clear(void) {
+  unsigned token = secondSub.token + 1;
+  subs_free(secondSub.cues, secondSub.n);
+  memset(&secondSub, 0, sizeof secondSub);
+  secondSub.token = token;
+  secondSub.embedded = -1;
+}
+static void second_loaded(int status, Cue *cues, int n, void *ud) {
+  (void)status;
+  if (!P.open || P.closing || secondSub.token != (unsigned)(uintptr_t)ud || !secondSub.list) {
+    subs_free(cues, n);
+    return;
+  }
+  secondSub.wait = 0;
+  if (n > 0) {
+    secondSub.cues = cues;
+    secondSub.n = n;
+  } else {
+    subs_free(cues, n);
+    second_clear();
+    toast(T("Couldn’t load these subtitles"), 3000, NULL);
+  }
+  refresh_tray(4);
+}
+static void second_choose(int embedded, int list, const SubEntry *e) {
+  P.replayUntil = 0;
+  if (embedded >= 0 || e) {
+    if (!strcmp(P.curSub, "off")) {
+      toast(T("Choose primary subtitles first"), 3000, NULL);
+      return;
+    }
+    if ((e && !strncmp(P.curSub, "ext:", 4) && !strcmp(P.curSub + 4, e->url)) ||
+        (embedded >= 0 && !strncmp(P.curSub, "emb:", 4) && embedded == atoi(P.curSub + 4))) {
+      toast(T("Already selected"), 3000, NULL);
+      return;
+    }
+    if (embedded >= 0 && (!mkv || !P.mkvTracksOk)) {
+      toast(T("This subtitle can’t be shown here"), 3000, NULL);
+      return;
+    }
+  }
+  second_clear();
+  secondSub.embedded = embedded;
+  secondSub.wait = embedded >= 0 || e;
+  sub_reader_select();
+  if (e) {
+    secondSub.list = list;
+    snprintf(secondSub.url, sizeof secondSub.url, "%s", e->url);
+    snprintf(secondSub.lang, sizeof secondSub.lang, "%s", e->lang);
+    snprintf(secondSub.addon, sizeof secondSub.addon, "%s", e->addon);
+    subs_load(e->url, second_loaded, (void *)(uintptr_t)secondSub.token);
+  }
+  refresh_tray(4);
+}
+static int second_row(int list, const SubEntry *entries, int n) {
+  if (secondSub.list == list)
+    for (int i = 0; i < n; i++)
+      if (!strcmp(entries[i].url, secondSub.url) && !strcmp(entries[i].addon, secondSub.addon) &&
+          !strcmp(entries[i].lang, secondSub.lang))
+        return i;
+  return -1;
+}
+static void second_check(void) {
+  if (secondSub.embedded < 0 || now_() < secondSub.checkAt)
+    return;
+  secondSub.checkAt = now_() + .5;
+  int status = mkv_track_status(mkv, secondSub.embedded, video_time() - P.subDelay);
+  if (status < 0 && (!mkv || mkv_state(mkv) != MKV_CACHED ||
+                     !mkv_lines_in(mkv, secondSub.embedded, -1e6, 1e6, NULL, 0, NULL, 0))) {
+    second_choose(-1, 0, NULL);
+    toast(T("Subtitle extraction failed"), 3000, NULL);
+  } else if (secondSub.wait != (status == 0)) {
+    secondSub.wait = status == 0;
+    refresh_tray(4);
+  }
+}
 static void sub_begin(void) {
+  P.replayUntil = 0; /* A newer track selection always wins over temporary replay captions. */
+  cueTimesGen++;
   SL.tok++;
   SL.at = now_();
   SL.checkAt = 0;
@@ -1345,6 +1525,8 @@ typedef struct FailedSub {
 } FailedSub;
 static FailedSub *failedSubs;
 static void sub_reset(void) {
+  second_clear();
+  dialogue_close();
   while (failedSubs) {
     FailedSub *next = failedSubs->next;
     free(failedSubs);
@@ -1364,8 +1546,8 @@ static int tv_has_text(int n) {
       return 1;
   return 0;
 }
-static void subs_off(void) {
-  seriesprefs_sub(&P.seriesPrefs, SERIES_SUB_OFF, NULL, 0, NULL);
+static void clear_captions(void) {
+  second_clear();
   P.subMode = SUB_MANUAL;
   sync_stop(0);
   snprintf(P.curSub, sizeof P.curSub, "off");
@@ -1378,6 +1560,10 @@ static void subs_off(void) {
   if (mkv)
     mkv_select(mkv, -1);
   fprintf(stderr, "[subs] off\n");
+}
+static void subs_off(void) {
+  seriesprefs_sub(&P.seriesPrefs, SERIES_SUB_OFF, NULL, 0, NULL);
+  clear_captions();
   refresh_tray(4);
 }
 static void auto_sub(void);
@@ -1432,6 +1618,8 @@ static void on_sub_cues(int status_, Cue *cues, int n, void *ud) {
   } else
     toast(T("Couldn’t load these subtitles"), 3000, NULL);
   snprintf(P.curSub, sizeof P.curSub, "off");
+  second_clear();
+  sub_reader_select();
   SL.wait = 0;
   if (P.subMode == SUB_SEARCH)
     auto_sub();
@@ -1464,9 +1652,10 @@ static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   P.cues = NULL;
   P.ncues = 0;
   video_select_text(-1);
-  if (mkv)
-    mkv_select(mkv, -1);
+  if (secondSub.list && !strcmp(u, secondSub.url))
+    second_clear();
   sub_begin();
+  sub_reader_select();
   fprintf(stderr, "[subs] chose external track\n");
   subs_load_as(u, P.subEnc, on_sub_cues, (void *)(uintptr_t)SL.tok);
   refresh_tray(4);
@@ -1488,6 +1677,8 @@ static void set_sub_enc(int enc) {
   refresh_tray(4);
 }
 static void set_emb_sub(int n, int mode) {
+  if (secondSub.embedded == n)
+    second_clear();
   P.subMode = mode;
   sync_stop(0);
   snprintf(P.curSub, sizeof P.curSub, "emb:%d", n);
@@ -1498,7 +1689,7 @@ static void set_emb_sub(int n, int mode) {
   if (P.mkvTracksOk && mkv) {
     SL.mkv = 1;
     video_select_text(-1);
-    mkv_select(mkv, n);
+    sub_reader_select();
     fprintf(stderr, "[subs] chose embedded #%d: read from the file\n", n);
   } /* shown once its lines are read */
   else {
@@ -1522,6 +1713,7 @@ static void choose_emb_sub(int n) {
    meanwhile), still reading (a plain text track goes to the TV after 6 s, when the TV lists it), or given up (the TV
    draws it when it can, else the viewer is told) */
 static void sub_check(void) {
+  second_check();
   if (!SL.mkv || strncmp(P.curSub, "emb:", 4) || now_() < SL.checkAt)
     return;
   SL.checkAt = now_() + .25;
@@ -1556,6 +1748,7 @@ static void sub_check(void) {
       fprintf(stderr, "[subs] embedded #%d: the file can't be read here (%s)\n", n, mkv_error(mkv));
       toast(T("Subtitle extraction failed"), 3000, NULL);
       if (mkv_state(mkv) != MKV_CACHED) {
+        second_clear();
         snprintf(P.curSub, sizeof P.curSub, "off");
         mkv_select(mkv, -1);
       } /* A seek back into cached lines can restore this track. */
@@ -1991,8 +2184,8 @@ static void load_emb_tracks(void) {
 /* ---- Auto-sync: the subtitle on (a downloaded one) lined up with the file's own subtitle tracks, read near the
    playhead by the Matroska reader (any language: only when lines are spoken matters). They are waited for while they
    are being read (a P2P stream brings them in as its pieces arrive), up to 45 s; the matching then runs on a thread of
-   its own (core/subsync). The answer applies to the lines' original times (running it again never adds up), the delay
-   goes back to 0, Reset undoes it. This TV hands its sound to the screen's own decoder, so there is no audio to match
+   its own (core/subsync). The answer applies to the lines' original times (running it again never adds up), the manual delay
+   stays on top, Reset undoes both. This TV hands its sound to the screen's own decoder, so there is no audio to match
    against: a file with no text tracks (most HTTP and debrid files) is matched against another subtitle made for this
    file instead, found and read by the job itself; nothing of the kind: nothing to sync against. ---- */
 static struct {
@@ -2004,6 +2197,9 @@ static struct {
   double *base;
   int nbase;
   int quiet, autoWant;
+  SyncResult map;
+  int follow, checks, embedded;
+  double nextWindow;
   unsigned autoTok;
   double autoAt; /* quiet: the check of a subtitle the app chose by itself, unseen unless it fixes something */
 } SY;
@@ -2012,13 +2208,15 @@ static void sync_stop(int keepTimes) {
     subsync_drop(SY.job);
     SY.job = NULL;
   }
-  SY.phase = 0;
+  SY.phase = SY.follow = 0;
+  SY.nextWindow = 0;
   SY.st[0] = 0;
   SY.quiet = 0;
   if (!keepTimes) {
     free(SY.base);
     SY.base = NULL;
-    SY.nbase = 0;
+    SY.nbase = SY.checks = 0;
+    memset(&SY.map, 0, sizeof SY.map);
   }
 }
 /* the same lines read again (another code page): the times an Auto-sync set are copied onto them, line for line, so
@@ -2060,7 +2258,7 @@ static void sync_end(const char *why) {
     subsync_drop(SY.job);
     SY.job = NULL;
   }
-  SY.phase = 0;
+  SY.phase = SY.follow = 0;
   if (!SY.quiet)
     snprintf(SY.st, sizeof SY.st, "%s", why);
   fprintf(stderr, "[subsync] %s%s\n", SY.quiet ? "(by itself) " : "", why);
@@ -2079,6 +2277,8 @@ static void sync_undo(void) { /* Reset: the lines' own times again */
   sync_stop(0);
 }
 static void sync_run(void) {
+  if (SY.phase && SY.follow)
+    sync_stop(1);
   if (SY.phase && SY.quiet) {
     SY.quiet = 0;
     snprintf(SY.st, sizeof SY.st, "%s",
@@ -2091,8 +2291,9 @@ static void sync_run(void) {
     refresh_tray(4);
     return;
   } /* pressed again while it runs: it stops */
-  if (strncmp(P.curSub, "ext:", 4) || P.isTrailer)
+  if (strncmp(P.curSub, "ext:", 4) || P.isTrailer || !P.ncues || SL.wait)
     return;
+  SY.nextWindow = 0;
   SY.autoWant = 0; /* the viewer's own sync: the app's check, still to come, is not made after it */
   SY.phase = 1;
   SY.t0 = now_();
@@ -2123,6 +2324,12 @@ static const char *sync_wait_txt(int stage) {
 /* no text track to match against: every other subtitle listed for this video goes to the job, which keeps those made
    for this file (by hash, carried by the stream, by file name) and asks OpenSubtitles with the file's hash */
 static void sync_by_ref(const char *why) {
+  SY.embedded = 0;
+  if (SY.follow) {
+    SY.nextWindow = 0;
+    sync_end("");
+    return;
+  }
   int cap = P.nExt + P.nAdx, n = 0;
   SyncRef *rs = calloc((size_t)(cap ? cap : 1), sizeof *rs);
   if (!rs) {
@@ -2181,13 +2388,13 @@ static void sync_by_ref(const char *why) {
   refresh_tray(4);
 }
 static void sync_auto_arm(void) {
-  if (!P.nEmb && !P.isTrailer) {
+  if (!P.isTrailer) {
     SY.autoWant = 1;
     SY.autoTok = SL.tok;
     SY.autoAt = now_();
   }
-} /* (a file with subtitles of its own has them chosen instead) */
-/* the subtitle the app chose by itself at the start, for a file with no subtitles of its own: checked once its lines
+}
+/* The subtitle the app chose by itself at the start is checked once its lines
    are in and the lists have answered (or 15 s on), quietly; lined up only when clearly out (half a second or more, or
    the wrong speed) and the viewer has set no delay, then said in a toast */
 static void sync_auto_tick(void) {
@@ -2213,6 +2420,19 @@ static void sync_auto_tick(void) {
 }
 static void sync_tick(void) {
   sync_auto_tick();
+  /* After a successful match against the file, check overlapping windows of
+     already cached lines. No provider requests or changes to past offsets. */
+  if (!SY.phase && SY.nextWindow > 0 && !SL.wait && video_time() >= SY.nextWindow) {
+    SY.nextWindow = 0;
+    if (SY.checks < 64 && SY.map.ncuts < SYNC_MAX_CUTS && strcmp(store_get("subsAutoSync", "true"), "false")) {
+      SY.checks++;
+      SY.phase = SY.follow = SY.quiet = 1;
+      SY.t0 = now_();
+      SY.nextAt = 0;
+      SY.center = video_time();
+      SY.nextWindow = SY.center + 150;
+    }
+  }
   if (!SY.phase)
     return;
   if (SY.phase == 2) {
@@ -2242,11 +2462,24 @@ static void sync_tick(void) {
       sync_end(T("Not sure: unchanged"));
       return;
     }
-    double at = video_time(),
-           sh = at * (r.f - 1) + r.d; /* the shift where it is watched (a speed fix moves it along the film) */
-    if (SY.quiet && (P.subDelay != 0 || (fabs(sh) < 0.5 && fabs(r.f - 1) < 0.0005))) {
-      fprintf(stderr, "[sync] (by itself) %s: left as it is\n",
-              P.subDelay != 0 ? "a delay was set meanwhile" : "already in sync");
+    if (SY.follow) {
+      if (SY.base && SY.nbase == P.ncues && subsync_extend(&SY.map, &r)) {
+        subsync_apply(&SY.map, P.cues, SY.base, P.ncues);
+        cueTimesGen++;
+      }
+      sync_end("");
+      return;
+    }
+    /* A repeat check inside one already-corrected scene must not flatten
+       the confirmed cuts in the rest of the film. */
+    if (SY.embedded && SY.map.ncuts && SY.map.f == r.f &&
+        fabs(subsync_shift(&SY.map, SY.center) - subsync_shift(&r, SY.center)) < .45) {
+      subsync_extend(&SY.map, &r);
+      r = SY.map;
+    }
+    double sh = subsync_shift(&r, video_time());
+    int unchanged = SY.quiet && !r.ncuts && fabs(sh) < .5 && fabs(r.f - 1) < .0005;
+    if ((SY.quiet && P.subDelay != 0) || (unchanged && !SY.embedded)) {
       sync_end("");
       return;
     }
@@ -2263,18 +2496,22 @@ static void sync_tick(void) {
       sync_end(T("Couldn’t sync"));
       return;
     }
-    for (int i = 0; i < P.ncues; i++) {
-      P.cues[i].s = SY.base[2 * i] * r.f + r.d;
-      P.cues[i].e = SY.base[2 * i + 1] * r.f + r.d;
+    SY.map = r;
+    SY.nextWindow = SY.embedded ? SY.center + 150 : 0;
+    if (unchanged) {
+      sync_end("");
+      return;
     }
+    subsync_apply(&r, P.cues, SY.base, P.ncues);
     cueTimesGen++;
-    P.subDelay = 0;
     char n[24];
     snprintf(n, sizeof n, "%s%.1f", sh >= 0 ? "+" : "", sh);
     char st[160];
     snprintf(st, sizeof st, "%s %s%s%s", T("Synced"), T1("{n} s", "n", n), fabs(r.f - 1) > 0.001 ? "  ·  " : "",
              fabs(r.f - 1) > 0.001 ? T("speed fixed") : "");
-    int q = SY.quiet;
+    if (r.ncuts)
+      snprintf(st, sizeof st, "%s", T("Synced across cuts"));
+    int q = SY.quiet && !r.ncuts;
     SY.quiet = 0;
     sync_end(st);
     toast(q ? T1("Subtitles synced {n} s", "n", n) : SY.st, 3000, NULL);
@@ -2321,9 +2558,9 @@ static void sync_tick(void) {
       sync_end(T("Couldn’t sync"));
       return;
     }
-    int k = mkv_lines_in(mkv, best, lo, hi, ml, cap, tb, tcap);
-    if (k > cap)
-      k = cap;
+    int k = 0;
+    mkv_snapshot(mkv, best, lo, hi, ml, cap, tb, tcap, &k, NULL);
+    SY.embedded = 1;
     for (int i = 0; i < k; i++) {
       rl[i].s = ml[i].s;
       rl[i].e = ml[i].e;
@@ -2331,7 +2568,8 @@ static void sync_tick(void) {
     }
     fprintf(stderr, "[subsync] reference: track #%d, %d lines near %.0f s after %.1f s\n", best, bestN, SY.center,
             now_() - SY.t0);
-    SY.job = subsync_start(xs, P.ncues, rl, k, SY.center);
+    SY.job = SY.follow ? subsync_follow(xs, P.ncues, rl, k, SY.center)
+                       : subsync_start(xs, P.ncues, rl, k, SY.center);
     free(ml);
     free(tb);
     free(rl);
@@ -4425,6 +4663,13 @@ void player_chapters(const char *url, const PlayerChapter *list, int n) {
   for (int i = 0; i < n; i++) {
     char nm[128];
     lower(list[i].name, nm, sizeof nm);
+    if (!strcmp(P.type, "movie")) {
+      if (strstr(nm, "mid-credit") || strstr(nm, "mid credit"))
+        P.stingers |= TMDB_STINGER_MID;
+      if (strstr(nm, "post-credit") || strstr(nm, "post credit") || strstr(nm, "after credit") ||
+          strstr(nm, "stinger"))
+        P.stingers |= TMDB_STINGER_POST;
+    }
     if (list[i].e <= list[i].s)
       continue;
     const char *q = nm;
@@ -4491,6 +4736,8 @@ static void build_btns(void) {
     P.btns[i - 1].nx = 1;
   } /* films and episodes alike */
   P.nL = i;
+  if (!P.isTrailer && (!strcmp(P.type, "movie") || !strcmp(P.type, "series")) && partyapp_enabled())
+    B("party", "set_acct", T("Watch Together"), 0);
   if (!P.isTrailer && episodic() && P.videos && cJSON_GetArraySize(P.videos))
     B("eps", "p_eps", T("Episodes"), 0);
   if (!P.isTrailer)
@@ -4505,6 +4752,8 @@ static void build_btns(void) {
     B("aud", "p_aud", T("Audio"), 0);
   const char *am = !strcmp(P.aspect, "fill") ? "Fill the screen" : !strcmp(P.aspect, "zoom") ? "Zoom" : "Original";
   B("asp", "p_asp", T(am), 0);
+  if (!P.isTrailer && !form_touch())
+    B("tools", "ph_more", T("More"), 0);
   if (!P.isTrailer)
     B("health", "info", T("Playback diagnostics"), 0);
 #undef B
@@ -4625,13 +4874,22 @@ static void seek_by(int dir) {
   P.seekTxtUntil = 0;
   P.seekCommitAt = n + 1.2;
 }
-static void commit_seek(void) {
+static void end_replay(void) {
+  if (P.replayUntil > 0) {
+    clear_captions();
+    P.subMode = P.replayMode;
+  }
+}
+static void commit_seek_kind(int replay) {
   if (P.seekT < 0)
     return;
 #if SB_SEEK_PREVIEW
   seek_preview_clear();
 #endif
-  double t = P.seekT, was = tlog() ? video_time() : 0;
+  if (!replay)
+    end_replay();
+  double t = P.seekT, was = video_time();
+  partyapp_user_seek(was, t);
   P.seekT = -1;
   resume_drop();
   video_seek(t);
@@ -4641,6 +4899,9 @@ static void commit_seek(void) {
     tlogCheckAt = now_() + 1.5;
   }
   P.seekTxtUntil = now_() + 0.9;
+}
+static void commit_seek(void) {
+  commit_seek_kind(0);
 }
 static void cancel_seek(void) {
 #if SB_SEEK_PREVIEW
@@ -4771,6 +5032,7 @@ static void dismiss_prompt(void) {
   if (P.prompt.k)
     P.dismissed[P.prompt.k] = 1;
   P.prompt.k = 0;
+  P.prompt.autoN = 0;
   if (P.mode == 3)
     P.mode = 0;
   paint_prompt();
@@ -4804,11 +5066,27 @@ static void prompt_go(int i) {
       P.mode = 0;
     paint_prompt();
     resume_drop();
+    end_replay();
+    partyapp_user_seek(video_time(), to);
     video_seek(to);
   } else if (!strcmp(id, "credits"))
     dismiss_prompt();
   else
     go_next();
+}
+static void check_stingers(double t, double d) {
+  if (P.isTrailer || P.stingerShown || strcmp(P.type, "movie"))
+    return;
+  if (P.stingerCheck >= 0 && now_() >= P.stingerCheck) {
+    int flags = tmdb_stingers(P.id);
+    if (flags > 0)
+      P.stingers |= flags;
+    P.stingerCheck = flags < 0 ? now_() + 2 : -1;
+  }
+  if (P.stingers && (P.outro.has ? t >= P.outro.s : d > 600 && t >= d * .93)) {
+    P.stingerShown = 1;
+    toast(tmdb_stinger_label(P.stingers), 6500, NULL);
+  }
 }
 static void check_prompt(void) {
   if (P.prompt.k == PR_DV_ATMOS)
@@ -4817,12 +5095,19 @@ static void check_prompt(void) {
   if (d <= 0 || P.seekT >= 0 || !r81_place_sure())
     return; /* (#81: the credits card and its autoplay wait for the stream's own clock) */
   double t = video_time();
+  check_stingers(t, d);
+  int guest = partyapp_guest();
+  int hold = P.stingers || P.sleep.minutes < 0 || guest;
+  if (hold && P.prompt.k == 3 && P.prompt.autoN) {
+    P.prompt.autoN = 0;
+    paint_prompt();
+  }
   int want = 0, big = 0;
   if (in_seg(P.intro.has, P.intro.s, P.intro.e, t, 2) && !P.dismissed[1])
     want = 1;
   else if (in_seg(P.recap.has, P.recap.s, P.recap.e, t, 2) && !P.dismissed[2])
     want = 2;
-  else if (!P.dismissed[3] && (P.next.has || P.sim)) {
+  else if (!guest && !P.dismissed[3] && (P.next.has || P.sim)) {
     int credits = P.outro.has ? t >= P.outro.s : (d > 600 && d - t <= 90 && d - t > 2);
     if (credits) {
       want = 3;
@@ -4843,7 +5128,7 @@ static void check_prompt(void) {
     P.prompt.nbtn = 1;
     /* with "Skip intros by themselves" on, the pill fills up and skips by itself when full (about 6 s, less when the
      * part ends sooner); OK skips now, a pause stops it. Off (the default, #9): it skips only when pressed */
-    if (!paused() && !strcmp(store_get("autoSkipIntro", "false"), "true")) {
+    if (!guest && !paused() && !strcmp(store_get("autoSkipIntro", "false"), "true")) {
       double e = want == 1 ? P.intro.e : P.recap.e, dd = e - t - 1;
       P.prompt.autoN = 1;
       P.prompt.t0 = now_();
@@ -4858,7 +5143,7 @@ static void check_prompt(void) {
     P.prompt.b[1].main = 1;
     P.prompt.nbtn = 2;
     /* credits + autoplay on: "Next episode" fills up and plays by itself unless you pick something */
-    if (P.next.has && strcmp(store_get("bingeWatch", "true"), "false") &&
+    if (!hold && !paused() && P.next.has && strcmp(store_get("bingeWatch", "true"), "false") &&
         strcmp(store_get("enableNextVideo", "true"), "false")) {
       P.prompt.autoN = 1;
       P.prompt.t0 = now_();
@@ -4940,14 +5225,13 @@ static int next_release(const Stream *s) {
       strcspn(prev->url, "?") == strcspn(s->url, "?"))
     return 0; /* the same torrent file with different trackers is still the previous episode */
 
+  int sameAddon = prev->addonKey && s->addonKey ? prev->addonKey == s->addonKey
+                                               : prev->addon[0] && !strcmp(prev->addon, s->addon);
   char a[41], b[41];
   info_hash(prev->url, a);
   info_hash(s->url, b);
   if (*a && !strcmp(a, b))
-    return 2;
-
-  int sameAddon = prev->addonKey && s->addonKey ? prev->addonKey == s->addonKey
-                                               : prev->addon[0] && !strcmp(prev->addon, s->addon);
+    return sameAddon ? 3 : 2;
   if (!sameAddon)
     return 0;
   if (prev->binge[0] && !strcmp(prev->binge, s->binge))
@@ -5642,28 +5926,107 @@ static int provider_shortcut(TCol *c1, TCol *c2, const char *name, int order) {
     snprintf(c2->title, sizeof c2->title, "%s", name);
   return x->on;
 }
+static int second_tab(void) {
+  return !P.isTrailer && P.tray.tab >= P.tray.ntabs / 2 && P.tray.ntabs > 0;
+}
+enum { TOOLS = 7, TIMER, SCENES, REMOVE_SCENES };
+static TItem *tool_item(const char *id, const char *label, int value) {
+  /* The longest tray has at most SCENE_MAX + 2 items. */
+  TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+  x->i = value;
+  x->tool = 1;
+  snprintf(x->u, sizeof x->u, "%s", id);
+  snprintf(x->lb, sizeof x->lb, "%s", label);
+  return x;
+}
+static const char *timer_label(int minutes) {
+  if (minutes <= 0)
+    return minutes ? T("End of video") : T("Off");
+  char n[16];
+  snprintf(n, sizeof n, "%d", minutes);
+  return T1("{m}m", "m", n);
+}
+static int seekable_video(void) {
+  return !P.isTrailer && strcmp(P.type, "tv") && dur() > 0 && r81_place_sure();
+}
+static void tools_rows(int kind) {
+  const char *title = kind == TIMER ? T("Sleep timer") : kind == SCENES ? T("Saved scenes")
+                      : kind == REMOVE_SCENES ? T("Remove scene") : T("More");
+  snprintf(P.tray.title, sizeof P.tray.title, "%s", title);
+  if (kind == TOOLS) {
+    if (seekable_video())
+      tool_item("replay", T("Replay 10 seconds"), 0);
+    TItem *x = tool_item("sleep", T("Sleep timer"), 0);
+    int left = P.sleep.minutes;
+    if (left > 0)
+      left = (int)fmax(1, ceil((P.sleep.deadline - now_()) / 60));
+    snprintf(x->sub, sizeof x->sub, "%s", timer_label(left));
+    if (seekable_video()) {
+      tool_item("search", T("Search dialogue"), 0);
+      if (P.scenes.key[0]) {
+        tool_item("save", T("Save scene"), 0);
+        x = tool_item("scenes", T("Saved scenes"), 0);
+        snprintf(x->vl, sizeof x->vl, "%d", P.scenes.n);
+      }
+    }
+    tool_item("captions", T("Toggle subtitles"), 0);
+  } else if (kind == TIMER) {
+    static const int times[] = { 0, 15, 30, 45, 60, 90, -1 };
+    for (size_t i = 0; i < sizeof times / sizeof *times; i++) {
+      if (times[i] < 0 && !strcmp(P.type, "tv"))
+        continue;
+      TItem *x = tool_item("timer", timer_label(times[i]), times[i]);
+      x->tool = 0;
+      x->on = P.sleep.minutes == times[i];
+    }
+  } else {
+    for (int i = 0; i < P.scenes.n; i++) {
+      char label[24];
+      fmt_time(P.scenes.at[i], label, sizeof label);
+      tool_item(kind == REMOVE_SCENES ? "remove" : "jump", label, P.scenes.at[i]);
+    }
+    if (kind == SCENES) {
+      tool_item("save", T("Save scene"), 0);
+      if (P.scenes.n)
+        tool_item("edit", T("Remove scene"), 0);
+    }
+  }
+}
 static void tray_data(void) {
   struct {
     int kind;
   } t = { P.tray.kind };
+  int oldTabs = P.tray.ntabs;
   P.tray.ntabs = 0;
   P.tray.n = 0;
   cols_clear();
   P.tray.title[0] = 0;
+  if (t.kind >= TOOLS) {
+    tools_rows(t.kind);
+    return;
+  }
   if (t.kind == 4) { /* subtitles: four columns; with subtitles addons installed (or subtitles the stream carried), a
                         second tab lists theirs by language */
     TCol *c1 = &P.tray.cols[0], *c2 = &P.tray.cols[1], *c3 = &P.tray.cols[2], *c4 = &P.tray.cols[3];
     P.tray.ncols = 4;
-    int addonsTab = 0;
-    if (!P.isTrailer && (P.nAdxSources > 0 || P.nAdx > 0)) {
-      P.tray.ntabs = 2;
+    int addons = P.nAdxSources > 0 || P.nAdx > 0;
+    if (!P.isTrailer) {
+      P.tray.ntabs = addons ? 4 : 2;
+      if (oldTabs == 2 && addons && P.tray.tab == 1)
+        P.tray.tab = 2;
+      if (oldTabs == 4 && !addons)
+        P.tray.tab /= 2;
       snprintf(P.tray.tabs[0], 48, "%s", T("Subtitles"));
-      snprintf(P.tray.tabs[1], 48, "%s", T("Addons"));
-      if (P.tray.tab > 1)
-        P.tray.tab = 0;
-      addonsTab = P.tray.tab == 1;
-    } else
+      if (addons) {
+        snprintf(P.tray.tabs[1], 48, "%s", T("Addons"));
+        snprintf(P.tray.tabs[3], 48, "%s", T("Second add-ons"));
+      }
+      snprintf(P.tray.tabs[addons ? 2 : 1], 48, "%s", T("Second subtitles"));
+    }
+    if (P.tray.tab >= P.tray.ntabs)
       P.tray.tab = 0;
+    int addonsTab = addons && (P.tray.tab & 1), second = second_tab();
+    int loading = second ? secondSub.wait : SL.wait;
     snprintf(c3->title, 64, "%s", T("Style"));
     snprintf(c4->title, 64, "%s", T("Delay"));
     {
@@ -5677,7 +6040,7 @@ static void tray_data(void) {
       snprintf(c2->title, 64, "%s", P.isTrailer ? T("Languages") : "OpenSubtitles");
       x = col_add(c1, 4);
       snprintf(x->lb, 200, "%s", T("Off"));
-      x->on = !strcmp(P.curSub, "off");
+      x->on = second ? secondSub.embedded < 0 && !secondSub.list : !strcmp(P.curSub, "off");
       snprintf(x->u, 1024, "off");
       if (!P.isTrailer) {
         if (!P.embKnown && !P.nEmb) {
@@ -5700,14 +6063,15 @@ static void tray_data(void) {
             int i = order[j];
             char k[16];
             snprintf(k, sizeof k, "emb:%d", P.emb[i].idx);
-            if (!sub_lang_shown(P.emb[i].lang) && strcmp(P.curSub, k))
+            int selected = second ? secondSub.embedded == P.emb[i].idx : !strcmp(P.curSub, k);
+            if ((second && !P.mkvTracksOk) || (!sub_lang_shown(P.emb[i].lang) && !selected))
               continue; /* (Subtitles shown: the one on stays) */
             x = col_add(c1, 4);
             emb_language(i, x->lb, sizeof x->lb);
             subtitle_flags(x->sub, sizeof x->sub, emb_flags(i));
             x->i = P.emb[i].idx;
-            x->on = !strcmp(P.curSub, k);
-            x->spin = x->on && SL.wait;
+            x->on = selected;
+            x->spin = x->on && loading;
             snprintf(x->u, 1024, "%s", k);
           }
         }
@@ -5717,7 +6081,7 @@ static void tray_data(void) {
         }
       }
       /* the built-in OpenSubtitles list (the addons' are in their own tab) */
-      int onExt = sub_row(1, P.ext, P.nExt);
+      int onExt = second ? second_row(1, P.ext, P.nExt) : sub_row(1, P.ext, P.nExt);
       for (int i = 0; i < P.nExt; i++) {
         if (!sub_lang_shown(P.ext[i].lang) && i != onExt)
           continue;
@@ -5732,7 +6096,7 @@ static void tray_data(void) {
           snprintf(x->lb, 200, "%s", T(P.ext[i].name));
         subtitle_flags(x->sub, sizeof x->sub, track_subtitle_flags(P.ext[i].rel) | track_subtitle_flags(P.ext[i].label));
         x->on = i == onExt;
-        x->spin = x->on && SL.wait;
+        x->spin = x->on && loading;
         x->ls = 1;
         x->i = i;
         snprintf(x->u, 1024, "%s", P.ext[i].url);
@@ -5752,7 +6116,7 @@ static void tray_data(void) {
          from every addon, each with its addon's name */
       const char *w = want_sub();
       char keys[64][24], names[64][64], onKey[24] = "";
-      int cnt[64], nk = 0, onAdx = sub_row(2, P.adx, P.nAdx);
+      int cnt[64], nk = 0, onAdx = second ? second_row(2, P.adx, P.nAdx) : sub_row(2, P.adx, P.nAdx);
       if (onAdx >= 0)
         snprintf(onKey, sizeof onKey, "%s", P.adx[onAdx].lang);
       for (int i = 0; i < P.nAdx; i++) {
@@ -5851,7 +6215,7 @@ static void tray_data(void) {
         snprintf(x->sub, 120, "%s", P.browseProvider ? T(e->name) : e->addon);
         subtitle_flags(x->sub, sizeof x->sub, track_subtitle_flags(e->label) | track_subtitle_flags(e->rel));
         x->on = i == onAdx;
-        x->spin = x->on && SL.wait;
+        x->spin = x->on && loading;
         x->ls = 2;
         x->i = i;
         snprintf(x->u, 1024, "%s", e->url);
@@ -5892,7 +6256,13 @@ static void tray_data(void) {
     snprintf(x->lb, 200, "%s", T("Background"));
     snprintf(x->u, 1024, "bg");
     (void)ci;
-    if (!P.isTrailer && !strncmp(P.curSub, "ext:", 4)) {
+    if (!P.isTrailer) {
+      x = col_add(c4, 4);
+      x->tool = 1;
+      snprintf(x->lb, sizeof x->lb, "%s", T("Search dialogue"));
+      snprintf(x->u, sizeof x->u, "dialogue");
+    }
+    if (!P.isTrailer && !second && !strncmp(P.curSub, "ext:", 4)) {
       x = col_add(c4, 4);
       x->tool = 1;
       snprintf(x->lb, 200, "%s", T("Auto-sync"));
@@ -5927,6 +6297,35 @@ static void tray_data(void) {
       P.tray.cols[2] = P.tray.cols[3];
       memset(&P.tray.cols[3], 0, sizeof P.tray.cols[3]);
       P.tray.ncols = 3;
+    }
+  } else if (t.kind == 6) {
+    PartyInfo in;
+    if (!partyapp_info(&in)) {
+      snprintf(P.tray.title, sizeof P.tray.title, "%s", T("Watch Together"));
+      TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+      snprintf(x->lb, sizeof x->lb, "%s", T("Start a party"));
+      snprintf(x->u, sizeof x->u, "create");
+    } else {
+      snprintf(P.tray.title, sizeof P.tray.title, "%s   %s   (%d)%s", T("Watch Together"), in.code, in.nMembers,
+               in.connected ? "" : T(" • Connecting…"));
+      if (in.isHost || in.behind) {
+        TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+        snprintf(x->lb, sizeof x->lb, "%s", in.isHost ? T("Host controls only") : T("Catch up"));
+        snprintf(x->u, sizeof x->u, "%s", in.isHost ? "host" : "catch");
+        x->on = in.isHost && in.hostOnly;
+      }
+      TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+      snprintf(x->lb, sizeof x->lb, "%s", T("Leave party"));
+      snprintf(x->u, sizeof x->u, "leave");
+      if (in.isHost) {
+        x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+        snprintf(x->lb, sizeof x->lb, "%s", T("End party for everyone"));
+        snprintf(x->u, sizeof x->u, "end");
+      }
+      for (int i = 0; i < in.nMembers && P.tray.n < MAXROW; i++) {
+        x = add_item(P.tray.row, &P.tray.n, MAXROW, 0);
+        snprintf(x->lb, sizeof x->lb, "%s%s", in.members[i].isHost ? "★ " : "", in.members[i].name);
+      }
     }
   } else if (t.kind == 3) {
     snprintf(P.tray.title, 300, "%s", T("Audio"));
@@ -6195,7 +6594,7 @@ static void open_tray(int kind) {
 static int ph_item_centre(const char *id, float *x, float *y);
 static void tray_origin(void) {
   int ak = P.tray.kind < 0 ? -P.tray.kind : P.tray.kind;
-  const char *id = ak == 1 || ak == 5 ? "eps" : ak == 2 ? "src" : ak == 3 ? "aud" : "subs";
+  const char *id = ak == 1 || ak == 5 ? "eps" : ak == 2 ? "src" : ak == 3 ? "aud" : ak == 6 ? "party" : ak >= 7 ? "tools" : "subs";
   if (form_touch() && ph_item_centre(id, &P.tray.ox, &P.tray.oy))
     return; /* a phone: from its item in the row (or the menu's dots, when it moved there) */
   int b = btn_index(id);
@@ -6205,16 +6604,185 @@ static void tray_origin(void) {
 } /* its button's centre, measured again on close: the tray may have grown since */
 static void dly_open(void);
 static void close_tray(void) {
+  dialogue_close();
   P.altPicking = 0;
   if (P.tray.kind == 4)
-    subTab = P.tray.tab;
+    subTab = P.tray.ntabs == 4 ? (P.tray.tab & 1) : 0;
   SR.focusPlaying = 0;
   P.mode = 1;
   P.tray.kind = -P.tray.kind;
   tray_origin();
   arm_hide();
 }
+/* Search is a subview of the subtitle tray. Never request another file, or keep
+   borrowed pointers after leaving the reader's lock. */
+static struct {
+  int open, index;
+  unsigned primary, secondary, times;
+  double delay;
+  Osk keyboard;
+  char query[DIALOGUE_QUERY];
+  Dialogue matches;
+} DS;
+static void dialogue_close(void) {
+  if (DS.open)
+    memset(&DS, 0, sizeof DS);
+}
+static int dialogue_active(void) {
+  return DS.open && P.mode == 2 && P.tray.kind == 4;
+}
+static int dialogue_embedded(void) {
+  return SL.mkv && !strncmp(P.curSub, "emb:", 4) ? atoi(P.curSub + 4) : -1;
+}
+static void dialogue_search(void) {
+  if (!P.ncues && !secondSub.n && dialogue_embedded() < 0 && secondSub.embedded < 0) {
+    toast(T("Load text subtitles to search dialogue"), 3000, NULL);
+    return;
+  }
+  if (P.mode != 2 || P.tray.kind != 4) {
+    show_osd(1);
+    open_tray(4);
+  }
+  dialogue_close();
+  DS.open = 1;
+  osk_open(&DS.keyboard);
+}
+int player_dialogue_text(const char *utf8) {
+  if (!dialogue_active() || !DS.keyboard.open)
+    return 0;
+  dialogue_append(DS.query, sizeof DS.query, utf8);
+  return 1;
+}
+static void dialogue_track(int embedded, const Cue *c, int n) {
+  if (embedded < 0) {
+    for (int i = 0; i < n; i++)
+      if (c[i].e > c[i].s)
+        dialogue_add(&DS.matches, c[i].s, P.subDelay, c[i].t);
+    return;
+  }
+  enum { MAX_LINES = 20000, MAX_BYTES = 2 << 20 };
+  int cap = mkv_lines_in(mkv, embedded, -1e6, 1e6, NULL, 0, NULL, 0);
+  if (cap > MAX_LINES)
+    cap = MAX_LINES;
+  MkvLine *lines = cap ? malloc((size_t)cap * sizeof *lines) : NULL;
+  char *buffer = lines ? malloc(MAX_BYTES) : NULL;
+  int copied = 0, complete = 0;
+  if (buffer)
+    mkv_snapshot(mkv, embedded, -1e6, 1e6, lines, cap, buffer, MAX_BYTES, &copied, &complete);
+  for (int i = 0; i < copied; i++)
+    dialogue_add(&DS.matches, lines[i].s, P.subDelay, lines[i].t);
+  DS.matches.partial |= !complete;
+  free(buffer);
+  free(lines);
+}
+static void dialogue_submit(void) {
+  if (!dialogue_begin(&DS.matches, DS.query))
+    return;
+  dialogue_track(dialogue_embedded(), P.cues, P.ncues);
+  dialogue_track(secondSub.embedded, secondSub.cues, secondSub.n);
+  DS.matches.partial |= SL.wait || secondSub.wait;
+  dialogue_sort(&DS.matches);
+  DS.delay = P.subDelay;
+  DS.primary = SL.tok;
+  DS.secondary = secondSub.token;
+  DS.times = cueTimesGen;
+  DS.index = 0;
+  osk_close(&DS.keyboard);
+}
+static void dialogue_key(int key, int pointer) {
+  if (key == K_BACK) {
+    if (DS.keyboard.open)
+      dialogue_close();
+    else
+      osk_open(&DS.keyboard);
+  } else if (DS.keyboard.open) {
+    if ((!pointer && key == K_OK && plat_text_input()) ||
+        osk_key(&DS.keyboard, key, DS.query, sizeof DS.query) == 2)
+      dialogue_submit();
+  } else if (key == K_UP && DS.index > 0)
+    DS.index--;
+  else if (key == K_DOWN && DS.index + 1 < DS.matches.count)
+    DS.index++;
+  else if (key == K_LEFT || (key == K_UP && !DS.index) || (key == K_OK && !DS.matches.count))
+    osk_open(&DS.keyboard);
+  else if (key == K_OK) {
+    if (DS.delay != P.subDelay || DS.primary != SL.tok || DS.secondary != secondSub.token || DS.times != cueTimesGen) {
+      dialogue_submit(); /* sync, delay or a remote choice changed the displayed times */
+      return;
+    }
+    double at = DS.matches.hits[DS.index].time;
+    if (dur() <= 0 || at >= dur()) {
+      toast(T("Can’t jump to this scene"), 3000, NULL);
+      return;
+    }
+    cancel_seek();
+    P.seekT = at;
+    commit_seek();
+    close_tray();
+    hide_osd();
+  }
+}
+static void dialogue_focus(int i, int unused) {
+  (void)unused;
+  if (i >= 0 && i < DS.matches.count)
+    DS.index = i;
+}
+static void dialogue_back(int unused, int unused2) {
+  (void)unused;
+  (void)unused2;
+  dialogue_key(K_BACK, 1);
+}
+static void dialogue_draw(void) {
+  float scale = fminf(1, fminf(SB_W / 960.f, SB_H / 640.f));
+  float x = SB_W / 2 - 416, y = SB_H / 2 - 254;
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(125));
+  hit_shield(0, 0, SB_W, SB_H);
+  gfx_scale_push(scale, scale, SB_W / 2, SB_H / 2);
+  gfx_rrect(x - 40, y - 32, 912, 576, 30, RGBA(20, 19, 27, 250));
+  text_draw(T("Search dialogue"), x, y, 32, 700, WHITE_A(255), 0, 596, ALIGN_LEFT);
+  text_draw(T("Back"), x + 832, y + 4, 24, 600, ACC2, 0, 200, ALIGN_RIGHT);
+  hit_act(x + 660, y - 12, 180, 56, dialogue_back, 0, 0);
+  gfx_rrect(x, y + 56, 832, 60, 16, WHITE_A(24));
+  text_draw(*DS.query ? DS.query : T("Enter a phrase"), x + 18, y + 69, 26, 600, WHITE_A(*DS.query ? 255 : 154),
+            0, 796, ALIGN_LEFT);
+  if (DS.keyboard.open) {
+    osk_draw(&DS.keyboard, x, y + 156, 832);
+  } else {
+    hit_act(x, y + 56, 832, 60, dialogue_back, 0, 0);
+    const Dialogue *d = &DS.matches;
+    if (d->partial)
+      text_draw(T("Partial results · Only loaded lines are searched"), x, y + 128, 22, 600, ACC2, 0, 660, ALIGN_LEFT);
+    if (!d->count)
+      text_draw(T("No matches"), x + 416, y + 286, 28, 600, WHITE_A(210), 0, 800, ALIGN_CENTER);
+    else {
+      char count[48];
+      snprintf(count, sizeof count, "%d / %d", DS.index + 1, d->count);
+      text_draw(count, x + 832, y + 128, 22, 600, WHITE_A(180), 0, 164, ALIGN_RIGHT);
+    }
+    int first = DS.index > 5 ? DS.index - 5 : 0;
+    for (int i = first; i < first + 6 && i < d->count; i++) {
+      float top = y + 166 + (i - first) * 58;
+      int focus = i == DS.index;
+      char stamp[32];
+      fmt_time(d->hits[i].time, stamp, sizeof stamp);
+      if (focus)
+        gfx_rrect(x, top, 832, 54, 14, ACC);
+      text_draw(stamp, x + 14, top + 12, 23, 700, focus ? ACC_FG : ACC2, 0, 124, ALIGN_LEFT);
+      text_draw(d->hits[i].line, x + 148, top + 12, 24, 600, focus ? ACC_FG : WHITE_A(230), 0, 666, ALIGN_LEFT);
+      hit_add(x, top, 832, 54, dialogue_focus, NULL, i, 0);
+    }
+  }
+  gfx_scale_pop();
+}
 static void tray_back(void) {
+  if (P.tray.kind == REMOVE_SCENES) {
+    open_tray(SCENES);
+    return;
+  }
+  if (dialogue_active()) {
+    dialogue_key(K_BACK, 0);
+    return;
+  }
   if (P.tray.onBtn) {
     close_tray();
     return;
@@ -6281,9 +6849,171 @@ static int alt_tray_choose(const TItem *it) {
   }
   return 0;
 }
+/* Replay borrows a track. Only a deliberate subtitle choice updates series
+   preferences. Using the playback clock lets a pause preserve the captions. */
+static int captions_on(int temporary) {
+  load_emb_tracks();
+  if (strcmp(P.curSub, "off"))
+    return 1;
+  const char *want = want_sub();
+  if (!*want)
+    want = store_get("audioLang", "eng");
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < P.nEmb; i++) {
+      if ((!pass && !lang_match(P.emb[i].lang, want)) ||
+          (emb_pref_flags(i) & (TRACK_FORCED | SERIES_SUB_COMMENTARY)))
+        continue;
+      if (temporary)
+        set_emb_sub(P.emb[i].idx, SUB_MANUAL);
+      else
+        choose_emb_sub(P.emb[i].idx);
+      return 1;
+    }
+    if (!pass)
+      for (int list = 1; list <= 2; list++) {
+        const SubEntry *entries = list == 1 ? P.ext : P.adx;
+        int n = list == 1 ? P.nExt : P.nAdx;
+        for (int i = 0; i < n; i++)
+          if (auto_candidate(&entries[i], want) && !(ext_pref_flags(&entries[i]) & TRACK_FORCED)) {
+            set_ext_sub(list, &entries[i], temporary);
+            P.subMode = SUB_MANUAL;
+            return 1;
+          }
+      }
+  }
+  return 0;
+}
+static void toggle_captions(void) {
+  if (strcmp(P.curSub, "off")) {
+    subs_off();
+    toast(T("Subtitles off"), 1800, NULL);
+  } else if (captions_on(0))
+    toast(T("Subtitles on"), 1800, NULL);
+  else
+    toast(T("No subtitles available"), 2300, NULL);
+}
+static void replay_ten(void) {
+  double t = video_time();
+  if (t < .5)
+    return;
+  if (!strcmp(P.curSub, "off")) {
+    P.replayMode = P.subMode;
+    if (captions_on(1)) {
+      P.replayUntil = t;
+      P.replayWait = now_() + 4;
+    }
+  }
+  cancel_seek();
+  P.seekT = fmax(0, t - 10);
+  commit_seek_kind(1);
+  toast(T("Replay 10 seconds"), 1500, NULL);
+}
+static int captions_focused(void) {
+  return P.live && !P.closing && !P.failed && P.mode == 1 && P.row == 0 && P.bIdx >= 0 &&
+         P.bIdx < P.nbtn && !strcmp(P.btns[P.bIdx].id, "subs");
+}
+static void player_tools_tick(void) {
+  if (P.subHold) {
+    if (!app_ok_down() || !captions_focused())
+      P.subHold = 0;
+    else if (now_() - P.subHold >= .6) {
+      P.subHold = 0;
+      toggle_captions();
+    }
+  }
+  if (P.replayUntil > 0) {
+    double pos = video_time();
+    if (pos < P.replayUntil)
+      P.replayWait = 0;
+    else if (now_() >= P.replayWait) {
+      end_replay();
+      refresh_tray(4);
+    }
+  }
+  if (sleep_expired(&P.sleep, now_()) && video_state() != VID_ENDED) {
+    sleep_set(&P.sleep, 0, 0);
+    /* Leave before pausing so this timer cannot pause someone else's film. */
+    if (partyapp_active())
+      partyapp_leave();
+    P.endGoAt = 0;
+    if (P.prompt.k)
+      dismiss_prompt();
+    video_pause();
+    save_progress(1);
+    toast(T("Sleep timer finished"), 3500, NULL);
+  }
+}
+static void play_action(const char *action, int value) {
+  if (!strcmp(action, "none"))
+    return;
+  if (!strcmp(action, "sleep")) {
+    show_osd(1);
+    open_tray(TIMER);
+  } else if (!strcmp(action, "timer")) {
+    sleep_set(&P.sleep, value, now_());
+    if (value < 0) {
+      P.endGoAt = 0;
+      if (P.prompt.k == 3)
+        dismiss_prompt();
+    }
+    char msg[128];
+    snprintf(msg, sizeof msg, "%s · %s", T("Sleep timer"), timer_label(value));
+    toast(msg, 2500, NULL);
+  } else if (!strcmp(action, "captions"))
+    toggle_captions();
+  else if (!seekable_video())
+    toast(T("Can’t jump to this scene"), 2300, NULL);
+  else if (!strcmp(action, "replay"))
+    replay_ten();
+  else if (!strcmp(action, "search"))
+    dialogue_search();
+  else if (!strcmp(action, "scenes") || !strcmp(action, "edit")) {
+    show_osd(1);
+    open_tray(!strcmp(action, "edit") ? REMOVE_SCENES : SCENES);
+  } else if (!strcmp(action, "save")) {
+    double pos = video_time();
+    int ok = pos >= 0 && pos < 86400 && scenes_change(&P.scenes, (int)pos, 0);
+    toast(ok ? T("Scene saved") : T("Could not save scene"), 2200, NULL);
+  } else if (!strcmp(action, "remove")) {
+    if (!scenes_change(&P.scenes, value, 1))
+      toast(T("Could not remove scene"), 2200, NULL);
+    open_tray(SCENES);
+  } else if (!strcmp(action, "jump")) {
+    if (value < 0 || value >= dur()) {
+      toast(T("Can’t jump to this scene"), 2300, NULL);
+      return;
+    }
+    cancel_seek();
+    P.seekT = value;
+    commit_seek();
+    hide_osd();
+  }
+}
 static void choose(TItem *it) {
   if (!it)
     return;
+  if (P.tray.kind >= TOOLS) {
+    char action[24];
+    snprintf(action, sizeof action, "%.23s", it->u);
+    int value = it->i;
+    close_tray();
+    play_action(action, value);
+    return;
+  }
+  if (P.tray.kind == 6) {
+    if (!strcmp(it->u, "create"))
+      partyapp_create(partyapp_result, NULL);
+    else if (!strcmp(it->u, "host"))
+      partyapp_set_host_only(!it->on);
+    else if (!strcmp(it->u, "catch"))
+      partyapp_catch_up();
+    else if (!strcmp(it->u, "leave"))
+      partyapp_leave();
+    else if (!strcmp(it->u, "end"))
+      partyapp_end();
+    close_tray();
+    return;
+  }
   if (it->k == 4 && P.tray.kind == 4) {
     if (sub_filter(it)) {
       browse_subs(it);
@@ -6296,6 +7026,12 @@ static void choose(TItem *it) {
         }
       }
     } /* its subtitles: the focus goes over */
+    else if (!strcmp(it->u, "dialogue"))
+      dialogue_search();
+    else if (second_tab() && !strcmp(it->u, "off"))
+      second_choose(-1, 0, NULL);
+    else if (second_tab() && !strncmp(it->u, "emb:", 4))
+      second_choose(it->i, 0, NULL);
     else if (!strcmp(it->u, "off"))
       subs_off();
     else if (!strncmp(it->u, "emb:", 4))
@@ -6318,7 +7054,7 @@ static void choose(TItem *it) {
       } else if (!strcmp(it->u, "dly")) {
         P.subDelay =
             it->d ? (double)((int)((P.subDelay + it->d) * 10 + (P.subDelay + it->d >= 0 ? 0.5 : -0.5))) / 10 : 0;
-        if (!it->d)
+        if (!it->d && !second_tab())
           sync_undo();
         render_tray(0);
       } else
@@ -6330,8 +7066,12 @@ static void choose(TItem *it) {
       if (k < 0 || k >= n || strcmp(l[k].url, it->u))
         for (k = 0; k < n && strcmp(l[k].url, it->u); k++)
           ;
-      if (k < n)
-        set_ext_sub(it->ls, &l[k], 0);
+      if (k < n) {
+        if (second_tab())
+          second_choose(-1, it->ls, &l[k]);
+        else
+          set_ext_sub(it->ls, &l[k], 0);
+      }
     }
   } else if (it->k == 4 && P.tray.kind == 3) {
     if (alt_tray_choose(it))
@@ -6410,6 +7150,10 @@ static void tray_swap_step(void) {
   mo_to(&TM.swA, 1, .18f, C_OUT, 0);
 }
 static int tray_key(int k) {
+  if (dialogue_active()) {
+    dialogue_key(k, 0);
+    return 1;
+  }
   if (P.tray.onBtn) {
     if (k == K_OK)
       close_tray();
@@ -6522,6 +7266,8 @@ static int tray_key(int k) {
 /* ---- keys ---- */
 /* from the very start: the skips and the credits card are offered again */
 static void from_start(void) {
+  end_replay();
+  partyapp_user_seek(video_time(), 0);
   cancel_seek();
   memset(P.dismissed, 0, sizeof P.dismissed);
   P.prompt.k = 0;
@@ -6598,6 +7344,10 @@ static void dly_key(int k) {
 static void act(const char *id) {
   if (!strcmp(id, "pp"))
     toggle();
+  else if (!strcmp(id, "party"))
+    open_tray(6);
+  else if (!strcmp(id, "tools"))
+    open_tray(7);
   else if (!strcmp(id, "beg"))
     from_start();
   else if (!strcmp(id, "asp"))
@@ -6666,6 +7416,11 @@ static int loading_play_key(int k) {
          (k == K_PLAY || k == K_PLAYPAUSE || k == K_OK) && video_pause_intent();
 }
 void player_key(int k, int down) {
+  if (P.subHold && (down || k == K_OK)) {
+    P.subHold = 0;
+    if (!down && P.open && captions_focused())
+      act("subs");
+  }
   if (!down || !P.open)
     return;
   if (!P.failed && !P.closing)
@@ -6681,6 +7436,17 @@ void player_key(int k, int down) {
       play_or_resume();
     else if (k == K_BACK || k == K_STOP || k == K_EXIT)
       close_player(0, 0);
+    return;
+  }
+  if ((k == K_CH_UP || k == K_CH_DOWN) && !strcmp(P.type, "tv") && !P.closing) {
+    /* Channel + / -: the next or previous channel of the row it was picked from, its best source, as a TV zaps (also
+       while this one loads or has failed) */
+    Item it;
+    if (board_channel_step(P.id, k == K_CH_UP ? 1 : -1, &it)) {
+      char id[sizeof it.id];
+      snprintf(id, sizeof id, "%s", it.id);
+      player_choose_best("tv", id, id);
+    }
     return;
   }
   if (P.failed && P.canNext && k == K_OK) {
@@ -6706,6 +7472,16 @@ void player_key(int k, int down) {
       dismiss_prompt();
     else if (k == K_STOP || k == K_EXIT)
       close_player(0, 0);
+    return;
+  }
+  /* Desktops map Space, comma and period to transport keys as well as text. */
+  if (dialogue_active() && DS.keyboard.open && plat_text_input() &&
+      (k == K_PLAYPAUSE || k == K_FF || k == K_REW))
+    return;
+  if (!P.locked && !P.closing && P.mode <= 1 && !P.isTrailer && k >= K_RED && k <= K_BLUE) {
+    int i = k - K_RED;
+    if (!app_key_held())
+      play_action(store_get(play_key_name(i), play_key_default(i)), 0);
     return;
   }
   if (P.mode == 4 && (k == K_PLAY || k == K_PAUSE || k == K_PLAYPAUSE)) {
@@ -6836,6 +7612,8 @@ void player_key(int k, int down) {
     P.row = 1;
   else if (k == K_DOWN)
     hide_osd();
+  else if (k == K_OK && !form_touch() && !app_ptr_pressing() && captions_focused())
+    P.subHold = now_();
   else if (k == K_OK)
     act(P.btns[P.bIdx].id);
 }
@@ -7105,6 +7883,7 @@ static int r81_start(void) {
     else {
       video_select_text(-1);
       SL.tv = 0;
+      second_clear();
       snprintf(P.curSub, sizeof P.curSub, "off");
       if (mkv)
         mkv_select(mkv, -1);
@@ -7523,10 +8302,14 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   snprintf(logo, sizeof logo, "%s", P.logo);
   char v[80];
   snprintf(v, sizeof v, "%s", vid && *vid ? vid : id);
+  SleepTimer timer = P.sleep;
+  if (!again || (timer.minutes < 0 && strcmp(v, P.vid)))
+    timer = (SleepTimer){ 0 };
   int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
   sync_stop(0);
   memset(&P, 0, sizeof P);
   P.rateI = keepRate;
+  P.sleep = timer;
   ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
   sub_reset();
   P.open = 1;
@@ -7539,6 +8322,7 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   snprintf(P.type, sizeof P.type, "%s", type);
   snprintf(P.id, sizeof P.id, "%s", id);
   snprintf(P.vid, sizeof P.vid, "%s", v);
+  scenes_open(&P.scenes, type, id, v);
   shuffle_follow(P.vid);
   snprintf(P.name, sizeof P.name, "%s", name);
   snprintf(P.poster, sizeof P.poster, "%s", poster);
@@ -7725,7 +8509,16 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
     set_status(r->sum);
   Stream c = *s;
   double requested = P.playRequested;
-  play_stream(&c, P.vid, autoFromStart ? -1 : 0);
+  double at = 0;
+  if (partyapp_active()) {
+    PartyMedia media;
+    char key[PARTY_KEY];
+    if (player_party_describe(&media)) {
+      party_media_key(&media, key);
+      at = partyapp_start(key);
+    }
+  }
+  play_stream(&c, P.vid, at ? at : autoFromStart ? -1 : 0);
   /* play_stream prepares a fresh state. Include time spent choosing a
      source and keep earlier failed attempts in the measured interval. */
   if (requested)
@@ -7980,6 +8773,14 @@ void player_play_at(const Stream *s, const char *type, const char *id, const cha
   open_title(type, id);
   play_stream(s, vid, pos > 0 ? pos : 0);
 }
+/* Corrections from the host must not put a guest into local replay mode. */
+void player_party_seek(double pos) {
+  if (!P.open || P.closing || !P.live)
+    return;
+  resume_drop();
+  end_replay();
+  video_seek(pos < 0 ? 0 : pos);
+}
 void player_cast(int cmd, double pos) {
   if (!P.open || P.closing)
     return;
@@ -7989,8 +8790,9 @@ void player_cast(int cmd, double pos) {
   } else if (cmd == 2 && paused())
     play_or_resume();
   else if (cmd == 3 && P.live) {
-    resume_drop();
-    video_seek(pos < 0 ? 0 : pos);
+    double target = pos < 0 ? 0 : pos;
+    partyapp_user_seek(video_time(), target);
+    player_party_seek(target);
   } else if (cmd == 4)
     close_player(0, 0);
 }
@@ -8116,6 +8918,53 @@ int player_cast_state(double *pos, double *du, char *title, int cap) {
   *du = dur();
   return vs == VID_ENDED ? 4 : vs == VID_ERROR ? 5 : paused() ? 3 : vs == VID_LOADING || vs == VID_BUFFERING ? 1 : 2;
 }
+static float party_rate(void);
+int player_party_describe(PartyMedia *m) {
+  memset(m, 0, sizeof *m);
+  if (!P.open || P.closing || P.failed || P.isTrailer || !P.id[0] ||
+      (strcmp(P.type, "movie") && strcmp(P.type, "series")))
+    return 0;
+  snprintf(m->type, sizeof m->type, "%s", P.type);
+  snprintf(m->metaType, sizeof m->metaType, "%s", P.type);
+  snprintf(m->metaId, sizeof m->metaId, "%s", P.id);
+  snprintf(m->videoId, sizeof m->videoId, "%s", P.vid);
+  snprintf(m->title, sizeof m->title, "%s", P.name);
+  snprintf(m->episodeTitle, sizeof m->episodeTitle, "%s", P.epTitle);
+  m->season = P.episode > 0 ? P.season : -1;
+  m->episode = P.episode > 0 ? P.episode : -1;
+  char vid[80];
+  return party_video_id(m, vid, sizeof vid);
+}
+void player_party_local(PartyLocal *l) {
+  memset(l, 0, sizeof *l);
+  PartyMedia m;
+  if (!player_party_describe(&m))
+    return;
+  l->open = 1;
+  party_media_key(&m, l->key);
+  double pos, duration;
+  int state = player_cast_state(&pos, &duration, NULL, 0);
+  l->rendered = l->hasPos = P.live;
+  l->posMs = pos * 1000;
+  l->durMs = duration * 1000;
+  l->playing = !paused() && state != 4;
+  l->loading = state == 1;
+  l->ended = state == 4;
+  l->error = state == 5;
+  l->seeking = video_settling();
+  l->speed = party_rate();
+}
+int player_party_open(const PartyMedia *m) {
+  /* Resolve through this viewer's addons. Never play a URL from a room. */
+  char vid[80];
+  if (app_away() || !party_video_id(m, vid, sizeof vid))
+    return 0;
+  if (streams_over_video())
+    streams_close(1);
+  open_title(m->metaType, m->metaId);
+  choose_prepared(vid, 1);
+  return 1;
+}
 static void finish_close(int refresh) {
   if (streams_over_video())
     streams_close(1);
@@ -8152,6 +9001,8 @@ static void finish_close(int refresh) {
     app_refresh_boards();
 }
 void player_profile_locked(void) {
+  bestSess++;
+  partyapp_stop();
   if (!P.open)
     return;
   if (bestTok) {
@@ -8206,6 +9057,7 @@ static void close_player(int goNext, int goSim) {
   }
   if (streams_over_video())
     streams_close(1);
+  partyapp_stop();
   P.closing = 1;
 #if SB_SEEK_PREVIEW
   seek_preview_clear();
@@ -8642,7 +9494,7 @@ static void foc_update(void) {
   int fi = P.bIdx;
   if (P.mode == 2 && P.tray.kind) {
     int ak = P.tray.kind < 0 ? -P.tray.kind : P.tray.kind;
-    int b = btn_index(ak == 1 || ak == 5 ? "eps" : ak == 2 ? "src" : ak == 3 ? "aud" : "subs");
+    int b = btn_index(ak == 1 || ak == 5 ? "eps" : ak == 2 ? "src" : ak == 3 ? "aud" : ak == 6 ? "party" : ak >= 7 ? "tools" : "subs");
     if (b >= 0)
       fi = b;
   }
@@ -8716,6 +9568,13 @@ static void preview_draw(float x, float bottom) {
 }
 #endif
 void player_tick(float dt) {
+  static unsigned lastParty;
+  if (P.open && P.mode == 2 && P.tray.kind == 6) {
+    unsigned serial = partyapp_serial();
+    if (lastParty != serial)
+      render_tray(0);
+    lastParty = serial;
+  }
 #if SB_SEEK_PREVIEW
   if (preview_time() < 0)
     seek_preview_clear();
@@ -8912,6 +9771,18 @@ void player_tick(float dt) {
     pl_load(P.url);
     vs = video_state();
   }
+#if SB_WEBOS
+  if (P.nlGaveUp && (P.pictured || video_live() || video_load_generation() != P.nl.gen)) {
+    /* a given-up load whose picture came while the server was asked, or that the TV loaded afresh: no failure, and its
+       question is dropped before any error below could read it (a new load is watched again from the start) */
+    if (P.sizeReq)
+      net_cancel(P.sizeReq);
+    P.sizeReq = P.sizeTok = 0;
+    P.sizeAns = 0;
+    P.errAt = 0;
+    P.nlGaveUp = 0;
+  }
+#endif
   if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
     if (P.alt[0] && !P.altTried && sb_playback_allows_url(P.alt)) {
       P.altTried = 1;
@@ -8932,6 +9803,8 @@ void player_tick(float dt) {
       } else
         resumeMsg[0] = 0;
       pl_load(P.alt);
+    } else if (vs == VID_ERROR && !P.r81.release && own_connection_retry(video_error())) {
+      P.errAt = 0; /* (the TV's player gave an error before any picture: the app's own connection is tried) */
     } else {
       if (!P.errAt) {
         P.errAt = now_();
@@ -8945,6 +9818,20 @@ void player_tick(float dt) {
       }
     }
   } /* the first URL failed: the same file the other way; the reason waits for the server's answer (4 s at most) */
+#if SB_WEBOS
+  /* a load that never ends: no error and no picture from the TV's player. The server is asked as for an error, and
+     the stream ends (with the next one tried by itself when the app chose it) rather than the ring turning for ever */
+  if (!P.failed && P.started && !P.pictured && vs != VID_ERROR && !P.r81.release &&
+      (P.nlGaveUp || native_load_watch(vs))) {
+    if (!P.errAt) {
+      P.errAt = now_();
+      ask_status();
+    } else
+      status_wait();
+    if ((!P.sizeTok || P.sizeAns) && !video_live()) /* (the picture, last looked at just before the stream ends) */
+      fail(fail_reason());
+  }
+#endif
   if (P.metaRetryAt && now_() >= P.metaRetryAt) {
     P.metaRetryAt = 0;
     if (!P.next.has || !P.videos)
@@ -8963,6 +9850,8 @@ void player_tick(float dt) {
     auto_sub();
   }
   sub_check();
+  if (dialogue_active())
+    osk_tick(&DS.keyboard, dt);
   ass_sync();
   sk_tick();
   loc_apply();
@@ -9017,6 +9906,8 @@ void player_tick(float dt) {
   if (P.live && !P.skipsAsked && dur() > 0)
     load_skips(); /* once the length is known: segments are checked against it */
   if (P.live) {
+    if (!P.failed && !P.closing)
+      player_tools_tick();
     int resized = P.layoutW != SB_W || P.layoutH != SB_H;
     if (resized)
       build_btns();
@@ -9027,7 +9918,7 @@ void player_tick(float dt) {
       if (paused())
         video_seek(video_time());
     }
-    if (paused() && P.prompt.autoN && (P.prompt.k == 1 || P.prompt.k == 2)) {
+    if (paused() && P.prompt.autoN) {
       P.prompt.autoN = 0;
       paint_prompt();
     } /* paused: no skipping by itself */
@@ -9060,8 +9951,11 @@ void player_tick(float dt) {
       P.skOn = 0;
       P.skm = 0;
     }
-    if (P.mode == 1 && now_() >= P.hideAt && !paused() && P.seekT < 0 && !P.menu && !P.scrub)
+    if (P.mode == 1 && now_() >= P.hideAt && !paused() && P.seekT < 0 && !P.menu && !P.scrub) {
       hide_osd();
+      if (SB_WEBOS)
+        app_pointer_rest();
+    }
     if (vs == VID_PLAYING && now_() - P.lastSave >= 10) {
       save_progress(0);
       if (dur() > 0 && video_time() / dur() > 0.95 && r81_place_sure())
@@ -9086,13 +9980,19 @@ void player_tick(float dt) {
       }
       save_progress(1);
       mark_watched();
+      if (P.sleep.minutes < 0 || sleep_expired(&P.sleep, now_())) {
+        close_player(0, 0);
+        return;
+      }
+      if (partyapp_guest())
+        return; /* Keep the room open for the host's next media event. */
       if (strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false") &&
           P.next.has)
         P.endGoAt = now_() + 0.6;
       else
         close_player(0, 0);
     }
-    if (P.endGoAt && !r81_place_sure()) { /* (#81: a seek after the end: the film goes on from there) */
+    if (P.endGoAt && (partyapp_guest() || !r81_place_sure())) { /* (#81: a seek after the end: the film goes on from there) */
       P.endGoAt = 0;
       P.ended = 0;
     }
@@ -9109,7 +10009,7 @@ void player_tick(float dt) {
       P.prompt.autoN = 0; /* (a notice clip is not skipped through, and no credits start the next episode) */
     if (P.prompt.autoN && (P.prompt.k == 1 || P.prompt.k == 2) && now_() - P.prompt.t0 >= P.prompt.adur && !paused())
       prompt_go(0);
-    else if (P.prompt.autoN && P.prompt.k == 3 && now_() - P.prompt.t0 >= 10) {
+    else if (P.prompt.autoN && P.prompt.k == 3 && !paused() && !partyapp_guest() && now_() - P.prompt.t0 >= 10) {
       P.prompt.autoN = 0;
       next_auto();
     }
@@ -9509,7 +10409,7 @@ static void sub_layer_end(const SubStyle *st, int r) {
     return;
   if (r < 0)
     gfx_opacity_pop();
-  gfx_layer_end(&subLayer, st->op);
+  gfx_layer_end(&subLayer, st->op, 0, 0);
 }
 /* the cue list's index, made once per list: whether it runs in start order, and the latest end so far at each cue */
 typedef struct {
@@ -9521,32 +10421,35 @@ typedef struct {
   double *maxE;
   int cap;
 } CueIx;
-static const CueIx *cue_ix(void) {
-  static CueIx ix;
-  int n = P.ncues;
-  if (ix.c == P.cues && ix.n == n && n && ix.t0 == P.cues[0].t && ix.t1 == P.cues[n - 1].t && ix.tg == cueTimesGen)
-    return &ix;
-  ix.c = P.cues;
-  ix.n = n;
-  ix.t0 = n ? P.cues[0].t : NULL;
-  ix.t1 = n ? P.cues[n - 1].t : NULL;
-  ix.gen++;
-  ix.tg = cueTimesGen;
-  ix.sorted = 0;
-  if (n > ix.cap) {
-    double *m = realloc(ix.maxE, (size_t)n * sizeof *m);
+static const CueIx *cue_ix(int second) {
+  static CueIx indexes[2];
+  CueIx *ix = &indexes[second];
+  int n = second ? secondSub.n : P.ncues;
+  const Cue *cues = second ? secondSub.cues : P.cues;
+  unsigned generation = second ? secondSub.token : cueTimesGen;
+  if (ix->c == cues && ix->n == n && n && ix->t0 == cues[0].t && ix->t1 == cues[n - 1].t && ix->tg == generation)
+    return ix;
+  ix->c = cues;
+  ix->n = n;
+  ix->t0 = n ? cues[0].t : NULL;
+  ix->t1 = n ? cues[n - 1].t : NULL;
+  ix->gen++;
+  ix->tg = generation;
+  ix->sorted = 0;
+  if (n > ix->cap) {
+    double *m = realloc(ix->maxE, (size_t)n * sizeof *m);
     if (!m)
-      return &ix;
-    ix.maxE = m;
-    ix.cap = n;
+      return ix;
+    ix->maxE = m;
+    ix->cap = n;
   }
-  ix.sorted = 1;
+  ix->sorted = 1;
   for (int i = 0; i < n; i++) {
-    if (i && P.cues[i].s < P.cues[i - 1].s)
-      ix.sorted = 0;
-    ix.maxE[i] = i && ix.maxE[i - 1] > P.cues[i].e ? ix.maxE[i - 1] : P.cues[i].e;
+    if (i && cues[i].s < cues[i - 1].s)
+      ix->sorted = 0;
+    ix->maxE[i] = i && ix->maxE[i - 1] > cues[i].e ? ix->maxE[i - 1] : cues[i].e;
   }
-  return &ix;
+  return ix;
 }
 /* one line of letters with the chosen edge (Settings > Subtitles > Text edge): the outline eight times around it, as it
    always was, and/or a drop shadow under it, both in the Outline colour */
@@ -9590,7 +10493,82 @@ static void draw_mkv_line(const MkvLine *l, float bx, float by, int px, int weig
     y += lh;
   }
 }
+static int visible_cues(const CueIx *ix, double t, const Cue **show) {
+  int ns = 0;
+  const Cue *cues = ix->c;
+  if (!ix->sorted) {
+    for (int i = 0; i < ix->n; i++)
+      if (t >= cues[i].s && t < cues[i].e) {
+        if (ns < 2)
+          show[ns++] = &cues[i];
+        else {
+          show[0] = show[1];
+          show[1] = &cues[i];
+        }
+      }
+  } else { /* the last two cues showing at t: those starting by t (a binary search), back from there while an earlier
+              one can still last until t */
+    int lo = 0, hi = ix->n;
+    while (lo < hi) {
+      int mid = (lo + hi) / 2;
+      if (cues[mid].s <= t)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    const Cue *f[2];
+    int nf = 0;
+    for (int i = lo - 1; i >= 0 && nf < 2; i--) {
+      if (ix->maxE[i] < t)
+        break;
+      if (t >= cues[i].s && t < cues[i].e)
+        f[nf++] = &cues[i];
+    }
+    if (nf == 2) {
+      show[0] = f[1];
+      show[1] = f[0];
+      ns = 2;
+    } else if (nf == 1) {
+      show[0] = f[0];
+      ns = 1;
+    }
+  }
+  return ns;
+}
+static void draw_second(void) {
+  if (!secondSub.n && secondSub.embedded < 0)
+    return;
+  double t = video_time() - P.subDelay;
+  MkvLine lines[2] = { 0 };
+  char buf[4096];
+  int n;
+  if (secondSub.embedded >= 0)
+    n = mkv_lines_at(mkv, secondSub.embedded, t, lines, 2, buf, sizeof buf);
+  else {
+    const Cue *show[2];
+    n = visible_cues(cue_ix(1), t, show);
+    for (int i = 0; i < n; i++)
+      lines[i].t = show[i]->t;
+  }
+  if (!n)
+    return;
+  const SubStyle *st = sub_style();
+  int px = (int)(st->px * .9f);
+  float y = SB_H * .07f;
+  gfx_opacity_push(st->op);
+  for (int i = 0; i < n; i++) {
+    lines[i].an = 8;
+    lines[i].color = 0;
+    draw_mkv_line(&lines[i], SB_W / 2, y, px, st->weight, st->col, st->ol, st->bo, st->edge, ALIGN_CENTER);
+    y += 1.35f * px;
+    for (const char *c = lines[i].t; *c; c++)
+      if (*c == '\n')
+        y += 1.35f * px;
+  }
+  gfx_opacity_pop();
+}
 static void draw_subs(void) {
+  draw_second();
   float bottom = P.subB.v; /* the page's bottom: 8 %, above the controls (420), the seek bar (200) or an open tray (62
                               %), gliding 0.3 s */
   if (asssubs_on()) {
@@ -9611,7 +10589,7 @@ static void draw_subs(void) {
       return;
     if (!SL.shown) {
       SL.shown = 1;
-      fprintf(stderr, "[subs] first line on screen %.1f s after the choice: \"%.40s\"\n", now_() - SL.at, ls[0].t);
+      fprintf(stderr, "[subs] first line on screen %.1f s after the choice\n", now_() - SL.at);
     }
     const SubStyle *sst = sub_style();
     int px = sst->px;
@@ -9664,50 +10642,13 @@ static void draw_subs(void) {
     return;
   double t = video_time() - P.subDelay;
   const Cue *show[2];
-  int ns = 0;
-  const CueIx *ix = cue_ix();
-  if (!ix->sorted) {
-    for (int i = 0; i < P.ncues; i++)
-      if (t >= P.cues[i].s && t <= P.cues[i].e) {
-        if (ns < 2)
-          show[ns++] = &P.cues[i];
-        else {
-          show[0] = show[1];
-          show[1] = &P.cues[i];
-        }
-      }
-  } else { /* the last two cues showing at t: those starting by t (a binary search), back from there while an earlier
-              one can still last until t */
-    int lo = 0, hi = P.ncues;
-    while (lo < hi) {
-      int mid = (lo + hi) / 2;
-      if (P.cues[mid].s <= t)
-        lo = mid + 1;
-      else
-        hi = mid;
-    }
-    const Cue *f[2];
-    int nf = 0;
-    for (int i = lo - 1; i >= 0 && nf < 2; i--) {
-      if (ix->maxE[i] < t)
-        break;
-      if (t >= P.cues[i].s && t <= P.cues[i].e)
-        f[nf++] = &P.cues[i];
-    }
-    if (nf == 2) {
-      show[0] = f[1];
-      show[1] = f[0];
-      ns = 2;
-    } else if (nf == 1) {
-      show[0] = f[0];
-      ns = 1;
-    }
-  }
+  const CueIx *ix = cue_ix(0);
+  int ns = visible_cues(ix, t, show);
   if (!ns)
     return;
   if (!SL.shown) {
     SL.shown = 1;
-    fprintf(stderr, "[subs] first line on screen %.1f s after the choice: \"%.40s\"\n", now_() - SL.at, show[0]->t);
+    fprintf(stderr, "[subs] first line on screen %.1f s after the choice\n", now_() - SL.at);
   }
   const SubStyle *st = sub_style();
   int px = st->px;
@@ -10170,6 +11111,13 @@ static void draw_osd(void) {
         }
     }
     gfx_rrect_h(tx, ty, tw * p, th, 3, ACC, ACC2);
+    if (d > 0)
+      for (int j = 0; j < P.scenes.n; j++)
+        if (P.scenes.at[j] < d) {
+          float x = tx + tw * (float)(P.scenes.at[j] / d);
+          gfx_rrect(x - 4, ty - 5, 8, th + 10, 4, RGBA(0, 0, 0, 175));
+          gfx_rrect(x - 2, ty - 3, 4, th + 6, 2, WHITE_A(245));
+        }
     float kx = tx + roundf(tw * p);
     if (P.knA.v > 0.001f) {
       gfx_opacity_push(P.knA.v);
@@ -10222,7 +11170,7 @@ static void draw_osd(void) {
     int fi = P.mode == 1 && P.row == 0 ? P.bIdx : -1;
     if (P.mode == 2 && P.tray.kind) {
       int ak = P.tray.kind < 0 ? -P.tray.kind : P.tray.kind;
-      fi = btn_index(ak == 1 || ak == 5 ? "eps" : ak == 2 ? "src" : ak == 3 ? "aud" : "subs");
+      fi = btn_index(ak == 1 || ak == 5 ? "eps" : ak == 2 ? "src" : ak == 3 ? "aud" : ak == 6 ? "party" : ak >= 7 ? "tools" : "subs");
     }
     float fa = P.focA.v * fminf(1, kf(P.focFadeAt, .24f, C_EASE, 0));
     {
@@ -10767,6 +11715,14 @@ static void draw_tray(void) {
   PG.ntab = 0;
   PG.nrow = 0;
   PG.src = 0;
+  if (dialogue_active()) {
+    PG.tray = 1;
+    PG.x = PG.y = 0;
+    PG.w = SB_W;
+    PG.h = SB_H;
+    dialogue_draw();
+    return;
+  }
   if (!ak || P.tray.openA.v <= 0.001f)
     return;
   float L24 = text_line_height(24), L30 = text_line_height(30),
@@ -11212,6 +12168,18 @@ static void ptr_hv(int on, float x) {
   P.hvOn = on;
 }
 static void ptr_tray(float x, float y, int down) {
+  if (dialogue_active()) {
+    const Hit *hit = hit_at(x, y);
+    if (hit && !hit->shield) {
+      if (hit->focus)
+        hit->focus(hit->a, hit->b);
+      if (down && hit->act)
+        hit->act(hit->a, hit->b);
+      else if (down && hit->focus)
+        dialogue_key(K_OK, 1);
+    }
+    return;
+  }
   for (int i = 0; i < PG.ntab && i < P.tray.ntabs; i++)
     if (in_box(x, y, PG.tabX[i], PG.tabY, PG.tabW[i], PG.tabH) && x >= PG.x && x <= PG.x + PG.w) {
       if (down && i != P.tray.tab) {
@@ -11290,6 +12258,11 @@ static int vol_pct(void) {
 #endif
 void player_wheel(float dy) {
 #if SB_WINDOWED
+  if (dialogue_active()) {
+    if (!DS.keyboard.open && dy && (dy < 0 || DS.index))
+      dialogue_key(dy < 0 ? K_DOWN : K_UP, 1);
+    return;
+  }
   if (!P.open || P.closing)
     return;
   int v = vol_pct() + (int)lroundf(dy * 5);
@@ -11348,6 +12321,7 @@ static float btn_ptr_w(int i) {
   return w + fmaxf(0, next_dx - P.btns[i].dx.v);
 }
 void player_ptr(int type, float x, float y) {
+  P.subHold = 0;
   if (!P.open || P.closing || !P.live)
     return; /* the art is up (resolving): nothing to point at */
   if (P.prompt.k == PR_DV_ATMOS) {
@@ -11433,6 +12407,8 @@ void player_ptr(int type, float x, float y) {
     if (down) {
       int ak = P.tray.kind < 0 ? -P.tray.kind : P.tray.kind, ob = btn_index(ak == 1 || ak == 5 ? "eps"
                                                                             : ak == 2          ? "src"
+                                                                            : ak == 6          ? "party"
+                                                                            : ak >= 7          ? "tools"
                                                                             : ak == 3          ? "aud"
                                                                                                : "subs");
       close_tray();
@@ -11571,7 +12547,19 @@ static const float PH_RATES[6] = {
   1, 1.25f, 1.5f, 2, 0.5f, 0.75f
 }; /* a tap on Speed steps through them in this order */
 static void ph_rate_sync(void) {
+  P.partyRate = 0;
   video_set_rate(PH_RATES[P.rateI]);
+}
+static float party_rate(void) {
+  return P.partyRate > 0 ? P.partyRate : PH_RATES[P.rateI];
+}
+void player_party_set_rate(float rate) {
+  if (P.open && !P.closing && video_rate_supported() && video_set_rate(rate))
+    P.partyRate = rate;
+}
+void player_party_reset_rate(void) {
+  if (P.partyRate > 0)
+    ph_rate_sync();
 }
 static int ph_px(float sp) {
   return (int)(sp * tdp() + 0.5f);
@@ -11775,6 +12763,8 @@ static void ph_geo(void) {
   if (P.menu || P.phM.v > 0.01f) {
     if (!trailer)
       ph_row_add("beg", T("Play from the beginning"), 0);
+    if (!trailer && btn_index("party") >= 0)
+      ph_row_add("party", T("Watch Together"), 0);
     ph_row_add("nerd", T("Stats for nerds"), nerds_on());
     for (int i = 0; i < nm; i++) {
       char lb[48];
@@ -11994,7 +12984,7 @@ static void ph_chip_show(void) {
 static void ph_do(const char *id) {
   if (!strcmp(id, "spd")) {
     P.rateI = (P.rateI + 1) % 6;
-    video_set_rate(PH_RATES[P.rateI]);
+    ph_rate_sync();
     arm_hide();
   } else if (!strcmp(id, "lock")) {
     P.locked = 1;
@@ -12114,7 +13104,7 @@ static int ph_interactive(float x, float y) {
 }
 static void ph_hold_end(void) {
   GS.holdOn = 0;
-  video_set_rate(PH_RATES[P.rateI]); /* (back to what the Speed choice was) */
+  video_set_rate(party_rate()); /* restore the speed before the gesture */
   if (tlog())
     fprintf(stderr, "[touch] hold ended: rate back to %.2f\n", PH_RATES[P.rateI]);
 }

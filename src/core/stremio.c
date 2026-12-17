@@ -232,6 +232,16 @@ void sb_forget_local(void) {
   store_remove("searchHistoryOff");
   store_remove("seriesTrackPrefs");
   store_remove("rememberSeriesTracks");
+  store_remove("episodeGuide");
+  store_remove("homeRows");
+  store_remove("savedCollections");
+  store_remove("liveRows");
+  store_remove("sceneMarks");
+  store_remove("remoteRed");
+  store_remove("remoteGreen");
+  store_remove("remoteYellow");
+  store_remove("remoteBlue");
+  store_remove("preserveAddonOrder");
   store_remove("discoverMovie");
   store_remove("discoverTV");
   store_remove("recsDismissed"); /* (the account's "Not interested", as the Nuvio sign-out and the swap treat it) */
@@ -381,11 +391,12 @@ static void ref_def(const CatRef *r, CatalogDef *d) {
 /* home: Home's list (a Nuvio account's own settings applied: only the best max, at most HOME_MAX, are kept while the
    catalogues are walked, however many there are); else every catalogue, in addon order. eligible: how many catalogues
    there were before the settings left some out. skipHome: leave out the ones Home shows */
-static int board_defs(CatalogDef *out, int max, int skipHome, int home, int *eligible) {
+static int board_defs(CatalogDef *out, int max, int skipHome, int home, int *eligible, BoardChoice *choices) {
   CatRef best[HOME_MAX];
   CatalogDef onHome[HOME_ROWS];
-  int nHome = skipHome && !home ? board_defs(onHome, HOME_ROWS, 0, 1, NULL) : 0;
+  int nHome = skipHome && !home ? board_defs(onHome, HOME_ROWS, 0, 1, NULL, NULL) : 0;
   const cJSON *items = home ? nv_home_items() : NULL;
+  const cJSON *prefs = home ? store_node("homeRows") : NULL;
   int nb = 0, n = 0, seen = 0;
   cJSON *a = sb_addons();
   const cJSON *ad;
@@ -414,7 +425,7 @@ static int board_defs(CatalogDef *out, int max, int skipHome, int home, int *eli
         if (ctype && cid && *ctype && *cid && addon_cat_default_extra(cat, ex, sizeof ex) == 0) {
           CatRef ref = { ad, cat, ai, ci, seen, 0, 0, NULL };
           if (home) {
-            if (nv_home_ref(items, &ref) && max > 0) {
+            if (nv_home_ref(items, &ref) && (nv_home_local(prefs, &ref) || choices) && max > 0) {
               int pos = nb;
               while (pos > 0 && nv_home_cmp(&ref, &best[pos - 1]) < 0)
                 --pos;
@@ -442,9 +453,22 @@ static int board_defs(CatalogDef *out, int max, int skipHome, int home, int *eli
   }
   if (eligible)
     *eligible = seen;
-  for (int i = 0; i < nb; i++)
-    ref_def(&best[i], &out[n++]);
+  for (int i = 0; i < nb; i++) {
+    if (choices) {
+      BoardChoice *row = &choices[n++];
+      CatalogDef def;
+      ref_def(&best[i], &def);
+      nv_home_key(&best[i], row->key);
+      copy_str(row->title, sizeof row->title, def.title);
+      copy_str(row->addon, sizeof row->addon, addon_name(best[i].ad));
+      row->selected = !js_bool(prefs, row->key, 0);
+    } else
+      ref_def(&best[i], &out[n++]);
+  }
   return n;
+}
+int sb_home_choices(BoardChoice *out, int max) {
+  return board_defs(NULL, max, 0, 1, NULL, out);
 }
 int sb_pinned_defs(CatalogDef *out, int max) {
   int n = 0;
@@ -485,7 +509,7 @@ int sb_pinned_defs(CatalogDef *out, int max) {
   return n;
 }
 static int home_defs(CatalogDef *out, int max, int limit) {
-  int eligible, n = board_defs(out, max < limit ? max : limit, 0, 1, &eligible);
+  int eligible, n = board_defs(out, max < limit ? max : limit, 0, 1, &eligible, NULL);
   if (!n && !eligible) {
     const char *defs[4][4] = { { "Popular · Movies", "movie", CINEMETA "/catalog/movie/top", "cin_m_top" },
                                { "Popular · Series", "series", CINEMETA "/catalog/series/top", "cin_s_top" },
@@ -526,7 +550,7 @@ int sb_disc_defs(CatalogDef *out, int max, const char *type, int own) {
   }
   if (n < max &&
       !own) { /* own: the Shows / Movies tabs keep to their own rows; the addons' catalogues are on the Catalogue */
-    int m = board_defs(out + n, max - n, 1, 0, NULL), w = n;
+    int m = board_defs(out + n, max - n, 1, 0, NULL, NULL), w = n;
     for (int i = 0; i < m; i++)
       if (!type || !strcmp(out[n + i].type, type)) {
         if (w != n + i)
@@ -675,36 +699,145 @@ int sb_kind_defs(CatalogDef *out, int max, const char *type, int lowMem) {
 }
 /* the Catalogue tab: every installed catalogue of every addon, in addon order (Home's first rows too) */
 int sb_all_defs(CatalogDef *out, int max) {
-  return board_defs(out, max, 0, 0, NULL);
+  return board_defs(out, max, 0, 0, NULL, NULL);
 }
-int sb_live_defs(CatalogDef *out, int max) {
-  if (out && max <= 0)
+/* Adapted from Better Stremio #313. Settings lists only enabled addons with at least one usable channel row.
+   Missing preferences fall back to all. Search still sees every enabled addon. */
+static int live_cat(const cJSON *cat, char extra[CATALOG_EXTRA_CAP]) {
+  return !strcmp(js_str(cat, "type", ""), "tv") && *js_str(cat, "id", "") &&
+         addon_cat_default_extra(cat, extra, CATALOG_EXTRA_CAP) >= 0;
+}
+static int live_addon(const cJSON *ad) {
+  if (!sb_addon_on(ad))
     return 0;
-  const cJSON *ad;
+  const cJSON *cat;
+  char extra[CATALOG_EXTRA_CAP];
+  cJSON_ArrayForEach(cat, js_arr(js_obj(ad, "manifest"), "catalogs"))
+    if (live_cat(cat, extra))
+      return 1;
+  return 0;
+}
+static void live_choice(BoardChoice *row, const char *key, const char *title, int selected) {
+  copy_str(row->key, sizeof row->key, key);
+  copy_str(row->title, sizeof row->title, title);
+  row->selected = selected;
+}
+/* Either catalogue definitions or a deduplicated picker of the categories these catalogues can actually serve. */
+static int live_rows(const cJSON *addons, const cJSON *only, const char *genre, CatalogDef *defs, BoardChoice *choices,
+                     int max) {
+  const cJSON *ad, *cat;
   int ai = 0, n = 0;
-  cJSON_ArrayForEach(ad, sb_addons()) {
+  cJSON_ArrayForEach(ad, addons) {
     ai++;
-    if (!sb_addon_on(ad))
+    if ((only && ad != only) || !sb_addon_on(ad))
       continue;
-    const cJSON *cat;
     int ci = 0;
     cJSON_ArrayForEach(cat, js_arr(js_obj(ad, "manifest"), "catalogs")) {
       ci++;
-      char ex[200];
-      if (strcmp(js_str(cat, "type", ""), "tv") || !*js_str(cat, "id", "") ||
-          addon_cat_default_extra(cat, ex, sizeof ex) < 0)
+      char extra[CATALOG_EXTRA_CAP];
+      if (!live_cat(cat, extra))
         continue;
-      if (!out)
-        return 1;
+      const char *name = js_str(cat, "name", T("Live TV"));
       char title[96];
-      snprintf(title, sizeof title, "%s · %s", js_str(cat, "name", T("Live TV")), addon_name(ad));
       const CatRef ref = { .ad = ad, .cat = cat, .title = title, .ai = ai, .ci = ci };
-      ref_def(&ref, &out[n++]);
-      if (n >= max)
-        return n;
+      int required;
+      const cJSON *opts, *g;
+      addon_cat_extra(cat, "genre", &required, &opts, NULL);
+      /* All providers together: one row each. One provider: expand categories, keeping the optional all row. */
+      if (defs && !*genre && (!only || !required || !opts)) {
+        snprintf(title, sizeof title, "%s · %s", name, addon_name(ad));
+        ref_def(&ref, &defs[n++]);
+        if (n >= max)
+          return n;
+        if (!only)
+          continue;
+      }
+      int gi = 0;
+      cJSON_ArrayForEach(g, opts) {
+        gi++;
+        if (!cJSON_IsString(g) || !*g->valuestring)
+          continue;
+        char key[20];
+        nv_row_key(key, 'g', g->valuestring, "", "");
+        int selected = !strcmp(key, genre);
+        if (defs && *genre && !selected)
+          continue;
+        /* Replace the first required genre without dropping region, language or other required extras. */
+        if (!catalog_extra_replace(extra, "genre", g->valuestring))
+          continue;
+        if (choices) {
+          int i = 0;
+          while (i < n && strcmp(choices[i].key, key))
+            i++;
+          if (i < n)
+            continue;
+          live_choice(&choices[n], key, g->valuestring, selected);
+        } else {
+          snprintf(title, sizeof title, "%s · %s", g->valuestring, only ? name : addon_name(ad));
+          ref_def(&ref, &defs[n]);
+          copy_str(defs[n].extra, sizeof defs[n].extra, extra);
+          snprintf(defs[n].key, sizeof defs[n].key, "a%d_%d_g%d", ai, ci, gi);
+          def_url(&defs[n]);
+        }
+        if (++n >= max)
+          return n;
+        if (defs && selected)
+          break;
+      }
     }
   }
   return n;
+}
+static int live_list(CatalogDef *defs, BoardChoice *choices, int max, int *addonCount) {
+  const cJSON *prefs = store_node("liveRows"), *addons = sb_addons();
+  const char *want = js_str(prefs, "addon", ""), *genre = js_str(prefs, "genre", "");
+  const cJSON *ad, *last = NULL, *only = NULL;
+  int count = 0, n = 1;
+  cJSON_ArrayForEach(ad, addons) {
+    if (!live_addon(ad))
+      continue;
+    if (!defs && !choices)
+      return 1;
+    count++;
+    last = ad;
+    char key[20];
+    nv_row_key(key, 'a', js_str(ad, "transportUrl", js_str(js_obj(ad, "manifest"), "id", "")), "", "");
+    if (!strcmp(key, want))
+      only = ad;
+    if (choices && n < max)
+      live_choice(&choices[n++], key, addon_name(ad), only == ad);
+  }
+  if (!count || max <= 0)
+    return 0;
+  if (!only && *want)
+    genre = ""; /* the removed addon's category must not filter its replacements */
+  if (choices)
+    live_choice(&choices[0], "", T("All addons"), !only);
+  if (count == 1)
+    only = last;
+  if (choices) {
+    *addonCount = n;
+    if (max - n < 2)
+      return n;
+    int ng = live_rows(addons, only, genre, NULL, choices + n + 1, max - n - 1);
+    if (!ng)
+      return n;
+    int all = 1;
+    for (int i = 1; i <= ng; i++)
+      if (choices[n + i].selected)
+        all = 0;
+    live_choice(&choices[n], "", T("All categories"), all);
+    return n + ng + 1;
+  }
+  int rows = live_rows(addons, only, genre, defs, NULL, max);
+  return !rows && *genre ? live_rows(addons, only, "", defs, NULL, max) : rows;
+}
+int sb_live_choices(BoardChoice *out, int max, int *addonCount) {
+  *addonCount = 0;
+  return live_list(NULL, out, max, addonCount);
+}
+int sb_live_defs(CatalogDef *out, int max) {
+  return live_list(out, NULL, max, NULL);
 }
 int sb_live_available(void) {
   static unsigned seen;
@@ -1696,6 +1829,9 @@ void lib_save(cJSON *it) {
   lib_store(it, 1);
 }
 static void set_str(cJSON *o, const char *k, const char *v) {
+  /* A missing metadata field can use the current value as its fallback. */
+  if (v && !strcmp(v, js_str(o, k, "")))
+    return;
   cJSON_DeleteItemFromObjectCaseSensitive(o, k);
   cJSON_AddStringToObject(o, k, v ? v : "");
 }
@@ -1774,12 +1910,35 @@ void lib_toggle(const Item *it) {
   set_str(l, "name", it->name[0] ? it->name : js_str(l, "name", ""));
   set_str(l, "type", it->type[0] ? it->type : js_str(l, "type", ""));
   set_str(l, "poster", it->poster[0] ? it->poster : js_str(l, "poster", ""));
-  set_str(l, "posterShape", "poster");
+  set_str(l, "posterShape", !strcmp(it->type, "tv") ? "square" : "poster");
   set_str(l, "background", it->background[0] ? it->background : js_str(l, "background", ""));
   set_str(l, "logo", it->logo[0] ? it->logo : js_str(l, "logo", ""));
   set_str(l, "year", yr[0] ? yr : js_str(l, "year", ""));
-  if (acct_is_nuvio())
-    nv_stamp(l, NM_LIBRARY_EDIT, 1);
+  if (acct_is_nuvio()) {
+    double now = nm_now_ms();
+    cJSON_DeleteItemFromObjectCaseSensitive(l, "nvAddedAt");
+    cJSON_AddNumberToObject(l, "nvAddedAt", now);
+    const cJSON *state = js_obj(l, "state");
+    int series = !strcmp(it->type, "series") || !strcmp(it->type, "anime");
+    int started = js_num(state, "timeOffset", 0) > 0 || cJSON_GetArraySize(js_arr(state, "nvEps"));
+    NmStatus initial = lib_item_watched(it) ? NM_COMPLETED : series && started ? NM_WATCHING : NM_PLAN;
+    if (!nm_status_choose(l, initial, now))
+      nv_stamp(l, NM_LIBRARY_EDIT, 1);
+    CatalogMetrics metrics;
+    catalog_metrics_read(&metrics, sb_meta_cached(it->type, it->id));
+    if (!metrics.runtime)
+      metrics.runtime = it->catalog.runtime;
+    if (!metrics.imdbScore)
+      metrics.imdbScore = it->catalog.imdbScore;
+    if (metrics.runtime > 0) {
+      cJSON_DeleteItemFromObjectCaseSensitive(l, "runtime");
+      cJSON_AddNumberToObject(l, "runtime", metrics.runtime);
+    }
+    if (metrics.imdbScore > 0) {
+      cJSON_DeleteItemFromObjectCaseSensitive(l, "imdbRating");
+      cJSON_AddNumberToObject(l, "imdbRating", metrics.imdbScore);
+    }
+  }
   lib_save(l);
 }
 static void item_from_lib(Item *out, const cJSON *l) {
@@ -2245,9 +2404,12 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
     double old = js_num(s, "timeOffset", 0);
     int same = !strcmp(vid ? vid : "", js_str(s, "video_id", ""));
     int identityChanged = nm_progress_playback(s, id, vid ? vid : "", season, episode);
-    if (to > 0 && (!same || identityChanged || old != to || js_num(s, "duration", 0) != dur))
+    if (to > 0 && (!same || identityChanged || old != to || js_num(s, "duration", 0) != dur)) {
       nv_stamp(l, NM_PROGRESS_EDIT, 1);
-    else if (to <= 0 && same && old > 0)
+      int movie = !strcmp(js_str(l, "type", ""), "movie");
+      if (movie || dur <= 0 || to < dur * 0.9)
+        nm_status_activity(l, js_num(l, NM_PROGRESS_EDIT, 0), movie && dur > 0 && to >= dur * 0.9);
+    } else if (to <= 0 && same && old > 0)
       nv_stamp(l, NM_PROGRESS_EDIT, 0);
     else if (!same)
       cJSON_DeleteItemFromObjectCaseSensitive(l, NM_PROGRESS_EDIT);
@@ -2374,9 +2536,10 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
         }
         int add = flags[k2] && at < 0 && se->valuedouble > 0;
         int del = !flags[k2] && at >= 0;
-        for (int k = 0; (add || del) && k < n; k++)
+        /* A rewatch refreshes watched_at even if the episode was already marked. */
+        for (int k = 0; (add || del || (on && se->valuedouble > 0 && n == 1)) && k < n; k++)
           if (!strcmp(epIds[k], js_str(v2, "id", ""))) {
-            nv_watched_stamp(lit, key, add);
+            nv_watched_stamp(lit, key, on);
             break;
           }
         if (add) /* (a special is never added, as before; one synced in can go) */
@@ -2405,14 +2568,22 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
       }
   }
   free(flags);
+  if (on && n > 0 && acct_is_nuvio()) {
+    const cJSON *meta = sb_meta_cached(js_str(lit, "type", "series"), js_str(lit, "_id", ""));
+    nm_status_activity(lit, nm_now_ms(), sb_series_ended(meta) == 1 && lib_series_watched(lit, videos));
+  }
   lib_save(lit);
 }
 void lib_set_movie_watched(cJSON *lit, int on) {
   cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
   if (!s)
     return;
-  if (acct_is_nuvio() && lib_movie_watched(lit) != !!on)
-    nv_watched_stamp(lit, NM_WATCHED_TITLE, on);
+  if (acct_is_nuvio()) {
+    if (on || lib_movie_watched(lit))
+      nv_watched_stamp(lit, NM_WATCHED_TITLE, on);
+    if (on)
+      nm_status_activity(lit, nm_now_ms(), 1);
+  }
   if (on) {
     double tw = js_num(s, "timesWatched", 0) + 1;
     char iso[40];
@@ -3270,6 +3441,7 @@ typedef struct StreamReq {
   StreamPartCb part;
   StreamDoneCb done;
   StreamAnsCb ans;
+  StreamReplyCb reply;
   void *ud;
   cJSON *own;
   int bg;
@@ -3322,10 +3494,99 @@ typedef struct StreamPart {
   char name[96];
   unsigned long long addonKey;
   cJSON *warm;
+  double started;
+  AddonReply reply;
 } StreamPart;
 static unsigned long long stream_addon_key(const cJSON *addon) {
   const char *url = js_str(addon, "transportUrl", "");
   return url[0] ? str_hash(url) : 0;
+}
+/* Main thread. One record per transport, including multiple configurations of
+   the same addon. Account changes discard them, ordinary addon refreshes do not. */
+static AddonHealth activity[ADDONS_MAX];
+static unsigned activityNext, activityScope;
+static void check_activity_scope(void) {
+  if (activityScope != store_scope_serial()) {
+    activityScope = store_scope_serial();
+    memset(activity, 0, sizeof activity);
+    activityNext = 0;
+  }
+}
+static AddonHealth *activity_for(unsigned long long key, int create) {
+  check_activity_scope();
+  if (!key)
+    return NULL;
+  for (int i = 0; i < ADDONS_MAX; i++)
+    if (activity[i].key == key)
+      return &activity[i];
+  if (!create)
+    return NULL;
+  AddonHealth *a = &activity[activityNext++ % ADDONS_MAX];
+  *a = (AddonHealth){ .key = key };
+  return a;
+}
+AddonHealth sb_addon_stats(unsigned long long key) {
+  const AddonHealth *a = activity_for(key, 0);
+  return a ? *a : (AddonHealth){0};
+}
+int sb_addon_health(StreamAddon *addons, int max) {
+  check_activity_scope();
+  const cJSON *ad;
+  int n = 0;
+  cJSON_ArrayForEach(ad, sb_addons_account()) {
+    if (n == max)
+      break;
+    addons[n].key = stream_addon_key(ad);
+    copy_str(addons[n].name, sizeof addons[n].name, addon_name(ad));
+    n++;
+  }
+  /* A first manifest can fail before an addon even has an installed name.
+     Keep its failure visible without exposing any part of its address. */
+  for (int i = 0; i < ADDONS_MAX && n < max; i++) {
+    if (activity[i].manifest.last.state < ADDON_INVALID)
+      continue;
+    int j = 0;
+    while (j < n && addons[j].key != activity[i].key)
+      j++;
+    if (j == n) {
+      addons[n].key = activity[i].key;
+      snprintf(addons[n].name, sizeof addons[n].name, "%s %d", T("Addon"), n + 1);
+      n++;
+    }
+  }
+  return n;
+}
+static AddonReply record_reply(unsigned long long key, int manifest, int status, int valid, int results,
+                               double elapsed) {
+  AddonState state = status != 200 ? (!status && net_addon_timed_out() ? ADDON_TIMEOUT : ADDON_FAILED)
+                     : !valid ? ADDON_INVALID : !manifest && !results ? ADDON_EMPTY : ADDON_OK;
+  AddonReply reply = {state, status, results, elapsed};
+  AddonHealth *a = activity_for(key, status >= 0);
+  if (a && status >= 0) {
+    AddonStats *stats = manifest ? &a->manifest : &a->streams;
+    stats->last = reply;
+    stats->requests++;
+    if (state == ADDON_OK || state == ADDON_EMPTY) {
+      stats->succeeded++;
+      stats->empty += state == ADDON_EMPTY;
+      stats->lastSuccess = time(NULL);
+    }
+  }
+  return reply;
+}
+void sb_manifest_health(const char *url, int status, int valid, double elapsed) {
+  if (url && *url)
+    record_reply(str_hash(url), 1, status, valid, 0, elapsed);
+}
+static AddonReply stream_reply(unsigned long long key, int status, const cJSON *arr, double started) {
+  int n = cJSON_GetArraySize(arr);
+  if (n == 1) {
+    Stream notice = {0};
+    addon_stream_labels(arr->child, &notice);
+    if (sb_stream_is_limit(&notice))
+      status = 429;
+  }
+  return record_reply(key, 0, status, arr != NULL, n, app_now() - started);
 }
 static unsigned streamTok;
 /* the saved record of a remembered stream: one reader and one writer, used by resume, remember and the refresh */
@@ -3439,14 +3700,15 @@ static void resume_refresh(const char *vid, const StreamGroup *g) {
 }
 /* Bound the display list without losing editions buried underneath a long run of ordinary encodes.
    Reserve at most eight tail slots, keeping the provider's first 32 playable results intact. */
-static int display_streams(const cJSON *arr, const char *addon, Stream *items, int cap, int subs, int filtered) {
+static int display_streams(const cJSON *arr, const char *addon, Stream *items, int cap, int subs, int filtered,
+                           int original) {
   const cJSON *entry;
   int n = 0, extra = 0;
   unsigned seen = 0, preferred = 0, protected = 0;
   Stream tail;
   cJSON_ArrayForEach(entry, arr) {
     if (n == cap) {
-      if (cap != 40 || ++extra > 256)
+      if (original || cap != 40 || ++extra > 256)
         break;
       if (extra == 1) {
         BestOrder order;
@@ -3501,7 +3763,8 @@ static void streams_answer(StreamPart *p, const cJSON *arr) {
   g.items = calloc(na ? na : 1, sizeof(Stream));
   if (!g.items)
     return;
-  g.n = display_streams(arr, p->name, g.items, na, !r->bg, 0);
+  int original = r->reply && !strcmp(store_get("preserveAddonOrder", "false"), "true");
+  g.n = display_streams(arr, p->name, g.items, na, !r->bg, 0, original);
   for (int i = 0; i < g.n; i++)
     g.items[i].addonKey = p->addonKey;
   for (int i = 0; i < g.n; i++)
@@ -3509,6 +3772,8 @@ static void streams_answer(StreamPart *p, const cJSON *arr) {
       bgt_addons_limited(p->idx, "said so in its list");
       break;
     }
+  if (r->reply && p->reply.status == 429 && g.n == 1 && sb_stream_is_limit(g.items))
+    g.n = 0; /* Keep a rate-limit notice out of the playable rows. */
   r->total += g.n;
   /* a title's own streams (meta.videos[].streams) carry no addon identity to match; previews and the background pick
      are not looking at the Resume row, so they do not write the store */
@@ -3523,6 +3788,8 @@ static void stream_part_done(StreamPart *p) {
   StreamReq *r = p->req;
   --r->pending;
   r->ids[p->idx] = 0;
+  if (!r->cancelled && r->reply)
+    r->reply(p->idx, p->reply, r->ud);
   if (!r->cancelled && r->ans)
     r->ans(r->pending, r->count, p->idx, r->ud);
   if (r->pending <= 0) {
@@ -3554,7 +3821,9 @@ static void on_streams(int st, const unsigned char *b, size_t n, void *ud) {
               : st > 0  ? "HTTP error"
                         : "no answer",
               r->bg ? " (preview)" : "");
-    streams_answer(p, js_arr(j, "streams"));
+    const cJSON *arr = js_arr(j, "streams");
+    p->reply = stream_reply(p->addonKey, st, arr, p->started);
+    streams_answer(p, arr);
     net_json_free(j);
   }
   stream_part_done(p);
@@ -3593,7 +3862,9 @@ typedef struct StreamLookup {
   StreamPart *waiters;
   unsigned id, scope;
   int warm, backgroundAttempt, dispatching;
-  double at;
+  unsigned long long addonKey;
+  AddonReply reply;
+  double at, started;
   char type[16], vid[80], addon[96];
   cJSON *root;
   char url[];
@@ -3666,6 +3937,8 @@ static void on_lookup(int status, const unsigned char *body, size_t len, void *u
   }
   cJSON *root = current && status == 200 && (q->warm || lookup_wanted(q)) ? net_json(body) : NULL;
   const cJSON *arr = js_arr(root, "streams");
+  if (current && (q->warm || lookup_wanted(q)))
+    q->reply = stream_reply(q->addonKey, status, arr, q->started);
   q->dispatching = 1;
   if (q->warm) {
     if (arr) {
@@ -3686,6 +3959,7 @@ static void on_lookup(int status, const unsigned char *body, size_t len, void *u
     if (q->scope != store_stream_scope())
       p->req->cancelled = 1;
     if (!p->req->cancelled) {
+      p->reply = q->reply;
       if (status == 429)
         bgt_addons_limited(p->idx, "HTTP 429");
       if (arr)
@@ -3708,7 +3982,8 @@ static StreamLookup *lookup_find(const char *type, const char *vid, const char *
       return q;
   return NULL;
 }
-static StreamLookup *lookup_start(const char *type, const char *vid, const char *url, const char *addon, int warm) {
+static StreamLookup *lookup_start(const char *type, const char *vid, const char *url, const char *addon,
+                                  unsigned long long key, int warm) {
   size_t n = strlen(url) + 1;
   StreamLookup *q = calloc(1, sizeof *q + n);
   if (!q)
@@ -3719,6 +3994,8 @@ static StreamLookup *lookup_start(const char *type, const char *vid, const char 
   memcpy(q->url, url, n);
   q->scope = store_stream_scope();
   q->warm = q->backgroundAttempt = warm;
+  q->addonKey = key;
+  q->started = app_now();
   q->id = warm ? prefetch_addon(url, 512 * 1024, on_lookup, q)
                : net_addon_get(url, 45000, 0, 0, on_lookup, q);
   if (!q->id) {
@@ -3755,7 +4032,7 @@ void sb_streams_warm(const char *type, const char *vid) {
     addon_url(url, sizeof url, base, "stream", type, vid, NULL);
     if (lookup_find(type, vid, url))
       continue;
-    StreamLookup *q = lookup_start(type, vid, url, addon_name(ad), 1);
+    StreamLookup *q = lookup_start(type, vid, url, addon_name(ad), stream_addon_key(ad), 1);
     if (!q)
       break;
     warmStreams.group[n++] = q;
@@ -3791,7 +4068,7 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
   for (int i = 0; i < (own ? 1 : PREFETCH_STREAMS); i++) {
     const cJSON *arr = own ? own : warm_items(warmStreams.group[i]);
     const Stream *list[40];
-    int count = display_streams(arr, own || !arr ? "" : warmStreams.group[i]->addon, items, 40, 0, 1);
+    int count = display_streams(arr, own || !arr ? "" : warmStreams.group[i]->addon, items, 40, 0, 1, 0);
     for (int j = 0; j < count; j++)
       list[j] = &items[j];
     const Stream *pick = fmtfacts_pick(list, count, &in, langs, prefer);
@@ -3813,15 +4090,33 @@ unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, Stream
   return sb_streams_ex(type, vid, part, done, NULL, ud);
 }
 unsigned sb_streams_retry(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud) {
-  /* Even a nonempty prefetched array may have produced zero playable streams. */
-  if (warm_matches(type, vid))
-    sb_streams_warm_clear();
-  return sb_streams(type, vid, part, done, ud);
+  return sb_streams_sources(type, vid, -1, 1, part, done, NULL, ud);
 }
 static unsigned streams_req(const char *type, const char *vid, int only, StreamPartCb part, StreamDoneCb done,
-                            StreamAnsCb ans, void *ud, int bg);
+                            StreamAnsCb ans, void *ud, int bg, StreamReplyCb reply);
+unsigned sb_streams_sources(const char *type, const char *vid, int only, int refresh, StreamPartCb part,
+                            StreamDoneCb done, StreamReplyCb reply, void *ud) {
+  if (refresh && warm_matches(type, vid)) {
+    if (only < 0)
+      sb_streams_warm_clear();
+    else {
+      StreamAddon providers[ADDONS_MAX];
+      if (only < sb_stream_addons(type, vid, providers, ADDONS_MAX))
+        for (int i = 0; i < PREFETCH_STREAMS; i++) {
+          StreamLookup *q = warmStreams.group[i];
+          if (q && q->addonKey == providers[only].key) {
+            warmStreams.group[i] = NULL;
+            warmStreams.version++;
+            q->warm = 0;
+            lookup_prune(q);
+          }
+        }
+    }
+  }
+  return streams_req(type, vid, only, part, done, NULL, ud, 0, reply);
+}
 unsigned sb_streams_bg(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, void *ud) {
-  return streams_req(type, vid, -1, part, done, NULL, ud, 1);
+  return streams_req(type, vid, -1, part, done, NULL, ud, 1, NULL);
 }
 void sb_streams_cancel(unsigned tok) {
   if (!tok)
@@ -3841,6 +4136,8 @@ void sb_streams_cancel(unsigned tok) {
   }
 }
 static void streams_scope_moved(void) {
+  memset(activity, 0, sizeof activity);
+  activityNext = 0;
   sb_streams_warm_clear();
   for (StreamReq *r = streamRequests; r; r = r->next)
     sb_streams_cancel(r->tok);
@@ -3851,10 +4148,10 @@ static void streams_scope_moved(void) {
 }
 unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans,
                        void *ud) {
-  return streams_req(type, vid, -1, part, done, ans, ud, 0);
+  return streams_req(type, vid, -1, part, done, ans, ud, 0, NULL);
 }
 unsigned sb_streams_one(const char *type, const char *vid, int which, StreamPartCb part, StreamDoneCb done, void *ud) {
-  return streams_req(type, vid, which, part, done, NULL, ud, 0);
+  return streams_req(type, vid, which, part, done, NULL, ud, 0, NULL);
 }
 int sb_stream_addons(const char *type, const char *vid, StreamAddon *out, int max) {
   if (video_streams(type, vid)) {
@@ -3883,7 +4180,7 @@ int sb_stream_addons(const char *type, const char *vid, StreamAddon *out, int ma
 }
 /* only >= 0: that one of the addons serving the video (in the user's order), alone */
 static unsigned streams_req(const char *type, const char *vid, int only, StreamPartCb part, StreamDoneCb done,
-                            StreamAnsCb ans, void *ud, int bg) {
+                            StreamAnsCb ans, void *ud, int bg, StreamReplyCb reply) {
   sb_streams_warm_version();
   cJSON *a = sb_addons();
   StreamReq *r = calloc(1, sizeof *r);
@@ -3896,6 +4193,7 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
   r->part = part;
   r->done = done;
   r->ans = ans;
+  r->reply = reply;
   r->ud = ud;
   copy_str(r->vid, sizeof r->vid, vid);
   r->bg = bg;
@@ -3946,6 +4244,7 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
       p->idx = group;
       copy_str(p->name, sizeof p->name, addon_name(ad));
       p->addonKey = stream_addon_key(ad);
+      p->started = app_now();
       char base[ADDON_URL_MAX], url[ADDON_URL_MAX + 512];
       addon_base(ad, base, sizeof base);
       addon_url(url, sizeof url, base, "stream", type, vid, NULL);
@@ -3954,13 +4253,15 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
       if (!bg && lookup && strlen(type) < sizeof warmStreams.type && strlen(vid) < sizeof warmStreams.vid) {
         StreamLookup *q = lookup_find(type, vid, url);
         const cJSON *cached = warm_items(q);
-        if (cached)
+        if (cached) {
           p->warm = cJSON_Duplicate(cached, 1);
+          p->reply = q->reply;
+        }
         if (p->warm)
           id = net_file("", on_warm_cached, p);
         else {
           if (!q || !q->id)
-            q = lookup_start(type, vid, url, p->name, 0);
+            q = lookup_start(type, vid, url, p->name, p->addonKey, 0);
           if (q) {
             if (q->backgroundAttempt && !q->waiters)
               net_promote_queued(q->id);

@@ -149,6 +149,9 @@ static int eligible(const cJSON *item) {
   if (!*id || strlen(id) >= sizeof C->shows[0].id || !item->string || strcmp(id, item->string) ||
       strcmp(js_str(item, "type", ""), "series") || !*js_str(item, "name", ""))
     return 0;
+  NmStatus status = nm_status(item);
+  if (status == NM_HOLD || status == NM_DROPPED)
+    return 0;
   if (!js_bool(item, "removed", 1))
     return 1;
   const cJSON *state = js_obj(item, "state");

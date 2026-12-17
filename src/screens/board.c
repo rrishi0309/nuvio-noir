@@ -1,4 +1,6 @@
 #include "core/saved_collections.h"
+#include "core/nuvio_home.h"
+#include "core/channel.h"
 #include "core/fillstat.h"
 #include "screens/board.h"
 #include "screens/btrailer.h"
@@ -125,6 +127,7 @@ typedef struct {
   int dtype; /* what a Discover-kind board holds: 0 everything (phones), 1 Shows, 2 Movies, 3 Catalogue, 4 Anime */
   Row rows[MAXROWS];
   int n, rowIdx, built, winRow;
+  unsigned rowScope;
   unsigned gen, libVer, animeLibVer, kindsSeen;
   int cwStale;
   int errOn; /* the focus is on the offline card's Try again */
@@ -200,6 +203,7 @@ static Board
 /* the board SCR_DISC shows: Shows 1, Movies 3, Catalogue 4, Anime 5 (each tab keeps its own rows: switching never
  * rebuilds) */
 static int discBoard = 1;
+static Board *lastBoard; /* still the launch board when the title page is under the player */
 static const ColFolder *colFolder;
 static double colAt;
 static Board *cur(void) {
@@ -587,7 +591,7 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
       b->heroPending = 1;
     }
   }
-  if (b->kind == 0 && b->winRow >= 0)
+  if ((b->kind == 0 || b->dtype == 5) && b->winRow >= 0)
     home_ask(b, b->winRow); /* (a row came back empty: the rows past it are asked in its place) */
 }
 static int first_visible_row(Board *b, int from, int dir);
@@ -713,9 +717,18 @@ static void live_favourites(Board *b) {
   r->hidden = 0;
   r->asked = 1;
 }
-static void col_disc_rows(Board *b) {
+static void collection_rows(Board *b, int home) {
+  const cJSON *prefs = home ? store_node("homeRows") : NULL;
+  if (home && !cJSON_IsObject(prefs))
+    return;
+  char key[20];
   const cJSON *collection;
   cJSON_ArrayForEach(collection, saved_collections()) {
+    if (home) {
+      nv_row_key(key, 's', saved_collection_name(collection), "", "");
+      if (!js_bool(prefs, key, 0))
+        continue;
+    }
     ItemList items;
     if (!saved_collection_items(collection, &items)) {
       itemlist_clear(&items);
@@ -736,6 +749,11 @@ static void col_disc_rows(Board *b) {
       const Collection *c = &s->c[i];
       if (!c->pinTop != !pass || !c->nfolders)
         continue;
+      if (home) {
+        nv_row_key(key, 'c', c->id, "", "");
+        if (!js_bool(prefs, key, 0))
+          continue;
+      }
       Row *r = row_add(b, c->title, c->folders[0].shape == COL_LANDSCAPE, 0);
       if (!r)
         return;
@@ -917,7 +935,7 @@ static void home_ask(Board *b, int anchor) {
       Row *r = &b->rows[i];
       if (r->resolved && r->hidden)
         continue;
-      if (r->lazyHome)
+      if (r->lazyHome || b->dtype == 5)
         kind_ask(b, i);
       if (!r->resolved || !r->hidden)
         left--;
@@ -950,6 +968,8 @@ static void rows_window(Board *b) {
     anchor = b->winRow;
 #endif
   b->winRow = anchor;
+  if (b->dtype == 5)
+    home_ask(b, anchor); /* empty categories must not strand the next populated row */
   if (kindb(b)) { /* (Cinemeta rows already loaded stay: freed ones could not come back without the network) */
     for (int i = 0; i < b->n; i++) {
       Row *r = &b->rows[i];
@@ -1196,8 +1216,9 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   if (disc) {
     b->cine = b->dtype && strcmp(store_get("homeLayout", "cinematic"), "classic");
     if (b->dtype == 0 || b->dtype == 3)
-      col_disc_rows(b); /* (the collections live on the Catalogue now; phones' Discover keeps them) */
-  }
+      collection_rows(b, 0);
+  } else
+    collection_rows(b, 1);
   int kb = disc && (b->dtype == 1 || b->dtype == 2), an = disc && b->dtype == 4;
   int live = disc && b->dtype == 5;
   int phCat = disc && b->dtype == 3 && form_touch(); /* (a phone's Catalogue asks its rows as they come near) */
@@ -1220,7 +1241,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     nd = 0;
   } else if (live) {
     live_favourites(b);
-    nd = sb_live_defs(defs, MAXROWS - b->n);
+    nd = sb_live_defs(defs, CATDEFS);
   } else if (fy)
     nd = 0;
   else if (kb) {
@@ -1281,6 +1302,9 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
 }
 /* Restore by row title because adding or removing Continue Watching shifts all later rows. */
 static void load_catalog_rows(Board *b, int disc, int keep) {
+  if (b->rowScope != store_scope_serial())
+    keep = 0;
+  b->rowScope = store_scope_serial();
   static char titles[MAXROWS][96];
   int cols[MAXROWS], wasCw[MAXROWS], n = b->n, focused = b->rowIdx, hadRecs = 0, wheel = -1;
   char first[64] = "";
@@ -2404,10 +2428,11 @@ static void hero_draw(Board *b) {
 
 /* ---- the screen ---- */
 static void board_enter_k(Board *b) {
+  lastBoard = b;
   if (getenv("SB_TABLOG") && (b->kind == 0 || b->dtype == 1 || b->dtype == 2 || b->dtype == 4))
     b->tabReadyAt = app_now();
   int fresh =
-          !b->built || (b->kind == 0 && (b->libVer != lib_version() || b->recsVer != recs_version())) || kind_stale(b),
+          !b->built || b->rowScope != store_scope_serial() || (b->kind == 0 && (b->libVer != lib_version() || b->recsVer != recs_version())) || kind_stale(b),
       keep = b->n > 0;
   if (fresh) {
     b->built = 1;
@@ -2525,8 +2550,8 @@ void board_col_tick(void) {
     colstore_clear();
   free(t);
   colGen++;
-  boards[1].built = boards[B_CATALOGUE].built = 0;
-  if (SCR == SCR_DISC)
+  boards[0].built = boards[1].built = boards[B_CATALOGUE].built = 0;
+  if (SCR == SCR_DISC || SCR == SCR_HOME)
     board_rebuild();
 }
 static int board_key(Board *b, int k);
@@ -2598,6 +2623,45 @@ static void row_more(Board *b, int ri) {
   r->paging = 1;
   sb_catalog_page(&r->def, r->skipAt, r->lazyHome ? on_home_page : on_page,
                   r->lazyHome ? (void *)r->homeRequest : tok(b, ri));
+}
+static int channel_move(Board *b, int ri, int at, int step, Item *out) {
+  Row *r = &b->rows[ri];
+  int j = channel_next(&r->items, at, step);
+  if (j < 0)
+    return 0;
+  r->col = j;
+  if (out)
+    *out = r->items.items[j];
+  slide_row_k(r, 1);
+  if (cur() == b && ri == b->rowIdx)
+    hero_soon(b, 150);
+  row_more(b, ri);
+  return 1;
+}
+/* Based on Better Stremio #266. Prefer the actual focused row over another category or favourites containing the
+   same channel. A channel opened elsewhere can also be found in a loaded Live TV row. */
+int board_channel_step(const char *id, int step, Item *out) {
+  if (!id || !*id || !out || (step != 1 && step != -1))
+    return 0;
+  Board *origin = cur() ? cur() : lastBoard;
+  Board *order[] = { origin, &boards[B_LIVE], &boards[0] };
+  for (int i = 0; i < 3; i++) {
+    Board *b = order[i];
+    if (!b || !b->built || b->rowScope != store_scope_serial() || (i && b == origin))
+      continue;
+    for (int ri = -1; ri < b->n; ri++) {
+      int index = ri < 0 ? b->rowIdx : ri;
+      if (index < 0 || index >= b->n || (ri >= 0 && ri == b->rowIdx))
+        continue;
+      Row *r = &b->rows[index];
+      if (r->hidden || r->closing)
+        continue;
+      for (int j = 0; j < r->items.n; j++)
+        if (channel_at(&r->items, j) && !strcmp(r->items.items[j].id, id))
+          return channel_move(b, index, j, step, out);
+    }
+  }
+  return 0;
 }
 static void move_h(Board *b, int dir) {
   Row *r = &b->rows[b->rowIdx];
@@ -2754,6 +2818,19 @@ static void offline_draw(Board *b, float y) {
             ALIGN_CENTER);
 }
 static int board_key(Board *b, int k) {
+  if (b->dtype == 5 && k == K_YELLOW) {
+    board_live_options();
+    return 1;
+  }
+  if (k == K_CH_UP || k == K_CH_DOWN) {
+    if (spotOn(b) || b->rowIdx < 0 || b->rowIdx >= b->n)
+      return 0;
+    Row *r = &b->rows[b->rowIdx];
+    if (!channel_at(&r->items, r->col))
+      return 0;
+    channel_move(b, b->rowIdx, r->col, k == K_CH_UP ? 1 : -1, NULL);
+    return 1;
+  }
 #if SB_PRECISE_POINTER_NAV
   if (k == K_BACK && b->pointerBrowse) {
     b->pointerBrowse = 0;
@@ -3958,6 +4035,12 @@ static void card_wide(Board *b, const Row *r, const Item *it, const CardPrep *cp
   if (fc >= 0)
     crop_logo(it, cp, wx + left, cy, cw, ch, clampf(1 - 3 * ek, 0, 1));
 }
+static void live_options_click(int unused, int unused2) {
+  (void)unused;
+  (void)unused2;
+  if (cur() == &boards[B_LIVE] && !app_overlay)
+    board_live_options();
+}
 static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   int rtl = app_rtl();
   float lh = text_line_height(31);
@@ -3974,10 +4057,10 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   gfx_offset_push(nudge_x(&r->nudge), nudge_y(&r->nudge) + rx);
   if (ta < 1)
     gfx_opacity_push(ta);
-  int filters = active && r->hasDef;
+  int filters = active && r->hasDef, categories = active && b->dtype == 5;
   float filterWidth = 0;
   text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, WHITE_A(active ? 255 : 222), -0.4f,
-            SB_W - (filters ? 440 : 104), rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+            SB_W - (filters ? 440 : 104) - (categories ? 320 : 0), rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   if (filters) {
     const char *hint = T("Browse and filter");
     float hw = fminf(298, text_width(hint, 23, 550, 0));
@@ -3985,6 +4068,14 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
     filterWidth = hw + 52;
     gfx_circle(rtl ? hx + hw + 22 : hx - 22, y + 18 + lh / 2, 8, RGB(68, 145, 255));
     text_draw(hint, hx, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(211), 0, hw, ALIGN_LEFT);
+  }
+  if (categories) {
+    const char *label = T("Category");
+    float w = fminf(248, text_width(label, 23, 550, 0));
+    float x = rtl ? 52 + filterWidth : SB_W - 52 - filterWidth - w;
+    gfx_circle(rtl ? x + w + 22 : x - 22, y + 18 + lh / 2, 8, RGB(255, 207, 51));
+    text_draw(label, x, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(211), 0, w, ALIGN_LEFT);
+    hit_act(rtl ? x - 4 : x - 36, y + 6, w + 40, lh + 24, live_options_click, 0, 0);
   }
   if (ta < 1)
     gfx_opacity_pop();
@@ -4269,6 +4360,11 @@ static void home_pin(Board *b) {
     }
   }
 }
+static int home_rows_empty(const Board *b) {
+  /* Continue Watching always reserves a slot, even for an empty library. */
+  return b->kind == 0 && b->built && b->n == 1 && b->rows[0].isCw && b->rows[0].hidden && !b->bill &&
+         store_node("homeRows");
+}
 static void board_draw(void) {
   Board *b = cur();
   if (!b)
@@ -4326,6 +4422,10 @@ static void board_draw(void) {
                         SB_W / 2, SB_H / 2 + 24, 960, 3, 28, 400, WHITE_A(150), 0, ALIGN_CENTER, 40);
     }
   }
+  if (home_rows_empty(b)) {
+    text_draw(T("No catalogues yet"), SB_W / 2, SB_H / 2 - 40, 44, 700, WHITE_A(230), 0, SB_W - 96, ALIGN_CENTER);
+    key_hint(SB_W / 2 - 90, SB_H / 2 + 54, K_RED, T("Settings"), WHITE_A(215), 0);
+  }
   if (b->kind == 1 && b->dtype == 3) {
     int any = 0;
     for (int i = 0; i < b->n && !any; i++)
@@ -4344,8 +4444,16 @@ static void board_draw(void) {
     int pending = 0;
     for (int i = 0; i < b->n && !pending; i++)
       pending = b->rows[i].hasDef && !b->rows[i].resolved;
-    if (!b->n || !pending || app_now() - liveAt > 6)
+    if (!b->n || !pending || app_now() - liveAt > 6) {
       text_draw(T("No live channels"), SB_W / 2, SB_H / 2, 36, 700, WHITE_A(230), 0, SB_W - 96, ALIGN_CENTER);
+      if (sb_live_available()) {
+        float w = text_width(T("Category"), 23, 550, 0);
+        gfx_circle(SB_W / 2 - w / 2 - 15, SB_H / 2 + 90, 8, RGB(255, 207, 51));
+        text_draw(T("Category"), SB_W / 2 + 5, SB_H / 2 + 90 - text_line_height(23) / 2, 23, 550, WHITE_A(211),
+                  0, SB_W - 96, ALIGN_CENTER);
+        hit_act(SB_W / 2 - w / 2 - 36, SB_H / 2 + 58, w + 72, 64, live_options_click, 0, 0);
+      }
+    }
   }
   float top = lay0(b) ? b->topY.v : ROWS_TOP;
   float clipTop = top;
@@ -4409,9 +4517,23 @@ static int first_cards(Board *b, int nrows) {
     return 0;
   for (int r = 0; r < b->n && seen < nrows; r++) {
     Row *row = &b->rows[r];
-    if (row->hidden || !row->items.n)
+    if (row->hidden || (!row->items.n && !row->ntiles))
       continue;
     seen++;
+    if (row->ntiles) {
+      int cw = (int)card_w(row), ch = (int)card_h(row), fit = row->wide ? 1 : 0;
+      for (int c = 0; c < 6 && c < row->ntiles; c++) {
+        const char *src = row->tiles[c].cover;
+        if (!*src)
+          continue;
+        want++;
+        if (img_shaped_loaded(src, cw, ch, CARD_R, fit) || img_shaped_failed(src, cw, ch, CARD_R, fit))
+          got++;
+        else
+          img_get_shaped(src, cw, ch, CARD_R, fit);
+      }
+      continue;
+    }
     prep_check(row);
     for (int c = 0; c < 6 && c < row->items.n; c++) {
       want++;
@@ -4440,8 +4562,12 @@ int board_home_still(void) {
 }
 int board_home_ready(void) {
   Board *b = &boards[0];
+  if (home_rows_empty(b))
+    return 1;
   if (!first_cards(b, 2))
     return 0;
+  if (!spotOn(b) && tile_cur(b))
+    return 1; /* collection tiles have no Item hero */
   if (!b->heroSet || !b->heroShown)
     return 0;
   if (b->cine)
@@ -4502,7 +4628,7 @@ static int board_warm(Board *b) {
    at a time (every quarter second, never while the remote moves), so a tab switch never shows a first load; each
    gets 10 s at most */
 void tabs_warm_tick(void) {
-  static double t0, next, tabAt;
+  static double t0, next, active, lastAttempt;
   static int step, nsteps, memKnown;
 #if SB_WEBOS
   /* Only prime Home and the local library on TV. Visiting Shows, Movies or
@@ -4541,8 +4667,11 @@ void tabs_warm_tick(void) {
   if (net_pending() > 8 && now - t0 < 6)
     return; /* the screen in front is still loading: a warm tab would only queue behind it, or ahead of it (6 s at
                most: a stream lookup or a stalled addon must not hold the warming off for good) */
-  if (!tabAt)
-    tabAt = now;
+  /* A movie or a trip to TV settings can leave minutes between attempts.
+     Only spend this tab's budget while warming is actually running. */
+  if (lastAttempt && now > lastAttempt)
+    active += fmin(now - lastAttempt, .5);
+  lastAttempt = now;
   /* Shows (the phones' mixed Discover on a phone), Home, the Library, then Movies and the Catalogue where memory is
      plentiful (a computer, or more than 1200 MB) */
   static const char *const nm[5] = { "Discover", "Home", "Library", "Movies", "Catalogue" };
@@ -4555,11 +4684,16 @@ void tabs_warm_tick(void) {
              : step == 2 ? lib_warm()
              : step == 3 ? board_warm(&boards[3])
                          : board_warm(&boards[B_CATALOGUE]);
-  if (done || now - tabAt > 10) {
-    fprintf(stderr, "[warm] %s %s in %.1f s\n", nm[step], done ? "ready" : "gave up", now - tabAt);
+  if (done || active >= 10) {
+    fprintf(stderr, "[warm] %s %s in %.1f s\n", nm[step], done ? "ready" : "gave up", active);
     step++;
-    tabAt = 0;
+    lastAttempt = active = 0;
   }
+}
+void board_live_changed(void) {
+  boards[B_LIVE].built = 0;
+  if (cur() == &boards[B_LIVE])
+    board_rebuild();
 }
 void board_invalidate(void) {
   boards[0].built = 0;
@@ -4758,7 +4892,7 @@ void board_ph_enter(int kind) {
   if (b == &boards[B_ANIME] && b->built)
     anime_page_open();
   int fresh =
-      !b->built || (b->kind == 0 && (b->libVer != lib_version() || b->recsVer != recs_version())) || kind_stale(b);
+      !b->built || b->rowScope != store_scope_serial() || (b->kind == 0 && (b->libVer != lib_version() || b->recsVer != recs_version())) || kind_stale(b);
   if (fresh) {
     b->built = 1;
     b->libVer = lib_version();

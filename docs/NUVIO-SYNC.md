@@ -67,7 +67,17 @@ The TV looks for a newer position greater than zero, either on a different video
 The title stays out of Library, the profile's Continue Watching dismissal rules still apply and the TV sends
 no edit to Nuvio.
 
-Noir sends only explicit TV edits. To send a removal, it needs a matching server row. For progress and watched
+Starting in 0.5.0, saved titles also carry `status` and `status_updated_at` (milliseconds). Movies can be
+Plan to Watch, Completed or Dropped. Series and anime can also be Watching or On Hold.
+Playback can update a saved title’s status. For example, a series can move to Watching when you start
+an episode. A later save during the finale’s credits keeps a completed series marked Completed.
+The TV compares the time of the status change separately from the playback position.
+[Library status support in NuvioTVSmart 1.6.2](https://github.com/NuvioMedia/NuvioTVSmart/releases/tag/1.6.2)
+
+Home pins, row changes, remote shortcuts, saved scenes and episode guide settings stay on this TV.
+Collections saved here before 0.5.0 stay with the profile using them when you update.
+
+To send a removal, Noir needs a matching server row. For progress and watched
 marks, the server's version wins if its timestamp is equal to or newer than the TV's. If you add a title back
 to Library on your phone, that change takes precedence over an older removal on the TV.
 

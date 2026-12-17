@@ -621,7 +621,178 @@ static void t_big(void) { /* linear: 20000 rows against a library of 20000 */
   cJSON_Delete(rl);
   cJSON_Delete(e);
 }
+static void t_sparse_status_delta(void) {
+  cJSON *snapshot = J("[{\"content_id\":\"a\",\"content_type\":\"movie\",\"name\":\"A\","
+                      "\"status\":\"completed\",\"status_updated_at\":1800000000000}]");
+  cJSON *events = J("[{\"operation\":\"upsert\",\"content_id\":\"a\",\"content_type\":\"movie\","
+                    "\"status\":\"plantowatch\",\"status_updated_at\":1700000000000}]");
+  cJSON *history = J("[]");
+  cJSON *rows = nm_reconcile_delta(NM_LIBRARY, snapshot, events, history, NULL, NULL);
+  CHECK(cJSON_GetArraySize(rows) == 1 && !strcmp(js_str(rows->child, "status", ""), "completed") &&
+        !strcmp(js_str(rows->child, "name", ""), "A"), "stale sparse event preserves newer snapshot status and metadata");
+  cJSON_Delete(rows);
+  cJSON_ReplaceItemInObject(events->child, "status_updated_at", cJSON_CreateNumber(NOW + 1));
+  rows = nm_reconcile_delta(NM_LIBRARY, snapshot, events, history, NULL, NULL);
+  CHECK(cJSON_GetArraySize(rows) == 1 && !strcmp(js_str(rows->child, "status", ""), "plantowatch") &&
+        !strcmp(js_str(rows->child, "name", ""), "A"), "newer sparse event changes only status");
+  cJSON_Delete(rows);
+  cJSON_Delete(history);
+  cJSON_Delete(snapshot);
+  cJSON_Delete(events);
+}
+
+static void t_status_sync(void) {
+  cJSON *lib = J("{}"), *empty = J("[]");
+  cJSON *remote = J("[{\"content_id\":\"a\",\"content_type\":\"series\",\"name\":\"The show\","
+                    "\"status\":\"hold\",\"status_updated_at\":1795000000000,\"added_at\":1700000000000,"
+                    "\"description\":\"Phone\",\"imdb_rating\":8.4,\"poster_shape\":\"SQUARE\","
+                    "\"genres\":[\"Drama\"],\"addon_base_url\":\"fixture\"}]");
+  NmIn in = base(lib, remote, empty, empty);
+  NmOut out;
+  nm_merge(&in, &out);
+  cJSON *it = cJSON_GetObjectItem(lib, "a");
+  CHECK(nm_status(it) == NM_HOLD && !out.writes, "phone edit imports with no echo");
+  CHECK(js_num(it, "imdbRating", 0) == 8.4, "IMDb rating imported for My List");
+  nm_out_free(&out);
+  CHECK(!nm_status_activity(it, NOW - 1e10, 0), "old progress leaves a manual pause alone");
+  CHECK(nm_status_choose(it, NM_DROPPED, NOW), "TV chooses a newer status");
+  in.libCapped = 1;
+  nm_merge(&in, &out);
+  CHECK(!out.writes && js_num(it, NM_LIBRARY_EDIT, 0) == NOW, "incomplete library holds pending status");
+  nm_out_free(&out);
+  in.libCapped = 0;
+  nm_merge(&in, &out);
+  CHECK(out.writes && !out.writes->next && !strcmp(out.writes->rpc, "sync_push_library_items"),
+        "newer TV choice writes just one batch");
+  cJSON *body = out.writes ? J(out.writes->body) : J("{}");
+  const cJSON *r = cJSON_GetArrayItem(js_arr(body, "p_items"), 0);
+  CHECK(js_num(body, "p_profile_id", 0) == 2 && !strcmp(js_str(body, "p_origin_client_id", ""), "c1"),
+        "status write belongs to the active profile and client");
+  CHECK(!strcmp(js_str(r, "status", ""), "dropped") && js_num(r, "status_updated_at", 0) == NOW &&
+        js_num(r, "added_at", 0) == 1700000000000., "wire spelling and independent status clock");
+  CHECK(js_num(r, "imdb_rating", 0) == 8.4 && !strcmp(js_str(r, "description", ""), "Phone") &&
+        cJSON_GetArraySize(js_arr(r, "genres")) == 1 && !strcmp(js_str(r, "addon_base_url", ""), "fixture") &&
+        !strcmp(js_str(r, "poster_shape", ""), "SQUARE"), "status write preserves phone metadata");
+  cJSON_Delete(body);
+  nm_out_free(&out);
+  cJSON *row = remote->child;
+  cJSON_ReplaceItemInObject(row, "status_updated_at", cJSON_CreateNumber(NOW + 500));
+  cJSON_ReplaceItemInObject(row, "status", cJSON_CreateString("watching"));
+  nm_merge(&in, &out);
+  CHECK(!out.writes && nm_status(it) == NM_WATCHING && !js_num(it, NM_LIBRARY_EDIT, 0),
+        "newer phone status supersedes a pending TV edit");
+  nm_out_free(&out);
+  cJSON_ReplaceItemInObject(row, "status", cJSON_CreateNull());
+  nm_merge(&in, &out);
+  CHECK(!out.writes && nm_status(it) == NM_WATCHING, "legacy remote rows preserve the local choice");
+  nm_out_free(&out);
+  CHECK(nm_status_activity(it, NOW + 500, 1) && js_num(it, NM_STATUS_AT, 0) == NOW + 501,
+        "same-tick series completion advances the status clock");
+  CHECK(nm_status_activity(it, NOW + 600, 0) && nm_status(it) == NM_WATCHING, "rewatching a show");
+  cJSON *known = J("[\"series\\na\"]");
+  in.prevIds = known;
+  in.rLib = empty;
+  nm_merge(&in, &out);
+  CHECK(js_bool(it, "removed", 0) && !out.writes, "pending status never revives a deleted save");
+  nm_out_free(&out);
+  CHECK(!nm_status_choose(it, NM_HOLD, NOW + 700), "removed title cannot be edited");
+  CHECK(!nm_status_allowed("tv", NM_COMPLETED) && !nm_status_allowed("movie", NM_HOLD) &&
+        !nm_status_allowed("movie", NM_WATCHING) && nm_status_allowed("movie", NM_PLAN) &&
+        nm_status_allowed("anime", NM_WATCHING), "chooser types follow Smart TV 1.6.2");
+  cJSON_Delete(known);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+  cJSON_Delete(remote);
+}
+
+static void t_late_movie(void) {
+  cJSON *it = item("film", "movie", 0, NEW, NEW, 42000, 300000, "film");
+  cJSON *lib = obj_with(it), *empty = J("[]"), *seen = J("[\"film\"]");
+  cJSON *watched = J("[{\"content_id\":\"film\",\"content_type\":\"movie\",\"watched_at\":1795000000000}]");
+  NmIn in = base(lib, empty, empty, watched);
+  in.prevP = seen;
+  NmOut out;
+  nm_merge(&in, &out);
+  CHECK(js_num(js_obj(it, "state"), "timeOffset", 0) == 42000 && !out.writes,
+        "late movie completion cannot clear a newer synced rewatch");
+  nm_out_free(&out);
+  nm_merge(&in, &out);
+  CHECK(!js_num(js_obj(it, "state"), "timeOffset", 0), "a known old watch cannot mask a later phone removal");
+  nm_out_free(&out);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+  cJSON_Delete(seen);
+  cJSON_Delete(watched);
+}
+
+static void t_rewatch(void) {
+  cJSON *empty = J("[]"), *lib = J("{}");
+  cJSON *saved = J("[{\"content_id\":\"s\",\"content_type\":\"series\",\"status\":\"completed\","
+                   "\"status_updated_at\":1794000000000,\"added_at\":1700000000000}]");
+  cJSON *positions = J("[{\"content_id\":\"s\",\"content_type\":\"series\",\"video_id\":\"opaque\","
+                       "\"season\":1,\"episode\":2,\"position\":50000,\"duration\":120000,"
+                       "\"last_watched\":1797000000000,\"progress_key\":\"key\"}]");
+  cJSON *watched = J("[{\"content_id\":\"s\",\"content_type\":\"series\",\"season\":1,\"episode\":2,"
+                     "\"watched_at\":1795000000000}]");
+  NmIn in = base(lib, saved, positions, watched);
+  NmOut out;
+  nm_merge(&in, &out);
+  cJSON *it = cJSON_GetObjectItem(lib, "s");
+  const cJSON *state = js_obj(it, "state");
+  CHECK(nm_status(it) == NM_WATCHING && js_num(state, "timeOffset", 0) == 50000 &&
+        cJSON_GetArraySize(js_arr(state, "nvEps")) == 1, "older completion preserves a phone rewatch and history");
+  nm_out_free(&out);
+  cJSON_AddNumberToObject(it, NM_PROGRESS_EDIT, NOW);
+  cJSON *seen = J("[\"s_s1e2\"]");
+  in.prevP = seen;
+  in.rProg = empty;
+  nm_merge(&in, &out);
+  CHECK(js_num(state, "timeOffset", 0) == 50000 && js_num(it, NM_PROGRESS_EDIT, 0) == NOW &&
+        out.writes && !strcmp(out.writes->rpc, "sync_push_watch_progress"),
+        "late clear paired with an older completion cannot erase a new TV rewatch");
+  nm_out_free(&out);
+  in.rProg = positions;
+  cJSON_ReplaceItemInObject(watched->child, "watched_at", cJSON_CreateNumber(NOW + 50));
+  cJSON_ReplaceItemInObject(watched->child, "episode", cJSON_CreateNumber(3));
+  nm_merge(&in, &out);
+  CHECK(js_num(state, "timeOffset", 0) == 50000, "finishing another episode does not reset this one");
+  nm_out_free(&out);
+  cJSON_ReplaceItemInObject(watched->child, "episode", cJSON_CreateNumber(2));
+  nm_merge(&in, &out);
+  CHECK(!js_num(state, "timeOffset", 0) && !js_num(it, NM_PROGRESS_EDIT, 0),
+        "newer completion of the matching opaque episode retires stale progress");
+  nm_out_free(&out);
+  cJSON_ReplaceItemInObject(watched->child, "watched_at", cJSON_CreateNumber(NOW + 100));
+  cJSON_DeleteItemFromObject(watched->child, "season");
+  cJSON_DeleteItemFromObject(watched->child, "episode");
+  nm_merge(&in, &out);
+  CHECK(nm_status(it) == NM_COMPLETED && !js_num(state, "timeOffset", 0) && !*js_str(state, "video_id", ""),
+        "finished series stays finished with no stale Up next anchor");
+  nm_out_free(&out);
+  cJSON_ReplaceItemInObject(positions->child, "last_watched", cJSON_CreateNumber(NOW + 150));
+  cJSON_ReplaceItemInObject(positions->child, "position", cJSON_CreateNumber(115000));
+  nm_merge(&in, &out);
+  CHECK(nm_status(it) == NM_COMPLETED, "a progress save during the finale credits preserves Completed");
+  nm_out_free(&out);
+  cJSON_ReplaceItemInObject(positions->child, "position", cJSON_CreateNumber(50000));
+  cJSON_ReplaceItemInObject(positions->child, "last_watched", cJSON_CreateNumber(NOW + 200));
+  nm_merge(&in, &out);
+  CHECK(nm_status(it) == NM_WATCHING && js_num(state, "timeOffset", 0) == 50000,
+        "newer rewatch wins with the opposite arrival order");
+  nm_out_free(&out);
+  cJSON_Delete(seen);
+  cJSON_Delete(lib);
+  cJSON_Delete(positions);
+  cJSON_Delete(watched);
+  cJSON_Delete(saved);
+  cJSON_Delete(empty);
+}
+
 int main(void) {
+  t_status_sync();
+  t_sparse_status_delta();
+  t_rewatch();
+  t_late_movie();
   t_pull_new_title();
   t_removed_here_stays();
   t_removed_on_phone();

@@ -70,12 +70,12 @@ static void leave_for(int index) {
   if (!prof_kept(index)) {
     static char arg[32];
     snprintf(arg, sizeof arg, "load:%d", index);
-    board_invalidate();
+    board_invalidate_all();
     app_go(SCR_LOGIN, arg, 1);
     return;
   } /* first time on this device: the loading screen while it comes down */
   prof_select(index);
-  board_invalidate();
+  board_invalidate_all();
   topNav.idx = NAV_HOME;
   if (SCR == SCR_HOME)
     board_rebuild();

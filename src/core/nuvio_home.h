@@ -15,4 +15,8 @@ const cJSON *nv_home_item(const cJSON *items, const cJSON *ad, const char *type,
 int nv_home_hidden(const cJSON *it);
 int nv_home_cmp(const CatRef *a, const CatRef *b);
 int nv_home_ref(const cJSON *items, CatRef *r);
+/* Device-only keys distinguish configured copies of the same addon without persisting private URLs. */
+void nv_row_key(char out[20], char kind, const char *name, const char *type, const char *id);
+void nv_home_key(const CatRef *r, char out[20]);
+int nv_home_local(const cJSON *prefs, CatRef *r); /* after nv_home_ref: hide locally or promote in local order */
 #endif

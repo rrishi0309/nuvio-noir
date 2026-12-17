@@ -1,7 +1,7 @@
 /* Auto-sync: lines a downloaded subtitle up with a reference that is right for THIS video, the file's own subtitle
    tracks, else another subtitle made for this file (any language: only WHEN lines are spoken matters). The same words
    on both sides vote for one shift; else every offset within +-30 s (50 ms steps) is tried at the usual frame-rate
-   ratios and the best overlap wins only when it clearly beats the rest. The answer is new time = old * f + d. The
+   ratios and the best overlap wins only when it clearly beats the rest. A sustained change can start a new offset at a cut. The
    matching runs on a thread of its own over bounded copies of both lists; it can be cancelled at any time (the job
    frees itself). */
 #ifndef SB_SUBSYNC_H
@@ -19,16 +19,28 @@ enum {
   SYNC_NOSUB = 3,
   SYNC_NOREF = 4
 }; /* NOREF: no other subtitle made for this file */
+#define SYNC_MAX_CUTS 12
+typedef struct {
+  double start, d; /* original subtitle time and the offset from that line onward */
+} SyncCut;
 typedef struct {
   int st;
   double d, f;
   float score;
   int byWords;
+  int ncuts;
+  SyncCut cut[SYNC_MAX_CUTS];
 } SyncResult;
+/* Extend an existing alignment only where overlapping reference windows agree. */
+int subsync_extend(SyncResult *map, const SyncResult *window);
+double subsync_shift(const SyncResult *r, double at);
+void subsync_apply(const SyncResult *r, Cue *cues, const double *base, int n);
 #define SYNC_BEHIND_S 180.0 /* the reference is read around the playhead: this much before it... */
 #define SYNC_AHEAD_S 260.0 /* ...and this much after */
 /* X: the subtitle's own times (original, unshifted); R: the reference's lines near center (copied, any order) */
 SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double center);
+/* Periodic cached-window check: skip the full offset sweep, return only supported cuts. */
+SubSync *subsync_follow(const Cue *X, int nx, const SyncLine *R, int nr, double center);
 /* When the file has no text track: another subtitle made for this file as the reference, looked for, downloaded and
    matched on the job's thread (by the file's hash on OpenSubtitles when enabled, then refs: hm / own first, then by how
    well rel matches the file's name; curUrl, the subtitle being synced, is never its own reference). q: the stream (its

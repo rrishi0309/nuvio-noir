@@ -1,3 +1,4 @@
+#include "core/subfold.h"
 #include "core/subsync.h"
 #include "core/net.h"
 #include "core/json.h"
@@ -29,7 +30,8 @@ typedef struct {
 struct SubSync {
   pthread_mutex_t mu;
   int refs;
-  volatile int cancel, stage;
+  _Atomic int cancel, stage;
+  int cutsOnly;
   int done;
   SyncResult res;
   double center, behind, ahead, range;
@@ -62,34 +64,6 @@ static void release(SubSync *j) {
 }
 
 /* ---- words: lower case, tags dropped, letters of the usual scripts kept, one-letter words ignored ---- */
-static unsigned utf8_next(const unsigned char **p) {
-  const unsigned char *s = *p;
-  unsigned c = *s++;
-  if (c >= 0xc0 && c < 0xe0 && (*s & 0xc0) == 0x80) {
-    c = (c & 31) << 6 | (*s++ & 63);
-  } else if (c >= 0xe0 && c < 0xf0 && (s[0] & 0xc0) == 0x80 && (s[1] & 0xc0) == 0x80) {
-    c = (c & 15) << 12 | (s[0] & 63) << 6 | (s[1] & 63);
-    s += 2;
-  } else if (c >= 0xf0 && (s[0] & 0xc0) == 0x80 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
-    c = (c & 7) << 18 | (s[0] & 63) << 12 | (s[1] & 63) << 6 | (s[2] & 63);
-    s += 3;
-  }
-  *p = s;
-  return c;
-}
-static unsigned lower_cp(unsigned c) {
-  if (c >= 'A' && c <= 'Z')
-    return c + 32;
-  if (c >= 0xc0 && c <= 0xde && c != 0xd7)
-    return c + 32;
-  if (c >= 0x391 && c <= 0x3a9)
-    return c + 32;
-  if (c >= 0x410 && c <= 0x42f)
-    return c + 32;
-  if (c >= 0x400 && c <= 0x40f)
-    return c + 80;
-  return c;
-}
 static int word_cp(unsigned c) {
   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 0xc0 && c <= 0x24f) || (c >= 0x370 && c <= 0x3ff) ||
          (c >= 0x400 && c <= 0x4ff) || (c >= 0x590 && c <= 0x5ff) || (c >= 0x600 && c <= 0x6ff) ||
@@ -106,7 +80,7 @@ static void words_of(const char *t, WLine *o) {
   int len = 0, skip = 0;
   const unsigned char *p = (const unsigned char *)(t ? t : "");
   for (;;) {
-    unsigned c = *p ? utf8_next(&p) : 0;
+    unsigned c = *p ? sub_next(&p) : 0;
     if (skip) {
       if (c == (unsigned)skip || !c)
         skip = 0;
@@ -120,7 +94,7 @@ static void words_of(const char *t, WLine *o) {
       skip = '}';
       c = ' ';
     }
-    c = lower_cp(c);
+    c = sub_lower(c);
     if (c && word_cp(c)) {
       h = (h ^ c) * 16777619u;
       len++;
@@ -194,6 +168,145 @@ static void x_span(const SubSync *j, double *t0, double *t1) {
 typedef struct {
   double xs, rs;
 } Pair;
+/* A cut changes the intercept, not the playback rate. Look for uniquely recognisable
+   cues in order. A timed sequence can identify a line even across languages. Repeated
+   phrases and regular rhythms have several candidates and cannot establish a cut. */
+static int same_rhythm(const WLine *x, const WLine *r) {
+  double span = x[3].s - x->s;
+  if (span < 3 || span > 40)
+    return 0;
+  double rate = (r[3].s - r->s) / span;
+  if (rate < .95 || rate > 1.05 || fabs((x->e - x->s) * rate - (r->e - r->s)) > .12)
+    return 0;
+  for (int i = 1; i < 3; i++)
+    if (fabs((x[i].s - x->s) * rate - (r[i].s - r->s)) > .08)
+      return 0;
+  return 1;
+}
+static int cut_pairs(SubSync *j, Pair *pairs) {
+  int n = 0;
+  qsort(j->r, j->nr, sizeof *j->r, cmp_wl);
+  for (int i = 0, first = 0; i < j->nr && !j->cancel; i++) {
+    const WLine *r = &j->r[i];
+    while (first < j->nx && j->x[first].s * 1.05 < r->s - j->range)
+      first++;
+    int words = -1, rhythm = -1;
+    for (int k = first; k < j->nx && j->x[k].s * .95 <= r->s + j->range; k++) {
+      const WLine *x = &j->x[k];
+      if (r->nw >= 2 && x->nw == r->nw && !memcmp(r->w, x->w, r->nw * sizeof *r->w))
+        words = words == -1 ? k : -2;
+      if (i + 3 < j->nr && k + 3 < j->nx && same_rhythm(x, r))
+        rhythm = rhythm == -1 ? k : -2;
+    }
+    int k = words >= 0 ? words : rhythm;
+    if (k >= 0)
+      pairs[n++] = (Pair){ j->x[k].s, r->s };
+  }
+  return n;
+}
+
+static int by_cuts(SubSync *j, SyncResult *result) {
+  if (j->nr < 16 || j->nx < 16)
+    return 0;
+  Pair *p = malloc(j->nr * sizeof *p);
+  if (!p)
+    return 0;
+  int n = cut_pairs(j, p);
+  double best = 0;
+  SyncResult winner = { 0 };
+  for (int scale = 0; scale < 7 && !j->cancel; scale++) {
+    double f = SCALES[scale], quality = 0, last = -1;
+    SyncResult map = { .st = SYNC_OK, .f = f, .score = 1 };
+    int votes = 0;
+    for (int i = 0; i < n;) {
+      int end = i + 1;
+      double d = p[i].rs - f * p[i].xs;
+      while (end < n && p[end].xs > p[end - 1].xs && p[end].rs > p[end - 1].rs &&
+             fabs(p[end].rs - f * p[end].xs - d) <= .35) {
+        d += (p[end].rs - f * p[end].xs - d) / (end - i + 1);
+        end++;
+      }
+      int count = end - i;
+      if (count >= 8 && p[end - 1].xs - p[i].xs >= 15 && fabs(d) <= j->range) {
+        double prev = map.ncuts ? map.cut[map.ncuts - 1].d : map.d;
+        if (p[i].xs <= last || (votes && fabs(prev - d) > .45 && fabs(prev - d) < 1.5)) {
+          votes = 0;
+          break;
+        }
+        if (!votes)
+          map.d = d;
+        else if (fabs(prev - d) >= 1.5) {
+          if (map.ncuts == SYNC_MAX_CUTS) {
+            votes = 0;
+            break;
+          }
+          map.cut[map.ncuts++] = (SyncCut){ p[i].xs, d };
+        }
+        last = p[end - 1].xs;
+        votes += count;
+        for (int k = i; k < end; k++)
+          quality += 1 - fabs(p[k].rs - f * p[k].xs - d);
+      }
+      i = end;
+    }
+    quality -= 3 * map.ncuts;
+    if (votes >= 16 && votes >= .7 * n && votes >= .3 * fmin(j->nx, j->nr) && quality > best) {
+      best = quality;
+      winner = map;
+    }
+  }
+  free(p);
+  if (!winner.ncuts || j->cancel)
+    return 0;
+  *result = winner;
+  fprintf(stderr, "[sync] %d subtitle cut(s), rate %.5f\n", winner.ncuts, winner.f);
+  return 1;
+}
+
+int subsync_extend(SyncResult *map, const SyncResult *window) {
+  if (map->st != SYNC_OK || window->st != SYNC_OK || map->f != window->f)
+    return 0;
+  int added = 0;
+  double previous = window->d;
+  for (int i = 0; i < window->ncuts && map->ncuts < SYNC_MAX_CUTS; i++) {
+    SyncCut next = window->cut[i];
+    double tail = map->ncuts ? map->cut[map->ncuts - 1].d : map->d;
+    if ((!map->ncuts || (next.start > map->cut[map->ncuts - 1].start &&
+                         (next.start - map->cut[map->ncuts - 1].start) * map->f + next.d > tail)) &&
+        fabs(previous - tail) < .45 && fabs(next.d - tail) >= 1.5) {
+      map->cut[map->ncuts++] = next;
+      added++;
+    }
+    previous = next.d;
+  }
+  return added;
+}
+
+double subsync_shift(const SyncResult *r, double at) {
+  double d = r->d;
+  for (int i = 0; i < r->ncuts && at >= r->cut[i].start * r->f + r->cut[i].d; i++)
+    d = r->cut[i].d;
+  return at - (at - d) / r->f;
+}
+void subsync_apply(const SyncResult *r, Cue *cues, const double *base, int n) {
+  for (int i = 0; i < n; i++) {
+    double s = base[2 * i], e = base[2 * i + 1], d = r->d;
+    int k = 0;
+    while (k < r->ncuts && s >= r->cut[k].start)
+      d = r->cut[k++].d;
+    cues[i].s = s * r->f + d;
+    cues[i].e = e * r->f + d;
+    if (k < r->ncuts) {
+      /* The reference omitted a scene. Stop the old run before the first
+         confirmed new line, including any source-only cues in the gap. */
+      double boundary = r->cut[k].start * r->f + r->cut[k].d;
+      if (cues[i].e > boundary)
+        cues[i].e = boundary;
+      if (cues[i].s > boundary)
+        cues[i].s = boundary;
+    }
+  }
+}
 static int by_text(SubSync *j, double *d, double *f) {
   double c = j->center;
   int nrn = 0;
@@ -429,7 +542,7 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
       continue;
     double sum = 0, sq = 0;
     int nv = 0;
-    for (int k = 0; k < nd; k++) {
+    for (int k = 0; k < nd && !j->cancel; k++) {
       double dd = -rg + k * 0.2, o = 0, tot = 0;
       for (int q = 0; q < n; q++) {
         double s1 = xs[2 * q] + dd, e1 = xs[2 * q + 1] + dd;
@@ -445,7 +558,7 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
         nv++;
       }
     }
-    if (nv < 3)
+    if (nv < 3 || j->cancel)
       continue;
     double mean = sum / nv, sd = sqrt(fmax(sq / nv - mean * mean, 1e-9));
     int pk[PEAKS], np = 0; /* the best local peaks of the overlap */
@@ -540,6 +653,8 @@ out:
   return ok;
 }
 static int match(SubSync *j, SyncResult *r) {
+  if (by_cuts(j, r))
+    return 1;
   if (by_text(j, &r->d, &r->f)) {
     r->st = SYNC_OK;
     r->byWords = 1;
@@ -559,6 +674,8 @@ static int match(SubSync *j, SyncResult *r) {
 #define REF_LOCAL 600.0
 static int match_ref(SubSync *j, SyncResult *r, TimingAns *tm) {
   memset(tm, 0, sizeof *tm);
+  if (by_cuts(j, r))
+    return 1;
   if (by_text(j, &r->d, &r->f)) {
     r->st = SYNC_OK;
     r->byWords = 1;
@@ -604,9 +721,11 @@ static void finish(SubSync *j, SyncResult r) {
 }
 static void *sync_main(void *arg) {
   SubSync *j = arg;
-  SyncResult r = { SYNC_UNSURE, 0, 1, 0, 0 };
+  SyncResult r = { .st = SYNC_UNSURE, .f = 1 };
   if (j->total < 10)
     r.st = SYNC_NOSUB;
+  else if (j->cutsOnly)
+    by_cuts(j, &r);
   else
     match(j, &r);
   finish(j, r);
@@ -656,7 +775,7 @@ static void start(SubSync *j, void *(*fn)(void *)) {
   else
     pthread_detach(t);
 }
-SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double center) {
+static SubSync *start_window(const Cue *X, int nx, const SyncLine *R, int nr, double center, int cutsOnly) {
   SubSync *j = job_new(center, SYNC_BEHIND_S, SYNC_AHEAD_S, nx, nr);
   if (!j)
     return NULL;
@@ -669,8 +788,15 @@ SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double c
     snprintf(tmp, sizeof tmp, "%s", R[i].t ? R[i].t : "");
     words_of(tmp, o);
   }
+  j->cutsOnly = cutsOnly;
   start(j, sync_main);
   return j;
+}
+SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double center) {
+  return start_window(X, nx, R, nr, center, 0);
+}
+SubSync *subsync_follow(const Cue *X, int nx, const SyncLine *R, int nr, double center) {
+  return start_window(X, nx, R, nr, center, 1);
 }
 
 /* ---- another subtitle as the reference: when the file has no text track (HTTP and debrid files, mostly), a subtitle
@@ -945,7 +1071,7 @@ static int same_times(SubSync *j, const Cue *c, int n) {
     if (fabs(c[l].s - v) < 0.02 || (l > 0 && fabs(c[l - 1].s - v) < 0.02))
       hit++;
   }
-  return cnt >= 10 && hit >= cnt * 0.9;
+  return cnt >= 10 && hit == cnt;
 }
 /* each reference's answer; several are asked for, and the job decides once one is clearly right or two agree */
 typedef struct {
@@ -968,7 +1094,7 @@ static int agree(const SubSync *j, const RefAns *a, const RefAns *b) {
 static void *ref_main(void *arg) {
   plat_thread_background(5);
   SubSync *j = arg;
-  SyncResult r = { SYNC_NOREF, 0, 1, 0, 0 };
+  SyncResult r = { .st = SYNC_NOREF, .f = 1 };
   SubQuery *q = &j->q;
   if (j->total < 10) {
     r.st = SYNC_NOSUB;
@@ -1080,9 +1206,14 @@ static void *ref_main(void *arg) {
     subs_free(cs, n);
     fprintf(stderr, "[sync] reference read: %d lines (%d kept)\n", n, j->nr);
     j->stage = 0;
-    SyncResult one = { SYNC_UNSURE, 0, 1, 0, 0 };
+    SyncResult one = { .st = SYNC_UNSURE, .f = 1 };
     TimingAns tm;
     int ok = match_ref(j, &one, &tm);
+    if (ok && one.ncuts) {
+      r = one;
+      done = 1;
+      break;
+    }
     RefAns a;
     memset(&a, 0, sizeof a);
     if (ok) {
