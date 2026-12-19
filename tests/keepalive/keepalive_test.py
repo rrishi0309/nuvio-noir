@@ -8,8 +8,16 @@ from urllib.parse import urlsplit
 
 
 class Client:
-    def __init__(self, port):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=6)
+    def __init__(self, port, receive_buffer=None):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(6)
+            if receive_buffer is not None:
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive_buffer)
+            self.sock.connect(("127.0.0.1", port))
+        except OSError:
+            self.sock.close()
+            raise
         self.wire = self.sock.makefile("rb")
 
     def __enter__(self):
@@ -174,17 +182,17 @@ def check(proxy):
         assert c.wire.read() == b"5\r\nvideo\r\n"
 
     # Wait for actual conversion output before seeking. The incomplete socket cannot be reused.
-    with Client(port) as old, Client(port) as new:
-        old.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    with Client(port, receive_buffer=4096) as old, Client(port) as new:
         old.send(request(prefix + "2.m4s") + master)
         assert old.headers()[b"connection"] == b"keep-alive"
         assert old.wire.read(10) == b"5\r\nvideo\r\n"
         start = monotonic()
         assert new.get(request(prefix + "5.m4s")) == b"video"
         assert monotonic() - start < 2
+        # Check reuse before draining the old socket, which can outlast the new socket's idle deadline.
+        assert new.get(master).startswith(b"#EXTM3U")
         tail = old.wire.read()
         assert b"HTTP/1.1" not in tail and not tail.endswith(b"0\r\n\r\n")
-        assert new.get(master).startswith(b"#EXTM3U")
 
     with Client(port) as abandoned:
         abandoned.send(request(prefix + "2.m4s"))

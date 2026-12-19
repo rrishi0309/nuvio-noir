@@ -43,6 +43,11 @@ static int run(SbdSrc *s, int seg, double from, sbd_write write, void *ud, volat
   (void)s;
   (void)from;
   (void)stats;
+  if (seg == 2 && write == fd_write) {
+    /* Keep the queued tail small enough to drain promptly after the seek. */
+    int send_buffer = 16 * 1024;
+    assert(!setsockopt(((Wr *)ud)->fd, SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof send_buffer));
+  }
   if (write(ud, (const unsigned char *)"video", 5) != 5)
     return -2;
   if (seg == 1) {
