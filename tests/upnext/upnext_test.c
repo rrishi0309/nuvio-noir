@@ -1,6 +1,7 @@
 /* tests/upnext: Up next's stepped list reading (src/core/upnext.c), no app. The reference is the code as it was before
    the reading was split into steps (the whole mapping in one call); every budget must give its answer. */
 #include "core/upnext.h"
+#include "core/creditprompt.h"
 #include "core/json.h"
 #include <limits.h>
 #include <stdio.h>
@@ -551,6 +552,15 @@ static void test_many_titles(void) {
 }
 
 int main(void) {
+  CHECK(!credit_prompt_due(1320, 1235, 1, 0, 0), "85 seconds left without markers");
+  CHECK(!credit_prompt_due(1320, 1304, 1, 0, 0), "16 seconds left without markers");
+  CHECK(credit_prompt_due(1320, 1305, 1, 0, 0), "15 seconds left");
+  CHECK(!credit_prompt_due(1320, 1318, 1, 0, 0), "too late to start");
+  CHECK(credit_prompt_due(1320, 1235, 1, 1, 1235), "real credits");
+  CHECK(!credit_prompt_due(1320, 1305, 1, 1, 1310), "wait for late credits");
+  CHECK(credit_prompt_due(7200, 7115, 0, 0, 0), "movie recommendations");
+  CHECK(episode_credit_lead(85) == 15 && episode_credit_lead(12) == 12, "learned estimate");
+  CHECK(!credit_prompt_due(1320, 1304, 1, 1, 1320 - episode_credit_lead(85)), "wait for estimated credits");
   test_equivalence();
   test_huge_title();
   test_invalidation();

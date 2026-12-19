@@ -11,7 +11,8 @@ case "$(uname -s)" in
 esac
 cc -std=c11 -D_GNU_SOURCE -DSB_WEBOS=1 $gl_es -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-g -fsanitize=address,undefined} $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" -Isrc -Ithird_party/cjson \
-  tests/dts/sound_route_test.c src/core/soundpath.c third_party/cjson/cJSON.c "$dead_strip" -lm -o "$T/sound_route"
+  tests/dts/sound_route_test.c src/core/soundpath.c src/core/fmtfacts.c src/core/subs_lang.c \
+  third_party/cjson/cJSON.c "$dead_strip" -lm -o "$T/sound_route"
 "$T/sound_route"
 cc -std=c11 -D_GNU_SOURCE -DSB_WEBOS=1 -ffunction-sections -fdata-sections -pthread \
   ${SB_ASAN:+-g -fsanitize=address,undefined} $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" -Isrc -Ithird_party/cjson \

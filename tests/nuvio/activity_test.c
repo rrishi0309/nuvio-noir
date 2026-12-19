@@ -10,6 +10,9 @@ const char *store_get(const char *key, const char *def) {
 cJSON *store_node(const char *key) { return !strcmp(key, "lib") ? library : NULL; }
 cJSON *store_branch(const char *key, int array) { assert(!array); return store_node(key); }
 int store_set_node(const char *key, cJSON *node) { assert(!strcmp(key, "lib") && node == library); return 1; }
+unsigned store_stream_scope(void) { return 1; }
+int audiolang_uses_alias(const char *id) { (void)id; return 0; }
+void audiolang_alias(const char *id, const char *imdb) { (void)id; (void)imdb; }
 void nv_push_soon(void) { pushes++; }
 int sp_local_only(void) { return 1; }
 unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud) { assert(0); return 0; }
@@ -21,7 +24,7 @@ int main(void) {
   cJSON *meta = cJSON_Parse("{\"status\":\"Ended\",\"videos\":["
                             "{\"id\":\"a:1:1\",\"season\":1,\"episode\":1},"
                             "{\"id\":\"a:1:2\",\"season\":1,\"episode\":2}]}");
-  meta_put("series_a", meta, 0);
+  meta_put("series_a", show.id, meta, 0, store_stream_scope());
   lib_toggle(&show);
   cJSON *saved = lib_get("a");
   assert(pushes == 1 && nm_status(saved) == NM_PLAN && js_num(saved, NM_LIBRARY_EDIT, 0) > 0);

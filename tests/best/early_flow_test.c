@@ -70,9 +70,6 @@ int sb_stream_is_limit(const Stream *s) {
   (void)s;
   return 0;
 }
-const char *subs_lang_name(const char *code) {
-  return code;
-}
 static int p2pOk;
 int p2p_available(void) {
   return p2pOk;

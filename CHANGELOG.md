@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.3](docs/releases/0.6.3.md)
+
+- Press Red in Sources to find **Atmos in file**, including tracks that may need conversion or be in another language. **Best for this TV** accounts for preferred audio languages when estimating Atmos playback. In-player badges update from the TV’s report for the active track.
+- Updated FreeType and HarfBuzz, which read embedded subtitle fonts and shape text, along with FriBidi, cJSON and libwebp.
+- The converter checks the video for matching Dolby metadata before signalling Dolby Vision 8.1 and retains HDR10 PQ when the base picture supports it.
+- When Noir has to estimate the **Next Episode** timing, the prompt appears at most 15 seconds before the end. A known credits marker still sets the timing.
+- **Force original language** can use an IMDb ID supplied by an addon to look up the original language for more shows, including anime.
+- The TV can reuse a local connection to request consecutive converted segments.
+- Torrent playback lifts its download cap when the buffer runs low and avoids downloading discarded pieces again until playback requests them.
+
 ## [0.6.2](docs/releases/0.6.2.md)
 
 - The Dolby badges and Red button filters now account for AC-3 conversion, HDR10 fallback and changes to your sound output.

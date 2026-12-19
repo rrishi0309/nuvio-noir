@@ -1,6 +1,48 @@
 --- a/libavcodec/bsf/hevc_mp4toannexb.c	2026-11-30 11:05:47
 +++ b/libavcodec/bsf/hevc_mp4toannexb.c	2026-11-30 11:05:47
-@@ -127,6 +127,7 @@
+@@ -31,1 +31,40 @@
+-#include "hevc/hevc.h"
++#include "h2645_parse.h"
++#include "hevc/hevc.h"
++#include "hevc/ps.h"
++
++/* Converter startup probe: use the same SPS parser as FFmpeg's HEVC parser. */
++int avpriv_sb_hevc_sps(const uint8_t *data, int size, AVCodecParameters *colour);
++int avpriv_sb_hevc_sps(const uint8_t *data, int size, AVCodecParameters *colour)
++{
++    H2645RBSP rbsp = { 0 };
++    H2645NAL nal = { 0 };
++    GetBitContext gb;
++    unsigned int id;
++    int depth = 0;
++    if (size <= 2 || size > 65535)
++        return 0;
++    AVCodecContext *avctx = avcodec_alloc_context3(NULL);
++    HEVCSPS *sps = av_mallocz(sizeof(*sps));
++    rbsp.rbsp_buffer = av_malloc(size + AV_INPUT_BUFFER_PADDING_SIZE);
++    if (avctx && sps && rbsp.rbsp_buffer && ff_h2645_extract_rbsp(data, size, &rbsp, &nal, 0) == size &&
++        nal.size > 2 && init_get_bits8(&gb, nal.data + 2, nal.size - 2) >= 0 &&
++        ff_hevc_parse_sps(sps, &gb, &id, 0, 0, NULL, avctx) >= 0) {
++        const H2645VUI *vui = &sps->vui.common;
++        int signal = sps->vui_present && vui->video_signal_type_present_flag;
++        depth = sps->bit_depth;
++        colour->color_range = signal ? (vui->video_full_range_flag ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG)
++                                     : AVCOL_RANGE_UNSPECIFIED;
++        colour->color_primaries = AVCOL_PRI_UNSPECIFIED;
++        colour->color_trc = AVCOL_TRC_UNSPECIFIED;
++        colour->color_space = AVCOL_SPC_UNSPECIFIED;
++        if (signal && vui->colour_description_present_flag) {
++            colour->color_primaries = vui->colour_primaries;
++            colour->color_trc = vui->transfer_characteristics;
++            colour->color_space = vui->matrix_coeffs;
++        }
++    }
++    av_free(rbsp.rbsp_buffer);
++    av_free(sps);
++    avcodec_free_context(&avctx);
++    return depth;
++}
+@@ -127,6 +166,7 @@
  
      int got_irap = 0;
      int i, ret = 0;
@@ -8,7 +50,7 @@
  
      ret = ff_bsf_get_packet(ctx, &in);
      if (ret < 0)
-@@ -138,7 +139,40 @@
+@@ -138,7 +178,40 @@
          return 0;
      }
  
@@ -49,7 +91,7 @@
  
      while (bytestream2_get_bytes_left(&gb)) {
          uint32_t nalu_size = 0;
-@@ -159,12 +193,15 @@
+@@ -159,12 +232,15 @@
  
          nalu_type = (bytestream2_peek_byte(&gb) >> 1) & 0x3f;
  

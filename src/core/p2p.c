@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -906,29 +907,35 @@ static void watch_room(double t) {
   }
 }
 
-/* full speed at the start, after a seek and while the player waits; after 15 s of smooth play, at most
-   twice the file's average bitrate (at least 1 MB/s) so the rest of the home line stays free */
-void p2p_pace(int playing, int buffering, double dur) {
+/* Cap only once playback is steady and 30 seconds are buffered. Lift the cap below 20 seconds
+   so high-bitrate scenes can fill the buffer at full speed. */
+void p2p_pace(int playing, int buffering, double dur, double ahead) {
   if (!E || ENG() != ENG_ON || !A.ih[0])
     return;
-  if (dur > 60 && A.size > 0 && dur != A.dur) {
+  int bitrateKnown = isfinite(dur) && dur > 60 && A.size > 0;
+  if (bitrateKnown && dur != A.dur) {
     A.dur = dur;
     window_follow((double)A.size / dur);
   }
   if (playing && !buffering) {
-    A.calm++;
+    if (A.calm < 15)
+      A.calm++;
     A.playedOnce = 1;
     A.stallT0 = 0;
   } else
     A.calm = 0;
-  int gentle = A.calm >= 15 && A.size > 0 && dur > 60;
+  int gentle = A.calm >= 15 && bitrateKnown && isfinite(ahead) && ahead >= (A.gentle ? 20.0 : 30.0);
   if (gentle == A.gentle)
     return;
   A.gentle = gentle;
-  double cap = 2.0 * (double)A.size / dur;
-  if (cap < 1048576)
-    cap = 1048576;
-  E->limits(gentle ? (uint64_t)cap : 0, upload_bps());
+  uint64_t cap = 0;
+  if (gentle)
+    cap = (uint64_t)fmax(2.0 * (double)A.size / dur, MB);
+  if (gentle)
+    fprintf(stderr, "[p2p] pace: at most %.1f MB/s (%.0f s buffered)\n", cap / 1e6, ahead);
+  else
+    fprintf(stderr, "[p2p] pace: full speed (%.0f s buffered)\n", ahead);
+  E->limits(cap, upload_bps());
 }
 
 /* One short line on why it is slow, only once it is: "Finding peers…", "Getting the file list…", "Slow source: 0.6

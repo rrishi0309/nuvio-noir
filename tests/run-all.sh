@@ -1,12 +1,11 @@
 #!/bin/bash
-# tests/run-all.sh : every test that needs nothing but a C compiler, SDL2's headers, libcurl and zlib, one after the other, and
-# a list at the end of those that failed. SB_ASAN=1 builds them with AddressSanitizer and UBSan (the CI job does). Left out, as
-# they need what a CI machine lacks: tests/best/run.sh (the web app's sources), tests/dts (a video and the Mac's libsbdts),
-# tests/nuvio/app_test.sh (the whole app and xvfb), tests/recs --real (data saved by fetch.py), tests/tizen (a TV).
+# Run the offline host suites and list any failures at the end. CI installs the host dependencies and builds the seek
+# decoder and Starfish for the codec tests. SB_ASAN=1 enables sanitizer builds where supported.
+# Run the web app comparison, macOS converter tests, Nuvio app test, real-data recommendations and Tizen TV tests separately.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 export OUT="${OUT:-$ROOT/build}"; mkdir -p "$OUT"
-TESTS="addons best/first.sh best/lang.sh best/rank.sh best/early.sh best/tags.sh calendar catalog collections diag dialogue dts/sound.sh fmtfacts gfxnest gfxtiming guide httpd i18n interface layout loadwatch luna mkvidx net nuvio party pgs playpolicy playtools presentation rdpar realtime recs reltime seekpreview seriesprefs stallwatch starfish stprof streamid streams subs tizen-alt updinst upnext webos-ime webos-video"
+TESTS="addons audiolang best/first.sh best/lang.sh best/rank.sh best/early.sh best/tags.sh calendar catalog collections diag dialogue dts/sound.sh fmtfacts fontlibs gfxnest gfxtiming guide httpd i18n interface keepalive layout loadwatch luna mkvidx net nuvio p2p party pgs playpolicy playtools presentation rdpar realtime recs reltime seekpreview seriesprefs stallwatch starfish stprof streamid streams subs tizen-alt updinst upnext webos-ime webos-video"
 failed=""
 for t in $TESTS; do
   case " ${SKIP:-} " in *" $t "*) echo "== $t: skipped"; continue;; esac

@@ -42,6 +42,7 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 
 - **[0.6.1](releases/0.6.1.md)** keeps Home focus steady as rows load, adds a double press of Back to exit playback and enables Starfish by default for compatible files.
 - **[0.6.2](releases/0.6.2.md)** accounts for audio conversion and HDR fallback in Sources, improves bitrate ranking and flags files that may buffer.
+- **[0.6.3](releases/0.6.3.md)** adds the Atmos in file filter, updates subtitle libraries, checks Dolby Vision 8.1 fallback, shortens Next Episode estimates, expands original-language lookup and updates converted and torrent playback.
 
 ## Next C6 playback test
 
@@ -51,6 +52,13 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 4. Check whether the TV sustains 60 Hz while browsing and how quickly it responds to the first button press after Home has been idle for 30 seconds. Measure the delay after pressing Play, count TMDB requests and check memory use and FlexConnect output.
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
 6. Compare seeking with thumbnails on and off on a high-bitrate MKV. Check memory use and listen for audio dropouts. Change episodes and confirm the player selects the right languages even if the track order changes.
+
+## Testing 0.6.3
+
+- Open Sources before the TV reports its audio output, then switch between speakers, FlexConnect and an external output. Try Red with separate DD+ Atmos and TrueHD Atmos tracks, and compare the picker’s estimate with what Audio reports during playback.
+- Play a video with embedded ASS fonts and one with Arabic subtitles. Check the styling, letter shapes and memory use on the TV.
+- Compare an episode with a known credits marker to one that needs an estimate. Try **Force original language** on an anime episode whose addon supplies an IMDb ID, then switch profiles and try an episode from a different addon.
+- Follow the [Dolby Vision 8.1 fallback checks](DOLBY.md#checking-the-dolby-vision-81-fallback). For a converted stream, seek while it’s buffering, then stop it during a segment request. On a torrent stream, seek forward and back across the buffered region and check download traffic and memory use.
 
 ## Testing 0.5.0
 
@@ -73,7 +81,7 @@ See the [release notes](releases/0.5.0.md) for the new controls.
 
 ## Keeping up with Better Stremio
 
-See [what went into 0.4.3](research/upstream-0.4.3.md) and [which changes from Better Stremio 3.3.0 went into 0.4.4](research/upstream-0.4.4.md).
+The [GitHub review after 0.6.2](research/upstream-after-0.6.2.md) covers the Atmos filter and the subtitle, episode timing and playback work that went into 0.6.3. Earlier notes cover [0.4.3](research/upstream-0.4.3.md) and [0.4.4](research/upstream-0.4.4.md).
 
 The `betterstremio` remote is read-only here. Merge each upstream release into a separate branch, preserve Noir's identity, privacy and Dolby changes, then run CI before merging into the main branch.
 

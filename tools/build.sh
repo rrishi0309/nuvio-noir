@@ -10,6 +10,7 @@
 #   tools/build.sh windows            Windows x64 (mingw-w64; tools/windows/build-deps.sh first)
 # Options: --clean   compile everything again (always for a release: object files are kept unless their source is newer)
 #          --clean-tp  compile only the third-party code again
+#          --third-party-only  build the third-party archives without compiling the app
 # What differs per target (compiler, flags, libraries, the link) is in tools/targets/<target>.sh, and where things are in
 # tools/paths.sh. Third-party code goes into <build>/tp/libtp.a once per target. SB_ASAN=1: a sanitizer build, in its own folder.
 set -euo pipefail
@@ -17,8 +18,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
 
 TARGET="${1:-desktop}"; shift || true
 [ "$TARGET" = mac ] && TARGET=desktop
-RUN=0; CLEAN=0; CLEAN_TP=0; ABIS=()
-for a in "$@"; do case "$a" in --run) RUN=1;; --clean) CLEAN=1;; --clean-tp) CLEAN_TP=1;; -*) echo "unknown option $a"; exit 1;; *) ABIS+=("$a");; esac; done
+RUN=0; CLEAN=0; CLEAN_TP=0; TP_ONLY=0; ABIS=()
+for a in "$@"; do case "$a" in --run) RUN=1;; --clean) CLEAN=1;; --clean-tp) CLEAN_TP=1;; --third-party-only) TP_ONLY=1;; -*) echo "unknown option $a"; exit 1;; *) ABIS+=("$a");; esac; done
 
 run_cmds() {   # a file of shell commands, one per line, run in parallel
   [ -s "$1" ] || return 0
@@ -101,6 +102,8 @@ build_one() {   # one target, or one CPU type of Android
   [ $CLEAN_TP = 1 ] && rm -rf "$B/tp"
   mkdir -p "$B/tp/ass" "$B/obj"
   if declare -F prepare_target >/dev/null; then prepare_target; fi
+  third_party
+  [ "$TP_ONLY" = 0 ] || return 0
   python3 "$ROOT/tools/sbkeys.py" "$KEYS" "$B/sbkeys.h"
   local commit diag_define
   commit="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
@@ -109,7 +112,6 @@ build_one() {   # one target, or one CPU type of Android
     printf '%s\n' "$diag_define" > "$B/diagbuild.h"
   fi
   CFLAGS="$OPT -std=c11 -D_GNU_SOURCE '-DSB_APP_ID=\"$APPID\"' -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $TFLAGS -I$ROOT/src/platform/$PLAT -include target.h -I$ROOT/src $DEP_INC -I$TP/freetype/include -I$TP/harfbuzz/src -I$TP/fribidi/lib -I$TP/config/fribidi -I$TP/cjson -I$TP/stb -I$TP/qrcodegen -I$TP/webp -I$TP/crypto -I$TP/libass -I$B"
-  third_party
   app
 }
 
@@ -119,5 +121,5 @@ case "$TARGET" in
   *) echo "unknown target $TARGET (desktop, macos, ios, tvos, webos, android, tizen or windows)"; exit 1;;
 esac
 echo BUILD_OK
-[ $RUN = 1 ] && [ "$TARGET" = desktop ] && exec "$B/stremioorigin" "$ROOT/assets"
+[ "$TP_ONLY" = 0 ] && [ $RUN = 1 ] && [ "$TARGET" = desktop ] && exec "$B/stremioorigin" "$ROOT/assets"
 exit 0

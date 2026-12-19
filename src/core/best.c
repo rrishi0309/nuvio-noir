@@ -407,14 +407,15 @@ static int codec_ch(const char *s, const char *w, int bounds) {
   }
   return 0;
 }
+static const char *const ddplus_names[] = {
+  "ddpa", "ddp", "dd+", "eac3", "e-ac3", "eac-3", "e-ac-3", "ec-3", "dolby digital plus"
+};
 static const char *ddplus_at(const char *s) {
   const char *first = NULL;
-  static const char *const names[] = {
-    "ddpa", "ddp", "dd+", "eac3", "e-ac3", "eac-3", "e-ac-3", "ec-3", "dolby digital plus"
-  };
-  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
-    size_t n = strlen(names[i]);
-    for (const char *p = s; (p = strstr(p, names[i])); p += n)
+  for (size_t i = 0; i < sizeof ddplus_names / sizeof *ddplus_names; i++) {
+    const char *name = ddplus_names[i];
+    size_t n = strlen(name);
+    for (const char *p = s; (p = strstr(p, name)); p += n)
       if (word_at(s, p, n, 1, 0) && (!wch((unsigned char)p[n]) || is_dig((unsigned char)p[n]))) {
         if (!first || p < first)
           first = p;
@@ -422,6 +423,102 @@ static const char *ddplus_at(const char *s) {
       }
   }
   return first;
+}
+/* Recognize a codec at a word boundary, including a joined channel count. */
+static size_t audio_codec_len(const char *s) {
+  static const char *const names[] = {
+    "truehd", "dolby digital", "ac3", "ac-3", "dd", "dts", "aac",
+    "opus", "flac", "mp3", "pcm", "lpcm", "vorbis"
+  };
+  const char *const *lists[] = { ddplus_names, names };
+  const size_t counts[] = { sizeof ddplus_names / sizeof *ddplus_names, sizeof names / sizeof *names };
+  for (size_t i = 0; i < sizeof lists / sizeof *lists; i++)
+    for (size_t j = 0; j < counts[i]; j++) {
+      size_t n = strlen(lists[i][j]);
+      if (!strncmp(s, lists[i][j], n) && (!wch((unsigned char)s[n]) || is_dig((unsigned char)s[n])))
+        return n;
+    }
+  return 0;
+}
+static int multiple_audio_codecs(const char *s) {
+  int count = 0;
+  for (const char *p = s; *p; p++) {
+    if (p > s && wch((unsigned char)p[-1]))
+      continue;
+    size_t n = audio_codec_len(p);
+    if (n) {
+      if (++count == 2)
+        return 1;
+      p += n - 1;
+    }
+  }
+  return 0;
+}
+/* Some formatters put the codec and its modifier in adjacent badges, e.g.
+   "[DDP5.1] [Atmos]". Only cross punctuation to a standalone modifier. */
+static size_t dolby_modifier(const char *s, int plus) {
+  size_t prefix = 0;
+  if (!strncmp(s, "dolby ", 6)) {
+    prefix = 6;
+    s += prefix;
+  }
+  if (!strncmp(s, "atmos", 5) && !wch((unsigned char)s[5]))
+    return prefix + 5;
+  if (plus && !strncmp(s, "joc", 3) && !wch((unsigned char)s[3]))
+    return prefix + 3;
+  return 0;
+}
+/* In "DD+ 5.1 | Atmos TrueHD" the bar starts a new track. In
+   "TrueHD Atmos DD+ 5.1" the modifier stays on the first track. */
+static const char *leading_modifier(const char *s, const char *codec, int plus, int multiple) {
+  const char *p = codec;
+  while (p > s && strchr(multiple ? " \t-" : " \t|,/[]-", p[-1]))
+    p--;
+  const char *word = p;
+  while (word > s && wch((unsigned char)word[-1]))
+    word--;
+  if (word == p || !dolby_modifier(word, plus))
+    return NULL;
+  const char *before = word;
+  while (before > s && before[-1] == ' ')
+    before--;
+  if (before - s >= 5 && !strncmp(before - 5, "dolby", 5)) {
+    before -= 5;
+    word = before;
+    while (before > s && before[-1] == ' ')
+      before--;
+  }
+  if (multiple && before > s && !strchr("|,/[(;\n+", before[-1]))
+    return NULL;
+  while (before > s && wch((unsigned char)before[-1]))
+    before--;
+  return sound_atmos_label(before, plus) ? word : NULL;
+}
+static int dolby_track(const char *s, const char *start, int plus, char *out, size_t cap) {
+  size_t len = strcspn(start, "/|;\n,[]()");
+  size_t codecLen = audio_codec_len(start);
+  for (size_t i = codecLen ? codecLen : 1; i < len; i++)
+    if (!strncmp(start + i, " + ", 3) ||
+        (!wch((unsigned char)start[i - 1]) && audio_codec_len(start + i))) {
+      len = i;
+      break;
+    }
+  snprintf(out, cap, "%.*s", (int)len, start);
+  if (!strstr(s, "atmos") && !(plus && strstr(s, "joc")))
+    return 0;
+  int multiple = multiple_audio_codecs(s);
+  const char *end = start + len;
+  if (*end && ((!multiple && strchr("|,/[]();", *end)) || !strncmp(end, " + ", 3))) {
+    const char *next = end + strspn(end, " \t|,/[]();+");
+    size_t n = dolby_modifier(next, plus);
+    if (n) {
+      const char *after = next + n;
+      after += strspn(after, " \t-");
+      if (!audio_codec_len(after))
+        return 1;
+    }
+  }
+  return leading_modifier(s, start, plus, multiple) != NULL;
 }
 void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048];
@@ -458,29 +555,14 @@ void best_audio_of(const char *label, char *out, size_t cap) {
   else if (has_word(s, "vorbis"))
     au = "Vorbis";
   char track[2048];
-  if (truehd || plus) {
-    size_t len = strcspn(start, "/|;\n,[]");
-    size_t codecLen = !strncmp(start, "e-ac-3", 6) ? 6 : !strncmp(start, "e-ac3", 5) ? 5 : 1;
-    for (size_t i = codecLen; i < len; i++) {
-      const char *q = start + i;
-      if (!strncmp(q, " + ", 3) || (!wch((unsigned char)q[-1]) &&
-          (!strncmp(q, "aac", 3) ||
-           !strncmp(q, "truehd", 6) || !strncmp(q, "ac3", 3) || !strncmp(q, "ddp", 3) ||
-           !strncmp(q, "dd+", 3) || !strncmp(q, "eac3", 4) || !strncmp(q, "e-ac-3", 6) ||
-           !strncmp(q, "ac-3", 4) || !strncmp(q, "dd ", 3) || !strncmp(q, "dd5", 3) ||
-           !strncmp(q, "dts", 3) || !strncmp(q, "opus", 4) || !strncmp(q, "flac", 4) ||
-           !strncmp(q, "mp3", 3) || !strncmp(q, "pcm", 3) || !strncmp(q, "lpcm", 4) ||
-           !strncmp(q, "vorbis", 6)))) {
-        len = i;
-        break;
-      }
-    }
-    memcpy(track, start, len);
-    track[len] = 0;
+  int adjacent = 0;
+  if (truehd || (plus && start == plus)) {
+    adjacent = dolby_track(s, start, !truehd, track, sizeof track);
     start = track;
   }
-  int atmos = (!*au || !strcmp(au, "EAC3") || !strcmp(au, "TrueHD")) && has_word(start, "atmos");
-  atmos |= !strcmp(au, "EAC3") && (has_word(start, "joc") || has_word(start, "ddpa") || codec_ch(start, "ddpa", 1));
+  int eac3 = !strcmp(au, "EAC3");
+  int atmos = (!*au || eac3 || !strcmp(au, "TrueHD")) && (adjacent || sound_atmos_label(start, eac3));
+  atmos |= eac3 && (has_word(start, "ddpa") || codec_ch(start, "ddpa", 1));
   char a[24];
   snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
   /* Start at the named Dolby codec so a preceding DV profile or size can't become its channel count. */
@@ -646,8 +728,8 @@ static void to_fixed1(double v, char *out, size_t cap) {
 /* another track named beside a DTS / TrueHD one ("DTS-HD MA 5.1 + AC3", "TrueHD Atmos / DD 5.1"): the file has a
    sound this TV plays */
 static int other_audio(const char *l) {
-  return find_w(l, "ddp", 1, 0) || strstr(l, "dd+") || strstr(l, "eac3") || strstr(l, "e ac3") ||
-         strstr(l, "dolby digital") || has_word(l, "dd") || codec_ch(l, "dd", 1) || has_word(l, "ac3") ||
+  return ddplus_at(l) || strstr(l, "e ac3") || strstr(l, "dolby digital") ||
+         has_word(l, "dd") || codec_ch(l, "dd", 1) || has_word(l, "ac3") || has_word(l, "ac-3") ||
          has_word(l, "aac") || codec_ch(l, "aac", 0) || has_word(l, "mp3") || has_word(l, "opus") ||
          has_word(l, "flac");
 }
@@ -672,11 +754,16 @@ int best_dolby_companion(const char *label, char *out, size_t cap) {
     out[0] = 0;
     return 0;
   }
-  char track[96];
-  snprintf(track, sizeof track, "%.*s", (int)strcspn(p, "/|\n"), p);
-  char *next = strstr(track, "truehd");
-  if (next)
-    *next = 0;
+  char track[2048];
+  if (plus) {
+    if (dolby_track(s, p, 1, track, sizeof track - sizeof " atmos"))
+      strcat(track, " atmos");
+  } else {
+    snprintf(track, sizeof track, "%.*s", (int)strcspn(p, "\n"), p);
+    char *next = strstr(track, "truehd");
+    if (next)
+      *next = 0;
+  }
   best_audio_of(track, out, cap);
   const char *codec = plus ? "EAC3" : "AC3";
   if (strncmp(out, codec, strlen(codec)))
@@ -1174,6 +1261,12 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     return 0; /* a P2P stream needs a healthy swarm: a thin one stalls */
   StreamFormat fmt;
   best_stream_format(s, &fmt);
+  FmtSource route = { 0 };
+  if (setup) {
+    route = fmtfacts_resolve_source(s, &fmt, setup);
+    if (route.unplayable)
+      return 0;
+  }
   const char *rl = fmt.res;
   int r = res_n(rl), rr = r ? r : 720;
   const char *hd = fmt.hdr, *au = fmt.audio;
@@ -1199,12 +1292,6 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   int codec = sound_codec(au), atm = strstr(au, "Atmos") != NULL;
   int dm = setup ? setup->dtsMode : best_dts_mode();
   int thd = codec == SOUND_TRUEHD, truehdPass = sound_codec_passes(codec, c->pass);
-  FmtSource route = { 0 };
-  if (setup) {
-    route = fmtfacts_source_formats(s, &fmt, setup);
-    if (route.unplayable)
-      return 0;
-  }
   int profile7Hdr = dv && thd && truehdPass && fmt.dv7Hint;
   int fallbackHdr = profile7Hdr || (dv && setup && !route.dv && c->hdr && (hdrBase || fmt.dvProfile == 7));
   if (fallbackHdr) {
@@ -1656,7 +1743,10 @@ const Stream *best_pick_for_setup(const Stream *const *list, int n, const FmtFac
   panel.pass = in->pass;
   const BestLangs *was = curLangs;
   curLangs = langs;
-  const Stream *s = pick_ord(list, n, in->durMin, &panel, in->mbps, NULL, &order, in);
+  FmtFactsInput setup = *in;
+  if (!setup.audioFallback && langs)
+    setup.audioFallback = langs->fb;
+  const Stream *s = pick_ord(list, n, setup.durMin, &panel, setup.mbps, NULL, &order, &setup);
   curLangs = was;
   return s;
 }
@@ -1977,13 +2067,29 @@ static int different_audio(const char *a, const char *b) {
          (ca && cb && is_dig((unsigned char)ca[1]) && is_dig((unsigned char)cb[1]) && strcmp(ca, cb));
 }
 
+static int different_audio_hints(const StreamAudioHints *a, const StreamAudioHints *b) {
+  if (a->count != b->count || a->incomplete != b->incomplete)
+    return 1;
+  for (int i = 0; i < a->count; i++) {
+    const StreamAudioTrack *ta = &a->tracks[i], *tb = &b->tracks[i];
+    if (ta->flags != tb->flags || ta->channels != tb->channels ||
+        strcmp(ta->lang, tb->lang) || strcmp(ta->label, tb->label))
+      return 1;
+  }
+  return 0;
+}
+
 static int same_release(const Stream *a, const Stream *b, const ReleaseKey *ka, const ReleaseKey *kb) {
   if (a->addonKey && b->addonKey ? a->addonKey == b->addonKey : !strcmp(a->addon, b->addon))
     return 0;
   if ((a->size > 0 && b->size > 0 && a->size != b->size) ||
       (a->hash[0] && b->hash[0] && strcasecmp(a->hash, b->hash)))
     return 0;
-  if (different_audio(ka->fmt.audio, kb->fmt.audio) || different_audio(ka->fmt.companion, kb->fmt.companion))
+  /* A companion can change the playback route even when both rows name the same Atmos file. */
+  if (ka->fmt.fileAtmos != kb->fmt.fileAtmos || different_audio(ka->fmt.audio, kb->fmt.audio) ||
+      !!ka->fmt.companion[0] != !!kb->fmt.companion[0] ||
+      different_audio(ka->fmt.companion, kb->fmt.companion) ||
+      (ka->fmt.fileAtmos && different_audio_hints(&a->audioHints, &b->audioHints)))
     return 0;
   if (ka->fmt.dvProfile && kb->fmt.dvProfile && ka->fmt.dvProfile != kb->fmt.dvProfile)
     return 0;
@@ -2157,6 +2263,34 @@ static void dv_details(const char *text, StreamFormat *o) {
       o->dvLevel = value;
   }
 }
+/* A filename can omit JOC even when the addon names it. Require the same
+   Dolby codec and compatible channels. Never reinterpret a structured track. */
+static void enrich_dolby(StreamFormat *fmt, const char *const *fields, size_t n) {
+  char *track = fmt->audio;
+  int codec = sound_codec(track);
+  if ((codec != SOUND_EAC3 && codec != SOUND_TRUEHD) || strstr(track, "Atmos"))
+    return;
+  const char *ch = strchr(track, ' ');
+  for (size_t i = 0; i < n; i++) {
+    if (!*fields[i])
+      continue;
+    char detail[32];
+    best_audio_of(fields[i], detail, sizeof detail);
+    if (!strstr(detail, "Atmos"))
+      continue;
+    fmt->fileAtmos = 1;
+    const char *at = strstr(detail, " Atmos");
+    if (!at || sound_codec(detail) != codec)
+      continue;
+    const char *other = at + 6;
+    if (ch && *other && strcmp(ch, other))
+      continue;
+    char suffix[8];
+    snprintf(suffix, sizeof suffix, "%.7s", ch ? ch : other);
+    snprintf(track, sizeof fmt->audio, "%s Atmos%s", codec == SOUND_EAC3 ? "EAC3" : "TrueHD", suffix);
+    return;
+  }
+}
 void best_stream_format(const Stream *s, StreamFormat *o) {
   *o = (StreamFormat){ .dvCompat = -1, .res = "", .source = "", .codec = "" };
   const char *filename = s->filename;
@@ -2213,14 +2347,48 @@ void best_stream_format(const Stream *s, StreamFormat *o) {
     if (!i) {
       best_audio_of(s->companionTrack, o->companion, sizeof o->companion);
       o->otherAudio = o->companion[0] != 0;
+      /* Like the player, prefer a same-language DD+ Atmos track to a
+         plain default track. Keep lossless tracks for passthrough. */
+      if (codec != SOUND_TRUEHD && codec != SOUND_DTS && codec != SOUND_DTSHD &&
+          !strstr(o->audio, "Atmos") && !strncmp(o->companion, "EAC3 Atmos", 10) &&
+          !strstr(o->companion, " 2.0")) {
+        char prior[sizeof o->audio];
+        snprintf(prior, sizeof prior, "%s", o->audio);
+        snprintf(o->audio, sizeof o->audio, "%s", o->companion);
+        snprintf(o->companion, sizeof o->companion, "%s", prior);
+      }
     } else if (codec == SOUND_TRUEHD || codec == SOUND_DTS || codec == SOUND_DTSHD) {
       char folded[1024];
       best_fold_label(audio[i], folded, sizeof folded);
+      blank(folded, "._");
       o->otherAudio = other_audio(folded);
       best_dolby_companion(audio[i], o->companion, sizeof o->companion);
+      if (o->otherAudio)
+        o->fileAtmos = sound_atmos_label(folded, 1);
     }
+    if (i && !o->otherAudio)
+      enrich_dolby(o, audio + i + 1, sizeof audio / sizeof *audio - i - 1);
     break;
   }
+  o->fileAtmos |= s->hasAtmosTrack || strstr(o->audio, "Atmos") || strstr(o->companion, "Atmos");
+  /* A secondary label can identify Atmos even when it cannot describe the
+     chosen track. Structured track declarations already supply file evidence. */
+  if (!o->fileAtmos && !s->audioTrack[0])
+    for (size_t i = 1; i < sizeof audio / sizeof *audio && !o->fileAtmos; i++) {
+      char detail[32], folded[1024];
+      best_fold_label(audio[i], folded, sizeof folded);
+      if (!strstr(folded, "atmos") && !strstr(folded, "joc") && !strstr(folded, "ddpa"))
+        continue;
+      best_audio_of(folded, detail, sizeof detail);
+      if (strstr(detail, "Atmos")) {
+        o->fileAtmos = 1;
+        break;
+      }
+      blank(folded, "._");
+      int plus = ddplus_at(folded) != NULL;
+      o->fileAtmos = (plus || sound_codec(detail) == SOUND_TRUEHD) &&
+                     sound_atmos_label(folded, plus) && multiple_audio_codecs(folded);
+    }
 }
 void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title, StreamTags *o) {
   memset(o, 0, sizeof *o);
@@ -3145,6 +3313,7 @@ static void decide(int force) {
       return;
     }
     FmtFactsInput setup = fmtfacts_setup(F.dur, F.langs.pri);
+    setup.audioFallback = F.langs.fb;
     TvCaps panel = c ? *c : FALLBACK;
     panel.pass = setup.pass;
     c = &panel;

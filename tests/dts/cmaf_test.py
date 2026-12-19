@@ -2,7 +2,9 @@ import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -14,7 +16,7 @@ from urllib.request import urlopen
 
 
 def ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *args], check=True)
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *args], check=True)
 
 
 def fetch(url):
@@ -64,16 +66,130 @@ def samples(data):
             yield name, path + [a], b
 
 
-def add_dovi(data, profile):
+def add_dovi(data, profile, compat=1, rpu_present=True):
     # FFmpeg demuxes dvcC/dvvC as DOVI side data and writes it to Matroska's BlockAdditionMapping.
-    # No RPU is generated. This exercises configuration signalling only.
     _, path, end = next(x for x in samples(data) if x[0] == b"hev1")
-    flags = (profile << 9) | (6 << 3) | 5 | (2 if profile == 7 else 0)
+    flags = (profile << 9) | (6 << 3) | 1 | (4 if rpu_present else 0) | (2 if profile == 7 else 0)
     tag = b"dvvC" if profile >= 8 else b"dvcC"
-    box = struct.pack(">I4sBBHB", 32, tag, 1, 0, flags, 16 if profile >= 7 else 0) + bytes(19)
+    box = struct.pack(">I4sBBHB", 32, tag, 1, 0, flags, compat << 4 if profile >= 7 else 0) + bytes(19)
     for at in path:
         struct.pack_into(">I", data, at, struct.unpack_from(">I", data, at)[0] + len(box))
     data[end:end] = box
+
+
+def add_rpus(data, rpu, first=0, later=None):
+    # The fixture is a one-track MP4 with a single chunk, with moov after mdat.
+    _, path, _ = next(x for x in samples(data) if x[0] == b"hev1")
+    stbl = path[-3]
+    end = stbl + struct.unpack_from(">I", data, stbl)[0]
+    stsz, _ = child(data, b"stsz", stbl + 8, end)
+    stco, _ = child(data, b"stco", stbl + 8, end)
+    mdat, tail = child(data, b"mdat")
+    assert struct.unpack_from(">II", data, stco + 12) == (1, mdat + 8) and stsz > tail
+    fixed, count = struct.unpack_from(">II", data, stsz + 12)
+    assert fixed == 0
+    pos = mdat + 8
+    payload = bytearray()
+    for i in range(count):
+        off = stsz + 20 + i * 4
+        size = struct.unpack_from(">I", data, off)[0]
+        payload += data[pos:pos + size]
+        pos += size
+        if i >= first:
+            nal = later if later and i >= count // 2 else rpu
+            payload += struct.pack(">I", len(nal)) + nal
+            struct.pack_into(">I", data, off, size + 4 + len(nal))
+    assert pos == tail
+    struct.pack_into(">I", data, mdat, len(payload) + 8)
+    data[mdat + 8:tail] = payload
+
+
+def sps_array(data):
+    _, path, end = next(x for x in samples(data) if x[0] == b"hev1")
+    hvcc, end = child(data, b"hvcC", path[-1] + 86, end)
+    off = hvcc + 8 + 23
+    while off < end:
+        kind, count = struct.unpack_from(">BH", data, off)
+        pos = off + 3
+        for _ in range(count):
+            length = struct.unpack_from(">H", data, pos)[0]
+            pos += 2 + length
+        if kind & 63 == 33:
+            assert count == 1
+            return path + [hvcc], off, pos
+        off = pos
+    raise AssertionError("missing SPS array")
+
+
+def add_sps(data, other):
+    path, off, pos = sps_array(data)
+    _, start, end = sps_array(other)
+    entry = other[start + 3:end]
+    struct.pack_into(">H", data, off + 1, 2)
+    for box in path:
+        struct.pack_into(">I", data, box, struct.unpack_from(">I", data, box)[0] + len(entry))
+    data[pos:pos] = entry
+
+
+def ebml_elements(data, start, end):
+    def read_vint(pos, mask):
+        length = 9 - data[pos].bit_length()
+        assert 1 <= length <= 8
+        value = int.from_bytes(data[pos:pos + length], "big")
+        return value & ((1 << (7 * length)) - 1) if mask else value, pos + length
+
+    while start < end:
+        tag, pos = read_vint(start, False)
+        size, pos = read_vint(pos, True)
+        limit = pos + size
+        assert limit <= end
+        yield tag, start, pos, limit
+        start = limit
+
+
+def hide_opening_cues(source):
+    data = bytearray(source.read_bytes())
+    _, _, start, end = next(x for x in ebml_elements(data, 0, len(data)) if x[0] == 0x18538067)
+    _, _, start, end = next(x for x in ebml_elements(data, start, end) if x[0] == 0x1C53BB6B)
+    points = [off for tag, off, _, _ in ebml_elements(data, start, end) if tag == 0xBB]
+    assert len(points) == 8
+    for off in points[:6]:
+        data[off] = 0xEC  # EBML Void has the same ID width as CuePoint.
+    source.write_bytes(data)
+
+
+def video_units(path):
+    data = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", path,
+                                    "-map", "0:v:0", "-c", "copy", "-f", "hevc", "-"])
+    return [(nal[0] >> 1 & 63, nal.rstrip(b"\x00")) for nal in re.split(rb"\x00\x00\x00?\x01", data) if nal]
+
+
+def check_video(source, output, expected_rpu=None):
+    original = video_units(source)
+    result = video_units(output)
+    assert [nal for kind, nal in original if kind < 32] == [nal for kind, nal in result if kind < 32]
+    if expected_rpu is not None:
+        assert [nal for kind, nal in result if kind == 62] == expected_rpu
+
+
+def check_ts(root, source, dv_in, dv_out, expected_rpu, noindex=False, reject_index=False, retry=False):
+    out = root / "ts"
+    out.mkdir(exist_ok=True)
+    env = dict(os.environ, COPYAUDIO="1")
+    if noindex:
+        env["NOINDEX"] = "1"
+    if retry:
+        env["RETRY"] = "1"
+    report = subprocess.check_output([root / "remux_test", root / "libsbdts.dylib", source, out],
+                                     env=env, text=True)
+    assert f"Dolby Vision {dv_in} -> {dv_out} " in report, report
+    continuous = noindex or reject_index
+    assert f"indexed {int(not continuous)}" in report, report
+    segment = out / ("all.ts" if continuous else "0.ts")
+    assert (b"\x05\x04DOVI\xb0\x05" in segment.read_bytes()) == bool(dv_out), report
+    media = segment if continuous else out / "index.m3u8"
+    check_video(source, media, expected_rpu)
+    assert packet_hashes(source) == packet_hashes(media)
 
 
 def add_joc(data, complexity):
@@ -101,7 +217,7 @@ def add_joc(data, complexity):
     return frames
 
 
-def init_check(data, profile, complexity, video_tag):
+def init_check(data, profile, complexity, video_tag, compat=1):
     assert [tag for tag, _, _ in boxes(data)] == [b"ftyp", b"moov"]
     tracks = {tag: (path[-1], end) for tag, path, end in samples(data)}
     assert set(tracks) == {b"ec-3", video_tag}, tracks
@@ -118,7 +234,9 @@ def init_check(data, profile, complexity, video_tag):
         flags = int.from_bytes(data[a + 10:a + 12], "big")
         assert flags >> 9 == profile and flags & 7 == 5 and (flags >> 3) & 63 == 6
         if profile == 8:
-            assert data[a + 12] >> 4 == 1
+            assert data[a + 12] >> 4 == compat
+    else:
+        assert all(tag not in (b"dvcC", b"dvvC") for tag, _, _ in boxes(data, v + 86, end))
     return data[hvc + 8:hvc_end]
 
 
@@ -277,14 +395,17 @@ def check_muxed(root, url, init, source, master):
     ffmpeg('-i', url, '-f', 'null', '-')
 
 
-def check(root, source, profile, complexity, seek=False, convert=False, variant=None):
+def check(root, source, profile, complexity, seek=False, convert=False, variant=None,
+          video_range=None, compat=1, expected_rpu=None):
     with proxy(root, source, convert, variant) as url:
         master = fetch(url).decode()
-        assert "#EXT-X-STREAM-INF:" in master and ',ec-3"' in master and (not profile or "VIDEO-RANGE=PQ" in master), master
+        assert "#EXT-X-STREAM-INF:" in master and ',ec-3"' in master, master
+        if video_range or profile:
+            assert f"VIDEO-RANGE={video_range or 'PQ'}" in master, master
         tag = b"hev1" if not profile else b"dvh1" if variant == "dvh1" else b"hvc1" if variant == "supplemental" else b"dvhe"
         init = fetch(urljoin(url, "init.mp4"))
-        hvcc = init_check(init, profile, complexity, tag)
-        if variant == "supplemental":
+        hvcc = init_check(init, profile, complexity, tag, compat)
+        if variant == "supplemental" and profile:
             assert f'CODECS="{base_codec(hvcc)},ec-3"' in master, master
             assert 'SUPPLEMENTAL-CODECS="dvh1.08.06/db1p"' in master, master
         else:
@@ -327,6 +448,8 @@ def check(root, source, profile, complexity, seek=False, convert=False, variant=
                 assert seq == 3 and abs(timestamp[track] - times[track - 1][2]) <= 90
         out.write_bytes(ainit + b"".join(audio_frags))
         video_out.write_bytes(vinit + b"".join(video_frags))
+        if expected_rpu is not None:
+            check_video(source, video_out, expected_rpu)
         expected = packet_hashes(source)
         actual = packet_hashes(out)
         mismatch = next(((i, a, b) for i, (a, b) in enumerate(zip(expected, actual)) if a != b), None)
@@ -341,20 +464,87 @@ check_audio_first(root, root / "input.mkv")
 check_audio_ahead(root)
 check_audio_ends_early(root, root / "input.mkv")
 check_audio_starts_late(root, root / "input.mkv")
-check(root, root / "input.mkv", 0, 0, seek=True)
-ffmpeg("-i", root / "input.mkv", "-map", "0:v", "-c", "copy", root / "video.mp4")
-ffmpeg("-i", root / "input.mkv", "-map", "0:a", "-c", "copy", "-f", "eac3", root / "audio.eac3")
+check(root, root / "input.mkv", 0, 0, seek=True, video_range="PQ", expected_rpu=[])
+ffmpeg("-y", "-i", root / "input.mkv", "-map", "0:v", "-c", "copy", root / "video.mp4")
+ffmpeg("-y", "-i", root / "input.mkv", "-map", "0:a", "-c", "copy", "-f", "eac3", root / "audio.eac3")
+fixture = Path(__file__).resolve().parents[1] / "dovi"
+rpu81 = (fixture / "mel_p81.bin").read_bytes()
+rpu7 = b"\x7c\x01" + (fixture / "mel_orig.bin").read_bytes()[4:]
 for profile, complexity in [(5, 16), (8, 12), (7, 16)]:
     video = bytearray((root / "video.mp4").read_bytes())
+    if profile in (7, 8):
+        add_rpus(video, rpu7 if profile == 7 else rpu81, first=3)
     add_dovi(video, profile)
     (root / "dovi.mp4").write_bytes(video)
     (root / "joc.eac3").write_bytes(add_joc((root / "audio.eac3").read_bytes(), complexity))
     ffmpeg("-i", root / "dovi.mp4", "-i", root / "joc.eac3", "-map", "0:v", "-map", "1:a",
            "-c", "copy", "-strict", "unofficial", "-y", root / "dovi.mkv")
-    check(root, root / "dovi.mkv", 8 if profile == 7 else profile, complexity, convert=profile == 7)
+    expected = [rpu81] * (144 - 3) if profile in (7, 8) else None
+    check(root, root / "dovi.mkv", 8 if profile == 7 else profile, complexity, convert=profile == 7, expected_rpu=expected)
     if profile == 8:
+        check_ts(root, root / "dovi.mkv", 8, 8, expected)
         for variant in ("dvh1", "muxed", "supplemental"):
-            check(root, root / "dovi.mkv", 8, complexity, seek=True, variant=variant)
+            check(root, root / "dovi.mkv", 8, complexity, seek=True, variant=variant, expected_rpu=expected)
     if profile == 7:
         check(root, root / "dovi.mkv", 8, complexity, convert=True, variant="supplemental")
+for name, depth, trc, rpu, compat, profile, video_range in [
+    ("sdr", 10, "bt709", rpu81, 1, 0, "SDR"),
+    ("mixed-range-sps", 10, "bt709", rpu81, 1, 0, "SDR"),
+    ("hlg81", 10, "arib-std-b67", rpu81, 1, 0, "HLG"),
+    ("8bit", 8, "smpte2084", rpu81, 1, 0, "PQ"),
+    ("bad-crc", 10, "smpte2084", rpu81[:-2] + bytes([rpu81[-2] ^ 1, rpu81[-1]]), 1, 0, "PQ"),
+    ("missing", 10, "smpte2084", None, 1, 0, "PQ"),
+    ("missing-flag", 10, "smpte2084", None, 1, 0, "PQ"),
+    ("mislabel-p7", 10, "smpte2084", rpu7, 1, 0, "PQ"),
+    ("mixed-rpu", 10, "smpte2084", rpu81, 1, 8, "PQ"),
+    ("unstated", 10, None, rpu81, 1, 8, "PQ"),
+    ("hlg84", 10, "arib-std-b67", rpu81, 4, 8, "HLG"),
+]:
+    if trc == "smpte2084" and depth == 10:
+        video = bytearray((root / "video.mp4").read_bytes())
+    else:
+        picture = root / (name + "-picture.mp4")
+        params = "keyint=48:min-keyint=48:scenecut=0:open-gop=0:pools=1:log-level=error"
+        if trc:
+            prim, matrix = ("bt709", "bt709") if trc == "bt709" else ("bt2020", "bt2020nc")
+            params += f":transfer={trc}:colorprim={prim}:colormatrix={matrix}"
+        ffmpeg("-y", "-f", "lavfi", "-i", "testsrc2=s=130x74:r=24:d=6", "-c:v", "libx265",
+               "-x265-params", params, "-pix_fmt", "yuv420p10le" if depth == 10 else "yuv420p", picture)
+        video = bytearray(picture.read_bytes())
+        if name == "mixed-range-sps":
+            full = root / "full-range.mp4"
+            ffmpeg("-i", picture, "-c", "copy", "-bsf:v", "hevc_metadata=video_full_range_flag=1", full)
+            add_sps(video, full.read_bytes())
+    if rpu:
+        add_rpus(video, rpu, later=rpu7 if name == "mixed-rpu" else None)
+    add_dovi(video, 8, compat, rpu_present=name != "missing-flag")
+    (root / "dovi.mp4").write_bytes(video)
+    source = root / (name + ".mkv")
+    # A contradictory container PQ tag must not obscure the SDR transfer in the SPS.
+    override = ["-color_trc", "smpte2084"] if name == "sdr" else []
+    ffmpeg("-y", "-i", root / "dovi.mp4", "-i", root / "joc.eac3", "-map", "0:v", "-map", "1:a",
+           "-c", "copy", "-strict", "unofficial", *override, source)
+    wanted = [rpu] * (72 if name == "mixed-rpu" else 144) if profile else []
+    check(root, source, profile, 16, seek=True, video_range=video_range, compat=compat, expected_rpu=wanted)
+    check_ts(root, source, 8, profile, wanted, noindex=name == "sdr", retry=name == "missing")
+    if name == "sdr":
+        check(root, source, 0, 16, variant="supplemental", video_range=video_range, expected_rpu=[])
+    print(f"{name}: Dolby Vision 8 -> {profile}, {video_range}, video and copied audio packets verified")
+
+# The Cues remain seekable but start at 12 s. The converter rejects them as an index
+# for segmentation and must probe, play and retry from the first GOP.
+long_video = root / "sparse-cues-picture.mp4"
+ffmpeg("-f", "lavfi", "-i", "testsrc2=s=128x72:r=24:d=16", "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+       "-x265-params", "keyint=48:min-keyint=48:scenecut=0:open-gop=0:pools=1:log-level=error:transfer=smpte2084",
+       long_video)
+video = bytearray(long_video.read_bytes())
+add_dovi(video, 8)
+long_video.write_bytes(video)
+sparse = root / "sparse-cues.mkv"
+ffmpeg("-i", long_video, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=5.1:d=16",
+       "-c:v", "copy", "-strict", "unofficial", "-c:a", "eac3", "-write_crc32", "0", sparse)
+hide_opening_cues(sparse)
+check_ts(root, sparse, 8, 0, [], reject_index=True, retry=True)
+check_ts(root, sparse, 8, 0, [], noindex=True, retry=True)
+print("sparse Cues: recovered the first GOP after index rejection and an interrupted run")
 print("fMP4 playlists and init segments passed for all variants, with JOC, seek timing and copied audio")

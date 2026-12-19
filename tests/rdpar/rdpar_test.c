@@ -200,11 +200,13 @@ static void request_deadline(void) {
   assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
   char buf[128];
   const char req[] = "GET /h/1/all.ts HTTP/1.1\r\n\r\n";
-  assert(write(pair[0], req, sizeof req - 3) == sizeof req - 3);
-  assert(!read_request(pair[1], buf, sizeof buf, mono_s() + .05));
-  assert(write(pair[0], req, sizeof req - 1) == sizeof req - 1);
-  assert(read_request(pair[1], buf, sizeof buf, mono_s() + 1));
-  assert(!strcmp(buf, req));
+  const size_t partial = sizeof req - 3;
+  size_t got = 0;
+  assert(write(pair[0], req, partial) == (ssize_t)partial);
+  assert(!read_request(pair[1], buf, sizeof buf, &got, mono_s() + .05));
+  assert(write(pair[0], req + partial, 2) == 2);
+  assert(read_request(pair[1], buf, sizeof buf, &got, mono_s() + 1) == sizeof req - 1);
+  assert(!memcmp(buf, req, sizeof req - 1));
   close(pair[0]);
   close(pair[1]);
 }
@@ -222,7 +224,9 @@ static int stream(SbdSrc *src, int seg, double from, sbd_write write_chunk, void
 }
 
 static void *first_stream(void *arg) {
-  conv_serve(conv, *(int *)arg, "/h/1/all.ts", 0);
+  ConvOutput out = { .fd = *(int *)arg };
+  Request req = { .path = "/h/1/all.ts", .http11 = 1 };
+  conv_serve(conv, &out, &req);
   return NULL;
 }
 
@@ -249,7 +253,9 @@ static void seek_stalled_stream(void) {
   }
   assert(recv(first[1], buf, 1, 0) == 1);
   double start = mono_s();
-  conv_serve(&c, second[0], "/h/1/all.ts?t=120", 0);
+  ConvOutput out = { .fd = second[0] };
+  Request req = { .path = "/h/1/all.ts?t=120", .http11 = 1 };
+  conv_serve(&c, &out, &req);
   assert(!pthread_join(worker, NULL));
   assert(mono_s() - start < 2);
   assert(c.stats.cuts == 1 && c.stats.video == 2 && !c.copyFailed);

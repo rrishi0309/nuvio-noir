@@ -155,6 +155,7 @@ typedef struct {
   const char *res, *source, *codec;
   char hdr[32], audio[32], companion[32];
   int dvProfile, dv7Hint, hdrBase, otherAudio, hi10;
+  int fileAtmos; /* includes tracks outside the preferred language and playback route */
   int dvLevel, dvCompat; /* source metadata only; absent level 0, absent compatibility ID -1 */
 } StreamFormat;
 void best_stream_format(const Stream *s, StreamFormat *out);

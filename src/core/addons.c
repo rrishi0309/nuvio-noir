@@ -1,7 +1,9 @@
 #include "core/addons.h"
 #include "core/stremio.h"
 #include "core/json.h"
+#include "core/soundpath.h"
 #include "core/subs.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -17,7 +19,7 @@ static const cJSON *media_track(const cJSON *direct, const cJSON *tracks) {
   const cJSON *track, *best = NULL;
   int n = 0;
   cJSON_ArrayForEach(track, tracks) {
-    if (++n > 16)
+    if (++n > STREAM_AUDIO_MAX)
       break;
     if (cJSON_IsObject(track) && js_str(track, "codec", "")[0] &&
         (!best || track_preference(track) > track_preference(best)))
@@ -25,17 +27,34 @@ static const cJSON *media_track(const cJSON *direct, const cJSON *tracks) {
   }
   return best ? best : direct;
 }
-static void audio_track(const cJSON *track, char *out, size_t cap) {
+static int audio_track(const cJSON *track, char *out, size_t cap) {
   const char *codec = js_str(track, "codec", "");
-  if (!*codec)
-    return;
+  out[0] = 0;
   const char *profile = js_str(track, "profile", "");
   const cJSON *atmos = cJSON_GetObjectItemCaseSensitive(track, "atmos");
-  const char *immersive = cJSON_IsBool(atmos) ? (cJSON_IsTrue(atmos) ? "Atmos" : "") : profile;
+  int type = sound_codec(codec);
+  int dolby = type == SOUND_EAC3 || type == SOUND_TRUEHD;
+  int immersive = (dolby || !*codec) && cJSON_IsTrue(atmos);
+  if ((dolby || !*codec) && !cJSON_IsBool(atmos)) {
+    const char *fields[] = { profile, js_str(track, "title", ""), js_str(track, "name", ""), codec };
+    for (unsigned i = 0; i < sizeof fields / sizeof *fields && !immersive; i++)
+      immersive = sound_atmos_label(fields[i], type != SOUND_TRUEHD);
+    if (!strncasecmp(codec, "ddpa", 4))
+      immersive = 1;
+  }
+  if (!*codec)
+    return immersive;
   double count = js_num(track, "channels", 0);
   const char *channels = count == 8 ? "7.1" : count == 6 ? "5.1" : count == 2 ? "2.0" :
                          js_str(track, "channels", "");
-  snprintf(out, cap, "%.24s %.16s %.8s", codec, immersive, channels);
+  if (channels[strspn(channels, "0123456789.")])
+    channels = "";
+  /* Normalize Dolby aliases so an explicit atmos:false also wins over a codec suffix. */
+  if (dolby)
+    snprintf(out, cap, "%s%s %.8s", type == SOUND_EAC3 ? "EAC3" : "TrueHD", immersive ? " Atmos" : "", channels);
+  else
+    snprintf(out, cap, "%.24s %.16s %.8s", codec, profile, channels);
+  return immersive;
 }
 static int mentions(const char *text, const char *word) {
   size_t n = strlen(word);
@@ -44,19 +63,65 @@ static int mentions(const char *text, const char *word) {
       return 1;
   return 0;
 }
+static int mentions_word(const char *text, const char *word) {
+  size_t n = strlen(word);
+  for (const char *p = text; *p; p++)
+    if ((p == text || !isalnum((unsigned char)p[-1])) && !strncasecmp(p, word, n) &&
+        !isalnum((unsigned char)p[n]))
+      return 1;
+  return 0;
+}
+static int extra_track_name(const char *name) {
+  return mentions(name, "comment") || mentions(name, "descrip") || mentions(name, "described") ||
+         mentions_word(name, "director") || mentions_word(name, "visually impaired") || mentions_word(name, "ad");
+}
+static const char *track_language(const cJSON *track) {
+  return js_str(track, "language", js_str(track, "lang", ""));
+}
+static int track_extra(const cJSON *track) {
+  return js_bool(track, "commentary", 0) || js_bool(track, "audioDescription", 0) ||
+         extra_track_name(js_str(track, "title", "")) || extra_track_name(js_str(track, "name", ""));
+}
+static void keep_audio_track(StreamAudioHints *hints, const cJSON *track, const char *label, int direct) {
+  if (!cJSON_IsObject(track) || hints->count >= STREAM_AUDIO_MAX) {
+    hints->incomplete = 1;
+    return;
+  }
+  StreamAudioTrack *out = &hints->tracks[hints->count++];
+  snprintf(out->label, sizeof out->label, "%s", label);
+  char lang[32];
+  subs_lang_canon(track_language(track), lang, sizeof lang);
+  if (strlen(lang) <= 3 && subs_lang_name(lang) && strcmp(lang, "und") && strcmp(lang, "mul"))
+    memcpy(out->lang, lang, strlen(lang) + 1);
+  out->flags = direct || js_bool(track, "selected", 0) ? STREAM_AUDIO_SELECTED :
+               js_bool(track, "default", 0) ? STREAM_AUDIO_DEFAULT : 0;
+  if (track_extra(track))
+    out->flags |= STREAM_AUDIO_EXTRA;
+  double channels = js_num(track, "channels", -1);
+  if (channels < 0) {
+    const char *value = js_str(track, "channels", "");
+    char *end;
+    channels = strtol(value, &end, 10);
+    /* Accept layout names such as 5.1 and 7.1 beside numeric channel counts. */
+    if (end != value && *end == '.' && isdigit((unsigned char)end[1]) && !end[2])
+      channels += end[1] - '0';
+    else if (*end)
+      channels = 0;
+  }
+  if (channels >= 1 && channels <= 32 && channels == (int)channels)
+    out->channels = (unsigned char)channels;
+}
 /* The player looks for an original, playable soundtrack in the selected
    language. An AC-3 core can precede a better DD+ track in the same MKV. */
 static int companion_rank(const cJSON *track, const cJSON *primary, const char *label) {
-  const char *lang = js_str(track, "language", js_str(track, "lang", ""));
-  const char *want = js_str(primary, "language", js_str(primary, "lang", ""));
+  const char *lang = track_language(track), *want = track_language(primary);
   if ((*lang && *want && !subs_lang_match(lang, want)) || js_bool(track, "commentary", 0) ||
       mentions(js_str(track, "title", ""), "commentary") || mentions(js_str(track, "name", ""), "commentary"))
     return 0;
-  const char *codec = js_str(track, "codec", "");
-  if (!strcasecmp(codec, "EAC3") || !strcasecmp(codec, "E-AC-3") || !strcasecmp(codec, "E-AC3") ||
-      !strcasecmp(codec, "A_EAC3") || !strcasecmp(codec, "DD+") || !strcasecmp(codec, "DDP"))
-    return mentions(label, "Atmos") || mentions(label, "JOC") ? 3 : 2;
-  return !strcasecmp(codec, "AC3") || !strcasecmp(codec, "AC-3") || !strcasecmp(codec, "A_AC3");
+  int codec = sound_codec(js_str(track, "codec", ""));
+  if (codec == SOUND_EAC3)
+    return strstr(label, " Atmos") ? (strstr(label, " 2.0") ? 3 : 4) : 2;
+  return codec == SOUND_AC3;
 }
 /* A label such as "5.1 channels" is not a numeric Dolby Vision field. */
 static double dv_field(const cJSON *data, const char *key, double missing) {
@@ -78,7 +143,9 @@ static void media_fields(const cJSON *e, const cJSON *hints, Stream *out) {
   if (!media)
     media = data;
   const cJSON *video = media_track(js_obj(media, "video"), js_arr(media, "videoTracks"));
-  const cJSON *audio = media_track(js_obj(media, "audio"), js_arr(media, "audioTracks"));
+  const cJSON *directAudio = js_obj(media, "audio");
+  const cJSON *audioTracks = js_arr(media, "audioTracks");
+  const cJSON *audio = media_track(directAudio, audioTracks);
   const char *range = js_str(video, "dynamicRange", js_str(video, "hdr", ""));
   const cJSON *dvData = video ? video : js_obj(data, "parsedFile");
   double profile = dv_field(dvData, "dvProfile", 0);
@@ -100,23 +167,49 @@ static void media_fields(const cJSON *e, const cJSON *hints, Stream *out) {
     snprintf(out->videoTrack, sizeof out->videoTrack, "%.24s %.24s %s%s%s %.12s",
              js_str(video, "codec", ""), range, dv, lv, id, res);
   }
-  audio_track(audio, out->audioTrack, sizeof out->audioTrack);
+  out->hasAtmosTrack = audio_track(audio, out->audioTrack, sizeof out->audioTrack);
+  /* AIOStreams can send file-wide tags separately from its formatted text.
+     The array order doesn't tie Atmos to a codec, language or channel count. */
+  if (!out->audioTrack[0]) {
+    const cJSON *tag;
+    int count = 0;
+    cJSON_ArrayForEach(tag, js_arr(js_obj(data, "parsedFile"), "audioTags")) {
+      if (++count > 16)
+        break;
+      if (sound_immersive(cJSON_GetStringValue(tag)) == SOUND_IMMERSIVE_ATMOS) {
+        out->hasAtmosTrack = 1;
+        break;
+      }
+    }
+  }
   const cJSON *track;
   int n = 0, best = 0;
   out->companionTrack[0] = 0;
-  cJSON_ArrayForEach(track, js_arr(media, "audioTracks")) {
-    if (++n > 16)
-      break;
+  out->audioHints = (StreamAudioHints){0};
+  if (directAudio) {
+    char label[sizeof out->audioTrack];
+    out->hasAtmosTrack |= audio_track(directAudio, label, sizeof label);
+    if (label[0] || (audioTracks && track_preference(directAudio)))
+      keep_audio_track(&out->audioHints, directAudio, label, label[0] != 0);
+  }
+  cJSON_ArrayForEach(track, audioTracks) {
+    char label[sizeof out->companionTrack];
+    if (++n > STREAM_AUDIO_MAX) {
+      out->audioHints.incomplete = 1;
+      if (!out->hasAtmosTrack)
+        out->hasAtmosTrack = audio_track(track, label, sizeof label);
+      if (out->hasAtmosTrack)
+        break;
+      continue;
+    }
+    out->hasAtmosTrack |= audio_track(track, label, sizeof label);
+    keep_audio_track(&out->audioHints, track, label, 0);
     if (track == audio)
       continue;
-    char label[sizeof out->companionTrack] = "";
-    audio_track(track, label, sizeof label);
     int rank = companion_rank(track, audio, label);
     if (rank > best) {
       snprintf(out->companionTrack, sizeof out->companionTrack, "%s", label);
       best = rank;
-      if (best == 3)
-        break;
     }
   }
 }
