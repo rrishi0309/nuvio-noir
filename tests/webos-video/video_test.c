@@ -4,7 +4,7 @@
 
 static Uint32 ticks = 1000;
 static cJSON *request;
-static int seeks, position;
+static int seeks, position, plays, mutes;
 Uint32 SDL_GetTicks(void) {
   return ticks;
 }
@@ -41,6 +41,10 @@ static bool capture(LSHandle *h, const char *uri, const char *data, LSFilterFunc
     request = j;
     return true;
   }
+  if (!strcmp(uri, "luna://com.webos.media/play"))
+    plays++;
+  if (!strcmp(uri, "luna://com.webos.media/setVolume") && !js_num(j, "volume", -1))
+    mutes++;
   if (!strcmp(uri, "luna://com.webos.media/seek")) {
     seeks++;
     position = (int)js_num(j, "position", -1);
@@ -104,6 +108,38 @@ static void loads(void) {
 static void event(const char *data) {
   on_event(NULL, (LSMessage *)data, (void *)(uintptr_t)session);
 }
+static void preview_gate(void) {
+  int before = plays;
+  video_silent_start();
+  video_load("https://host/preview");
+  check_load("https://host/preview", 0, 0);
+  void *gen = (void *)(uintptr_t)session;
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"preview\"}", gen);
+  assert(plays == before && !video_silent_ready());
+  on_silent(NULL, (LSMessage *)"{}", gen);
+  on_silent(NULL, (LSMessage *)"invalid", gen);
+  on_silent(NULL, (LSMessage *)"{\"returnValue\":true,\"errorCode\":8}", gen);
+  assert(plays == before && mutes == 4 && !video_silent_ready());
+  on_silent(NULL, (LSMessage *)"{\"returnValue\":false}", gen);
+  assert(plays == before && video_state() == VID_ERROR);
+  video_unload();
+  video_silent_start();
+  video_load("https://host/second");
+  check_load("https://host/second", 0, 0);
+  void *second = (void *)(uintptr_t)session;
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"second\"}", second);
+  on_silent(NULL, (LSMessage *)"{\"returnValue\":true}", gen);
+  assert(plays == before && !video_silent_ready());
+  on_silent(NULL, (LSMessage *)"{\"returnValue\":true}", second);
+  assert(plays == before + 1 && video_silent_ready());
+  video_unload();
+  video_load("https://host/movie");
+  check_load("https://host/movie", 0, 0);
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"movie\"}", (void *)(uintptr_t)session);
+  on_silent(NULL, (LSMessage *)"{\"returnValue\":false}", second);
+  assert(plays == before + 2 && mutes == 5 && video_silent_ready());
+  video_unload();
+}
 static void callbacks(void) {
   video_load("https://host/film");
   check_load("https://host/film", 0, 0);
@@ -111,9 +147,12 @@ static void callbacks(void) {
   on_load(NULL, (LSMessage *)"{\"mediaId\":\"mock\"}", generation);
   event("{\"videoInfo\":{\"width\":3840,\"height\":2160}}");
   assert(video_width() == 3840 && video_height() == 2160);
+  event("{\"audioInfo\":{\"track\":1,\"codec\":\"AC3\",\"immersive\":\"none\"}}");
+  assert(video_audio_current() == 1);
   event("{\"errorCode\":200,\"errorText\":\"audio\"}");
   assert(video_audio_unsupported() && video_state() != VID_ERROR);
   video_select_audio(2);
+  event("{\"audioInfo\":{\"track\":1,\"codec\":\"AC3\",\"immersive\":\"none\"}}");
   assert(!video_audio_unsupported() && video_audio_current() == 2);
   video_seek(5);
   video_seek(8);
@@ -198,6 +237,7 @@ int main(void) {
   lsCall = capture;
   lsPayload = message;
   loads();
+  preview_gate();
   callbacks();
   concurrent_reads();
   puts("webOS video loads and callbacks passed");

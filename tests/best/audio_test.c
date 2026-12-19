@@ -12,11 +12,46 @@ static int party, busy, accepted, restarts, noPicture;
 static double restartAt;
 static VidTrack active;
 static int haveActive;
+static const AudioTracks *inventory;
+static TvCaps tvCaps = { .dv = 1, .hdr = 1 };
+static SoundPath output;
+static VidDolbyReport screen;
+static int fileProfile = 8, compat = 1, hasIndex = 1, layer;
+static int probeStarts, probeStops, probeFlags, probeStatus, selectedTrack;
+static HlsConvInfo probeInfo;
+static const char *testRoute, *testSound;
+static int mp4Lesson = -1, tsLesson = -1, atmosLesson = -1;
+static int disableAudio;
+static unsigned generation = 9;
+const SoundPath *best_sound_path(void) { return &output; }
+const TvCaps *best_caps(void) { return &tvCaps; }
+void video_dolby_report(VidDolbyReport *out) { *out = screen; }
+void video_play(void) { assert(0); }
+void video_select_audio(int idx) { selectedTrack = idx; }
+void video_audio_atmos_hint(int idx, int eac3, int evidence) {}
+int mkv_dovi(MkvSession *s, int *el) {
+  if (el)
+    *el = layer;
+  return fileProfile;
+}
+int mkv_dovi_compat(MkvSession *s) { return compat; }
+int mkv_has_index(MkvSession *s) { return hasIndex; }
+int hls_conv_available(void) { return 1; }
+void hls_conv_start(const char *url, int ord, int flags) {
+  assert(ord == 0 && !strcmp(url, P.url) && !P.dts.conv && P.live);
+  probeStarts++;
+  probeFlags = flags;
+}
+int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info) {
+  *info = probeInfo;
+  return probeStatus;
+}
+void hls_conv_stop(void) { probeStops++; }
 const char *T(const char *en) { return en; }
 int partyapp_active(void) { return party; }
 VidState video_state(void) { return state; }
 int video_live(void) { return !noPicture; }
-unsigned video_load_generation(void) { return 9; }
+unsigned video_load_generation(void) { return generation; }
 double video_buffered_end(void) { return 0; }
 int video_has_media(void) { return 1; }
 int video_settling(void) { return busy; }
@@ -30,7 +65,20 @@ int video_audio_report(VidTrack *out) {
   *out = haveActive ? active : (VidTrack){ 0 };
   return haveActive;
 }
+int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
+  (void)s;
+  if (!inventory)
+    return 0;
+  assert(max >= inventory->nFile);
+  memcpy(out, inventory->file, inventory->nFile * sizeof *out);
+  return inventory->nFile;
+}
 int video_audio_tracks(VidTrack *out, int max) {
+  if (inventory) {
+    assert(max >= inventory->nNative);
+    memcpy(out, inventory->native, inventory->nNative * sizeof *out);
+    return inventory->nNative;
+  }
   assert(max);
   *out = (VidTrack){ .idx = 4, .codec = "EAC3", .channels = 6, .immersive = "ATMOS", .atmos = 1 };
   return 1;
@@ -61,7 +109,12 @@ void video_seek(double t) {
 }
 double app_now(void) { return playback; }
 const char *store_get(const char *key, const char *fallback) {
-  (void)key;
+  if (testRoute && !strcmp(key, "dvRoute"))
+    return testRoute;
+  if (testSound && !strcmp(key, "dvAtmosPreference"))
+    return testSound;
+  if (disableAudio && !strcmp(key, "enableDefaultAudioTrack"))
+    return "false";
   return fallback;
 }
 const char *T1(const char *en, const char *k, const char *v) {
@@ -153,7 +206,12 @@ unsigned best_audio_passthrough(void) {
   return passthrough;
 }
 int best_learned(const char *what) {
-  (void)what;
+  if (!strcmp(what, "dv81Fmp4Atmos"))
+    return atmosLesson;
+  if (!strcmp(what, "dv81Hls"))
+    return tsLesson;
+  if (!strcmp(what, "dv81Fmp4"))
+    return mp4Lesson;
   return -1;
 }
 void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
@@ -216,6 +274,31 @@ static void atmos_source_evidence(void) {
   assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_LABEL);
   strcpy(tracks[0].codec, "A_AC3");
   assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_UNPROVEN);
+}
+
+static void conversion_recovery(void) {
+  memset(&P, 0, sizeof P);
+  assert(keep_dv81(DV_AUTO, 8, 1, 0, 1));
+  assert(!keep_dv81(DV_AUTO, 8, 1, 0, 0));
+  assert(!keep_dv81(DV_AUTO, 8, 4, 0, 1));
+  assert(!keep_dv81(DV_AUTO, 8, 1, 1, 1));
+  assert(!keep_dv81(DV_DIRECT, 8, 1, 0, 1));
+  P.dts.baseOnly = 1;
+  assert(!keep_dv81(DV_AUTO, 8, 1, 0, 1));
+  assert(!retry_input(8191.2, NR_NET));
+  P.dts.played = 1;
+  state = VID_ERROR;
+  assert(!retry_input(-1, NR_NET) && retry_input(8191.2, NR_NET));
+  assert(!retry_input(8191.2, NR_CHANGED));
+  state = VID_PAUSED;
+  assert(!retry_input(8191.2, NR_TIMEOUT));
+  state = VID_ERROR;
+  party = 1;
+  assert(!retry_input(8191.2, NR_NET));
+  party = 0;
+  P.dts.inputRetried = 1;
+  assert(!retry_input(8191.2, NR_NET));
+  memset(&P, 0, sizeof P);
 }
 
 static void dolby_tv_readings(void) {
@@ -371,6 +454,201 @@ static void restart_playback(void) {
   memset(&P, 0, sizeof P);
 }
 
+static void reordered_tracks(void) {
+  memset(&P, 0, sizeof P);
+  AudioTracks a, tracks = {
+    .nFile = 2, .nNative = 2,
+    .file = { { .codec = "A_EAC3", .lang = "eng", .channels = 6, .def = 1 },
+              { .codec = "A_AC3", .lang = "fra", .channels = 6 } },
+    .native = { { .idx = 7, .codec = "AC-3", .lang = "fr", .channels = 6 },
+                { .idx = 9, .codec = "DD+", .lang = "en", .channels = 6, .atmos = 1 } }
+  };
+  inventory = &tracks;
+  audio_read(&a);
+  int chosen = audio_file_default(&a);
+  assert(chosen == 0 && a.map[chosen] == 1 && a.native[a.map[chosen]].idx == 9);
+  assert(a.map[1] == 0 && !audio_order_key(&a, 1, NULL, 0).atmos);
+  P.autoAudDone = 1;
+  P.curAud = 7;
+  assert(audio_file_current(&a) == 1);
+  /* The TV can hide TrueHD as well as changing the order of the other tracks. */
+  tracks.file[2] = (MkvAudio){ .codec = "A_TRUEHD", .lang = "eng", .channels = 8 };
+  tracks.nFile = 3;
+  audio_read(&a);
+  assert(a.map[0] == 1 && a.map[1] == 0 && a.map[2] == -1);
+  tracks.file[2] = tracks.file[0];
+  audio_read(&a);
+  assert(a.map[0] == -1 && a.map[1] == 0 && a.map[2] == -1);
+  tracks.nFile = 2;
+  strcpy(tracks.file[1].codec, "A_EAC3");
+  strcpy(tracks.native[0].codec, "E-AC-3");
+  audio_read(&a);
+  assert(a.map[0] == 1 && a.map[1] == 0);
+  tracks.native[0] = tracks.native[1] = (VidTrack){ 0 };
+  audio_read(&a);
+  assert(a.map[0] == 0 && a.map[1] == 1); /* sparse reports alone don't imply reordering */
+  inventory = NULL;
+  memset(&P, 0, sizeof P);
+}
+static void early_atmos(void) {
+  memset(&P, 0, sizeof P);
+  state = VID_PLAYING;
+  playback = 104;
+  P.liveT0 = 100;
+  P.live = P.didResume = P.autoAudDone = 1;
+  P.seekT = -1;
+  P.curAud = 7;
+  P.audioFilePick = 1;
+  AudioTracks a = {
+    .nFile = 2, .nNative = 2, .map = {1, 0},
+    .file = { { .codec = "A_AC3", .lang = "eng", .channels = 6, .def = 1 },
+              { .codec = "A_EAC3", .lang = "eng", .channels = 6 } },
+    .native = { { .idx = 9, .codec = "EAC3", .lang = "en", .channels = 6 },
+                { .idx = 7, .codec = "AC3", .lang = "en", .channels = 6 } }
+  };
+  inventory = &a;
+  assert(!audio_late_atmos(&a));
+  a.native[0].atmos = 1;
+  assert(audio_file_default(&a) == 1);
+  P.audioManual = 1;
+  assert(!audio_late_atmos(&a));
+  P.audioManual = 0;
+  disableAudio = 1;
+  assert(!audio_late_atmos(&a));
+  disableAudio = 0;
+  strcpy(a.file[1].lang, "fra");
+  assert(!audio_late_atmos(&a));
+  strcpy(a.file[1].lang, "eng");
+  strcpy(a.file[1].name, "Director commentary");
+  assert(!audio_late_atmos(&a));
+  a.file[1].name[0] = 0;
+  strcpy(a.file[1].codec, "A_TRUEHD");
+  assert(!audio_late_atmos(&a));
+  strcpy(a.file[1].codec, "A_EAC3");
+  playback = 111;
+  assert(!audio_late_atmos(&a));
+  playback = 105;
+  assert(audio_late_atmos(&a) && selectedTrack == 9 && P.curAud == 9 && P.audioFilePick == 2);
+  P.curAud = 7;
+  P.audioFilePick = 1;
+  assert(!audio_late_atmos(&a)); /* never bounce between tracks */
+  P.atmosSwitched = 0;
+  P.audioFilePick = 0;
+  a.nFile = 0;
+  assert(audio_late_atmos(&a) && selectedTrack == 9 && !P.audioFilePick);
+  inventory = NULL;
+  memset(&P, 0, sizeof P);
+}
+static void dual_range(void) {
+  memset(&P, 0, sizeof P);
+  strcpy(P.url, "https://fixture.invalid/movie.mkv");
+  P.live = P.didResume = P.autoAudDone = 1;
+  P.liveT0 = 100;
+  P.seekT = -1;
+  P.curAud = 3;
+  P.audioFilePick = 1;
+  state = VID_PLAYING;
+  playback = 104;
+  screen.firstDolbyAt = -1;
+  AudioTracks a = {
+    .nFile = 1, .nNative = 1,
+    .file = { { .codec = "A_EAC3", .lang = "eng", .channels = 6 } },
+    .native = { { .idx = 3, .codec = "DD+", .lang = "en", .channels = 6 } }
+  };
+  inventory = &a;
+  const char *exclude[] = {"", "DolbyVision", "DV", "HLG", "none", "unknown", "SDR"};
+  for (unsigned i = 0; i < sizeof exclude / sizeof exclude[0]; i++) {
+    strcpy(screen.hdr, exclude[i]);
+    assert(!dv81_ready() && !probeStarts);
+  }
+  strcpy(screen.hdr, "HDR10");
+  assert(dv81_route() == DV_FMP4);
+  best_set_dv_prefer(1);
+  assert(!dv81_route());
+  best_set_dv_prefer(0);
+  fileProfile = 0;
+  assert(!dv81_route());
+  fileProfile = 8;
+  compat = 4;
+  assert(!dv81_route());
+  compat = 1;
+  layer = 1;
+  assert(!dv81_route());
+  layer = 0;
+  testSound = "atmos";
+  assert(!dv81_ready() && !probeStarts);
+  testSound = NULL;
+  atmosLesson = 0;
+  a.native[0].atmos = 1;
+  assert(!dv81_ready() && !probeStarts);
+  atmosLesson = -1;
+  hasIndex = 0;
+  assert(!dv81_route());
+  hasIndex = 1;
+  tvCaps.dv = 0;
+  assert(!dv81_route());
+  tvCaps.dv = 1;
+  testRoute = "direct";
+  assert(!dv81_route());
+  testRoute = NULL;
+  screen.firstDolbyAt = 0.5;
+  assert(!dv81_route());
+  screen.firstDolbyAt = -1;
+  party = 1;
+  assert(!dv81_route());
+  party = 0;
+  state = VID_PAUSED;
+  assert(!dv81_route());
+  state = VID_PLAYING;
+  P.loadAt = 1;
+  assert(!dv81_route());
+  P.loadAt = 0;
+  tsLesson = 1;
+  assert(dv81_route() == DV_TS);
+  mp4Lesson = tsLesson = 0;
+  assert(!dv81_route());
+  mp4Lesson = tsLesson = -1;
+  assert(!dv81_ready() && probeStarts == 1 && P.probe81);
+  assert(probeFlags == (HC_COPYAUDIO | HC_FMP4 | HC_KEEP_DV81));
+  strcpy(screen.hdr, "DolbyVision");
+  assert(!dv81_ready() && probeStops == 1 && !P.probe81);
+  strcpy(screen.hdr, "HDR10");
+  assert(!dv81_ready() && probeStarts == 1);
+  P.dts.dvTried = 0;
+  assert(!dv81_ready() && probeStarts == 2);
+  generation++;
+  assert(!dv81_ready() && probeStops == 2);
+  P.dts.dvTried = 0;
+  assert(!dv81_ready() && probeStarts == 3);
+  P.seekT = 177;
+  assert(!dv81_ready() && probeStops == 3);
+  P.seekT = -1;
+  P.dts.dvTried = 0;
+  assert(!dv81_ready() && probeStarts == 4);
+  probeInfo = (HlsConvInfo){ .indexed = 1, .dvIn = 8, .copiedAudio = 1, .dur = 600 };
+  probeStatus = 1;
+  assert(!dv81_ready() && probeStops == 4 && P.live && !P.dts.conv);
+  P.dts.dvTried = 0;
+  tsLesson = 1;
+  assert(!dv81_ready() && probeStarts == 5 && probeFlags == (HC_COPYAUDIO | HC_KEEP_DV81));
+  probeInfo.dvOut = 8;
+  assert(dv81_ready() && P.probe81 == 1 && P.probeRoute == DV_TS && P.live);
+  dv81_cancel();
+  P.dts.dvTried = 0;
+  assert(!dv81_ready() && P.probe81 == 1);
+  playback += 6.1;
+  assert(!dv81_ready() && !P.probe81 && probeStops == 6);
+  tsLesson = -1;
+  generation = 9;
+  inventory = NULL;
+  memset(&P, 0, sizeof P);
+  char detail[120];
+  converter_readout(&(HlsConvStats){0}, detail);
+  assert(!detail[0]);
+  converter_readout(&(HlsConvStats){ .netMbps = 31.2, .needMbps = 55, .aheadSec = 2.3 }, detail);
+  assert(strstr(detail, "31.2 Mb/s") && strstr(detail, "~55.0 Mb/s") && strstr(detail, "2.3s ahead"));
+}
+
 static void fallback_tracks(void) {
   AudioTracks a = { .nFile = 2, .nNative = 2, .map = { 0, 1 },
                     .file = { { .codec = "A_AC3", .lang = "eng", .channels = 6, .def = 1 },
@@ -466,8 +744,12 @@ int main(void) {
   source_labels();
   skip_v4();
   atmos_source_evidence();
+  conversion_recovery();
   dolby_tv_readings();
   current_audio();
+  reordered_tracks();
+  early_atmos();
+  dual_range();
   restart_playback();
   AudioTracks a = { .nFile = 2,
                     .map = { -1, -1, -1 },
@@ -496,6 +778,8 @@ int main(void) {
   AudioTracks labeled = { .nFile = 2, .map = { -1, -1 },
                           .file = { { .codec = "A_AC3", .lang = "eng", .channels = 6, .def = 1 },
                                     { .codec = "A_EAC3", .lang = "eng", .channels = 6 } } };
+  assert(!aud_atmos_named("DD+ 5.1 without Dolby Atmos"));
+  assert(!aud_atmos_named("No Atmos"));
   strcpy(P.st.filename, "Release.ＤＤＰ.ᴀᴛᴍᴏꜱ.mkv");
   read_source_format();
   assert(audio_file_default(&labeled) == 1);

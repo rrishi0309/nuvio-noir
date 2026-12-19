@@ -2276,7 +2276,8 @@ struct NetRange {
   int follow; /* 1: redirects followed (an addon's link); 0: a resolved address, a redirect comes back as NR_MOVED */
   char eff[4096]; /* where the last good read came from (its redirects followed) */
   char loc[4096]; /* a redirect not followed: where it pointed */
-  char why[256]; /* the last failure in curl's words, for the log (hosts only: debrid links carry tokens) */
+  char why[256]; /* Safe for Share logs. Never include the URL, Location, or arbitrary server text. */
+  int refresh;
   long conns, reads; /* connections opened over this handle's reads */
   int strict; /* net_range_strict: the next reads must be the exact part asked for */
 };
@@ -2285,7 +2286,7 @@ typedef struct {
   long len, got;
   int status, isRange;
   long long reqStart, crStart, crEnd, total;
-  int norange;
+  int norange, location;
   int strict, crSeen, crExact, hdrDone; /* (net_range_strict) Content-Range lines in the last hop's head (not its
                                            trailers: hdrDone once the blank line ends it); the last one parsed whole */
 } RangeCtx;
@@ -2339,8 +2340,10 @@ static size_t range_hdr(char *p, size_t s, size_t n, void *ud) {
     r->status = code;
     r->crStart = r->crEnd = -1;
     r->total = -1;
-    r->crSeen = r->crExact = r->hdrDone = 0;
+    r->crSeen = r->crExact = r->hdrDone = r->location = 0;
   } /* each redirect hop starts again (its size too: a hop's length is not the file's) */
+  else if (!strncasecmp(line, "location:", 9) && !r->hdrDone)
+    r->location = line[9 + strspn(line + 9, " \t\r\n")] != 0;
   else if (!strncasecmp(line, "content-range:", 14)) {
     long long a, b, t;
     long long ea, eb, et;
@@ -2419,6 +2422,10 @@ void net_range_follow(NetRange *r, int on) {
   if (r)
     r->follow = on;
 }
+void net_range_refresh(NetRange *r) {
+  if (r)
+    r->refresh = 1;
+}
 const char *net_range_url(NetRange *r) {
   return r ? r->eff : "";
 }
@@ -2470,7 +2477,12 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     *total = -1;
   if (httpStatus)
     *httpStatus = 0;
-  if (!h || len <= 0 || start < 0 || start > LLONG_MAX - len)
+  if (!h)
+    return NR_NET;
+  h->why[0] = h->loc[0] = 0;
+  int refresh = h->refresh;
+  h->refresh = 0;
+  if (len <= 0 || start < 0 || start > LLONG_MAX - len)
     return NR_NET;
   RangeCtx r;
   memset(&r, 0, sizeof r);
@@ -2502,11 +2514,22 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   f_easy_setopt(c, CURLOPT_BUFFERSIZE, 262144L); /* fewer callbacks on the TV's CPU at 100+ Mb/s */
   f_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (Web0S; Linux) StremioOrigin");
   f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
+  struct curl_slist *headers = NULL;
+  if (refresh) {
+    headers = f_slist_append(NULL, "Cache-Control: no-cache");
+    f_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+    f_easy_setopt(c, CURLOPT_FRESH_CONNECT, 1L);
+  }
   if (share)
     f_easy_setopt(c, CURLOPT_SHARE, share); /* a reconnect then skips the DNS lookup and resumes TLS */
   if (caPath[0])
     f_easy_setopt(c, CURLOPT_CAINFO, caPath);
   CURLcode rc = f_easy_perform(c);
+  if (refresh) {
+    f_easy_setopt(c, CURLOPT_HTTPHEADER, NULL);
+    f_easy_setopt(c, CURLOPT_FRESH_CONNECT, 0L);
+    f_slist_free_all(headers);
+  }
   long nc = 0;
   f_easy_getinfo(c, CURLINFO_NUM_CONNECTS, &nc);
   h->conns += nc;
@@ -2515,7 +2538,24 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     *httpStatus = r.status;
   if (total)
     *total = r.total;
-  h->loc[0] = 0;
+  if (refresh || rc != CURLE_OK || r.status != 206 || !r.got) {
+    long hops = 0;
+    double seconds = 0;
+    f_easy_getinfo(c, CURLINFO_REDIRECT_COUNT, &hops);
+    f_easy_getinfo(c, CURLINFO_TOTAL_TIME, &seconds);
+    const char *reason = rc == CURLE_TOO_MANY_REDIRECTS                                          ? "redirect-limit"
+                         : rc == CURLE_COULDNT_RESOLVE_HOST                                      ? "dns"
+                         : rc == CURLE_COULDNT_CONNECT                                           ? "connect"
+                         : rc == CURLE_OPERATION_TIMEDOUT                                        ? "timeout"
+                         : rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION ? "tls"
+                         : rc != CURLE_OK                                                        ? "transfer"
+                         : r.status >= 300 && r.status < 400 ? (r.location ? "redirect" : "no-location")
+                         : r.status >= 400                   ? "http-error"
+                         : r.got                             ? "data"
+                                                             : "empty";
+    snprintf(h->why, sizeof h->why, "%s curl=%d http=%d redirects=%ld location=%d fresh=%d connects=%ld ms=%.0f",
+             reason, (int)rc, r.status, hops, r.location, refresh, nc, seconds * 1000);
+  }
   if (r.norange) {
     free(r.buf);
     snprintf(h->why, sizeof h->why, "the server sent another part than asked (HTTP %d)", r.status);
@@ -2537,7 +2577,8 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   if (r.got > 0 && (r.status == 200 || r.status == 206)) {
     char *e = NULL;
     f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &e);
-    snprintf(h->eff, sizeof h->eff, "%s", e ? e : url);
+    if ((size_t)snprintf(h->eff, sizeof h->eff, "%s", e ? e : url) >= sizeof h->eff)
+      h->eff[0] = 0; /* never reuse a truncated signed link */
     *out = r.buf;
     *got = r.got;
     return NR_OK;
@@ -2547,23 +2588,8 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     char *l = NULL;
     f_easy_getinfo(c, CURLINFO_REDIRECT_URL, &l);
     snprintf(h->loc, sizeof h->loc, "%s", l ? l : "");
-    char hl[220];
-    url_host(h->loc, hl, sizeof hl);
-    snprintf(h->why, sizeof h->why, "HTTP %d to %s", r.status, hl[0] ? hl : "(no Location)");
     return NR_MOVED;
   } /* a resolved address that moves on: the caller asks the addon again */
-  {
-    long rcnt = 0;
-    char *e = NULL, *l = NULL;
-    f_easy_getinfo(c, CURLINFO_REDIRECT_COUNT, &rcnt);
-    f_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &e);
-    f_easy_getinfo(c, CURLINFO_REDIRECT_URL, &l);
-    char he[220], hl[220];
-    url_host(e, he, sizeof he);
-    url_host(l, hl, sizeof hl);
-    snprintf(h->why, sizeof h->why, "curl %d, HTTP %d, %ld redirects, at %.80s%s%.80s", (int)rc,
-             r.status, rcnt, he, hl[0] ? ", next " : "", hl);
-  }
   if (rc == CURLE_OPERATION_TIMEDOUT)
     return NR_TIMEOUT;
   if (r.status == 429 || r.status >= 500)

@@ -56,7 +56,7 @@ static char *summaries[SUMMARIES];
 static unsigned summaryHead, summaryN;
 /* Keep significant transitions in this session even after routine frame and
    provider messages have displaced them from the last 400 lines. Protected by mu. */
-enum { PLAY_EVENTS = 24 };
+enum { PLAY_EVENTS = 48 };
 static char *events[PLAY_EVENTS], *frameStats;
 static unsigned eventHead, eventN;
 static void remember_playback(const char *line) {
@@ -70,8 +70,9 @@ static void remember_playback(const char *line) {
     return;
   }
   static const char *const prefixes[] = {
-    "[playback] ", "[sound] ", "[starfish] ", "[player] first picture ", "[dts] input ",
-    "[dv] summary ", "[life] away:", "[life] back:", "[video] error ", "[player] the TV's player "
+    "[playback] ",   "[sound] ",     "[starfish] ",  "[player] first picture ", "[dts] input ",
+    "[dts] range ",  "[dv] input ",  "[dv] output ", "[dv] display ",           "[btr] audio ",
+    "[dv] summary ", "[life] away:", "[life] back:", "[video] error ",          "[player] the TV's player "
   };
   for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++) {
     if (strncmp(text, prefixes[i], strlen(prefixes[i])))

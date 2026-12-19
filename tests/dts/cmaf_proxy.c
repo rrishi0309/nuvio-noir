@@ -18,6 +18,13 @@ void net_range_follow(NetRange *r, int on) {
   (void)r;
   (void)on;
 }
+void net_range_refresh(NetRange *r) {
+  (void)r;
+}
+void net_range_strict(NetRange *r, int on) {
+  (void)r;
+  (void)on;
+}
 const char *net_range_url(NetRange *r) {
   (void)r;
   return "";
@@ -75,6 +82,15 @@ void plat_thread_background(int nice) {
 int main(int argc, char **argv) {
   if (argc < 2 || argc > 4)
     return 2;
+  if (argc == 3 && !strcmp(argv[2], "silent")) {
+    char local[128];
+    if (!hproxy_muted_preview(argv[1], local, sizeof local))
+      return 1;
+    puts(local);
+    fflush(stdout);
+    getchar();
+    return 0;
+  }
   int flags = HC_COPYAUDIO | HC_FMP4;
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "dv81"))
@@ -85,6 +101,10 @@ int main(int argc, char **argv) {
       flags |= HC_MUXED;
     else if (!strcmp(argv[i], "supplemental"))
       flags |= HC_SUPPLEMENTAL;
+    else if (!strcmp(argv[i], "ts-dts"))
+      flags = HC_KEEP_DV81;
+    else if (!strcmp(argv[i], "ts-base"))
+      flags = 0;
     else
       return 2;
   }

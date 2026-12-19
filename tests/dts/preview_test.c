@@ -1,5 +1,6 @@
 /* Preview settings and the TV's muted startup use no real account or device. */
 #include "../../src/core/bgtrailer.c"
+#include "../../src/screens/btrailer.c"
 #include <assert.h>
 
 static int ram = 2400;
@@ -17,6 +18,76 @@ void store_set(const char *key, const char *value) {
 const char *store_get(const char *key, const char *fallback) {
   return *pref(key) ? pref(key) : fallback;
 }
+
+static int playing, gate, unavailable, proxyStops, volRequest, loads;
+static char loaded[128];
+int player_open(void) {
+  return playing;
+}
+double app_now(void) {
+  return 20;
+}
+void trailer_cancel(unsigned id) {
+  (void)id;
+}
+void video_buffer_ahead(int secs) {
+  assert(!secs);
+}
+void video_silent_start(void) {
+  gate++;
+}
+void video_pause(void) {}
+void video_unload(void) {}
+void video_set_volume(int pct, int ms) {
+  assert(pct == 0 || ms == 1800);
+  volRequest = pct;
+}
+void video_load(const char *url) {
+  loads++;
+  snprintf(loaded, sizeof loaded, "%s", url);
+}
+int video_load_at(const char *url, double at) {
+  assert(at > 0);
+  video_load(url);
+  return 1;
+}
+int hproxy_muted_preview(const char *url, char *out, size_t cap) {
+  assert(!strcmp(url, "clip.mp4"));
+  snprintf(out, cap, "local.mp4");
+  return !unavailable;
+}
+void hproxy_stop_preview(void) {
+  proxyStops++;
+}
+
+static void browsing_audio(void) {
+  btr_init();
+  bgt_set_preference("bgPreview", "imdb");
+  store_set("bgTrailerVol", "0");
+  st = S_LOAD;
+  h_load("clip.mp4", "video/mp4", "title", NULL);
+  preview_volume();
+  assert(loads == 1 && !strcmp(loaded, "local.mp4") && !volRequest && !gate);
+  btr_release();
+  assert(proxyStops == 1);
+  unavailable = 1;
+  st = S_LOAD;
+  h_load("clip.mp4", "video/mp4", "title", NULL);
+  assert(loads == 1 && !B.own && !gate);
+  btr_release();
+  store_set("bgTrailerVol", "20");
+  st = S_LOAD;
+  isTrailer = 1;
+  h_load("clip.mp4", "video/mp4", "title", NULL);
+  assert(loads == 2 && !strcmp(loaded, "clip.mp4") && gate == 1 && !volRequest);
+  preview_volume();
+  assert(volRequest == 20);
+  btr_release();
+  playing = 1;
+  h_load("clip.mp4", "video/mp4", "title", NULL);
+  assert(loads == 2 && gate == 1);
+}
+
 int main(void) {
   assert(!strcmp(bgt_preference(), "imdb") && bgt_volume() == 0);
   ram = 900;
@@ -43,5 +114,6 @@ int main(void) {
     store_set("bgTrailerVol", bad[i]);
     assert(bgt_volume() == 0);
   }
-  puts("Preview volume and master switch passed");
+  browsing_audio();
+  puts("Muted preview routing, opt-in volume and master switch passed");
 }

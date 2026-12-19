@@ -15,6 +15,7 @@ typedef struct {
   int dtsMode, dtsUnavailable; /* DTS override and whether the device has ruled out native DTS */
   int nativeDvMkv; /* best_native_dv_mkv(), when the firmware release is known */
   int keepDv7, forceDvRestream, noConverter; /* Dolby Vision route and converter availability */
+  int baseOnly81; /* 8.1 with converted sound is restricted to the base picture */
   int (*learned)(const char *what); /* best_learned() or supplied answers, -1 unknown */
   double durMin, mbps; /* 0 means unknown */
   const char *title; /* optional title to trim from the release label */

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.4](docs/releases/0.6.4.md)
+
+- Auto audio prefers playable Atmos in the selected language. It matches audio tracks even when LG lists them out of order and can switch once when LG reports a better track shortly after playback starts. Manual choices take priority.
+- Auto can try one alternate route for a validated Dolby Vision 8.1 file that starts in HDR10. Compatible Dolby Vision 8.1 video can also keep its Dolby metadata during DTS-to-AC-3 conversion.
+- Converted streams can recover from interrupted reads after a redirect. Stats for nerds and Share logs show converter throughput, estimated demand and read-ahead. Share logs retains up to 48 recent playback events.
+- With preview volume set to **Muted**, LG plays video-only browsing clips or keeps the artwork on screen if the clip can’t be prepared.
+
 ## [0.6.3](docs/releases/0.6.3.md)
 
 - Press Red in Sources to find **Atmos in file**, including tracks that may need conversion or be in another language. **Best for this TV** accounts for preferred audio languages when estimating Atmos playback. In-player badges update from the TV’s report for the active track.

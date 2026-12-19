@@ -12,7 +12,7 @@ import sys
 import tempfile
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 def ffmpeg(*args):
@@ -172,6 +172,35 @@ def check_video(source, output, expected_rpu=None):
         assert [nal for kind, nal in result if kind == 62] == expected_rpu
 
 
+def check_muted_preview(root, source):
+    original, muted = root / "audible.mp4", root / "muted.mp4"
+    for flags in (["-movflags", "+faststart"], []):
+        ffmpeg("-i", source, "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+               "-map", "0:v:0", "-map", "1:a:0", "-map", "0:a:0",
+               "-c:v", "copy", "-c:a:0", "aac", "-c:a:1", "copy", *flags, original)
+        data = original.read_bytes()
+        moov, end = child(data, b"moov")
+        audio = [a + 4 for tag, a, b in boxes(data, moov + 8, end) if tag == b"trak"][1:]
+        assert len(audio) == 2 and len(data) > 512 * 1024
+        expected = bytearray(data)
+        with proxy(root, original, variant="silent") as url:
+            with urlopen(Request(url, method="HEAD"), timeout=10) as head:
+                assert int(head.headers["Content-Length"]) == len(data)
+            result = fetch(url)
+            for at in audio:
+                expected[at:at + 4] = b"free"
+                assert fetch(Request(url, headers={"Range": f"bytes={at+1}-{at+2}"})) == b"re"
+            assert result == expected
+            assert fetch(Request(url, headers={"Range": "bytes=-31"})) == result[-31:]
+            assert fetch(Request(url, headers={"Range": "bytes=65536-"})) == result[65536:]
+            muted.write_bytes(result)
+        kinds = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type",
+                                         "-of", "csv=p=0", muted], text=True)
+        assert kinds.splitlines() == ["video"], kinds
+        check_video(original, muted)
+    print("muted MP4: two audio tracks hidden, video intact, leading and trailing indexes, split ranges")
+
+
 def check_ts(root, source, dv_in, dv_out, expected_rpu, noindex=False, reject_index=False, retry=False):
     out = root / "ts"
     out.mkdir(exist_ok=True)
@@ -190,6 +219,26 @@ def check_ts(root, source, dv_in, dv_out, expected_rpu, noindex=False, reject_in
     media = segment if continuous else out / "index.m3u8"
     check_video(source, media, expected_rpu)
     assert packet_hashes(source) == packet_hashes(media)
+
+
+def check_dts_proxy(root, picture, rpus):
+    # Exercise the actual PMT delivered to the TV, after both audio conversion and the local proxy.
+    source = root / "dts.mkv"
+    ffmpeg("-i", picture, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=5.1:d=6",
+           "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "dca", "-strict", "-2",
+           "-b:a", "1536k", source)
+    for mode in ("ts-dts", "ts-base"):
+        with proxy(root, source, variant=mode) as url:
+            parts = [p for p in fetch(url).decode().splitlines() if p and not p.startswith("#")]
+            assert parts
+            media = root / "converted.ts"
+            data = b"".join(fetch(urljoin(url, p)) for p in parts)
+            assert (b"\x05\x04DOVI\xb0\x05" in data) == (mode == "ts-dts" and bool(rpus)), mode
+            media.write_bytes(data)
+            check_video(source, media, rpus)
+            audio = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                                "-show_entries", "stream=codec_name,channels", "-of", "json", media]))["streams"][0]
+            assert audio["codec_name"] == "ac3" and audio["channels"] == 6, audio
 
 
 def add_joc(data, complexity):
@@ -460,6 +509,7 @@ def check(root, source, profile, complexity, seek=False, convert=False, variant=
 
 
 root = Path(sys.argv[1])
+check_muted_preview(root, root / "input.mkv")
 check_audio_first(root, root / "input.mkv")
 check_audio_ahead(root)
 check_audio_ends_early(root, root / "input.mkv")
@@ -483,6 +533,7 @@ for profile, complexity in [(5, 16), (8, 12), (7, 16)]:
     check(root, root / "dovi.mkv", 8 if profile == 7 else profile, complexity, convert=profile == 7, expected_rpu=expected)
     if profile == 8:
         check_ts(root, root / "dovi.mkv", 8, 8, expected)
+        check_dts_proxy(root, root / "dovi.mp4", expected)
         for variant in ("dvh1", "muxed", "supplemental"):
             check(root, root / "dovi.mkv", 8, complexity, seek=True, variant=variant, expected_rpu=expected)
     if profile == 7:
@@ -527,6 +578,8 @@ for name, depth, trc, rpu, compat, profile, video_range in [
     wanted = [rpu] * (72 if name == "mixed-rpu" else 144) if profile else []
     check(root, source, profile, 16, seek=True, video_range=video_range, compat=compat, expected_rpu=wanted)
     check_ts(root, source, 8, profile, wanted, noindex=name == "sdr", retry=name == "missing")
+    if name == "missing":
+        check_dts_proxy(root, root / "dovi.mp4", [])
     if name == "sdr":
         check(root, source, 0, 16, variant="supplemental", video_range=video_range, expected_rpu=[])
     print(f"{name}: Dolby Vision 8 -> {profile}, {video_range}, video and copied audio packets verified")

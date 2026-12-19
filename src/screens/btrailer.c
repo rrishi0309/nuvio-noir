@@ -5,6 +5,8 @@
 #include "core/app.h"
 #include "screens/cwmenu.h"
 #include "core/bgtrailer.h"
+#include "core/hproxy.h"
+#include <string.h>
 #include "core/trailer.h"
 #include "core/video.h"
 #include "core/pace.h"
@@ -15,6 +17,7 @@
 
 /* own = the decoder holds the trailer (the player takes it over the moment it opens) */
 static struct {
+  int volume, videoOnly;
   int own, live, held, resumes, byKey, quiet, hush, endFade, seekWant, checkAt;
   double pauseAt, resumeAt, steadyAt, loadAt, loadT, skipTo; /* skipTo: a trailer's start past its cards */
   unsigned volGen; /* the load generation the sound was last raised for (0: not raised) */
@@ -64,9 +67,8 @@ static int card_place(void) {
 }
 /* Never raise the confirmed silent pipeline unless the viewer opted into preview audio. */
 static void preview_volume(void) {
-  int pct = bgt_volume();
-  if (pct)
-    video_set_volume(pct, 1800);
+  if (B.volume)
+    video_set_volume(B.volume, 1800);
 }
 static void h_load(const char *url, const char *mime, const char *titleId, void *ud) {
   (void)mime;
@@ -79,7 +81,23 @@ static void h_load(const char *url, const char *mime, const char *titleId, void 
   B.checkAt = 0;
   B.loadT = app_now();
   B.skipTo = bgt_clip() ? 0 : bgt_trailer_skip();
-  video_silent_start(); /* never plays before the TV says it is silent (#23) */
+  B.volume = bgt_volume();
+  B.videoOnly = 0;
+#if SB_WEBOS
+  char local[128];
+  if (!B.volume && !bgt_clip() && mime && !strcmp(mime, "video/mp4")) {
+    if (!hproxy_muted_preview(url, local, sizeof local)) {
+      fprintf(stderr, "[btr] audio muted: proxy unavailable, keeping artwork\n");
+      bgt_ended();
+      return;
+    }
+    B.videoOnly = 1;
+    url = local;
+  }
+#endif
+  fprintf(stderr, "[btr] audio target=%d mode=%s\n", B.volume, B.videoOnly ? "video-only" : "media-volume");
+  if (!B.videoOnly)
+    video_silent_start(); /* never plays before the TV says it is silent (#23) */
   video_buffer_ahead(0); /* a trailer reads ahead the standard way, whatever the last film did (#44) */
   if (bgt_clip() || B.skipTo > 0) {
     double at = bgt_clip() ? bgt_clip_start() : B.skipTo;
@@ -108,11 +126,13 @@ static void h_hide(int now, void *ud) {
     tween_to(&CD.a, 0, 0.4f, EASE_CSS_EASE);
   if (B.own && !player_open()) {
     if (now) {
-      video_set_volume(0, 0);
+      if (!B.videoOnly)
+        video_set_volume(0, 0);
       video_pause();
       B.held = 1;
     } else {
-      video_set_volume(0, 450);
+      if (!B.videoOnly)
+        video_set_volume(0, 450);
       B.pauseAt = B.byKey ? 0 : app_now() + 0.47;
     }
   }
@@ -121,6 +141,12 @@ static void h_unload(void *ud) {
   (void)ud;
   if (B.own && !player_open())
     video_unload();
+#if SB_WEBOS
+  if (B.videoOnly)
+    hproxy_stop_preview();
+#endif
+  B.videoOnly = 0;
+  B.pauseAt = 0;
   B.own = 0;
   B.live = 0;
 }
@@ -148,6 +174,8 @@ void btr_tick(float dt) {
     B.own = 0;
     btr_release();
   } /* the player has the decoder now */
+  if (B.own && !player_open() && B.volume != bgt_volume())
+    btr_release(); /* never keep an audible preview after switching to Muted */
   const Item *f = NULL;
   int cardScr = SCR == SCR_HOME || SCR == SCR_DISC || SCR == SCR_COL; /* where a card opens */
   if (cardScr && !topNav.active && screens[SCR] && screens[SCR]->focused)
@@ -182,10 +210,24 @@ played:
     video_pump();
     VidState vs = video_state();
     double now = app_now();
+#if SB_WEBOS
+    VidTrack track;
+    if (B.videoOnly && video_audio_tracks(&track, 1)) {
+      fprintf(stderr, "[btr] audio unexpected track in muted preview, stopping\n");
+      btr_release();
+      return;
+    }
+#endif
+    if (vs == VID_ERROR) {
+      fprintf(stderr, "[btr] audio preview stopped on error mode=%s\n", B.videoOnly ? "video-only" : "media-volume");
+      btr_release();
+      return;
+    }
     if (B.quiet && video_has_media()) {
       B.quiet = 0;
-      B.hush = 1;
-      video_set_volume(0, 0);
+      B.hush = !B.videoOnly;
+      if (B.hush)
+        video_set_volume(0, 0);
       video_select_text(-1); /* no subtitles in a preview */
     } /* (as soon as the media exists: silent until it shows) */
     if (B.hush && vs == VID_PLAYING) {
@@ -251,7 +293,7 @@ played:
           fprintf(stderr, "[btr] showing %dx%d\n", video_width(), video_height());
           B.endFade = 0;
           B.pauseAt = 0;
-          if (!bgt_clip()) {
+          if (B.volume) {
             B.volGen = video_load_generation();
             preview_volume();
           }
@@ -269,7 +311,7 @@ played:
     }
     if (CD.on && now - CD.at < 0.25 && (CD.x != CD.px || CD.y != CD.py || CD.w != CD.pw || CD.h != CD.ph))
       card_place(); /* the card moved under it */
-    if ((vs == VID_ENDED || vs == VID_ERROR) && (bgt_state() == BGT_LOAD || bgt_state() == BGT_SHOW))
+    if (vs == VID_ENDED && (bgt_state() == BGT_LOAD || bgt_state() == BGT_SHOW))
       bgt_ended();
     /* paused by something other than us (the pipeline settling, a focus change of the TV's own): it plays on, a few
        times at most, a second apart, so a pipeline that insists is not fought every frame */
@@ -292,7 +334,8 @@ played:
     double d = video_duration(), p = video_time();
     if (d > 3 && p > d - 1.6) {
       B.endFade = 1;
-      video_set_volume(0, 1300);
+      if (!B.videoOnly)
+        video_set_volume(0, 1300);
     }
   } /* its last moments: the sound fades out before it ends */
   tween_tick(&CD.a, dt);

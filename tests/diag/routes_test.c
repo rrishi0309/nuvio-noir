@@ -156,7 +156,10 @@ static void routes(void) {
   fprintf(stderr, "%s\n", unsafe);
   fprintf(stderr, "[sound] revision=1 output=tv_speaker x-goog-api-key: AQ.short.12345678.abc\n");
   fprintf(stderr, "[frame] UI work p99/max 1.3/2.6 ms (player), UI GPU n/a\n");
-  for (int i = 2; i < 610; i++)
+  fprintf(stderr, "[dts] range at=74368048960 curl=47 http=302 redirects=5\n");
+  fprintf(stderr, "[dv] output source=15 route=TS file=8 sent=8\n");
+  fprintf(stderr, "[btr] audio target=0\n");
+  for (int i = 5; i < 610; i++)
     fprintf(stderr, "[fixture] message %d\n", i);
   fprintf(stderr, "[dv] summary route=Direct\n");
   enum { PRIVATE_LINES = 9, LAST = 611 + PRIVATE_LINES };
@@ -164,6 +167,8 @@ static void routes(void) {
   char *bundle = applog_bundle();
   assert(bundle && strstr(bundle, "== playback this session (UTC) =="));
   assert(strstr(bundle, "revision=1 output=tv_speaker") && strstr(bundle, "UI work p99/max 1.3/2.6 ms"));
+  assert(strstr(bundle, "curl=47 http=302 redirects=5") && strstr(bundle, "route=TS file=8 sent=8"));
+  assert(strstr(bundle, "[btr] audio target=0"));
   assert(!strstr(bundle, "AQ.short") && !strstr(strstr(bundle, "== app =="), "revision=1"));
   free(bundle);
   cJSON *first = json_body(request(LOOPBACK, "GET", key, "log", "since=0", 200));

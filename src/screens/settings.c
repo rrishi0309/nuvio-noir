@@ -831,7 +831,7 @@ static int about_opts(void) {
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
         "false"); /* under it: the list scrolls to it */
 #if SB_WEBOS
-  set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Compare playback routes for Dolby Vision profiles 7 and 5",
+  set_s(&supS[n++], "dvRoute", "Dolby Vision route", "Compare playback routes for Dolby Vision profiles 5, 7 and 8.1",
         DVROUTES, sizeof DVROUTES / sizeof *DVROUTES, "auto");
   set_act(&supS[n++], "__resetDolby", "Reset Dolby Vision lessons", "Clear the Dolby Vision and Atmos playback results");
   set_s(&supS[n++], "atmosDeclaration", "Atmos declaration", "Compare what the app tells the TV about DD+ Atmos",

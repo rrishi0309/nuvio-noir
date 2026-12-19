@@ -1,43 +1,68 @@
 {
-  "version": "0.6.3",
+  "version": "0.6.4",
   "items": [
     {
       "icon": "p_aud",
-      "title": "Find Atmos in the file",
-      "text": "Press Red in Sources. Atmos in file includes files whose Atmos tracks may need conversion or be in another language. Open Audio during playback to see what the TV reports."
-    },
-    {
-      "icon": "g_dpad",
-      "title": "More time to watch the last scene",
-      "text": "When Noir estimates the Next Episode timing, it waits until the last 15 seconds. If it knows where the credits start, it uses that time."
-    },
-    {
-      "icon": "p_aud",
-      "title": "Original audio for more shows",
-      "text": "Force original language can look up more titles, including anime, when your addon supplies an IMDb ID."
-    },
-    {
-      "icon": "p_subs",
-      "title": "Fonts in subtitles",
-      "text": "Noir updated the libraries that read fonts included in videos and shape letters in scripts like Arabic."
+      "title": "Atmos in your chosen language",
+      "text": "Auto audio can pick DD+ Atmos over 5.1 in the same language, even if LG reports the Atmos track just after playback starts. Your manual choice takes priority."
     },
     {
       "icon": "wn_av",
-      "title": "A check before Dolby Vision 8.1",
-      "text": "On fallback, Noir checks the video before telling the TV it’s Dolby Vision 8.1. This helps catch files with the wrong label."
+      "title": "One more chance for Dolby Vision",
+      "text": "If an eligible Dolby Vision 8.1 file opens in HDR10, Auto checks the video and can try another route at the same spot. Compatible 8.1 video can also keep Dolby Vision during DTS audio conversion."
     },
     {
       "icon": "g_bolt",
-      "title": "Reuse connections during conversion",
-      "text": "When Noir converts a stream, the TV can ask for the next segment over the same local connection."
+      "title": "Recover interrupted downloads",
+      "text": "Converted streams can recover if a redirected download is interrupted. Stats for nerds shows download speed, estimated demand and how much the converter has read ahead."
     },
     {
-      "icon": "g_bolt",
-      "title": "Save torrent bandwidth for playback",
-      "text": "Torrent downloads can run at full speed when the buffer runs low. Noir waits until playback needs discarded pieces before downloading them again."
+      "icon": "p_aud",
+      "title": "Keep browsing previews quiet",
+      "text": "With preview volume set to Muted, LG plays video-only MP4 clips. If a clip can’t be prepared, the artwork stays on screen."
     }
   ],
   "releases": [
+    {
+      "version": "0.6.3",
+      "items": [
+        {
+          "icon": "p_aud",
+          "title": "Find Atmos in the file",
+          "text": "Press Red in Sources. Atmos in file includes files whose Atmos tracks may need conversion or be in another language. Open Audio during playback to see what the TV reports."
+        },
+        {
+          "icon": "g_dpad",
+          "title": "More time to watch the last scene",
+          "text": "When Noir estimates the Next Episode timing, it waits until the last 15 seconds. If it knows where the credits start, it uses that time."
+        },
+        {
+          "icon": "p_aud",
+          "title": "Original audio for more shows",
+          "text": "Force original language can look up more titles, including anime, when your addon supplies an IMDb ID."
+        },
+        {
+          "icon": "p_subs",
+          "title": "Fonts in subtitles",
+          "text": "Noir updated the libraries that read fonts included in videos and shape letters in scripts like Arabic."
+        },
+        {
+          "icon": "wn_av",
+          "title": "A check before Dolby Vision 8.1",
+          "text": "On fallback, Noir checks the video before telling the TV it’s Dolby Vision 8.1. This helps catch files with the wrong label."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Reuse connections during conversion",
+          "text": "When Noir converts a stream, the TV can ask for the next segment over the same local connection."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Save torrent bandwidth for playback",
+          "text": "Torrent downloads can run at full speed when the buffer runs low. Noir waits until playback needs discarded pieces before downloading them again."
+        }
+      ]
+    },
     {
       "version": "0.6.2",
       "items": [

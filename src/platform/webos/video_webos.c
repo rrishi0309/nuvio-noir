@@ -1146,6 +1146,9 @@ static bool on_silent(LSHandle *h, LSMessage *m, void *ctx) {
     return true;
   const char *p = lsPayload(m);
   log_payload("volume 0", p);
+  cJSON *reply = p ? cJSON_Parse(p) : NULL;
+  int ok = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(reply, "returnValue")) && !js_num(reply, "errorCode", 0);
+  cJSON_Delete(reply);
   char mid[64] = "";
   int again = 0;
   pthread_mutex_lock(&mu);
@@ -1153,7 +1156,7 @@ static bool on_silent(LSHandle *h, LSMessage *m, void *ctx) {
     pthread_mutex_unlock(&mu);
     return true;
   }
-  if (failed(p)) {
+  if (!ok) {
     again = ++S.muteTries < 4;
     snprintf(mid, sizeof mid, "%s", S.mediaId);
   } else
@@ -1163,7 +1166,7 @@ static bool on_silent(LSHandle *h, LSMessage *m, void *ctx) {
     silent_ask(ses, mid);
     return true;
   }
-  silent_settled(ses, !failed(p));
+  silent_settled(ses, ok);
   return true;
 }
 static void silent_ask(unsigned ses, const char *mid) {
@@ -1908,7 +1911,9 @@ int video_audio_report(VidTrack *out) {
 }
 int video_audio_current(void) {
   pthread_mutex_lock(&mu);
-  int idx = S.curAud;
+  /* A container can start on any track. Until we explicitly select one,
+     use LG's actual index when deciding whether a track change is needed. */
+  int idx = !S.audioSelected && S.hasAudioReport ? S.audioReport.idx : S.curAud;
   pthread_mutex_unlock(&mu);
   return idx;
 }

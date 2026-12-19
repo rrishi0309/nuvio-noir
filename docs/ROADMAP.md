@@ -43,6 +43,7 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 - **[0.6.1](releases/0.6.1.md)** keeps Home focus steady as rows load, adds a double press of Back to exit playback and enables Starfish by default for compatible files.
 - **[0.6.2](releases/0.6.2.md)** accounts for audio conversion and HDR fallback in Sources, improves bitrate ranking and flags files that may buffer.
 - **[0.6.3](releases/0.6.3.md)** adds the Atmos in file filter, updates subtitle libraries, checks Dolby Vision 8.1 fallback, shortens Next Episode estimates, expands original-language lookup and updates converted and torrent playback.
+- **[0.6.4](releases/0.6.4.md)** automatically selects playable Atmos in your language, adds a Dolby Vision 8.1 retry and improves recovery on converted streams. Muted previews use video-only clips on LG, and playback diagnostics show converter throughput.
 
 ## Next C6 playback test
 

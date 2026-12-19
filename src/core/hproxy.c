@@ -1,5 +1,6 @@
 #include "core/hproxy.h"
 #include "core/net.h"
+#include "core/previewmp4.h"
 #include "core/rdpar.h"
 #include "core/sbdts.h"
 #include "platform/plat.h"
@@ -34,6 +35,12 @@ typedef struct {
   unsigned id;
   char url[4096], req[512], resp[256];
 } Ent;
+typedef struct {
+  unsigned id;
+  char url[4096];
+  PreviewMp4 index;
+} Preview;
+static Preview preview; /* at most one browsing preview can own the decoder */
 static Ent ents[NENT];
 static int entAt;
 static unsigned nextId = 1;
@@ -186,6 +193,9 @@ typedef struct {
   volatile int *stop;
   int contig;
   double lastResolve; /* when the addon was last asked again */
+  unsigned char prefix[64]; /* compare a renewed link with the opening bytes before switching */
+  int havePrefix, changed;
+  int inputError, inputHttp; /* latest range result for the player, under lk */
   /* Once pf starts, only the worker fetches. lk guards the window, policy and
      demand. The reader can invalidate an in-flight round by moving the window. */
   pthread_mutex_t lk;
@@ -239,6 +249,7 @@ typedef struct {
   NetRange *net;
   const char *url;
   long long at;
+  long long total;
   long want;
   unsigned char *b;
   long g;
@@ -248,9 +259,8 @@ static void *part_get(void *a) {
   Part *p = a;
   if (rd_cancelled(p->reader, p->generation))
     return NULL;
-  long long total = -1;
   int st = 0;
-  p->e = net_range_get(p->net, p->url, p->at, p->want, &p->b, &p->g, &total, &st, p->timeoutMs);
+  p->e = net_range_get(p->net, p->url, p->at, p->want, &p->b, &p->g, &p->total, &st, p->timeoutMs);
   if (p->e != NR_OK && p->g <= 0)
     p->g = 0;
   return NULL;
@@ -281,17 +291,53 @@ static void rd_resolved(Reader *r) { /* after a good read through the link: its 
   snprintf(r->cdn, sizeof r->cdn, "%s", e);
 }
 static void rd_drop(Reader *r, unsigned generation) {
-  fprintf(stderr, "[dts] refreshing range link\n");
   r->cdn[0] = 0;
   double now = mono_s();
   if (now - r->lastResolve < 5)
     rd_delay(r, generation, 1000); /* not more than about one ask a few seconds, whatever fails */
   r->lastResolve = mono_s();
 }
+/* Some providers only renew their redirect on an opening read. Do this once
+   after a failed follow, never feed the probe itself to the running demuxer. */
+static int rd_renew(Reader *r, unsigned generation) {
+  unsigned char *b = NULL;
+  long got = 0;
+  long long total = -1;
+  int st = 0;
+  net_range_follow(r->net, 1);
+  net_range_refresh(r->net);
+  net_range_strict(r->net, 1);
+  int e = net_range_get(r->net, r->url, 0, sizeof r->prefix, &b, &got, &total, &st, 3000);
+  net_range_strict(r->net, 0);
+  int match =
+      e == NR_OK && st == 206 && got == sizeof r->prefix && total == r->size && !memcmp(b, r->prefix, sizeof r->prefix);
+  free(b);
+  if (rd_cancelled(r, generation))
+    return 0;
+  if (match)
+    rd_resolved(r);
+  fprintf(stderr, "[dts] range renew match=%d resolved=%d %s\n", match, !!r->cdn[0], net_range_why(r->net));
+  if (e == NR_OK && !match)
+    return -1;
+  return !!r->cdn[0];
+}
+static void rd_result(Reader *r, unsigned generation, int e, int st) {
+  pthread_mutex_lock(&r->lk);
+  if (generation == r->generation && !r->idle && !*r->dead && !*r->stop) {
+    r->inputError = e;
+    r->inputHttp = e ? st : 0;
+  }
+  pthread_mutex_unlock(&r->lk);
+}
 /* One round of reading from `at`: the main request on the reader's own connection and, reading on, the next parts
    alongside, each on a connection of its own. What came back is put in the ring in order, up to the first part that
    came short. Returns 1 for data, 0 for EOF, -1 for failure and -2 for cancellation. */
 static int rd_fetch(Reader *r, long long at, int want, int par, unsigned generation, long *gotOut, int *weak) {
+  if (r->changed) { /* A fresh source selection must open its own demuxer and index. */
+    rd_result(r, generation, NR_CHANGED, 206);
+    *gotOut = 0;
+    return -1;
+  }
   int np = par - 1, started = 0, rv = 1, tmo = rd_timeout(want);
   pthread_t th[RP_MAX - 1];
   Part pt[RP_MAX - 1]; /* reading on: the next parts alongside */
@@ -309,9 +355,12 @@ static int rd_fetch(Reader *r, long long at, int want, int par, unsigned generat
     started++;
   }
   long gmain = 0;
+  int probed = 0, retried = 0;
   for (int tries = 0;; tries++) {
-    if (tries)
+    if (tries) {
+      retried = 1;
       *weak = 1;
+    }
     if (rd_cancelled(r, generation)) {
       rv = -2;
       break;
@@ -322,16 +371,24 @@ static int rd_fetch(Reader *r, long long at, int want, int par, unsigned generat
     long g = 0;
     long long total = -1;
     int st = 0;
-    int e = net_range_get(r->net, direct ? r->cdn : r->url, at, want, &b, &g, &total, &st, tmo);
-    if (*r->dead || *r->stop) {
+    if (tries && !direct)
+      net_range_refresh(r->net);
+    int size = tries && want > (512 << 10) ? (512 << 10) : want;
+    int e = net_range_get(r->net, direct ? r->cdn : r->url, at, size, &b, &g, &total, &st, tries ? 5000 : tmo);
+    if (rd_cancelled(r, generation)) {
       free(b);
       rv = -2;
       break;
     }
-    if (direct && g > 0 && total > 0 && r->size > 0 && total != r->size) {
-      free(b); /* the address now serves another file: not this one's bytes */
-      rd_drop(r, generation);
-      continue;
+    if (g > 0 && r->size > 0 &&
+        ((total > 0 && total != r->size) ||
+         (at == 0 && r->havePrefix && g >= (long)sizeof r->prefix && memcmp(b, r->prefix, sizeof r->prefix)))) {
+      fprintf(stderr, "[dts] range file changed at=%lld cached=%d\n", at, direct);
+      r->changed = 1;
+      rd_result(r, generation, NR_CHANGED, st);
+      free(b);
+      rv = -1;
+      break;
     }
     if (total > 0 && g > 0) {
       pthread_mutex_lock(&r->lk); /* (the demuxer reads it on a 32-bit CPU too: not torn) */
@@ -342,9 +399,19 @@ static int rd_fetch(Reader *r, long long at, int want, int par, unsigned generat
                           r->size so every later segment read past it as a false end of file (empty segments
                           to the playlist's end -> the player stops) */
     if (g > 0) {
+      if (!at && g >= (long)sizeof r->prefix && !r->havePrefix) {
+        memcpy(r->prefix, b, sizeof r->prefix);
+        r->havePrefix = 1;
+      }
       if (!direct)
         rd_resolved(r);
       gmain = ring_put(r, generation, at, b, (int)g);
+      if (gmain) {
+        rd_result(r, generation, NR_OK, 0);
+        if (tries)
+          fprintf(stderr, "[dts] range recovered at=%lld bytes=%ld attempt=%d cached=%d %s\n", at, g, tries + 1, direct,
+                  net_range_why(r->net));
+      }
       free(b);
       break;
     }
@@ -353,24 +420,40 @@ static int rd_fetch(Reader *r, long long at, int want, int par, unsigned generat
       rv = 0;
       break;
     }
-    if (direct && e != NR_BUSY && tries < 4) {
+    rd_result(r, generation, e, st);
+    fprintf(stderr, "[dts] range at=%lld bytes=%d attempt=%d cached=%d result=%d %s\n", at, size, tries + 1, direct, e,
+            net_range_why(r->net));
+    if (direct && e != NR_BUSY && tries < 3) {
       rd_drop(r, generation); /* moved, refused or gone: the addon's link again, now, not a wait */
       continue;
     }
     if ((e != NR_NET && e != NR_TIMEOUT && e != NR_BUSY) || tries >= 3) {
-      fprintf(stderr, "[dts] read at %lld failed (%d, HTTP %d)\n", at, e, st);
+      fprintf(stderr, "[dts] range failed at=%lld result=%d http=%d\n", at, e, st);
       rv = -1;
       break;
     }
-    fprintf(stderr, "[dts] read at %lld, try %d (HTTP %d)\n", at, tries + 1, st);
+    if (!probed && !direct && at > 0 && r->havePrefix && r->size > 0 && st >= 300 && st < 400) {
+      probed = 1;
+      int renewed = rd_renew(r, generation);
+      if (renewed < 0) {
+        r->changed = 1;
+        rd_result(r, generation, NR_CHANGED, 206);
+        rv = -1;
+        break;
+      }
+      if (renewed)
+        continue;
+    }
     rd_delay(r, generation, 500u << tries);
   }
   for (int k = 0; k < started; k++)
     pthread_join(th[k], NULL); /* (always: the parts live on this stack) */
   long got = gmain;
-  for (int k = 0, gap = gmain < want; k < started; k++) { /* kept in order, up to the first part that came back short */
+  for (int k = 0, gap = retried || gmain < want; k < started; k++) { /* never mix speculative parts across retries */
     if (pt[k].e != NR_OK && pt[k].g <= 0)
-      fprintf(stderr, "[dts] part read at %lld failed (%d)\n", pt[k].at, pt[k].e);
+      fprintf(stderr, "[dts] part at=%lld result=%d %s\n", pt[k].at, pt[k].e, net_range_why(pt[k].net));
+    if (pt[k].total > 0 && r->size > 0 && pt[k].total != r->size)
+      gap = 1;
     if (!gap && pt[k].g > 0 && ring_put(r, generation, pt[k].at, pt[k].b, (int)pt[k].g)) {
       got += pt[k].g;
       if (pt[k].g < want)
@@ -524,6 +607,7 @@ static int rd_read_ahead(Reader *r, long long pos, unsigned char *buf, int n) {
       r->start = pos;
       r->len = 0;
       r->generation++;
+      r->inputError = r->inputHttp = 0;
       r->sampledStalls = r->stalls;
       int cooldown = r->policy.cooldown;
       r->policy = (ReadPolicy){ .par = 1, .seconds = 3, .cooldown = cooldown };
@@ -668,7 +752,7 @@ typedef struct ConvOutput {
 } ConvOutput;
 typedef struct Conv {
   unsigned id, seek[2];
-  int ord, flags, state, refs, running, runningFd, copyFailed, continuous;
+  int ord, flags, state, refs, running, runningFd, copyFailed, continuous, keepDv81;
   int runningAudio, requested[2]; /* last segment requested in each rendition, under mu */
   int audioSeg[AUDIO_CACHE]; /* cached segment + 1, under mu */
   volatile int stop, dead;
@@ -684,21 +768,30 @@ typedef struct Conv {
   AudioFrag audio[AUDIO_CACHE];
 } Conv;
 static Conv *conv;
+/* The converter drops invalid 8.1 metadata before opening. Only retain its TS
+   tags when the player also identified a compatible single-layer file. */
+static int strip_dv(const Conv *c) {
+  return !(c->flags & SBD_FMP4) && c->info.dvIn == 8 && c->info.dvOut == 8 && !c->keepDv81;
+}
 static unsigned convN; /* the current one, under mu */
 HlsConvStats hls_conv_stats(void) {
   pthread_mutex_lock(&mu);
   HlsConvStats stats = conv ? conv->stats : (HlsConvStats){ 0 };
-  if (conv && conv->state > 0) {
+  if (conv) {
     Reader *r = &conv->rd;
     pthread_mutex_lock(&r->lk);
-    stats.ringMiB = r->ringSz >> 20;
-    stats.needMbps = r->needMbps;
-    stats.parallel = r->pf ? r->policy.par : 1;
-    if (r->pf && r->needMbps > 0) {
-      stats.netMbps = r->policy.mbps;
-      stats.aheadSec = rd_ahead_sec(r);
-      stats.targetSec = r->target / (125000 * r->needMbps);
-      stats.readStalls = r->stalls;
+    stats.inputError = r->inputError;
+    stats.inputHttp = r->inputHttp;
+    if (conv->state > 0) {
+      stats.ringMiB = r->ringSz >> 20;
+      stats.needMbps = r->needMbps;
+      stats.parallel = r->pf ? r->policy.par : 1;
+      if (r->pf && r->needMbps > 0) {
+        stats.netMbps = r->policy.mbps;
+        stats.aheadSec = rd_ahead_sec(r);
+        stats.targetSec = r->target / (125000 * r->needMbps);
+        stats.readStalls = r->stalls;
+      }
     }
     pthread_mutex_unlock(&r->lk);
   }
@@ -870,6 +963,7 @@ void hls_conv_start(const char *url, int audioOrd, int flags) {
   c->requested[0] = c->requested[1] = -1;
   c->ord = audioOrd;
   c->continuous = (flags & HC_CONTINUOUS) != 0;
+  c->keepDv81 = (flags & HC_KEEP_DV81) != 0;
   c->flags = (flags & HC_NOINDEX ? SBD_NOINDEX : 0) | (flags & HC_DV81 ? SBD_DV81 : 0) |
              (flags & HC_COPYAUDIO ? SBD_COPYAUDIO : 0) | (flags & HC_FMP4 ? SBD_FMP4 : 0) |
              (flags & HC_DVH1 ? SBD_DVH1 : 0) | (flags & HC_MUXED ? SBD_MUXED : 0) |
@@ -923,7 +1017,7 @@ int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *
       info->outCh = c->info.outCh;
       info->copiedAudio = c->info.copiedAudio;
       info->dvIn = c->info.dvIn;
-      info->dvOut = c->info.dvOut;
+      info->dvOut = strip_dv(c) ? 0 : c->info.dvOut;
       info->joc = c->info.joc;
       snprintf(info->acodec, sizeof info->acodec, "%s", c->info.acodec);
       snprintf(info->vcodec, sizeof info->vcodec, "%s", c->info.vcodec);
@@ -963,8 +1057,7 @@ static int chunk_out(int fd, const unsigned char *p, int n) {
 static int payload_out(int fd, int chunked, const unsigned char *p, int n) {
   return chunked ? chunk_out(fd, p, n) : send_all(fd, p, (size_t)n);
 }
-/* Dolby Vision profile 8 sent as HDR10 (the maintainer's choice for converted streams: the HDR10 base layer, no Dolby
-   Vision switch on the TV's side). The converter labels the stream in each PMT (a "DOVI" registration and the 0xB0
+/* Base-layer fallback only. The converter labels the stream in each PMT (a "DOVI" registration and the 0xB0
    configuration in the HEVC entry); those two tags become private ones the TV ignores, lengths kept, the CRC again. The
    packets go out whole (a 188-byte tail is held) */
 typedef struct {
@@ -1254,7 +1347,7 @@ static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
   {
     sbd_stats st = { 0 };
     char err[160] = "";
-    Wr w = { .fd = fd, .strip = !mp4 && c->info.dvIn == 8 && c->info.dvOut == 8, .chunked = chunked };
+    Wr w = { .fd = fd, .strip = strip_dv(c), .chunked = chunked };
     int r;
     if (!split)
       r = D->run(c->src, seg, from, fd_write, &w, &c->stop, &st, err, sizeof err);
@@ -1444,6 +1537,134 @@ static int path_id(const char *path, char route, unsigned *id) {
   *id = (unsigned)n;
   return 1;
 }
+/* A muted preview has its own short-lived address. Never share its movie index
+   or playback URL with the ordinary header proxy, even for the same file. */
+static int preview_index(NetRange *net, Preview *e, const unsigned char *first, long got, long long total) {
+  if (total < got || total > INT32_MAX || got < 8 || memcmp(first + 4, "ftyp", 4))
+    return 0;
+  long long at = 0;
+  unsigned char *extra = NULL;
+  int ok = 0;
+  const unsigned char *p = first;
+  long left = got;
+  /* Fast-start previews usually need one read. Skip a leading mdat by size,
+     and allow a single additional read for a large or trailing movie index. */
+  for (int i = 0; i < 32 && at <= total - 8; i++) {
+    if (left < 8 || (!memcmp(p + 4, "moov", 4) && preview_u32(p) > (uint32_t)left)) {
+      long long size;
+      int status;
+      if (extra || net_range_get(net, e->url, at, 512 * 1024, &extra, &left, &size, &status, 4000) != NR_OK ||
+          status != 206 || size != total || left < 8)
+        break;
+      p = extra;
+    }
+    long long len = preview_u32(p);
+    if (len < 8 || len > total - at || !memcmp(p + 4, "moof", 4))
+      break;
+    if (!memcmp(p + 4, "moov", 4)) {
+      ok = len <= left && preview_tracks(&e->index, p + 8, (size_t)len - 8, at + 8);
+      break;
+    }
+    at += len;
+    if (len >= left)
+      left = 0;
+    else {
+      p += len;
+      left -= (long)len;
+    }
+  }
+  free(extra);
+  if (ok) {
+    e->index.size = total;
+    pthread_mutex_lock(&mu);
+    ok = preview.id == e->id;
+    if (ok)
+      preview.index = e->index;
+    pthread_mutex_unlock(&mu);
+  }
+  return ok;
+}
+
+static int preview_range(const char *range, long long size, long long *start, long long *end) {
+  *start = 0;
+  *end = size - 1;
+  if (!*range)
+    return 1;
+  const char *dash = strchr(range, '-');
+  if (!dash || range[strspn(range, "0123456789-")] || strchr(dash + 1, '-'))
+    return 0;
+  if (dash == range) {
+    long long n = strtoll(dash + 1, NULL, 10);
+    *start = n < size ? size - n : 0;
+  } else {
+    *start = strtoll(range, NULL, 10);
+    if (dash[1]) {
+      long long last = strtoll(dash + 1, NULL, 10);
+      if (last < size)
+        *end = last;
+    }
+  }
+  return *start <= *end;
+}
+
+static void serve_preview(int fd, const Request *q, Preview *e) {
+  NetRange *net = net_range_new();
+  net_range_strict(net, 1);
+  unsigned char *buf = NULL;
+  long got = 0;
+  long long total = e->index.size, at, end;
+  int status = 0;
+  if (!net || (!total && (net_range_get(net, e->url, 0, 128 * 1024, &buf, &got, &total, &status, 4000) != NR_OK ||
+                          status != 206 || !preview_index(net, e, buf, got, total)))) {
+    fprintf(stderr, "[btr] audio muted: no usable MP4 index (HTTP %d), keeping artwork\n", status);
+    empty_reply(fd, q, "502 Bad Gateway");
+    goto done;
+  }
+  if (!preview_range(q->range, total, &at, &end)) {
+    empty_reply(fd, q, "416 Range Not Satisfiable");
+    goto done;
+  }
+  char hdr[320], range[96] = "";
+  if (*q->range)
+    snprintf(range, sizeof range, "Content-Range: bytes %lld-%lld/%lld\r\n", at, end, total);
+  int n = snprintf(hdr, sizeof hdr,
+                   "%s %s\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\n"
+                   "%sContent-Length: %lld\r\nConnection: close\r\n\r\n",
+                   http_version(q), *q->range ? "206 Partial Content" : "200 OK", range, end - at + 1);
+  if (!send_all(fd, hdr, (size_t)n) || q->head)
+    goto done;
+  /* Reuse the opening bytes. Later requests, including seeks into the index,
+     see the same track table and exactly the original sample offsets. */
+  if (at < got) {
+    long take = (long)(got - at < end - at + 1 ? got - at : end - at + 1);
+    preview_patch(&e->index, buf + at, at, take);
+    if (!send_all(fd, buf + at, (size_t)take))
+      goto done;
+    at += take;
+  }
+  while (at <= end) {
+    free(buf);
+    buf = NULL;
+    pthread_mutex_lock(&mu);
+    int current = preview.id == e->id;
+    pthread_mutex_unlock(&mu);
+    if (!current)
+      break;
+    long want = end - at + 1 < 512 * 1024 ? (long)(end - at + 1) : 512 * 1024;
+    long long size;
+    if (net_range_get(net, e->url, at, want, &buf, &got, &size, &status, 5000) != NR_OK || status != 206 ||
+        got != want || size != total)
+      break;
+    preview_patch(&e->index, buf, at, got);
+    if (!send_all(fd, buf, (size_t)got))
+      break;
+    at += got;
+  }
+done:
+  free(buf);
+  net_range_free(net);
+}
+
 static void serve_source(int fd, const Request *q, unsigned id) {
   Ent e;
   int found = 0;
@@ -1517,7 +1738,15 @@ static void *serve(void *a) {
       continue;
     }
 #endif
-    if (path_id(q.path, 's', &id))
+    if (path_id(q.path, 'p', &id)) {
+      pthread_mutex_lock(&mu);
+      Preview e = preview;
+      pthread_mutex_unlock(&mu);
+      if (e.id && e.id == id)
+        serve_preview(fd, &q, &e);
+      else
+        empty_reply(fd, &q, "404 Not Found");
+    } else if (path_id(q.path, 's', &id))
       serve_source(fd, &q, id);
     else
       empty_reply(fd, &q, "404 Not Found");
@@ -1598,6 +1827,21 @@ static int start(void) {
   pthread_detach(t);
   fprintf(stderr, "[hproxy] on 127.0.0.1:%d\n", port);
   return 1;
+}
+int hproxy_muted_preview(const char *url, char *out, size_t cap) {
+  if (!url || !*url || strlen(url) >= sizeof preview.url || !start())
+    return 0;
+  pthread_mutex_lock(&mu);
+  preview = (Preview){ .id = nextId++ };
+  snprintf(preview.url, sizeof preview.url, "%s", url);
+  int n = snprintf(out, cap, "http://127.0.0.1:%d/p/%u/preview.mp4", port, preview.id);
+  pthread_mutex_unlock(&mu);
+  return n > 0 && (size_t)n < cap;
+}
+void hproxy_stop_preview(void) {
+  pthread_mutex_lock(&mu);
+  preview = (Preview){ 0 };
+  pthread_mutex_unlock(&mu);
 }
 int hproxy_url(const char *url, const char *req, const char *resp, char *out, size_t cap) {
   if (!start()) {
