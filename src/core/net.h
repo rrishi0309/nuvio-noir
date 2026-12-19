@@ -110,7 +110,7 @@ int net_pipe_sync(const char *url, const char *headers, const char *byteRange, i
 /* Ranged reads on one kept-alive connection (worker threads only: it blocks). net_range_get reads
    [start, start+len) into *out (malloc'd, *got bytes; a short read returns what came) and the file's
    total size (-1 unknown). Returns NR_OK or why it failed. */
-enum { NR_OK = 0, NR_NORANGE, NR_HTTP, NR_BUSY, NR_TIMEOUT, NR_NET, NR_MOVED };
+enum { NR_OK = 0, NR_NORANGE, NR_HTTP, NR_BUSY, NR_TIMEOUT, NR_NET, NR_MOVED, NR_CHANGED };
 typedef struct NetRange NetRange;
 NetRange *net_range_new(void);
 int net_range_get(NetRange *r, const char *url, long long start, long len, unsigned char **out, long *got,
@@ -118,9 +118,11 @@ int net_range_get(NetRange *r, const char *url, long long start, long len, unsig
 void net_range_free(NetRange *r);
 /* Redirects are followed by default. Off (a link already resolved): a 3xx returns NR_MOVED, its Location in
    net_range_location. net_range_url: the address the last good read came from, redirects followed. net_range_why:
-   the last failure's curl and HTTP codes (hosts only). net_range_conns: connections opened over the handle's reads.
-   net_range_info: once, the libcurl and receive buffer in use, to the log. */
+   numeric diagnostics for the last transfer, without addresses. net_range_conns: connections opened over the handle's
+   reads. net_range_info: once, the libcurl and receive buffer in use, to the log. */
 void net_range_follow(NetRange *r, int on);
+/* One request only. Open a new connection and ask caches to revalidate a potentially stale redirect. */
+void net_range_refresh(NetRange *r);
 /* Strict (off by default): a read succeeds only as a 206 whose Content-Range starts where asked and ends where asked
    (or at the file's end), with every byte of it; anything else is NR_NORANGE. For a read whose bytes are trusted as an
    exact place in the file (mkvsubs' second SeekHead) */

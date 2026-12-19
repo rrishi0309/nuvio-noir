@@ -24,12 +24,12 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.6.3
+## What’s new in 0.6.4
 
-- **Find more Atmos sources.** Press Red in Sources for **Atmos in file** when the addon lists Atmos tracks that your current setup might not play in Atmos.
-- **Watch more of the episode before the prompt.** An estimated **Next Episode** prompt waits until the final 15 seconds. When Noir knows where the credits start, it uses that time.
-- **Hear the original language on more shows.** **Force original language** can look up anime and other addon titles when the addon supplies an IMDb ID.
-- **Subtitle and playback updates.** Noir ships updated subtitle font libraries, checks the video before signalling Dolby Vision 8.1 on fallback, reuses local connections for converted segments and avoids re-downloading unneeded torrent pieces. [Release notes](docs/releases/0.6.3.md)
+- **Atmos in your chosen language.** Auto prefers a playable Atmos track in the same language, even if LG lists tracks in a different order or reports the Atmos track just after playback starts.
+- **Dolby Vision 8.1 on LG.** If a verified Dolby Vision 8.1 file starts in HDR10, Auto can try one alternate route at the same position. Supported 8.1 files can also retain Dolby Vision during DTS-to-AC-3 conversion.
+- **Steadier converted streams.** Noir can recover when a redirected download is interrupted. **Stats for nerds** shows the download rate, estimated demand and converter read-ahead.
+- **Muted previews.** LG gets video-only MP4 clips when browsing with preview volume set to **Muted**. [Release notes](docs/releases/0.6.4.md)
 
 ## Phone setup and playback
 

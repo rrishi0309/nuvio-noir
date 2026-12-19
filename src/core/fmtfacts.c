@@ -24,6 +24,9 @@ FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
     noConverter = !hls_conv_available();
   in.noConverter = noConverter;
   const char *route = store_get("dvRoute", "auto");
+  in.baseOnly81 =
+      !strcmp(route, "direct") ||
+      (!strcmp(route, "auto") && (best_dv_prefer() || best_learned("hlsHevcOk") == 0 || best_learned("dv81Hls") == 0));
   in.keepDv7 = in.noConverter || !strcmp(route, "direct") || (!strcmp(route, "auto") &&
                (best_dv_prefer() || !strcmp(store_get("dv7Convert", "true"), "false")));
   in.forceDvRestream = !in.noConverter && strcmp(route, "auto") && strcmp(route, "direct");
@@ -78,7 +81,7 @@ static int extension(const char *s, const char *ext, int url) {
   return n >= e && !strncasecmp(s + n - e, ext, e);
 }
 static FmtRoute route_of(const Stream *s, const FmtFactsInput *in, const char *label, int dv, const char *profile,
-                         int converting) {
+                         int converting, int compat) {
   if (!s->url[0])
     return FMT_ROUTE_AUTO;
   if (extension(s->url, ".m3u8", 1))
@@ -90,6 +93,8 @@ static FmtRoute route_of(const Stream *s, const FmtFactsInput *in, const char *l
     return FMT_ROUTE_DIRECT;
   int mkv = extension(s->filename, ".mkv", 0) || extension(s->url, ".mkv", 1) || word_at(label, "mkv");
   if (dv && mkv) {
+    if (in->forceDvRestream && (!strcmp(profile, "8.1") || (!strcmp(profile, "8") && compat == 1)))
+      return FMT_ROUTE_LOCAL;
     if (in->nativeDvMkv && (*profile == '5' || *profile == '8'))
       return FMT_ROUTE_DIRECT;
     return *profile == '5' && !in->noConverter ? FMT_ROUTE_LOCAL : FMT_ROUTE_AUTO;
@@ -128,7 +133,8 @@ const char *fmtfacts_tv_range(const char *hdr) {
     return "HDR10";
   return hdr;
 }
-static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const char *prof, FmtRoute route) {
+static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const char *prof, FmtRoute route,
+                   int converting, int compat) {
   int dv = !strncmp(hdr, "DV", 2), p7 = !strcmp(prof, "7");
   const char *base = strstr(hdr, "HDR10");
   char name[16];
@@ -155,8 +161,16 @@ static int picture(FmtChip *c, const FmtFactsInput *in, const char *hdr, const c
       else
         chip(c, FMT_UNKNOWN, name, NULL);
     } else if (route == FMT_ROUTE_LOCAL) {
+      /* AC-3 conversion always uses TS. A successful fMP4 with copied
+         sound doesn't establish that the same picture works here. */
+      int p81 = !strcmp(prof, "8.1") || (!strcmp(prof, "8") && compat == 1);
       int seen = picture_lesson(in, !strcmp(prof, "5"));
-      if (seen == 0 && (p7 || base))
+      if (converting) {
+        seen = !strcmp(prof, "5") ? lesson(in, "dv5Hls") : p7 || p81 ? lesson(in, "dv81Hls") : -1;
+        if ((p81 && in->baseOnly81) || (p7 && in->keepDv7))
+          seen = 0;
+      }
+      if (seen == 0 && (p7 || base || p81))
         chip(c, FMT_FALLBACK, p7 ? "DV 7" : "DV", "HDR10");
       else if (seen == 1 && p7) {
         chip(c, FMT_FALLBACK, "DV 7", "8.1");
@@ -413,11 +427,11 @@ static FmtRoute source_route(const Stream *s, const StreamFormat *fmt, const Fmt
   int localAudio = convert && !namedCompanion && !fmt->otherAudio && !in->noConverter &&
                    *s->url && !extension(s->url, ".m3u8", 1);
   FmtRoute route = in->route == FMT_ROUTE_AUTO
-                       ? route_of(s, in, label, dv, prof, localAudio)
+                       ? route_of(s, in, label, dv, prof, localAudio, fmt->dvCompat)
                        : in->route;
-  if (!in->observed && !strcmp(prof, "7") && codec == SOUND_TRUEHD && receiver)
+  if (!in->observed && (!strcmp(prof, "7") || *prof == '8') && codec == SOUND_TRUEHD && receiver)
     route = FMT_ROUTE_DIRECT;
-  out->dvHere = picture(&out->range, in, hdr, prof, route);
+  out->dvHere = picture(&out->range, in, hdr, prof, route, localAudio, fmt->dvCompat);
   FmtFactsInput prediction = *in;
   if (!prediction.observed && route == FMT_ROUTE_LOCAL) {
     prediction.immersive = atmos_lesson(in, prof);

@@ -9,7 +9,7 @@ common=(-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -DSB_STATIC_CURL=1 -DSB_GL_
 "$cc" "${common[@]}" -w -c third_party/cjson/cJSON.c -o "$tmp/cJSON.o"
 net=(src/core/net.c src/core/url.c "$tmp/cJSON.o")
 "$cc" "${common[@]}" $(sdl2-config --cflags) $(curl-config --cflags) \
-  tests/net/redirect_test.c "${net[@]}" $(curl-config --libs) -pthread -lm -o "$tmp/redirect"
+  -include src/platform/desktop/target.h tests/net/redirect_test.c "${net[@]}" $(curl-config --libs) -pthread -lm -ldl -o "$tmp/redirect"
 python3 tests/net/redirect_test.py "$tmp/redirect"
 python3 tools/sbkeys.py /dev/null "$tmp/sbkeys.h"
 for name in sha256 aes sbcrypto; do

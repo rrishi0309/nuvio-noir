@@ -28,13 +28,42 @@ setup. Press Red for **Atmos in file** if you also want to see files whose
 addon lists Atmos on a track that may need conversion or may be in another
 language. The **Audio** menu shows what webOS reports for the active track.
 
+With **Auto audio track** on, Noir prefers playable Atmos in the language
+you chose. For example, if English has both AC-3 and DD+ Atmos, it picks
+DD+ Atmos on FlexConnect. If only French has Atmos, it keeps English.
+When LG identifies a better track during the first ten seconds, Noir can
+switch once. Choosing a track yourself ends that automatic check.
+
 ## Checking the Dolby Vision 8.1 fallback
+
+The C6 supports [HDR10 and Dolby Vision](https://www.lg.com/us/tvs/lg-oled65c6pua-oled-4k-tv).
+A profile 8.1 movie carries Dolby metadata alongside an HDR10 base picture.
+Leave **Dolby Vision** and **Dolby Vision route** on **Auto**. If the TV
+reports HDR10 at startup, Noir checks one alternate route while the movie
+keeps playing. It needs an indexed 8.1 MKV and a soundtrack it can copy
+(DD+, AC-3 or AAC). A successful check can cause a brief reload at the
+same spot. If the TV still reports HDR10, Noir returns to the original file.
+
+**Direct file** disables the check. Auto also skips it during Watch Together,
+with TV-rendered subtitles, after a seek, or when you prefer HDR10. **Prefer
+Atmos** keeps DD+ on the direct route. A movie with only HDR10 stays HDR10.
 
 Compare a known profile 8.1 file with an SDR file labelled as 8.1 and a file
 missing its Dolby metadata. When the converter tries 8.1 signalling on a
 fallback, only the valid 8.1 video should receive it. Check the selected route
 in Stats and the Dolby Vision badge on the TV. Use a profile 5 file as a
 separate comparison because it has its own routing.
+
+For a single-layer 8.1 file with DTS, check the picture again after the audio
+switches to AC-3. Auto can keep valid Dolby Vision metadata in the local TS
+stream. If the TV refuses the picture before playback starts, Noir tries the
+base picture once. The AC-3 track carries no Atmos.
+
+In **Share logs**, follow the same source number from `[dv] input` through
+`[dv] output` and `[dv] display`. These show what the file contains, what
+Noir sent and what the TV reported. If the video stops, look for `[dts] range`.
+An HTTP 302 means the server redirected a request. Check the redirect count,
+the curl result and whether the next read recovered before blaming the codec.
 
 ## One evening on the TV
 

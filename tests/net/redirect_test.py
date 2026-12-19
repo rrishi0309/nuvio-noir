@@ -7,6 +7,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 seen = []
 servers = []
+reads = []
+
+def box(kind, data):
+    return (len(data) + 8).to_bytes(4, "big") + kind + data
+
+
+def track(kind):
+    return box(b"trak", box(b"mdia", box(b"hdlr", bytes(8) + kind)))
+
+
+header = box(b"ftyp", b"isom")
+movie = box(b"moov", track(b"vide") + track(b"soun"))
+previews = {
+    "/preview": header + movie + box(b"mdat", bytes(150000)),
+    "/fragment": header + box(b"moov", track(b"vide") + box(b"mvex", b"")),
+    "/damaged": header + movie[:-3],
+    "/audio": header + box(b"moov", track(b"soun")),
+}
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -19,6 +38,44 @@ class Handler(BaseHTTPRequestHandler):
         origin = servers.index(self.server)
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         present = tuple(self.headers.get(k) is not None for k in ("Authorization", "Cookie", "X-Addon"))
+        if self.path in previews:
+            data = previews[self.path]
+            span = self.headers["Range"]
+            start, end = map(int, span[6:].split("-"))
+            end = min(end, len(data) - 1)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            self.wfile.write(data[start:end + 1])
+            return
+        if self.path.startswith("/missing"):
+            self.send_response(302)
+            self.end_headers()
+            return
+        if self.path.startswith(("/range", "/old", "/new", "/wrong-", "/loop")):
+            part = self.headers["Range"]
+            refresh = self.headers.get("Cache-Control") == "no-cache"
+            reads.append((self.path, part, refresh))
+            if self.path.startswith("/loop") or (self.path == "/old" and part != "bytes=0-63") or origin == 0:
+                self.send_response(302)
+                if self.path.startswith("/loop"):
+                    self.send_header("Location", self.path)
+                elif self.path == "/old":
+                    self.send_header("Location", "/do-not-follow")
+                elif part == "bytes=0-63":
+                    path = ("/new" if refresh else "/old") if self.path == "/range" else self.path
+                    self.send_header("Location", f"http://localhost:{servers[1].server_port}{path}")
+                self.end_headers()
+                return
+            size = 90000000001 if self.path == "/wrong-size" else 90000000000
+            data = b"X" if self.path == "/wrong-prefix" else b"H" if part == "bytes=0-63" else b"V"
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {part[6:]}/{size}")
+            self.send_header("Content-Length", "64")
+            self.end_headers()
+            self.wfile.write(data * 64)
+            return
         seen.append((origin, self.path, self.command, present, self.headers.get("Range"), bool(body)))
         urls = [f"http://127.0.0.1:{server.server_port}" for server in servers]
         redirect = {
@@ -56,4 +113,11 @@ for offset, byte_range in ((2, None), (6, "bytes=0-1")):
         (0, "/return", "GET", stripped, byte_range, False),
     ], seen
 assert len(seen) == 10, seen
+opening, late = "bytes=0-63", "bytes=74368048960-74368049023"
+assert reads[:7] == [("/range", opening, False), ("/old", opening, False), ("/old", late, False),
+                     ("/range", late, True), ("/range", opening, True), ("/new", opening, True),
+                     ("/new", late, False)], reads
+assert len(reads) == 7 + 2 * 3 + 6, reads
+print("Converted video resumed at the original offset. Wrong files and redirect loops rejected")
+print("Muted loopback reads across seek offsets, stale links and invalid indexes passed")
 print("Account redirects refused and addon headers stayed on their origin")

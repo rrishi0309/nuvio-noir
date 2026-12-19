@@ -59,11 +59,11 @@ address. Press Control-C to end recording.
 
 ## Reading a playback report
 
-For a one-off report, use **Settings → About → Share logs**. The first section keeps up to 24 playback events from the current session and the latest interface timing sample. The usual 400 app lines follow. Timestamps use UTC.
+For a one-off report, use **Settings → About → Share logs**. The first section keeps up to 48 playback events from the current session and the latest interface timing sample. The usual 400 app lines follow. Timestamps use UTC.
 
 - **Sound.** Look for `[sound]` before and after switching speakers. A new revision clears the previous Atmos result. If LG only reports `tv_speaker`, the log can’t tell which physical speakers were active. A missing immersive report means the TV hasn’t confirmed the format.
 - **Startup and seeking.** First picture time includes source selection. A seek is confirmed when the player’s clock reaches the requested place within tolerance. A ten-second timeout means the clock never confirmed in time. These numbers cannot tell you when sound reached a speaker.
-- **Buffering.** `[playback]` counts interruptions after playback begins. Startup, pauses and seeking are excluded. `[dts] input` shows the converter’s measured and estimated required rates, read-ahead and waits of at least 250 ms. A read wait can occur while the TV still has plenty to play.
+- **Buffering.** `[playback]` counts interruptions after playback begins. Startup, pauses and seeking are excluded. The first `ahead` value is what the player has buffered. On converted streams, `converter input` shows the recent download rate, the estimated rate the file needs and how much data is waiting for the converter. Stats for nerds shows the same figures. A read wait in `[dts] input` can occur while the TV still has plenty to play.
 - **Rendering.** `[frame]` shows the 99th percentile and maximum time for interface work, plus the slowest screen. GPU times are sampled only when supported. They measure the interface. Starfish frame counts appear separately when firmware supplies them.
 
 The watcher also writes these measurements to `summary.md` when available. A source number groups events from one playback attempt without including the file URL.

@@ -8,6 +8,10 @@
 /* the local address for url with reqHdrs / respHdrs ("Name: value" lines); 0 when the proxy cannot start (then url) */
 int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char *out, size_t cap);
 
+/* LG muted browsing only. Failure must leave the artwork up, never play the original with sound. */
+int hproxy_muted_preview(const char *url, char *out, size_t cap);
+void hproxy_stop_preview(void);
+
 /* A file whose only sound the TV can't decode, or whose picture is Dolby Vision profile 7, converted on this device
    (libsbdts: video copied, a profile 7 picture as 8.1, the sound as Dolby Digital or as it is) and served as local HLS:
    /h/<id>/index.m3u8 and /h/<id>/<n>.ts, or, for a file without a keyframe index, one stream
@@ -25,6 +29,7 @@ typedef struct {
   double netMbps, needMbps, aheadSec, targetSec;
   int parallel, ringMiB;
   unsigned readStalls; /* demuxer waits of at least 250 ms */
+  int inputError, inputHttp; /* outstanding range failure, cleared by a successful read */
 } HlsConvStats;
 enum {
   HC_NOINDEX = 1,
@@ -37,7 +42,8 @@ enum {
   HC_SUPPLEMENTAL = 128,
   HC_AUTOAUDIO = 256,
   HC_CONVERT_DTS = 512,
-  HC_CONVERT_TRUEHD = 1024
+  HC_CONVERT_TRUEHD = 1024,
+  HC_KEEP_DV81 = 2048 /* allow the converter's validated 8.1 signal through the TS proxy */
 }; /* the file is known to have no Cues; profile 7 as 8.1; the audio track as it is; one stream all.ts?t= even with an
       index (#81: the remux for MKVs LG's player cannot seek in; no HLS, so no HEVC-in-HLS question) */
 #if SB_HAS_DTS
