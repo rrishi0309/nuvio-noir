@@ -4,6 +4,7 @@
 #include "core/stremio.h"
 #include "core/streamid.h"
 #include "core/bgtrailer.h"
+#include "core/audiolang.h"
 #include "core/app.h"
 #include <strings.h>
 #include "core/net.h"
@@ -1572,7 +1573,7 @@ void sb_fmt_runtime(int mn, char *out, size_t cap) {
 typedef struct {
   char key[96];
   cJSON *meta;
-  unsigned use, rev;
+  unsigned use, rev, scope;
   double at; /* app_now() when the list came, less its age on disk when it came from there */
 } MetaEnt;
 static MetaEnt metaMem[40];
@@ -1581,7 +1582,8 @@ static int meta_slot(const char *type, const char *id) {
   char k[96];
   snprintf(k, sizeof k, "%s_%s", type, id);
   for (int i = 0; i < 40; i++)
-    if (metaMem[i].meta && !strcmp(metaMem[i].key, k)) {
+    if (metaMem[i].meta && !strcmp(metaMem[i].key, k) &&
+        (!metaMem[i].scope || metaMem[i].scope == store_stream_scope())) {
       metaMem[i].use = ++metaUse;
       return i;
     }
@@ -1600,8 +1602,17 @@ static double meta_age(const char *type, const char *id) {
   int i = meta_slot(type, id);
   return i >= 0 ? app_now() - metaMem[i].at : 0;
 }
-static void meta_put(const char *k, cJSON *m, double age) {
+static void meta_language(const char *id, cJSON *m) {
+  if (!audiolang_uses_alias(id))
+    return;
+  const char *imdb = js_str(m, "imdb_id", "");
+  audiolang_alias(id, imdb);
+  audiolang_alias(js_str(m, "id", ""), imdb);
+}
+
+static void meta_put(const char *k, const char *id, cJSON *m, double age, unsigned scope) {
   metaVer++;
+  meta_language(id, m);
   int slot = 0, same = -1;
   unsigned old = 0xffffffffu;
   for (int i = 0; i < 40; i++) {
@@ -1628,15 +1639,17 @@ static void meta_put(const char *k, cJSON *m, double age) {
   metaMem[slot].meta = m;
   metaMem[slot].use = ++metaUse;
   metaMem[slot].rev = metaVer;
+  metaMem[slot].scope = scope;
   metaMem[slot].at = app_now() - age;
 }
 #define META_BASES 8
 #define META_PREFETCH_MAX (16u * 1024 * 1024 - 1)
 typedef struct {
-  char type[16], id[64], key[96];
+  char type[16], id[64], key[96], cacheKey[256];
   void (*cb)(cJSON *, void *);
   void *ud;
   int fresh, prefetch;
+  unsigned scope;
   char bases[META_BASES][ADDON_URL_MAX];
   int nb, bi;
 } MetaReq;
@@ -1648,6 +1661,10 @@ static void meta_done(MetaReq *r, cJSON *m) {
 }
 static void on_meta(int st, const unsigned char *b, size_t n, void *ud) {
   MetaReq *r = ud;
+  if (r->scope && r->scope != store_stream_scope()) {
+    meta_done(r, NULL);
+    return;
+  }
   cJSON *j = st == 200 ? net_json(b) : NULL;
   cJSON *m = j ? cJSON_DetachItemFromObjectCaseSensitive(j, "meta") : NULL;
   net_json_free(j);
@@ -1656,13 +1673,15 @@ static void on_meta(int st, const unsigned char *b, size_t n, void *ud) {
     meta_try(r);
     return;
   }
-  char ck[128];
-  snprintf(ck, sizeof ck, "meta:%s", r->key);
-  cache_write(ck, b, n); /* the answer as it came ({"meta":...}): printing a series' tree again took a frame */
-  meta_put(r->key, m, 0);
+  cache_write(r->cacheKey, b, n); /* the answer as it came ({"meta":...}): printing a series' tree again took a frame */
+  meta_put(r->key, r->id, m, 0, r->scope);
   meta_done(r, m);
 }
 static void meta_try(MetaReq *r) {
+  if (r->scope && r->scope != store_stream_scope()) {
+    meta_done(r, NULL);
+    return;
+  }
   if (r->bi >= r->nb) {
     meta_done(r, r->prefetch ? sb_meta_cached(r->type, r->id) : NULL);
     return;
@@ -1681,6 +1700,10 @@ static void meta_go(MetaReq *r) {
 }
 static void on_meta_disk(int st, const unsigned char *b, size_t n, void *ud) {
   MetaReq *r = ud;
+  if (r->scope && r->scope != store_stream_scope()) {
+    meta_done(r, NULL);
+    return;
+  }
   (void)n;
   cJSON *c = st == 200 ? net_json(b) : NULL;
   AddonCache h;
@@ -1691,9 +1714,8 @@ static void on_meta_disk(int st, const unsigned char *b, size_t n, void *ud) {
     c = m;
   } /* written as the answer came */
   if (h.maxAge > 0 && cJSON_IsObject(c)) {
-    char ck[128], cp[1200];
-    snprintf(ck, sizeof ck, "meta:%s", r->key);
-    if (r->prefetch ? cache_known(ck, h.maxAge) : cache_file(ck, h.maxAge, cp, sizeof cp))
+    char cp[1200];
+    if (r->prefetch ? cache_known(r->cacheKey, h.maxAge) : cache_file(r->cacheKey, h.maxAge, cp, sizeof cp))
       r->nb = 0;
   } /* younger than the addon's cacheMaxAge: no request */
   cJSON *m = sb_meta_cached(r->type, r->id); /* asked again meanwhile and answered from the addons */
@@ -1703,9 +1725,7 @@ static void on_meta_disk(int st, const unsigned char *b, size_t n, void *ud) {
     if (!r->prefetch)
       r->cb(m, r->ud);
   } else if (cJSON_IsObject(c)) {
-    char ck[128];
-    snprintf(ck, sizeof ck, "meta:%s", r->key);
-    meta_put(r->key, c, cache_known(ck, META_REFRESH_S) ? 0 : META_REFRESH_S);
+    meta_put(r->key, r->id, c, cache_known(r->cacheKey, META_REFRESH_S) ? 0 : META_REFRESH_S, r->scope);
     r->fresh = 1;
     if (!r->prefetch)
       r->cb(c, r->ud);
@@ -1718,6 +1738,7 @@ static void on_meta_disk(int st, const unsigned char *b, size_t n, void *ud) {
 static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void *), void *ud, int prefetch) {
   cJSON *m = sb_meta_cached(type, id);
   if (m && (!prefetch || meta_age(type, id) < META_REFRESH_S)) {
+    meta_language(id, m);
     cb(m, ud);
     return;
   }
@@ -1729,6 +1750,17 @@ static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void 
   copy_str(r->type, sizeof r->type, type);
   copy_str(r->id, sizeof r->id, id);
   snprintf(r->key, sizeof r->key, "%s_%s", type, id);
+  /* Custom addon IDs can name different titles in different profiles. */
+  if (audiolang_uses_alias(id)) {
+    char profile[128];
+    if (acct_is_nuvio())
+      nv_scope(nv_profile_current(), profile, sizeof profile);
+    else
+      sp_scope(sp_current(), profile, sizeof profile);
+    r->scope = store_stream_scope();
+    snprintf(r->cacheKey, sizeof r->cacheKey, "addon-meta:%s:%s", profile, r->key);
+  } else
+    snprintf(r->cacheKey, sizeof r->cacheKey, "meta:%s", r->key);
   r->cb = cb;
   r->ud = ud;
   r->prefetch = prefetch;
@@ -1748,9 +1780,8 @@ static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void 
     copy_str(r->bases[r->nb++], sizeof r->bases[0], CINEMETA);
   /* a disk copy under 12 h old shows first (read and parsed on the file thread: a series' copy is a tree of hundreds of
      episodes), then the addons are asked anyway so the next visit is current */
-  char ck[128], cp[1200];
-  snprintf(ck, sizeof ck, "meta:%s", r->key);
-  if (!m && (!prefetch || cache_known(ck, 43200)) && cache_file(ck, 43200, cp, sizeof cp) &&
+  char cp[1200];
+  if (!m && (!prefetch || cache_known(r->cacheKey, 43200)) && cache_file(r->cacheKey, 43200, cp, sizeof cp) &&
       net_file(cp, on_meta_disk, r))
     return;
   meta_go(r);
@@ -3613,6 +3644,26 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   copy_str(out->videoTrack, sizeof out->videoTrack, js_str(s, "videoTrack", ""));
   copy_str(out->audioTrack, sizeof out->audioTrack, js_str(s, "audioTrack", ""));
   copy_str(out->companionTrack, sizeof out->companionTrack, js_str(s, "companionTrack", ""));
+  out->hasAtmosTrack = js_bool(s, "hasAtmosTrack", 0);
+  StreamAudioHints *audio = &out->audioHints;
+  audio->incomplete = js_bool(s, "audioHintsIncomplete", 0);
+  const cJSON *track;
+  cJSON_ArrayForEach(track, js_arr(s, "audioHints")) {
+    if (audio->count >= STREAM_AUDIO_MAX || !cJSON_IsObject(track)) {
+      audio->incomplete = 1;
+      break;
+    }
+    StreamAudioTrack *t = &audio->tracks[audio->count++];
+    copy_str(t->label, sizeof t->label, js_str(track, "label", ""));
+    const char *lang = js_str(track, "lang", "");
+    if (strlen(lang) < sizeof t->lang)
+      copy_str(t->lang, sizeof t->lang, lang);
+    double flags = js_num(track, "flags", 0), channels = js_num(track, "channels", 0);
+    if (flags >= 0 && flags <= (STREAM_AUDIO_DEFAULT | STREAM_AUDIO_SELECTED | STREAM_AUDIO_EXTRA))
+      t->flags = (unsigned char)flags;
+    if (channels >= 1 && channels <= 32)
+      t->channels = (unsigned char)channels;
+  }
   out->size = sane_size(js_num(s, "size", 0));
   copy_str(out->editionLabel, sizeof out->editionLabel, js_str(s, "editionLabel", ""));
   double day = js_num(s, "uploadDay", 0);
@@ -3654,6 +3705,28 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
     cJSON_AddStringToObject(o, "audioTrack", s->audioTrack);
   if (s->companionTrack[0])
     cJSON_AddStringToObject(o, "companionTrack", s->companionTrack);
+  if (s->hasAtmosTrack)
+    cJSON_AddBoolToObject(o, "hasAtmosTrack", 1);
+  if (s->audioHints.incomplete)
+    cJSON_AddBoolToObject(o, "audioHintsIncomplete", 1);
+  if (s->audioHints.count) {
+    cJSON *tracks = cJSON_AddArrayToObject(o, "audioHints");
+    for (int i = 0; i < s->audioHints.count; i++) {
+      const StreamAudioTrack *t = &s->audioHints.tracks[i];
+      cJSON *track = cJSON_CreateObject();
+      if (!track || !cJSON_AddItemToArray(tracks, track)) {
+        cJSON_Delete(track);
+        break;
+      }
+      cJSON_AddStringToObject(track, "label", t->label);
+      if (t->lang[0])
+        cJSON_AddStringToObject(track, "lang", t->lang);
+      if (t->flags)
+        cJSON_AddNumberToObject(track, "flags", t->flags);
+      if (t->channels)
+        cJSON_AddNumberToObject(track, "channels", t->channels);
+    }
+  }
   if (s->size > 0)
     cJSON_AddNumberToObject(o, "size", s->size);
   if (s->editionLabel[0])
@@ -3698,7 +3771,27 @@ static void resume_refresh(const char *vid, const StreamGroup *g) {
     store_set_node("streams", all);
   }
 }
-/* Bound the display list without losing editions buried underneath a long run of ordinary encodes.
+/* Keep evidence for both Dolby codecs before the picker evaluates the selected output. */
+static unsigned display_tags(const Stream *s, unsigned seen) {
+  enum { ATMOS = 1u << EDITION_COUNT, DD_ATMOS = ATMOS << 1, DV_DD_ATMOS = ATMOS << 2,
+         TRUEHD_ATMOS = ATMOS << 3, COMPLETE = DV_DD_ATMOS | TRUEHD_ATMOS };
+  unsigned tags = best_edition(s);
+  if (!*s->url || (seen & COMPLETE) == COMPLETE)
+    return tags;
+  StreamFormat fmt;
+  best_stream_format(s, &fmt);
+  if (fmt.fileAtmos)
+    tags |= ATMOS;
+  if (!strncmp(fmt.audio, "TrueHD Atmos", 12))
+    tags |= TRUEHD_ATMOS;
+  if (!strncmp(fmt.audio, "EAC3 Atmos", 10) || !strncmp(fmt.companion, "EAC3 Atmos", 10)) {
+    tags |= DD_ATMOS;
+    if (!strncmp(fmt.hdr, "DV", 2))
+      tags |= DV_DD_ATMOS;
+  }
+  return tags;
+}
+/* Bound the display list without losing editions or Atmos tracks buried under ordinary encodes.
    Reserve at most eight tail slots, keeping the provider's first 32 playable results intact. */
 static int display_streams(const cJSON *arr, const char *addon, Stream *items, int cap, int subs, int filtered,
                            int original) {
@@ -3715,7 +3808,7 @@ static int display_streams(const cJSON *arr, const char *addon, Stream *items, i
         best_order_load(&order);
         preferred = best_edition_mask(&order);
         for (int i = 0; i < cap; i++) {
-          unsigned tags = best_edition(&items[i]);
+          unsigned tags = display_tags(&items[i], seen);
           if (!tags || best_stream_cache(&items[i], NULL, 0) == STREAM_CACHE_PENDING)
             continue;
           if (i >= 32 && (tags & ~seen))
@@ -3731,10 +3824,10 @@ static int display_streams(const cJSON *arr, const char *addon, Stream *items, i
       n++;
       continue;
     }
-    unsigned tags = best_edition(s);
+    unsigned tags = display_tags(s, seen);
     if (!(tags & ~seen) || best_stream_cache(s, NULL, 0) == STREAM_CACHE_PENDING)
       continue;
-    /* Reserve one row per new edition. A late preferred cut can displace a non-preferred one. */
+    /* Reserve one row per new format or edition. A preferred cut can displace a non-preferred one. */
     int slot = cap - 1;
     while (slot >= 32 && (protected & (1u << (slot - 32))))
       slot--;
@@ -4060,6 +4153,7 @@ void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const
   const Stream *picks[PREFETCH_STREAMS];
   Stream best[PREFETCH_STREAMS];
   FmtFactsInput in = fmtfacts_setup(durMin, langs->pri);
+  in.audioFallback = langs->fb;
   int n = 0;
   Stream *items = calloc(40, sizeof *items);
   if (!items)

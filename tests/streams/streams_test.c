@@ -6,9 +6,13 @@
 /* Run the TV sheet's key and pointer handlers without a display or a library. */
 #define SB_STREAMS_TEST 1
 static int converted;
+static int observedLive, observedImmersive = -1;
+static const char *observedHdr;
 void player_source_playback(FmtFactsInput *in) {
   if (converted)
     fmtfacts_set_playback(in, FMT_ROUTE_LOCAL, 0, "HDR10", "AC3 5.1");
+  else if (observedLive)
+    fmtfacts_set_playback(in, FMT_ROUTE_DIRECT, observedImmersive, observedHdr, NULL);
 }
 static int watched;
 #define lib_toggle_watched(it, videos) ((void)(it), watched++)
@@ -19,14 +23,21 @@ static int watched;
 #undef lib_toggle_watched
 
 Screen *app_overlay;
+unsigned anim_moves;
+static int okDown;
 void app_play(const Stream *s, const char *type, const char *id, const char *vid, int start) { abort(); }
 void app_play_auto(const Stream *s, const char *type, const char *id, const char *vid, int start) { abort(); }
 Uint32 SDL_GetTicks(void) { return 0; }
 int app_rtl(void) { return 0; }
+int app_ptr_hold(void) { return 0; }
+int app_ok_down(void) { return okDown; }
+float app_hold_k(double since) { return 0; }
 void app_refresh_boards(void) {}
 void app_occluder_drop(void) {}
 void nudge_start(Nudge *n, int k) {}
+void nudge_tick(Nudge *n, float dt) {}
 void sglass_bake(SGlass *g, float x, float y, float w, float h) {}
+void sglass_tick(SGlass *g, float dt) {}
 void audiolang_prefetch(const char *type, const char *id) {}
 static BestLangs wanted;
 static int originalOrder;
@@ -50,7 +61,7 @@ int best_dur(const cJSON *meta, const char *type) { return 45; }
 int best_runtime(const cJSON *meta) { return 45; }
 FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
   return (FmtFactsInput){ .caps = best_caps(), .durMin = durMin, .pass = passthrough, .noAtmos = noAtmos,
-                          .mbps = measuredMbps };
+                          .mbps = measuredMbps, .audioLang = audioLang, .immersive = -1 };
 }
 
 static cJSON *fixtureAddons;
@@ -61,7 +72,7 @@ static struct {
   NetCb cb;
   void *ud;
   int timeout, bg, cancelled;
-} wire[64];
+} wire[128];
 
 double app_now(void) { return now; }
 const char *nv_user_key(void) { return "fixture"; }
@@ -228,6 +239,31 @@ static void stream_inputs(void) {
   best_stream_format(&dv, &fmt);
   assert(fmt.dvProfile == 8 && !fmt.dvLevel && fmt.dvCompat == -1);
   cJSON_Delete(fields);
+  /* AIOStreams' parsedFile lists file-wide tags in preference order. Their
+     positions don't identify an Atmos track or its language. */
+  fields = cJSON_Parse("{\"streamData\":{\"parsedFile\":{\"audioTags\":[\"DD+\",\"TrueHD\",\"Atmos\"],"
+                       "\"audioChannels\":[\"5.1\",\"7.1\"]}},\"filename\":\"Film.DDP5.1.mkv\"}");
+  Stream tags = { 0 };
+  addon_stream_labels(fields, &tags);
+  best_stream_format(&tags, &fmt);
+  assert(fmt.fileAtmos && !strcmp(fmt.audio, "EAC3 5.1"));
+  cJSON_AddItemToObject(fields, "behaviorHints", cJSON_Parse("{\"audio\":{\"codec\":\"DD+\",\"atmos\":false}}"));
+  addon_stream_labels(fields, &tags);
+  best_stream_format(&tags, &fmt);
+  assert(!fmt.fileAtmos);
+  cJSON_Delete(fields);
+  fields = cJSON_Parse("{\"streamData\":{\"audio\":{\"atmos\":true,\"channels\":6}}}");
+  addon_stream_labels(fields, &tags);
+  best_stream_format(&tags, &fmt);
+  assert(fmt.fileAtmos && !*fmt.audio);
+  cJSON_Delete(fields);
+  fields = cJSON_Parse("{\"behaviorHints\":{\"audio\":{\"codec\":\"AAC\",\"lang\":\"eng\"},"
+                       "\"audioTracks\":[{\"codec\":\"DD+\",\"atmos\":true,\"lang\":\"eng\",\"channels\":2},"
+                       "{\"codec\":\"DD+\",\"atmos\":true,\"lang\":\"eng\",\"channels\":6}]}}");
+  addon_stream_labels(fields, &tags);
+  best_stream_format(&tags, &fmt);
+  assert(fmt.fileAtmos && !strcmp(fmt.audio, "EAC3 Atmos 5.1"));
+  cJSON_Delete(fields);
   allowP2p = 1;
   cJSON *entry = cJSON_CreateObject();
   cJSON_AddStringToObject(entry, "infoHash", "not-a-hash");
@@ -253,7 +289,7 @@ static void picker_labels(void) {
   FmtFactsInput setup = fmtfacts_setup(90, "eng");
   SourceLabel sound = { 0 };
   source_label(&sound, &title, &setup, 1);
-  assert(!sound.atmos && !*format_tag(&sound));
+  assert(sound.fileAtmos && !sound.atmos && !*format_tag(&sound));
   setup.pass = SOUND_PASS_TRUEHD;
   source_label(&sound, &title, &setup, 1);
   assert(!strcmp(format_tag(&sound), "File · Dolby Atmos"));
@@ -281,6 +317,43 @@ static void picker_labels(void) {
   addon_stream_labels(entry, &multi);
   source_label(&sound, &multi, &setup, 0);
   assert(!sound.atmos && !sound.losesAtmos);
+  cJSON_Delete(entry);
+  entry = cJSON_Parse("{\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"AAC\",\"channels\":2,\"lang\":\"eng\"},"
+      "{\"codec\":\"EAC3\",\"title\":\"English Dolby Atmos\",\"channels\":6,\"lang\":\"en\"}]}}");
+  addon_stream_labels(entry, &multi);
+  source_label(&sound, &multi, &setup, 0);
+  assert(sound.atmos && strstr(sound.badges, "DD+ Atmos 5.1"));
+  last = cJSON_GetArrayItem(js_arr(js_obj(entry, "behaviorHints"), "audioTracks"), 1);
+  cJSON_ReplaceItemInObject(last, "lang", cJSON_CreateString("fra"));
+  addon_stream_labels(entry, &multi);
+  source_label(&sound, &multi, &setup, 0);
+  assert(sound.fileAtmos && !sound.atmos && !sound.losesAtmos);
+  cJSON *record = cJSON_CreateObject();
+  Stream saved;
+  stream_to_saved(&multi, record);
+  stream_from_saved(&saved, record);
+  cJSON_Delete(record);
+  source_label(&sound, &saved, &setup, 0);
+  assert(sound.fileAtmos && !sound.atmos);
+  cJSON_AddBoolToObject(last, "atmos", 0);
+  addon_stream_labels(entry, &multi);
+  source_label(&sound, &multi, &setup, 0);
+  assert(!sound.fileAtmos && !sound.atmos);
+  assert(sb_stream_refresh(&saved, &multi) && !saved.hasAtmosTrack);
+  cJSON_DeleteItemFromObject(last, "atmos");
+  cJSON_ReplaceItemInObject(last, "title", cJSON_CreateString("No Atmos"));
+  addon_stream_labels(entry, &multi);
+  assert(!multi.hasAtmosTrack);
+  cJSON_ReplaceItemInObject(last, "title", cJSON_CreateString("Dolby Atmos"));
+  cJSON_ReplaceItemInObject(last, "codec", cJSON_CreateString("AAC"));
+  addon_stream_labels(entry, &multi);
+  assert(!multi.hasAtmosTrack);
+  cJSON_ReplaceItemInObject(last, "codec", cJSON_CreateString("EC-3"));
+  cJSON_ReplaceItemInObject(last, "lang", cJSON_CreateString("eng"));
+  addon_stream_labels(entry, &multi);
+  source_label(&sound, &multi, &setup, 0);
+  assert(sound.fileAtmos && sound.atmos);
   cJSON_Delete(entry);
   SourceLabel row = { .edition = EDITION_IMAX | EDITION_ENCORE, .badges = "Dolby Vision", .caption = "North" };
   row_prefixes(&row, 20261004);
@@ -342,6 +415,7 @@ static void picker_dolby(void) {
     int remux = strstr(S.items[0]->url, "remux") ? 0 : 1;
     const SourceLabel *r = &S.rows[remux];
     assert(r->dv && !r->atmos && !strcmp(format_tag(r), "Dolby Vision"));
+    assert(r->fileAtmos && strstr(r->caption, "Atmos in file"));
     assert(strstr(r->badges, "AC-3 conversion removes Atmos") && !strstr(r->badges, "TrueHD Atmos"));
     assert(S.rows[1 - remux].dv && S.rows[1 - remux].atmos);
     key(K_RED);
@@ -351,6 +425,9 @@ static void picker_dolby(void) {
     key(K_RED);
     assert(S.format == (FILTER_DV | FILTER_ATMOS) && S.n == 1 && strstr(S.items[0]->url, "web"));
     key(K_RED);
+    assert(S.format == FILTER_FILE_ATMOS && S.n == 2);
+    key(K_RED);
+    assert(!S.format);
   }
   streams_close(1);
   passthrough = SOUND_PASS_TRUEHD;
@@ -359,6 +436,7 @@ static void picker_dolby(void) {
   key(K_RED);
   layout();
   assert(S.format == FILTER_ATMOS && S.n == 2 && S.rows[0].atmos && S.rows[1].atmos);
+  assert(!(S.formats & (1u << FILTER_FILE_ATMOS))); /* no redundant filter */
   assert(!strstr(S.rows[0].badges, "conversion") && !strstr(S.rows[1].badges, "conversion"));
   noAtmos = 1;
   refresh_formats();
@@ -370,8 +448,12 @@ static void picker_dolby(void) {
   noAtmos = 1;
   streams_show("series", "test", "test:1:15", "Title", "Episode 15");
   layout();
-  assert(!S.format && S.formats == (1u << FILTER_DV) && S.n == 2);
+  assert(!S.format && S.formats == ((1u << FILTER_DV) | (1u << FILTER_FILE_ATMOS)) && S.n == 2);
   assert(!S.rows[0].atmos && !S.rows[1].atmos && issued == before);
+  assert(strstr(S.rows[0].caption, "Atmos in file") && strstr(S.rows[1].caption, "Atmos in file"));
+  key(K_RED);
+  key(K_RED);
+  assert(S.format == FILTER_FILE_ATMOS && S.n == 2);
   noAtmos = 0;
   streams_close(1);
 }
@@ -438,11 +520,18 @@ static void picker(void) {
   converted = 1;
   streams_in_video("series", "test", "test:1:7", "Title", "", &current, switched);
   layout();
-  assert(playing_row(0) && !S.rows[0].dv && !S.rows[0].atmos && !S.formats);
+  assert(playing_row(0) && !S.rows[0].dv && !S.rows[0].atmos && S.formats == (1u << FILTER_FILE_ATMOS));
+  assert(strstr(S.rows[0].caption, "Atmos in file"));
   assert(strstr(S.rows[0].badges, "HDR10") && strstr(S.rows[0].badges, "DD 5.1"));
   chip_go(1);
   layout();
-  assert(!S.formats);
+  assert(S.formats == (1u << FILTER_FILE_ATMOS));
+  key(K_RED);
+  layout();
+  assert(S.format == FILTER_FILE_ATMOS && S.n == 1 && playing_row(0) && !S.rows[0].atmos);
+  assert(!*format_tag(&S.rows[0]) && strstr(S.rows[0].badges, "DD 5.1"));
+  key(K_BLUE);
+  assert(S.edition && S.n == 1 && best_edition(S.items[0]) == EDITION_IMAX);
   streams_close(1);
   converted = 0;
   streams_in_video("series", "test", "test:1:7", "Title", "", &current, switched);
@@ -525,8 +614,44 @@ static void picker(void) {
   assert(!best_edition(&items[31]) && best_edition(&items[39]) == EDITION_EXTENDED);
   best_set_order(NULL);
   assert(display_streams(arr, "Test", items, 40, 1, 0, 1) == 40 && !best_edition(&items[39]));
+  cJSON_Delete(arr);
+  arr = cJSON_CreateArray();
+  for (int i = 0; i < 42; i++) {
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "url", "https://fixture.invalid/long");
+    cJSON_AddStringToObject(item, "title", i == 41 ? "DV DDP5.1 Atmos" : i == 40 ? "EAC3 JOC" : "TrueHD Atmos");
+    cJSON_AddItemToArray(arr, item);
+  }
+  assert(display_streams(arr, "Test", items, 40, 1, 0, 0) == 40);
+  assert(!strcmp(items[31].title, "TrueHD Atmos") && !strcmp(items[39].title, "EAC3 JOC"));
+  assert(!strcmp(items[38].title, "DV DDP5.1 Atmos"));
+  assert(display_streams(arr, "Test", items, 40, 1, 0, 1) == 40);
+  assert(!strcmp(items[39].title, "TrueHD Atmos"));
+  for (int i = 0; i < 42; i++) {
+    cJSON *item = cJSON_GetArrayItem(arr, i);
+    cJSON_ReplaceItemInObject(item, "title", cJSON_CreateString(i == 41 ? "TrueHD Atmos" : "DV DDP5.1 Atmos"));
+  }
+  assert(display_streams(arr, "Test", items, 40, 1, 0, 0) == 40);
+  assert(!strcmp(items[39].title, "TrueHD Atmos"));
   free(items);
   cJSON_Delete(arr);
+}
+
+static void clipped_atmos(void) {
+  streams_show("series", "test", "test:1:16", "Title", "Episode 16");
+  S.per = 2; /* The per-addon share with many providers. */
+  S.extra = 0;
+  noAtmos = 1;
+  finish(issued, 200, "{\"streams\":["
+                      "{\"url\":\"https://fixture.invalid/one\",\"title\":\"2160p AAC\"},"
+                      "{\"url\":\"https://fixture.invalid/two\",\"title\":\"1080p AAC\"},"
+                      "{\"url\":\"https://fixture.invalid/atmos\",\"title\":\"720p DD+ Atmos\"}]}");
+  assert(S.formats == (1u << FILTER_FILE_ATMOS));
+  assert(S.n == 2);
+  key(K_RED);
+  assert(S.format == FILTER_FILE_ATMOS && S.n == 1 && strstr(S.items[0]->url, "/atmos"));
+  noAtmos = 0;
+  streams_close(1);
 }
 
 static void filters_and_health(void) {
@@ -677,6 +802,204 @@ static void late_focus(void) {
   streams_close(1);
 }
 
+static void unexpected_switch(const Stream *s, const char *vid) { abort(); }
+
+static void picker_audio_language(int inPlayer) {
+  /* Both files default to French and swap which language has DD+ Atmos. */
+  const char *files = "{\"streams\":["
+      "{\"url\":\"https://fixture.invalid/french-atmos.mkv\",\"title\":\"1080p English French\","
+      "\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"DD+\",\"atmos\":true,\"channels\":6,\"language\":\"fra\",\"default\":true},"
+      "{\"codec\":\"AC3\",\"channels\":6,\"language\":\"eng\"}]}},"
+      "{\"url\":\"https://fixture.invalid/english-atmos.mkv\",\"title\":\"1080p English French\","
+      "\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"AC3\",\"channels\":6,\"language\":\"fra\",\"default\":true},"
+      "{\"codec\":\"DD+\",\"atmos\":true,\"channels\":6,\"language\":\"eng\"}]}}]}";
+  const Stream current = { .url = "https://fixture.invalid/now.mkv", .title = "720p AAC" };
+  wanted = (BestLangs){ .pri = "eng" };
+  if (inPlayer)
+    streams_in_video("series", "test", "test:1:36", "Title", "", &current, unexpected_switch);
+  else
+    streams_show("series", "test", "test:1:34", "Title", "");
+  unsigned last = issued;
+  finish(last - 1, 200, files);
+  finish(last, 200, "{\"streams\":[]}");
+  layout();
+  assert(S.n == 2 + inPlayer && S.kind[inPlayer] == R_BEST);
+  assert(!inPlayer || playing_row(0));
+  const Stream *best = S.items[inPlayer];
+  assert(strstr(best->url, "/english-atmos.mkv") && S.rows[inPlayer].atmos);
+  int french = inPlayer + 1;
+  assert(strstr(S.items[french]->url, "/french-atmos.mkv"));
+  assert(S.rows[french].fileAtmos && !S.rows[french].atmos && !S.rows[french].losesAtmos);
+  assert(strstr(S.rows[french].caption, "Atmos in file") && !*format_tag(&S.rows[french]));
+
+  key(K_RED);
+  layout();
+  assert(S.format == FILTER_ATMOS && S.n == 1 && S.items[0] == best && S.rows[0].atmos);
+  key(K_RED);
+  assert(S.format == FILTER_FILE_ATMOS && S.n == 2);
+  int other = S.items[0] == best ? 1 : 0;
+  assert(S.items[1 - other] == best && strstr(S.items[other]->url, "/french-atmos.mkv"));
+  streams_close(1);
+  wanted = (BestLangs){0};
+}
+
+static void late_companion(int inPlayer) {
+  const Stream current = { .url = "https://fixture.invalid/now.mkv", .title = "720p AAC" };
+  if (inPlayer)
+    streams_in_video("series", "test", "test:1:32", "Title", "", &current, unexpected_switch);
+  else
+    streams_show("series", "test", "test:1:31", "Title", "");
+  unsigned late = issued;
+  finish(late - 1, 200, "{\"streams\":["
+      "{\"url\":\"https://fixture.invalid/regular.mkv\",\"title\":\"2160p AAC\"},"
+      "{\"url\":\"https://fixture.invalid/original.mkv\",\"title\":\"1080p TrueHD Atmos / DD+ Atmos\","
+      "\"infoHash\":\"0123456789abcdef0123456789abcdef01234567\",\"fileIdx\":0,"
+      "\"behaviorHints\":{\"proxyHeaders\":{\"request\":{\"X-Route\":\"original\"}}}}]}");
+  assert(S.formats & (1u << FILTER_ATMOS));
+  finish(late, 200, "{\"streams\":["
+      "{\"url\":\"https://fixture.invalid/cached.mkv\",\"title\":\"1080p TrueHD Atmos [RD+]\","
+      "\"infoHash\":\"0123456789abcdef0123456789abcdef01234567\",\"fileIdx\":0,"
+      "\"behaviorHints\":{\"cached\":true,\"proxyHeaders\":{\"request\":{\"X-Route\":\"cached\"}}}}]}");
+  const Stream *original = &S.groups[1].items[1], *cached = &S.groups[2].items[0];
+  assert(original->releaseFile[0] && !strcmp(original->releaseFile, cached->releaseFile));
+  assert(original->addonKey != cached->addonKey && best_stream_cache(cached, NULL, 0) == STREAM_CACHE_READY);
+  assert(S.n == 3 + inPlayer && S.formats == ((1u << FILTER_ATMOS) | (1u << FILTER_FILE_ATMOS)));
+  key(K_RED);
+  layout();
+  assert(S.format == FILTER_ATMOS && S.n == 1 && S.items[0] == original && S.rows[0].atmos);
+  assert(!strcmp(S.items[0]->hdrs, "X-Route: original\n"));
+  key(K_RED);
+  layout();
+  assert(S.format == FILTER_FILE_ATMOS && S.n == 2);
+  int i = S.items[0] == cached ? 0 : 1;
+  assert(S.items[i] == cached && !strcmp(S.items[i]->hdrs, "X-Route: cached\n"));
+  assert(S.rows[i].losesAtmos && !S.rows[i].atmos);
+  chip_go(2);
+  assert(S.n == 1 && S.items[0] == cached && !(S.formats & (1u << FILTER_ATMOS)));
+  streams_close(1);
+}
+
+static void late_playback_report(void) {
+  const Stream current = { .url = "https://fixture.invalid/now.mkv", .title = "1080p DV DD+ Atmos" };
+  observedLive = 1;
+  streams_in_video("series", "test", "test:1:33", "Title", "", &current, unexpected_switch);
+  finish(issued - 1, 200, "{\"streams\":["
+      "{\"url\":\"https://fixture.invalid/now.mkv\",\"title\":\"1080p DV DD+ Atmos\"},"
+      "{\"url\":\"https://fixture.invalid/other.mkv\",\"title\":\"720p AAC\"}]}");
+  finish(issued, 200, "{\"streams\":[]}");
+  tick(.016f);
+  assert(S.n == 2 && playing_row(0) && S.rows[0].atmos && S.rows[0].dv);
+  S.idx = 1;
+  const Stream *focused = S.items[S.idx];
+  assert(!playing_row(S.idx));
+  okDown = S.holding = 1;
+  S.infoCopy = *focused;
+  observedHdr = "HDR10";
+  tick(.016f);
+  assert(S.rows[0].atmos && !S.rows[0].dv && S.formats == (1u << FILTER_ATMOS));
+  assert(S.items[S.idx] == focused);
+  observedImmersive = 0;
+  tick(.016f);
+  assert(!S.rows[0].atmos && !S.rows[0].dv && strstr(S.rows[0].badges, "HDR10"));
+  assert(S.formats == (1u << FILTER_FILE_ATMOS) && S.items[S.idx] == focused);
+  int rev = S.rev;
+  for (int i = 0; i < 5; ++i)
+    tick(.016f);
+  assert(S.rev == rev && S.items[S.idx] == focused && S.holding);
+  okDown = S.holding = 0;
+
+  chip_go(1);
+  key(K_RED);
+  assert(S.format == FILTER_FILE_ATMOS && S.n == 1 && playing_row(0));
+  focused = S.items[0];
+  observedImmersive = 1;
+  observedHdr = "Dolby Vision";
+  tick(.016f);
+  assert(S.rows[0].dv && S.rows[0].atmos && (S.formats & (1u << (FILTER_DV | FILTER_ATMOS))));
+  assert(S.items[S.idx] == focused && S.format == FILTER_FILE_ATMOS);
+  observedImmersive = 0;
+  observedHdr = "HDR10";
+  tick(.016f);
+  assert(!S.rows[0].dv && !S.rows[0].atmos && S.formats == (1u << FILTER_FILE_ATMOS));
+  observedImmersive = -1;
+  observedHdr = NULL;
+  tick(.016f);
+  assert(S.rows[0].dv && S.rows[0].atmos && S.items[S.idx] == focused);
+  observedImmersive = 0;
+  observedHdr = "HDR10";
+  tick(.016f);
+  assert(!S.rows[0].dv && !S.rows[0].atmos);
+  observedLive = 0;
+  tick(.016f);
+  assert(!S.playback.observed && S.rows[0].dv && S.rows[0].atmos && S.items[S.idx] == focused);
+  observedImmersive = -1;
+  observedHdr = NULL;
+  streams_close(1);
+}
+
+static void clipped_playback_atmos(void) {
+  for (int i = 2; i < 25; i++) {
+    cJSON *addon = cJSON_Duplicate(cJSON_GetArrayItem(fixtureAddons, 1), 1);
+    char url[96];
+    snprintf(url, sizeof url, "https://fixture.invalid/addon-%d/manifest.json", i);
+    cJSON_ReplaceItemInObject(addon, "transportUrl", cJSON_CreateString(url));
+    cJSON_AddItemToArray(fixtureAddons, addon);
+  }
+  cJSON *reply = cJSON_CreateObject();
+  cJSON *rows = cJSON_AddArrayToObject(reply, "streams");
+  for (int i = 0; i < 40; i++) {
+    cJSON *row = cJSON_CreateObject();
+    char url[96];
+    snprintf(url, sizeof url, "https://fixture.invalid/clipped-%d.mkv", i);
+    cJSON_AddStringToObject(row, "url", url);
+    cJSON_AddStringToObject(row, "title", i == 0 ? "1080p TrueHD Atmos" :
+                           i == 39 ? "720p DD+ Atmos" : "2160p AAC");
+    cJSON_AddItemToArray(rows, row);
+  }
+  char *body = cJSON_PrintUnformatted(reply);
+  unsigned first = issued + 1;
+  streams_show("series", "test", "test:1:35", "Title", "");
+  assert(issued == first + 24);
+  finish(first, 200, body);
+  for (unsigned request = first + 1; request <= issued; request++)
+    finish(request, 200, "{\"streams\":[]}");
+  free(body);
+  cJSON_Delete(reply);
+  assert(S.sort == SORT_QUALITY && S.groups[1].nsrc == 40 && S.groups[1].n == 39);
+  assert(S.kind[0] == R_BEST && !strcmp(S.items[0]->title, "2160p AAC"));
+  key(K_RED);
+  assert(S.format == FILTER_ATMOS && S.n == 1 && strstr(S.items[0]->url, "clipped-39"));
+  key(K_RED);
+  assert(S.format == FILTER_FILE_ATMOS && S.n == 2);
+  streams_close(1);
+
+  const Stream current = { .url = "https://fixture.invalid/now.mkv", .title = "720p AAC" };
+  streams_in_video("series", "test", "test:1:35", "Title", "", &current, unexpected_switch);
+  assert(issued == first + 24 && playing_row(0) && S.kind[1] == R_BEST);
+  chip_go(1);
+  key(K_RED);
+  assert(S.format == FILTER_ATMOS && S.n == 1 && strstr(S.items[0]->url, "clipped-39"));
+  noAtmos = 1;
+  refresh_formats();
+  rebuild();
+  assert(!S.format && S.formats == (1u << FILTER_FILE_ATMOS) && S.groups[1].iord[38] == 38);
+  noAtmos = 0;
+  refresh_formats();
+  rebuild();
+  assert(S.groups[1].iord[38] == 39);
+  key(K_YELLOW);
+  key(K_YELLOW);
+  key(K_YELLOW);
+  assert(S.sort == SORT_ADDON && S.n == 39 && S.formats == (1u << FILTER_FILE_ATMOS));
+  for (int i = 0; i < S.n; i++)
+    assert(S.groups[1].iord[i] == i && S.items[i] == &S.groups[1].items[i]);
+  streams_close(1);
+  while (cJSON_GetArraySize(fixtureAddons) > 2)
+    cJSON_DeleteItemFromArray(fixtureAddons, 2);
+}
+
 int main(void) {
   stream_inputs();
   fixtureAddons = cJSON_Parse("[{\"transportUrl\":\"https://fixture.invalid/manifest.json\","
@@ -739,8 +1062,15 @@ int main(void) {
   picker_bitrate();
   picker_dolby();
   picker();
+  clipped_atmos();
   filters_and_health();
   late_focus();
+  late_companion(0);
+  late_companion(1);
+  late_playback_report();
+  picker_audio_language(0);
+  picker_audio_language(1);
+  clipped_playback_atmos();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
   puts("Stream joins, reuse, scope cancellation, filters, order, provider retries and addon health passed");

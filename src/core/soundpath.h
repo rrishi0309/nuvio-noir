@@ -24,9 +24,11 @@ const char *sound_output_label(const SoundPath *p);
 const char *sound_reported_output(const SoundPath *p);
 const char *sound_digital_label(const SoundPath *p);
 const char *sound_earc_label(const SoundPath *p);
-int sound_path_allows_atmos(const SoundPath *p);
+/* DD+ Atmos candidate: 1 possible, 0 ruled out, -1 unknown. TrueHD requires separate passthrough evidence. */
+int sound_path_atmos(const SoundPath *p);
 unsigned sound_path_caps(const SoundPath *p, int mode);
 int sound_codec(const char *codec);
+int sound_atmos_label(const char *text, int allowJoc); /* addon text for one audio track */
 int sound_codec_passes(int codec, unsigned caps);
 int sound_codec_bad(int codec, unsigned caps, int dtsMode, int dtsUnavailable, int forceDts);
 typedef enum { SOUND_IMMERSIVE_UNKNOWN, SOUND_IMMERSIVE_NONE, SOUND_IMMERSIVE_ATMOS } SoundImmersive;

@@ -1,23 +1,63 @@
 {
-  "version": "0.6.2",
+  "version": "0.6.3",
   "items": [
     {
       "icon": "p_aud",
-      "title": "Check which files can play Atmos",
-      "text": "Sources drops the Atmos badge when audio needs AC-3 conversion. A separate DD+ Atmos track can keep it."
+      "title": "Find Atmos in the file",
+      "text": "Press Red in Sources. Atmos in file includes files whose Atmos tracks may need conversion or be in another language. Open Audio during playback to see what the TV reports."
     },
     {
-      "icon": "p_src",
-      "title": "Compare similar 4K files",
-      "text": "Best for this TV now gives higher bitrates more weight when your connection can handle them. Press Yellow to sort by size."
+      "icon": "g_dpad",
+      "title": "More time to watch the last scene",
+      "text": "When Noir estimates the Next Episode timing, it waits until the last 15 seconds. If it knows where the credits start, it uses that time."
+    },
+    {
+      "icon": "p_aud",
+      "title": "Original audio for more shows",
+      "text": "Force original language can look up more titles, including anime, when your addon supplies an IMDb ID."
+    },
+    {
+      "icon": "p_subs",
+      "title": "Fonts in subtitles",
+      "text": "Noir updated the libraries that read fonts included in videos and shape letters in scripts like Arabic."
+    },
+    {
+      "icon": "wn_av",
+      "title": "A check before Dolby Vision 8.1",
+      "text": "On fallback, Noir checks the video before telling the TV it’s Dolby Vision 8.1. This helps catch files with the wrong label."
     },
     {
       "icon": "g_bolt",
-      "title": "Look for “May buffer”",
-      "text": "Noir compares the file size and runtime with your last speed test to flag files that could pause during busy scenes."
+      "title": "Reuse connections during conversion",
+      "text": "When Noir converts a stream, the TV can ask for the next segment over the same local connection."
+    },
+    {
+      "icon": "g_bolt",
+      "title": "Save torrent bandwidth for playback",
+      "text": "Torrent downloads can run at full speed when the buffer runs low. Noir waits until playback needs discarded pieces before downloading them again."
     }
   ],
   "releases": [
+    {
+      "version": "0.6.2",
+      "items": [
+        {
+          "icon": "p_aud",
+          "title": "Check which files can play Atmos",
+          "text": "Sources drops the Atmos badge when audio needs AC-3 conversion. A separate DD+ Atmos track can keep it."
+        },
+        {
+          "icon": "p_src",
+          "title": "Compare similar 4K files",
+          "text": "Best for this TV now gives higher bitrates more weight when your connection can handle them. Press Yellow to sort by size."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Look for “May buffer”",
+          "text": "Noir compares the file size and runtime with your last speed test to flag files that could pause during busy scenes."
+        }
+      ]
+    },
     {
       "version": "0.6.1",
       "items": [

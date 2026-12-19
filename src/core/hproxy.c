@@ -29,6 +29,7 @@
 
 /* the streams behind local addresses: a few at a time is plenty (the one playing, the next episode's) */
 #define NENT 8
+enum { PROXY_CLIENTS = 32 };
 typedef struct {
   unsigned id;
   char url[4096], req[512], resp[256];
@@ -38,6 +39,7 @@ static int entAt;
 static unsigned nextId = 1;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int lsock = -1, port;
+static unsigned clients;
 
 static double mono_s(void) {
   struct timespec t;
@@ -72,6 +74,7 @@ static int send_all(int fd, const void *p, size_t n) {
 /* one answer's head, kept until its end so it is sent once, for the last hop (redirects are followed here) */
 typedef struct {
   int fd, head, sent, status, failed;
+  const char *version;
   char hdr[2048];
   size_t hl;
   const Ent *e;
@@ -109,7 +112,7 @@ static void on_hdr(const char *line, void *ud) {
     if (c->status < 200 || (c->status >= 300 && c->status < 400))
       return; /* the end of a redirect's head */
     char head[3072];
-    int k = snprintf(head, sizeof head, "HTTP/1.1 %d %s\r\n%.*s", c->status, c->status < 300 ? "OK" : "Error",
+    int k = snprintf(head, sizeof head, "%s %d %s\r\n%.*s", c->version, c->status, c->status < 300 ? "OK" : "Error",
                      (int)c->hl, c->hdr);
     for (const char *p = c->e->resp; *p && k < (int)sizeof head - 4;) {
       const char *nl = strchr(p, '\n');
@@ -147,6 +150,18 @@ static int on_body(const unsigned char *p, size_t n, void *ud) {
     return 0;
   }
   return 1;
+}
+typedef struct {
+  char path[256], range[200];
+  int http11, head, keep;
+} Request;
+static const char *http_version(const Request *q) {
+  return q->http11 ? "HTTP/1.1" : "HTTP/1.0";
+}
+static void empty_reply(int fd, const Request *q, const char *status) {
+  char h[128];
+  int n = snprintf(h, sizeof h, "%s %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", http_version(q), status);
+  send_all(fd, h, (size_t)n);
 }
 #if SB_HAS_DTS
 /* ---- a file's sound converted for the TV: a local HLS stream ----
@@ -640,12 +655,15 @@ enum {
   AUDIO_CACHE = 16,
   AUDIO_FRAG_MAX = 2 << 20
 }; /* (16: segments are 2 s, and a player may fetch audio well behind the picture; a 768 kb/s track keeps about 3 MB) */
+/* Leave room for parallel audio/video requests and fresh clients while kept connections wait for more work. */
+enum { KEEP_CLIENTS = 8, KEEP_REQUESTS = 64, KEEP_IDLE_S = 3 };
+static unsigned keepClients; /* under mu, includes replies that advertised keep-alive */
 typedef struct {
   size_t n, cap;
   unsigned char *b;
 } AudioFrag;
 typedef struct ConvOutput {
-  int fd;
+  int fd, keep;
   struct ConvOutput *next;
 } ConvOutput;
 typedef struct Conv {
@@ -744,8 +762,24 @@ static void conv_detach_output(Conv *c, ConvOutput *output) {
   while (*link != output)
     link = &(*link)->next;
   *link = output->next;
+  keepClients -= output->keep;
+  output->keep = 0;
   pthread_mutex_unlock(&mu);
   conv_unref(c);
+}
+static const char *conv_connection(Conv *c, ConvOutput *out, int want) {
+  pthread_mutex_lock(&mu);
+  if (want && !c->dead) {
+    if (!out->keep && keepClients < KEEP_CLIENTS) {
+      out->keep = 1;
+      keepClients++;
+    }
+  } else {
+    keepClients -= out->keep;
+    out->keep = 0;
+  }
+  pthread_mutex_unlock(&mu);
+  return out->keep ? "keep-alive" : "close";
 }
 /* Probe and index with one small ring. Only allocate the playback budget
    when the converter has opened a file with a measurable input bitrate. */
@@ -926,12 +960,15 @@ static int chunk_out(int fd, const unsigned char *p, int n) {
   int hl = snprintf(h, sizeof h, "%x\r\n", n);
   return !n || (send_all(fd, h, (size_t)hl) && send_all(fd, p, (size_t)n) && send_all(fd, "\r\n", 2));
 }
+static int payload_out(int fd, int chunked, const unsigned char *p, int n) {
+  return chunked ? chunk_out(fd, p, n) : send_all(fd, p, (size_t)n);
+}
 /* Dolby Vision profile 8 sent as HDR10 (the maintainer's choice for converted streams: the HDR10 base layer, no Dolby
    Vision switch on the TV's side). The converter labels the stream in each PMT (a "DOVI" registration and the 0xB0
    configuration in the HEVC entry); those two tags become private ones the TV ignores, lengths kept, the CRC again. The
    packets go out whole (a 188-byte tail is held) */
 typedef struct {
-  int fd, strip;
+  int fd, strip, chunked, failed;
   unsigned char carry[188];
   int cl;
 } Wr;
@@ -980,21 +1017,27 @@ static void pmt_undv(unsigned char *t) {
 }
 static int fd_write(void *ud, const unsigned char *p, int n) { /* one HTTP chunk per write (the muxer's 32 KB) */
   Wr *w = ud;
-  if (!w->strip)
-    return chunk_out(w->fd, p, n) ? n : -1;
-  unsigned char *b = malloc((size_t)n + 188);
-  if (!b)
+  if (w->failed)
     return -1;
+  if (!w->strip) {
+    w->failed = !payload_out(w->fd, w->chunked, p, n);
+    return w->failed ? -1 : n;
+  }
+  unsigned char *b = malloc((size_t)n + 188);
+  if (!b) {
+    w->failed = 1;
+    return -1;
+  }
   memcpy(b, w->carry, (size_t)w->cl);
   memcpy(b + w->cl, p, (size_t)n);
   int all = w->cl + n, whole = all - all % 188;
   for (int o = 0; o < whole; o += 188)
     pmt_undv(b + o);
-  int ok = chunk_out(w->fd, b, whole);
+  w->failed = !payload_out(w->fd, w->chunked, b, whole);
   w->cl = all - whole;
   memcpy(w->carry, b + whole, (size_t)w->cl);
   free(b);
-  return ok ? n : -1;
+  return w->failed ? -1 : n;
 }
 static int discard_fragment(void *ud, const unsigned char *p, int n) {
   (void)ud;
@@ -1026,30 +1069,28 @@ static int cache_audio(void *ud, const unsigned char *p, int n) {
   a->n = need;
   return n;
 }
-static int conv_reply(int fd, int head, const char *type, const void *b, size_t n) {
+static int conv_reply(Conv *c, ConvOutput *out, const Request *q, const char *type, const void *b, size_t n) {
   char h[200];
-  int k = snprintf(h, sizeof h,
-                   "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", type, n);
-  return send_all(fd, h, (size_t)k) && (head || send_all(fd, b, n));
+  int k = snprintf(h, sizeof h, "%s 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: %s\r\n\r\n",
+                   http_version(q), type, n, conv_connection(c, out, q->keep));
+  return send_all(out->fd, h, (size_t)k) && (q->head || send_all(out->fd, b, n));
 }
 static const char hls_type[] = "application/vnd.apple.mpegurl";
-static const char not_found[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-static void conv_playlist(Conv *c, int fd, int head, const char *pl, size_t n) {
-  if (conv_reply(fd, head, hls_type, pl, n) && !head) {
+static int conv_playlist(Conv *c, ConvOutput *out, const Request *q, const char *pl, size_t n) {
+  int sent = conv_reply(c, out, q, hls_type, pl, n);
+  if (sent && !q->head) {
     pthread_mutex_lock(&mu);
     c->stats.playlists++;
     pthread_mutex_unlock(&mu);
   }
+  return sent && out->keep;
 }
-static void conv_serve(Conv *c, int fd, const char *path, int head) {
+/* True only after a complete, self-delimited reply on a reserved socket. */
+static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
+  int fd = out->fd;
   int seg = -1;
   double from = 0;
-  const char *nm = strchr(path + 3, '/');
-  if (!nm) {
-    send_all(fd, not_found, sizeof not_found - 1);
-    return;
-  }
-  nm++;
+  const char *nm = strchr(q->path + 3, '/') + 1;
   int mp4 = !!(c->flags & SBD_FMP4), split = mp4 && !(c->flags & SBD_MUXED);
   if (mp4 && !strcmp(nm, "master.m3u8")) {
     char pl[640], rendition[192] = "", supplemental[64] = "";
@@ -1067,46 +1108,41 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
         rendition, c->info.bandwidth, (int)(c->info.bandwidth / 1.5), c->info.width, c->info.height, c->info.fps,
         c->info.videoRange, c->info.videoCodec, c->info.audioCodec, supplemental, split ? ",AUDIO=\"audio\"" : "");
     if (n > 0 && (size_t)n < sizeof pl)
-      conv_playlist(c, fd, head, pl, (size_t)n);
-    else
-      send_all(fd, not_found, sizeof not_found - 1);
-    return;
+      return conv_playlist(c, out, q, pl, (size_t)n);
+    goto missing;
   }
   int track = !strcmp(nm, "video-init.mp4") ? 1 : !strcmp(nm, "audio-init.mp4") ? 2 : !strcmp(nm, "init.mp4") ? 0 : -1;
   if (mp4 && (track == 0 || (split && track > 0))) {
-    size_t n;
+    size_t n = 0;
     const unsigned char *b = D->init(c->src, track, &n);
-    if (conv_reply(fd, head, track == 2 ? "audio/mp4" : "video/mp4", b, n) && !head) {
+    if (!b && n)
+      goto missing;
+    int sent = conv_reply(c, out, q, track == 2 ? "audio/mp4" : "video/mp4", b, n);
+    if (sent && !q->head) {
       pthread_mutex_lock(&mu);
       c->stats.inits++;
       pthread_mutex_unlock(&mu);
     }
-    return;
+    return sent && out->keep;
   }
   int audio = split && !strcmp(nm, "audio.m3u8");
   if ((!strcmp(nm, "index.m3u8") || audio) && c->info.indexed &&
       !c->continuous) { /* the keyframe index as a VOD playlist */
     int n = c->info.nseg;
-    if (n <= 0 || (size_t)n > (SIZE_MAX - 256) / 40) {
-      send_all(fd, not_found, sizeof not_found - 1);
-      return;
-    }
+    if (n <= 0 || (size_t)n > (SIZE_MAX - 256) / 40)
+      goto missing;
     size_t cap = 256 + (size_t)n * 40, k = 0;
     double mx = 1;
     for (int i = 0; i < n; i++) {
       double d = D->seg_dur(c->src, i);
-      if (!isfinite(d) || d <= 0 || d > INT_MAX) {
-        send_all(fd, not_found, sizeof not_found - 1);
-        return;
-      }
+      if (!isfinite(d) || d <= 0 || d > INT_MAX)
+        goto missing;
       if (d > mx)
         mx = d;
     }
     char *pl = malloc(cap);
-    if (!pl) {
-      send_all(fd, not_found, sizeof not_found - 1);
-      return;
-    }
+    if (!pl)
+      goto missing;
     k += snprintf(
         pl + k, cap - k,
         "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n",
@@ -1121,12 +1157,11 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
                     mp4 ? "m4s" : "ts");
     if (k < cap)
       k += snprintf(pl + k, cap - k, "#EXT-X-ENDLIST\n");
-    if (k < cap)
-      conv_playlist(c, fd, head, pl, k);
-    else
-      send_all(fd, not_found, sizeof not_found - 1);
+    int keep = k < cap && conv_playlist(c, out, q, pl, k);
     free(pl);
-    return;
+    if (k >= cap)
+      goto missing;
+    return keep;
   }
   audio = split && *nm == 'a';
   if (audio)
@@ -1137,21 +1172,18 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
     const char *t = strstr(nm, "t=");
     from = t ? atof(t + 2) : 0;
   } else if (*nm < '0' || *nm > '9' || strcmp(ext, mp4 ? ".m4s" : ".ts") || num < 0 || num >= c->info.nseg ||
-             !c->info.indexed) {
-    send_all(fd, not_found, sizeof not_found - 1);
-    return;
-  } else
+             !c->info.indexed)
+    goto missing;
+  else
     seg = (int)num;
   /* The muxer writes chunks. The last chunk marks a complete segment. */
   char h[160];
-  snprintf(
-      h, sizeof h,
-      "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-      mp4 ? audio ? "audio/mp4" : "video/mp4" : "video/mp2t");
-  if (head) {
-    send_all(fd, h, strlen(h));
-    return;
-  }
+  int chunked = q->http11;
+  int hl = snprintf(h, sizeof h, "%s 200 OK\r\nContent-Type: %s\r\nCache-Control: no-cache\r\n%sConnection: %s\r\n\r\n",
+                    http_version(q), mp4 ? audio ? "audio/mp4" : "video/mp4" : "video/mp2t",
+                    chunked ? "Transfer-Encoding: chunked\r\n" : "", conv_connection(c, out, seg >= 0 && q->keep));
+  if (q->head)
+    return send_all(fd, h, (size_t)hl) && out->keep;
   /* (the head goes out at once: a player opening the next segment while still reading this one waits for it, and this
      one's run would wait for that player) */
   pthread_mutex_lock(&mu);
@@ -1160,9 +1192,8 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
   else
     c->stats.video++;
   pthread_mutex_unlock(&mu);
-  if (!send_all(fd, h, strlen(h))) {
-    return;
-  }
+  if (!send_all(fd, h, (size_t)hl))
+    return 0;
   int slot = mp4 ? seg % AUDIO_CACHE : 0;
   pthread_mutex_lock(&mu);
   if (!mp4 && !(seg >= 0 && c->running >= 0 && seg == c->running + 1)) {
@@ -1201,15 +1232,14 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
   if (c->dead || seek != c->seek[audio]) {
     pthread_mutex_unlock(&mu);
     pthread_mutex_unlock(&c->runMu);
-    return;
+    return 0;
   }
   AudioFrag *cache = &c->audio[slot];
   if (audio && c->audioSeg[slot] == seg + 1) {
     pthread_mutex_unlock(&mu);
-    if (chunk_out(fd, cache->b, (int)cache->n))
-      send_all(fd, "0\r\n\r\n", 5);
+    int sent = payload_out(fd, chunked, cache->b, (int)cache->n) && (!chunked || send_all(fd, "0\r\n\r\n", 5));
     pthread_mutex_unlock(&c->runMu);
-    return;
+    return sent && out->keep;
   }
   c->stop = 0;
   c->running = seg;
@@ -1220,10 +1250,11 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
     pthread_cond_broadcast(&c->runChanged);
   }
   pthread_mutex_unlock(&mu);
+  int keep;
   {
-    sbd_stats st;
+    sbd_stats st = { 0 };
     char err[160] = "";
-    Wr w = { .fd = fd, .strip = !mp4 && c->info.dvIn == 8 && c->info.dvOut == 8 };
+    Wr w = { .fd = fd, .strip = !mp4 && c->info.dvIn == 8 && c->info.dvOut == 8, .chunked = chunked };
     int r;
     if (!split)
       r = D->run(c->src, seg, from, fd_write, &w, &c->stop, &st, err, sizeof err);
@@ -1239,25 +1270,32 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
         pthread_mutex_unlock(&mu);
       }
     }
-    if (r == 0 && (!chunk_out(fd, w.carry, w.cl) || !send_all(fd, "0\r\n\r\n", 5)))
+    pthread_mutex_lock(&mu);
+    int stopped = c->stop;
+    pthread_mutex_unlock(&mu);
+    if (r == 0 && (stopped || w.failed || !payload_out(fd, chunked, w.carry, w.cl) ||
+                   (chunked && !send_all(fd, "0\r\n\r\n", 5))))
       r = -2; /* (a run cut short ends without the final chunk: the player sees it incomplete) */
+    /* Clear the active writer as soon as framing is done. A later seek must leave an idle socket alone. */
+    pthread_mutex_lock(&mu);
+    stopped = c->stop;
+    keep = r == 0 && out->keep && !stopped;
+    c->running = -100;
+    if (r == -1 && !stopped && err[0]) { /* a mux or input error ended the segment early */
+      c->copyFailed = 1;
+      snprintf(c->err, sizeof c->err, "%s", err);
+    }
+    if (r == -2)
+      c->stats.cuts++;
+    if (mp4)
+      pthread_cond_broadcast(&c->runChanged);
+    pthread_mutex_unlock(&mu);
     if (c->rd.pf) {
       pthread_mutex_lock(&c->rd.lk);
       c->rd.idle = 1;
-      if (c->stop || r)
+      if (stopped || r)
         c->rd.generation++;
       pthread_mutex_unlock(&c->rd.lk);
-    }
-    if (r == -1 && !c->stop && err[0]) { /* a mux or input error ended the segment early */
-      pthread_mutex_lock(&mu);
-      c->copyFailed = 1;
-      snprintf(c->err, sizeof c->err, "%s", err);
-      pthread_mutex_unlock(&mu);
-    }
-    if (r == -2) {
-      pthread_mutex_lock(&mu);
-      c->stats.cuts++;
-      pthread_mutex_unlock(&mu);
     }
     if (seg < 0)
       fprintf(stderr, "[dts] stream from %.0f s: %s, %.1f MB, cpu %.1f s over %.0f s\n", from,
@@ -1279,21 +1317,24 @@ static void conv_serve(Conv *c, int fd, const char *path, int head) {
       fprintf(stderr, "[dv] segment %d: %ld RPUs converted, %ld left out, %ld enhancement-layer units dropped\n", seg,
               st.rpuOk, st.rpuBad, st.elDropped);
   }
-  pthread_mutex_lock(&mu);
-  c->running = -100;
-  if (mp4)
-    pthread_cond_broadcast(&c->runChanged);
-  pthread_mutex_unlock(&mu);
   pthread_mutex_unlock(&c->runMu);
+  return keep;
+
+missing:
+  empty_reply(fd, q, "404 Not Found");
+  return 0;
 }
 #endif
 
-/* Before a request is complete its socket isn't attached to a conversion, so stop can't wake it. */
-static int read_request(int fd, char *req, size_t cap, double until) {
-  size_t got = 0;
-  while (got < cap - 1) {
+/* Keep bytes after the first header for the next request, including pipelined requests. */
+static size_t read_request(int fd, char *buf, size_t cap, size_t *got, double until) {
+  size_t scan = 0;
+  for (;;) {
+    for (; scan + 4 <= *got; scan++)
+      if (!memcmp(buf + scan, "\r\n\r\n", 4))
+        return scan + 4;
     int left = (int)((until - mono_s()) * 1000);
-    if (left <= 0)
+    if (left <= 0 || *got == cap)
       return 0;
     struct pollfd wait = { .fd = fd, .events = POLLIN };
     int ready = poll(&wait, 1, left);
@@ -1301,84 +1342,200 @@ static int read_request(int fd, char *req, size_t cap, double until) {
       continue;
     if (ready <= 0 || !(wait.revents & POLLIN))
       return 0;
-    ssize_t k = recv(fd, req + got, cap - 1 - got, MSG_DONTWAIT);
+    ssize_t k = recv(fd, buf + *got, cap - *got, MSG_DONTWAIT);
     if (k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
       continue;
     if (k <= 0)
       return 0;
-    got += (size_t)k;
-    req[got] = 0;
-    if (strstr(req, "\r\n\r\n"))
+    *got += (size_t)k;
+  }
+}
+static int conn_close(const char *value) {
+  while (*value) {
+    value += strspn(value, " \t");
+    const char *end = value + strcspn(value, ",");
+    const char *last = end;
+    while (last > value && (last[-1] == ' ' || last[-1] == '\t'))
+      last--;
+    if (last - value == 5 && !strncasecmp(value, "close", 5))
       return 1;
+    value = *end ? end + 1 : end;
   }
   return 0;
+}
+static int parse_request(char *buf, size_t n, Request *q) {
+  if (memchr(buf, 0, n))
+    return 0;
+  buf[n - 2] = 0; /* the final blank line, still inside this request */
+  char *end = strstr(buf, "\r\n");
+  if (!end)
+    return 0;
+  *end = 0;
+  char *target = strchr(buf, ' ');
+  if (!target)
+    return 0;
+  *target++ = 0;
+  char *version = strchr(target, ' ');
+  if (!version)
+    return 0;
+  *version++ = 0;
+  q->http11 = !strcmp(version, "HTTP/1.1");
+  if (!q->http11 && strcmp(version, "HTTP/1.0"))
+    return 0;
+  q->head = !strcmp(buf, "HEAD");
+  if (!q->head && strcmp(buf, "GET"))
+    return 0;
+  size_t len = strlen(target);
+  if (*target != '/' || len >= sizeof q->path)
+    return 0;
+  for (size_t i = 0; i < len; i++)
+    if ((unsigned char)target[i] <= ' ' || target[i] == 127)
+      return 0;
+  memcpy(q->path, target, len + 1);
+  q->keep = q->http11;
+  int lengthSeen = 0, rangeSeen = 0;
+  for (char *line = end + 2; *line; line = end + 2) {
+    end = strstr(line, "\r\n");
+    if (!end)
+      return 0;
+    *end = 0;
+    size_t name = strspn(line, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^`_|~");
+    if (!name || line[name] != ':')
+      return 0;
+    line[name] = 0;
+    char *value = line + name + 1;
+    value += strspn(value, " \t");
+    for (const unsigned char *p = (const unsigned char *)value; *p; p++)
+      if ((*p < ' ' && *p != '\t') || *p == 127)
+        return 0;
+    char *last = end;
+    while (last > value && (last[-1] == ' ' || last[-1] == '\t'))
+      *--last = 0;
+    /* This proxy serves bodyless GET/HEAD. Refuse any framing that could consume another request's bytes. */
+    if (!strcasecmp(line, "Transfer-Encoding") || !strcasecmp(line, "Expect"))
+      return 0;
+    if (!strcasecmp(line, "Content-Length")) {
+      if (lengthSeen || !*value || strspn(value, "0") != strlen(value))
+        return 0;
+      lengthSeen = 1;
+    }
+    if (!strcasecmp(line, "Connection") && conn_close(value))
+      q->keep = 0;
+    if (!rangeSeen && !strcasecmp(line, "Range")) {
+      rangeSeen = 1;
+      if (!strncasecmp(value, "bytes=", 6)) {
+        value += 6;
+        size_t len = strlen(value);
+        if (len < sizeof q->range && strspn(value, "0123456789-, ") == len)
+          memcpy(q->range, value, len + 1);
+      }
+    }
+  }
+  return 1;
+}
+static int path_id(const char *path, char route, unsigned *id) {
+  if (path[0] != '/' || path[1] != route || path[2] != '/' || path[3] < '0' || path[3] > '9')
+    return 0;
+  char *end;
+  errno = 0;
+  unsigned long n = strtoul(path + 3, &end, 10);
+  if (errno || n > UINT_MAX || (*end != '/' && (route == 'h' || *end)))
+    return 0;
+  *id = (unsigned)n;
+  return 1;
+}
+static void serve_source(int fd, const Request *q, unsigned id) {
+  Ent e;
+  int found = 0;
+  pthread_mutex_lock(&mu);
+  for (int i = 0; i < NENT; i++)
+    if (ents[i].id && ents[i].id == id) {
+      e = ents[i];
+      found = 1;
+      break;
+    }
+  pthread_mutex_unlock(&mu);
+  if (found) {
+    Conn c = { .fd = fd, .head = q->head, .version = http_version(q), .e = &e };
+    int st = net_pipe_sync(e.url, e.req, q->range, c.head, on_hdr, on_body, &c, 60);
+    if (!c.sent) {
+      empty_reply(fd, q, "502 Bad Gateway");
+      fprintf(stderr, "[hproxy] the source failed (HTTP %d)\n", st);
+    }
+  } else
+    empty_reply(fd, q, "404 Not Found");
 }
 static void *serve(void *a) {
   plat_thread_background(5);
   int fd = (int)(intptr_t)a;
-  char req[8192];
-  if (!read_request(fd, req, sizeof req, mono_s() + 10)) {
-    close(fd);
-    return NULL;
-  }
-  char method[8] = "", path[256] = "";
-  unsigned id = 0;
+  char buf[8192];
+  size_t got = 0;
+  double deadline = mono_s() + 10;
 #if SB_HAS_DTS
-  if (sscanf(req, "%7s %255s", method, path) == 2 && sscanf(path, "/h/%u/", &id) == 1) {
-    ConvOutput output = { .fd = fd };
-    Conv *c = conv_attach_output(id, &output);
-    if (c) {
-      conv_serve(c, fd, path, !strcmp(method, "HEAD"));
-      conv_detach_output(c, &output);
-    } else
-      send_all(fd, not_found, sizeof not_found - 1);
-    close(fd);
-    return NULL;
-  }
-#else
-  (void)sscanf(req, "%7s %255s", method, path);
+  ConvOutput out = { .fd = fd };
+  Conv *c = NULL;
+  unsigned count = 0;
 #endif
-  if (sscanf(path, "/s/%u", &id) == 1) {
-    Ent e;
-    int found = 0;
-    pthread_mutex_lock(&mu);
-    for (int i = 0; i < NENT; i++)
-      if (ents[i].id == id) {
-        e = ents[i];
-        found = 1;
-      }
-    pthread_mutex_unlock(&mu);
-    if (found) {
-      char range[200] = "";
-      const char *header = strcasestr(req, "\r\nrange:");
-      if (header) {
-        header += 8;
-        header += strspn(header, " \t");
-        if (!strncasecmp(header, "bytes=", 6)) {
-          header += 6;
-          size_t len = strcspn(header, "\r\n");
-          if (len < sizeof range && strspn(header, "0123456789-, ") == len)
-            snprintf(range, sizeof range, "%.*s", (int)len, header);
-        }
-      }
-      Conn c;
-      memset(&c, 0, sizeof c);
-      c.fd = fd;
-      c.e = &e;
-      c.head = !strcmp(method, "HEAD");
-      int st = net_pipe_sync(e.url, e.req, range, c.head, on_hdr, on_body, &c, 60);
-      if (!c.sent) {
-        char b[128];
-        int k = snprintf(b, sizeof b, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        send_all(fd, b, (size_t)k);
-        fprintf(stderr, "[hproxy] the source failed (HTTP %d)\n", st);
-      }
-    } else {
-      const char *b = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-      send_all(fd, b, strlen(b));
+  for (;;) {
+    size_t n = read_request(fd, buf, sizeof buf, &got, deadline);
+    if (!n)
+      break;
+    Request q = { .http11 = 1 };
+    if (!parse_request(buf, n, &q)) {
+      empty_reply(fd, &q, "400 Bad Request");
+      break;
     }
+    unsigned id;
+#if SB_HAS_DTS
+    int conversion = path_id(q.path, 'h', &id);
+    if (c) {
+      pthread_mutex_lock(&mu);
+      int dead = c->dead;
+      pthread_mutex_unlock(&mu);
+      if (dead)
+        break;
+    }
+    if (c && (!conversion || id != c->id)) {
+      conv_detach_output(c, &out);
+      c = NULL;
+      q.keep = 0;
+    }
+    if (conversion) {
+      if (!c)
+        c = conv_attach_output(id, &out);
+      if (!c) {
+        empty_reply(fd, &q, "404 Not Found");
+        break;
+      }
+      if (++count >= KEEP_REQUESTS)
+        q.keep = 0;
+      if (!conv_serve(c, &out, &q))
+        break;
+      got -= n;
+      memmove(buf, buf + n, got);
+      deadline = mono_s() + KEEP_IDLE_S;
+      continue;
+    }
+#endif
+    if (path_id(q.path, 's', &id))
+      serve_source(fd, &q, id);
+    else
+      empty_reply(fd, &q, "404 Not Found");
+    break;
   }
+#if SB_HAS_DTS
+  if (c)
+    conv_detach_output(c, &out);
+#endif
   close(fd);
+  return NULL;
+}
+/* Initial headers and non-converter clients also count towards the worker limit. */
+static void *serve_worker(void *a) {
+  serve(a);
+  pthread_mutex_lock(&mu);
+  clients--;
+  pthread_mutex_unlock(&mu);
   return NULL;
 }
 static void *accept_loop(void *a) {
@@ -1395,10 +1552,21 @@ static void *accept_loop(void *a) {
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    pthread_t t;
-    if (pthread_create(&t, NULL, serve, (void *)(intptr_t)fd))
+    pthread_mutex_lock(&mu);
+    if (clients >= PROXY_CLIENTS) {
+      pthread_mutex_unlock(&mu);
       close(fd);
-    else
+      continue;
+    }
+    clients++;
+    pthread_mutex_unlock(&mu);
+    pthread_t t;
+    if (pthread_create(&t, NULL, serve_worker, (void *)(intptr_t)fd)) {
+      close(fd);
+      pthread_mutex_lock(&mu);
+      clients--;
+      pthread_mutex_unlock(&mu);
+    } else
       pthread_detach(t);
   }
   return NULL;

@@ -60,9 +60,33 @@ static void stream_labels(void) {
   eq("legacy stream filename", s.filename, "release.mp4");
   cJSON_Delete(j);
 }
+static void bounded_audio_hints(void) {
+  cJSON *entry = cJSON_CreateObject();
+  cJSON *hints = cJSON_AddObjectToObject(entry, "behaviorHints");
+  cJSON *tracks = cJSON_AddArrayToObject(hints, "audioTracks");
+  for (int i = 0; i < STREAM_AUDIO_MAX + 1; i++) {
+    cJSON *track = cJSON_CreateObject();
+    assert(cJSON_AddItemToArray(tracks, track));
+    cJSON_AddStringToObject(track, "codec", i < STREAM_AUDIO_MAX ? "AC3" : "DD+");
+    cJSON_AddStringToObject(track, "lang", "fr-FR");
+    if (i == STREAM_AUDIO_MAX)
+      cJSON_AddBoolToObject(track, "atmos", 1);
+  }
+  Stream s = {0};
+  addon_stream_labels(entry, &s);
+  assert(s.audioHints.count == STREAM_AUDIO_MAX && s.audioHints.incomplete);
+  assert(s.hasAtmosTrack);
+  eq("canonical track language", s.audioHints.tracks[0].lang, "fre");
+  cJSON_Delete(entry);
+  entry = cJSON_CreateObject();
+  addon_stream_labels(entry, &s);
+  assert(!s.audioHints.count && !s.audioHints.incomplete && !s.hasAtmosTrack);
+  cJSON_Delete(entry);
+}
 int main(void) {
   log_hosts();
   stream_labels();
+  bounded_audio_hints();
   char b[ADDON_URL_MAX], u[ADDON_URL_MAX + 512];
   base_of("https://v3-cinemeta.strem.io/manifest.json", b, sizeof b);
   eq("plain base", b, "https://v3-cinemeta.strem.io");

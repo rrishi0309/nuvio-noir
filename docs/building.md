@@ -64,6 +64,8 @@ bash packaging/webos/pack.sh
 
 You'll find the IPK and its SHA-256 checksum in `dist/`. The packager includes the engine and converter you built from this checkout. It also builds separate FFmpeg libraries for seek previews and the experimental Starfish reader. The first build downloads and verifies the source archive. Run `tools/build.sh webos` to build just the app. If the converter API changes, rebuild the converter along with the app.
 
+For 0.6.3, rebuild both native components before packaging. The Dolby Vision fallback check is in the converter and the torrent buffering change is in the engine.
+
 To check playback on a Mac, run `tools/build-ffmpeg.sh mac`, then `bash tests/dts/compat.sh` and `bash tests/dts/cmaf.sh`. The tests generate short clips. They need FFmpeg with libx264, libx265 and libopus, plus ffprobe and Python 3.
 
 ### Nuvio account configuration

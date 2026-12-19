@@ -17,8 +17,9 @@
      out as single-layer profile 8.1, which TVs with Dolby Vision take from a stream: the enhancement layer's NAL units
      are left out, each RPU is rewritten by libdovi (sbdovi_to81, tools/dovi), the base layer is copied as it is. The
      stream table says so: the video's entry in the PMT gets the DOVI registration and the Dolby Vision video stream
-     descriptor (the TS writer has neither), written into each PMT as it goes out. A profile 8 or 5 picture keeps
-     its RPU as it is and gets the same descriptor. An RPU that can't be converted is left out of its frame (counted).
+     descriptor (the TS writer has neither), written into each PMT as it goes out. A profile 8 or 5 picture can
+     carry its existing RPUs. For 8.1, a startup probe checks the base-layer SPS and finds a valid profile 8 RPU
+     before declaring Dolby Vision. Incompatible RPUs are removed. Failed profile 7 rewrites are counted.
    - SBD_COPYAUDIO: the audio track goes out as the file has it (AC3, E-AC3, AAC, DTS...): no decoder, no encoder. */
 #include "core/sbdts.h"
 #include <libavformat/avformat.h>
@@ -46,8 +47,10 @@
 #define PMT_PID 0x1000 /* the TS writer's first PMT */
 
 extern int avpriv_eac3_joc_complexity(const uint8_t *buf, size_t size); /* ffmpeg-mov-dolby.patch */
+extern int avpriv_sb_hevc_sps(const uint8_t *buf, int size, AVCodecParameters *colour); /* ffmpeg-hevc-ps-order.patch */
 extern ptrdiff_t sbdovi_to81(const uint8_t *src, size_t len, uint8_t *dst,
                              size_t cap); /* tools/dovi: one RPU for 8.1, its size or -1 */
+extern int sbdovi_profile(const uint8_t *src, size_t len); /* tools/dovi: validated RPU payload */
 
 typedef struct QE {
   AVPacket *p;
@@ -64,7 +67,7 @@ typedef struct {
 struct SbdSrc {
   sbd_read rd;
   void *ud;
-  long long size, pos;
+  long long size, pos, matroskaStart;
   volatile int *stop;
   double readWait;
   long long readCnt, budget; /* budget: reads allowed (0 = any) */
@@ -91,7 +94,7 @@ struct SbdSrc {
   sbd_write w;
   void *wud;
   int werr;
-  Q vq, aq;
+  Q vq, aq, probe;
   int64_t pend[LOOK + 2];
   int npend;
   int64_t lastDts;
@@ -110,7 +113,7 @@ struct SbdSrc {
   sbd_write audioWrite;
   void *audioUd;
   int fragmentTrack, fragmentTracks;
-  int copyA, dv81, nls;
+  int copyA, dv81, dvCheck, dvDrop, nls, probeReady;
   uint8_t desc[16];
   int descLen; /* desc: the video's PMT descriptors (Dolby Vision), descLen 0 none */
   uint8_t *nal;
@@ -175,11 +178,11 @@ static int interrupted(void *o) {
 }
 
 /* ---- queues ---- */
-static void q_push(SbdSrc *s, Q *q, AVPacket *p, double t, int seg, int has) {
+static int q_push(SbdSrc *s, Q *q, AVPacket *p, double t, int seg, int has) {
   QE *e = av_mallocz(sizeof *e);
   if (!e) {
     av_packet_free(&p);
-    return;
+    return -1;
   }
   e->p = p;
   e->t = t;
@@ -195,6 +198,7 @@ static void q_push(SbdSrc *s, Q *q, AVPacket *p, double t, int seg, int has) {
   size_t tot = s->vq.bytes + s->aq.bytes;
   if (tot > s->peak)
     s->peak = tot;
+  return 0;
 }
 static AVPacket *q_pop(Q *q) {
   QE *e = q->h;
@@ -220,14 +224,14 @@ static void q_clear(Q *q) {
    and anything with a nonzero layer id are left out; type 62 (the RPU) is rewritten. 1 done (*out, *on: the frame, its
    size; 0 when nothing is left), 0 not start-code data (the frame goes as it is) */
 static const uint8_t *next_sc(const uint8_t *p, const uint8_t *e, int *len) {
-  for (; p + 3 <= e; p++) {
+  for (; e - p >= 3; p++) {
     if (p[0] || p[1])
       continue;
     if (p[2] == 1) {
       *len = 3;
       return p;
     }
-    if (p + 4 <= e && !p[2] && p[3] == 1) {
+    if (e - p >= 4 && !p[2] && p[3] == 1) {
       *len = 4;
       return p;
     }
@@ -235,6 +239,163 @@ static const uint8_t *next_sc(const uint8_t *p, const uint8_t *e, int *len) {
   *len = 0;
   return e;
 }
+
+static int rpu_is_81(const uint8_t *u, const uint8_t *end) {
+  if (end - u < 2 || end - u > 65538 || (u[0] & 0x81) || (u[1] & 0xf8) || !(u[1] & 7))
+    return 0;
+  const uint8_t *payload = u + 2;
+  while (end > payload && !end[-1])
+    end--;
+  return sbdovi_profile(payload, (size_t)(end - payload)) == 8;
+}
+
+/* Compact an Annex B buffer in place when out is set, or measure it without writing. */
+static int hevc_filter_rpus(const uint8_t *b, int n, uint8_t *out, int dropAll) {
+  if (n <= 0)
+    return n;
+  const uint8_t *e = b + n;
+  int sl;
+  const uint8_t *p = next_sc(b, e, &sl), *start = b;
+  int kept = 0;
+  while (p < e) {
+    const uint8_t *u = p + sl;
+    int nl;
+    const uint8_t *q = next_sc(u, e, &nl);
+    if (u < q && ((u[0] >> 1) & 63) == 62 && (dropAll || !rpu_is_81(u, q))) {
+      if (out && p > start)
+        memmove(out + kept, start, (size_t)(p - start));
+      kept += (int)(p - start);
+      start = q;
+    }
+    p = q;
+    sl = nl;
+  }
+  if (out && e > start)
+    memmove(out + kept, start, (size_t)(e - start));
+  return kept + (int)(e - start);
+}
+
+typedef struct {
+  int sps, depth, picture, rpu;
+  AVCodecParameters colour;
+} DvProbe;
+
+static int known_transfer(int trc) {
+  return trc > AVCOL_TRC_RESERVED0 && trc < AVCOL_TRC_NB &&
+         trc != AVCOL_TRC_UNSPECIFIED && trc != AVCOL_TRC_RESERVED;
+}
+
+static void set_hevc_colour(AVCodecParameters *par, const AVCodecParameters *colour) {
+  par->color_trc = colour->color_trc;
+  par->color_space = colour->color_space;
+  par->color_primaries = colour->color_primaries;
+  par->color_range = colour->color_range;
+}
+
+static void dv_scan(DvProbe *probe, const uint8_t *p, int size, int nls) {
+  if (size <= 0)
+    return;
+  const uint8_t *e = p + size;
+  int sl = nls;
+  if (!nls)
+    p = next_sc(p, e, &sl);
+  while (p < e) {
+    if (e - p < sl)
+      return;
+    const uint8_t *u = p + sl;
+    if (nls) {
+      uint32_t n = 0;
+      for (int i = 0; i < nls; i++)
+        n = (n << 8) | p[i];
+      if (n < 2 || n > (size_t)(e - u))
+        return;
+      p = u + n;
+    } else
+      p = next_sc(u, e, &sl);
+    if (p - u < 2 || (u[0] & 0x81) || (u[1] & 0xf8) || !(u[1] & 7))
+      continue;
+    int type = (u[0] >> 1) & 63;
+    if (type < 32)
+      probe->picture = 1;
+    if (type == 33 && !probe->picture) {
+      AVCodecParameters colour = {0};
+      int depth = avpriv_sb_hevc_sps(u, (int)(p - u), &colour);
+      if (!probe->sps)
+        probe->colour = colour;
+      else {
+        if (probe->colour.color_trc != colour.color_trc)
+          probe->colour.color_trc = AVCOL_TRC_UNSPECIFIED;
+        if (probe->colour.color_primaries != colour.color_primaries)
+          probe->colour.color_primaries = AVCOL_PRI_UNSPECIFIED;
+        if (probe->colour.color_space != colour.color_space)
+          probe->colour.color_space = AVCOL_SPC_UNSPECIFIED;
+        if (probe->colour.color_range != colour.color_range)
+          probe->colour.color_range = AVCOL_RANGE_UNSPECIFIED;
+      }
+      if (!probe->sps)
+        probe->depth = depth;
+      else if (probe->depth != depth)
+        probe->depth = 0;
+      probe->sps++;
+    } else if (type == 62 && !probe->rpu)
+      probe->rpu = rpu_is_81(u, p);
+  }
+}
+
+static int dv_probe(SbdSrc *s, int checkJoc) {
+  AVCodecParameters *par = s->bsf->par_out;
+  DvProbe header = {0}, stream = {0};
+  dv_scan(&header, par->extradata, par->extradata_size, 0);
+  int r = 0, video = 0, audio = 0, badBase = 0;
+  s->readCnt = 0;
+  /* Bound the startup check at packet boundaries so the demuxer can continue from here. */
+  for (int n = 0; n < 256 && s->readCnt < (8 << 20) && s->probe.bytes < (8 << 20); n++) {
+    int needVideo = !badBase && !(stream.picture && stream.rpu) && video < 32;
+    int needAudio = checkJoc && audio < 12 && !s->info.joc && s->readCnt < (4 << 20);
+    if (!needVideo && !needAudio)
+      break;
+    r = av_read_frame(s->ic, s->pk);
+    if (r < 0)
+      break;
+    if (s->pk->stream_index == s->vi && needVideo) {
+      dv_scan(&stream, s->pk->data, s->pk->size, s->nls);
+      video++;
+      const DvProbe *base = stream.sps ? &stream : &header;
+      int trc = base->colour.color_trc;
+      badBase = stream.picture && ((base->depth && base->depth < 10) ||
+                                   (known_transfer(trc) && trc != AVCOL_TRC_SMPTE2084));
+    } else if (s->pk->stream_index == s->ai && needAudio) {
+      s->info.joc = avpriv_eac3_joc_complexity(s->pk->data, (size_t)s->pk->size);
+      audio++;
+    }
+    AVPacket *saved = av_packet_alloc();
+    if (!saved)
+      return AVERROR(ENOMEM);
+    av_packet_move_ref(saved, s->pk);
+    if (q_push(s, &s->probe, saved, 0, 0, 0) < 0)
+      return AVERROR(ENOMEM);
+  }
+  if (s->stop && *s->stop)
+    return AVERROR_EXIT;
+  if (r < 0 && r != AVERROR_EOF)
+    return r;
+  s->dvDrop |= badBase || !stream.rpu;
+  if (s->dvDrop) {
+    s->info.dvOut = 0;
+    s->descLen = 0;
+    av_packet_side_data_remove(par->coded_side_data, &par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
+    const DvProbe *base = stream.sps ? &stream : &header;
+    if (base->depth && known_transfer(base->colour.color_trc))
+      set_hevc_colour(par, &base->colour);
+  }
+  if (par->extradata_size) {
+    int n = hevc_filter_rpus(par->extradata, par->extradata_size, par->extradata, s->dvDrop);
+    memset(par->extradata + n, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+    par->extradata_size = n;
+  }
+  return 0;
+}
+
 static int dv_frame(SbdSrc *s, const uint8_t *b, int n, int *on) {
   const uint8_t *e = b + n;
   int sl;
@@ -429,6 +590,20 @@ static void video_out(SbdSrc *s, AVPacket *p) {
   s->st->vpkts++;
   dts_assign(s, 0);
 }
+static void video_filtered(SbdSrc *s, AVPacket *p) {
+  if (s->dvCheck) {
+    int n = hevc_filter_rpus(p->data, p->size, NULL, s->dvDrop);
+    if (!n || (n < p->size && av_packet_make_writable(p) < 0)) {
+      av_packet_free(&p);
+      return;
+    }
+    if (n < p->size) {
+      hevc_filter_rpus(p->data, p->size, p->data, s->dvDrop);
+      av_shrink_packet(p, n);
+    }
+  }
+  video_out(s, p);
+}
 /* HEVC from Matroska / MP4 (length-prefixed NAL units) to start codes, done here and not by FFmpeg 7.1's
    hevc_mp4toannexb: that one puts the file header's parameter sets right before a keyframe's first slice, after the
    frame's own. Where the two differ (Dolby Vision hybrid remuxes: Interstellar, Captain Marvel) the header's stale PPS
@@ -452,11 +627,16 @@ static int hevc_annexb(SbdSrc *s, AVPacket *pk) {
       ps = 1;
     if (t >= 16 && t <= 23)
       irap = 1;
-    need += 4 + l;
+    if (!s->dvDrop || t != 62)
+      need += 4 + l;
     o += (int)l;
   }
   const AVCodecParameters *par = s->bsf->par_out;
   int ex = irap && !ps ? par->extradata_size : 0;
+  if (!need && !ex) {
+    av_packet_unref(pk);
+    return 0;
+  }
   AVPacket *out = av_packet_alloc();
   if (!out || av_new_packet(out, (int)need + ex) < 0 || av_packet_copy_props(out, pk) < 0) {
     av_packet_free(&out);
@@ -472,11 +652,22 @@ static int hevc_annexb(SbdSrc *s, AVPacket *pk) {
     for (int i = 0; i < L; i++)
       l = l << 8 | b[o + i];
     o += L;
+    if (s->dvCheck && ((b[o] >> 1) & 63) == 62 && (s->dvDrop || !rpu_is_81(b + o, b + o + l))) {
+      o += (int)l;
+      continue;
+    }
     memcpy(d, "\0\0\0\1", 4);
     memcpy(d + 4, b + o, l);
     d += 4 + l;
     o += (int)l;
   }
+  if (d == out->data) {
+    av_packet_unref(pk);
+    av_packet_free(&out);
+    return 0;
+  }
+  if (d - out->data < out->size)
+    av_shrink_packet(out, (int)(d - out->data));
   av_packet_unref(pk);
   video_out(s, out);
   return 0;
@@ -508,7 +699,7 @@ static int video_in(SbdSrc *s, AVPacket *pk) {
       av_packet_free(&o);
       break;
     }
-    video_out(s, o);
+    video_filtered(s, o);
   }
   return 0;
 }
@@ -899,6 +1090,7 @@ static int enc_open(SbdSrc *s, char *err,
 }
 static void src_free(SbdSrc *s) {
   mux_close(s);
+  q_clear(&s->probe);
   q_clear(&s->vq);
   q_clear(&s->aq);
   av_bsf_free(&s->bsf);
@@ -929,6 +1121,7 @@ static int cmp_d(const void *a, const void *b) {
   return x < y ? -1 : x > y;
 }
 static int sbd_run(SbdSrc *, int, double, sbd_write, void *, volatile int *, sbd_stats *, char *, int);
+static int seek_input(SbdSrc *, double, char *, int);
 /* RFC 6381 HEVC string from a configuration record. */
 static int hevc_codec(const uint8_t *h, size_t size, const char *tag, char *out, size_t cap) {
   if (size < 23 || h[0] != 1)
@@ -1011,6 +1204,8 @@ static int mp4_init_track(SbdSrc *s, int track) {
 static int mp4_prepare(SbdSrc *s, volatile int *stop, char *err, int errn) {
   s->prime = 1;
   int r = sbd_run(s, 0, 0, NULL, NULL, stop, NULL, err, errn);
+  q_clear(&s->probe);
+  s->probeReady = 0;
   mux_close(s);
   s->next = -1;
   s->prime = 0;
@@ -1080,6 +1275,9 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
     say(err, errn, "not a file this reads", r);
     goto fail;
   } /* (no stream-info pass: the container's head describes every track) */
+  /* FFmpeg's Matroska header reader stops just after the first Cluster ID. Save its position before reading Cues. */
+  if (strstr(s->ic->iformat->name, "matroska"))
+    s->matroskaStart = avio_tell(s->io) - 4;
   for (unsigned i = 0, na = 0; i < s->ic->nb_streams; i++) {
     AVCodecParameters *p = s->ic->streams[i]->codecpar;
     if (p->codec_type == AVMEDIA_TYPE_VIDEO && s->vi < 0 &&
@@ -1144,56 +1342,23 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
     const AVPacketSideData *sd =
         av_packet_side_data_get(V->codecpar->coded_side_data, V->codecpar->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
     const AVDOVIDecoderConfigurationRecord *dv = sd && sd->size >= sizeof *dv ? (const void *)sd->data : NULL;
-    if (dv && V->codecpar->codec_id == AV_CODEC_ID_HEVC && dv->rpu_present_flag && dv->bl_present_flag) {
+    if (dv && V->codecpar->codec_id == AV_CODEC_ID_HEVC && dv->bl_present_flag) {
+      s->dvCheck = dv->dv_profile == 8 && dv->dv_bl_signal_compatibility_id == 1 && !dv->el_present_flag;
+      s->dvDrop = s->dvCheck && !dv->rpu_present_flag;
+    }
+    if (dv && V->codecpar->codec_id == AV_CODEC_ID_HEVC && dv->bl_present_flag &&
+        (dv->rpu_present_flag || s->dvCheck)) {
       s->info.dvIn = dv->dv_profile;
       if (dv->dv_profile == 7 && (flags & SBD_DV81)) {
         s->dv81 = 1;
         s->info.dvOut = 8;
         dv_desc(s, 8, dv->dv_level, 1);
       } /* 8.1: an HDR10 base */
-      else if ((dv->dv_profile == 8 || dv->dv_profile == 5) && !dv->el_present_flag) {
+      else if ((dv->dv_profile == 8 || dv->dv_profile == 5) && !dv->el_present_flag && dv->rpu_present_flag) {
         s->info.dvOut = dv->dv_profile;
         dv_desc(s, dv->dv_profile, dv->dv_level, dv->dv_bl_signal_compatibility_id);
       }
     }
-  }
-  if (s->mp4) {
-    int compat = s->desc[12] >> 4, level = (s->desc[11] >> 3) | ((s->desc[10] & 1) << 5);
-    if (flags & SBD_SUPPLEMENTAL) {
-      if (s->info.dvOut != 8 || compat != 1) {
-        snprintf(err, errn, "supplemental signalling needs a Dolby Vision 8.1 picture");
-        goto fail;
-      }
-      s->mp4Tag = "hvc1";
-      snprintf(s->info.supplementalCodec, sizeof s->info.supplementalCodec, "dvh1.08.%02d/db1p", level);
-    } else if (s->info.dvOut) {
-      s->mp4Tag = flags & SBD_DVH1 ? "dvh1" : "dvhe";
-      snprintf(s->info.videoCodec, sizeof s->info.videoCodec, "%s.%02d.%02d", s->mp4Tag, s->info.dvOut, level);
-    } else if ((flags & SBD_DVH1) || s->info.dvIn ||
-               !hevc_codec(V->codecpar->extradata, V->codecpar->extradata_size, "hev1", s->info.videoCodec,
-                           sizeof s->info.videoCodec)) {
-      snprintf(err, errn, "unsupported fMP4 video configuration");
-      goto fail;
-    } else
-      s->mp4Tag = "hev1";
-    const char *range = s->info.dvOut                                      ? compat == 4   ? "HLG"
-                                                                             : compat == 2 ? "SDR"
-                                                                                           : "PQ"
-                        : V->codecpar->color_trc == AVCOL_TRC_SMPTE2084    ? "PQ"
-                        : V->codecpar->color_trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG"
-                                                                           : "SDR";
-    snprintf(s->info.videoRange, sizeof s->info.videoRange, "%s", range);
-    enum AVCodecID ac = A->codecpar->codec_id;
-    const char *codec = ac == AV_CODEC_ID_EAC3 ? "ec-3" : ac == AV_CODEC_ID_AC3 ? "ac-3" : NULL;
-    if (ac == AV_CODEC_ID_AAC && A->codecpar->extradata_size >= 2) {
-      int obj = A->codecpar->extradata[0] >> 3;
-      codec = obj == 2 ? "mp4a.40.2" : obj == 5 ? "mp4a.40.5" : obj == 29 ? "mp4a.40.29" : NULL;
-    }
-    if (!codec) {
-      snprintf(err, errn, "%s can't go in the fMP4 stream as it is", avcodec_get_name(ac));
-      goto fail;
-    }
-    snprintf(s->info.audioCodec, sizeof s->info.audioCodec, "%s", codec);
   }
   if ((flags & SBD_DV81) && !s->dv81) {
     snprintf(err, errn, "not a Dolby Vision profile 7 picture");
@@ -1278,9 +1443,10 @@ index:
      read the head already and found no Cues) */
   s->readCnt = 0;
   s->budget = 12 << 20;
-  int over = 1;
+  int over = 1, indexSeek = -1;
+  int64_t indexStart = V->start_time != AV_NOPTS_VALUE ? V->start_time : 0;
   if (!(flags & SBD_NOINDEX)) {
-    av_seek_frame(s->ic, s->vi, V->start_time != AV_NOPTS_VALUE ? V->start_time : 0, AVSEEK_FLAG_BACKWARD);
+    indexSeek = av_seek_frame(s->ic, s->vi, indexStart, AVSEEK_FLAG_BACKWARD);
     over = s->readCnt > s->budget;
   }
   s->budget = 0;
@@ -1313,6 +1479,62 @@ index:
   }
   free(kf);
   s->info.indexed = indexed;
+  if (s->dvCheck) {
+    int atStart = indexed && indexSeek >= 0 && s->seg[0] == indexStart * av_q2d(s->vtb);
+    if (!(flags & SBD_NOINDEX) && !atStart && seek_input(s, s->seg[0], err, errn) < 0)
+      goto fail;
+    r = dv_probe(s, !s->mp4 && s->copyA && A->codecpar->codec_id == AV_CODEC_ID_EAC3);
+    if (r < 0) {
+      say(err, errn, "Dolby Vision probe", r);
+      goto fail;
+    }
+    s->probeReady = 1;
+  }
+  if (s->mp4) {
+    int compat = s->desc[12] >> 4, level = (s->desc[11] >> 3) | ((s->desc[10] & 1) << 5);
+    if ((flags & SBD_SUPPLEMENTAL) && !s->dvDrop) {
+      if (s->info.dvOut != 8 || compat != 1) {
+        snprintf(err, errn, "supplemental signalling needs a Dolby Vision 8.1 picture");
+        goto fail;
+      }
+      s->mp4Tag = "hvc1";
+      snprintf(s->info.supplementalCodec, sizeof s->info.supplementalCodec, "dvh1.08.%02d/db1p", level);
+    } else if (s->info.dvOut) {
+      s->mp4Tag = flags & SBD_DVH1 ? "dvh1" : "dvhe";
+      snprintf(s->info.videoCodec, sizeof s->info.videoCodec, "%s.%02d.%02d", s->mp4Tag, s->info.dvOut, level);
+    } else if ((!s->dvDrop && ((flags & SBD_DVH1) || s->info.dvIn)) ||
+               !hevc_codec(V->codecpar->extradata, V->codecpar->extradata_size, "hev1", s->info.videoCodec,
+                           sizeof s->info.videoCodec)) {
+      snprintf(err, errn, "unsupported fMP4 video configuration");
+      goto fail;
+    } else
+      s->mp4Tag = "hev1";
+    AVCodecParameters *par = s->bsf->par_out;
+    if (!s->info.dvIn && !known_transfer(par->color_trc)) {
+      DvProbe header = {0};
+      dv_scan(&header, par->extradata, par->extradata_size, 0);
+      if (known_transfer(header.colour.color_trc))
+        set_hevc_colour(par, &header.colour);
+    }
+    const char *range = s->info.dvOut                           ? compat == 4   ? "HLG"
+                                                                  : compat == 2 ? "SDR"
+                                                                                : "PQ"
+                        : par->color_trc == AVCOL_TRC_SMPTE2084    ? "PQ"
+                        : par->color_trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG"
+                                                                 : "SDR";
+    snprintf(s->info.videoRange, sizeof s->info.videoRange, "%s", range);
+    enum AVCodecID ac = A->codecpar->codec_id;
+    const char *codec = ac == AV_CODEC_ID_EAC3 ? "ec-3" : ac == AV_CODEC_ID_AC3 ? "ac-3" : NULL;
+    if (ac == AV_CODEC_ID_AAC && A->codecpar->extradata_size >= 2) {
+      int obj = A->codecpar->extradata[0] >> 3;
+      codec = obj == 2 ? "mp4a.40.2" : obj == 5 ? "mp4a.40.5" : obj == 29 ? "mp4a.40.29" : NULL;
+    }
+    if (!codec) {
+      snprintf(err, errn, "%s can't go in the fMP4 stream as it is", avcodec_get_name(ac));
+      goto fail;
+    }
+    snprintf(s->info.audioCodec, sizeof s->info.audioCodec, "%s", codec);
+  }
   s->info.nseg = s->nseg;
   s->info.width = V->codecpar->width;
   s->info.height = V->codecpar->height;
@@ -1350,7 +1572,7 @@ index:
     }
     if (mp4_prepare(s, stop, err, errn) < 0)
       goto fail;
-  } else if (s->info.dvOut && s->copyA && A->codecpar->codec_id == AV_CODEC_ID_EAC3) {
+  } else if (!s->dvCheck && s->info.dvOut && s->copyA && A->codecpar->codec_id == AV_CODEC_ID_EAC3) {
     /* Expose the source JOC on TS too. The first run seeks back to its own keyframe. */
     s->readCnt = 0;
     s->budget = 4 << 20;
@@ -1455,30 +1677,21 @@ static int locate(SbdSrc *s, double at) {
       guess = np;
     }
   }
-  if (!pos)
-    return av_seek_frame(s->ic, s->vi, 0, AVSEEK_FLAG_BYTE) < 0 ? -1 : 0;
+  if (!pos) {
+    if (!s->dvCheck || s->matroskaStart <= 0)
+      return av_seek_frame(s->ic, s->vi, 0, AVSEEK_FLAG_BYTE) < 0 ? -1 : 0;
+    /* A byte seek leaves Matroska's cluster reader and keyframe gate at the old position. A start
+       entry at zero lets the demuxer's timestamp seek reset both, including after it loaded late Cues. */
+    pos = s->matroskaStart;
+  }
   AVStream *V = s->ic->streams[s->vi];
   int64_t ts = (int64_t)llround(ct / av_q2d(s->vtb));
-  av_add_index_entry(V, pos, ts, 0, 0, AVINDEX_KEYFRAME);
+  if (av_add_index_entry(V, pos, ts, 0, 0, AVINDEX_KEYFRAME) < 0)
+    return -1;
   return av_seek_frame(s->ic, s->vi, ts, AVSEEK_FLAG_BACKWARD) < 0 ? -1 : 0;
 }
-static int fresh(SbdSrc *s, double at, char *err, int errn) {
-  mux_close(s);
-  q_clear(&s->vq);
-  q_clear(&s->aq);
-  s->npend = 0;
-  s->lastDts = AV_NOPTS_VALUE;
-  av_bsf_flush(s->bsf);
-  if (s->dec)
-    avcodec_flush_buffers(s->dec);
-  if (s->fifo)
-    av_audio_fifo_reset(s->fifo);
-  s->gridOn = 0;
-  if (!s->copyA && enc_open(s, err, errn) < 0)
-    return -1; /* the encoder again: nothing of the last place leaks into the new one */
+static int seek_input(SbdSrc *s, double at, char *err, int errn) {
   int r;
-  s->vEof = s->aEof = 0;
-  s->needKey = 1;
   AVStream *V = s->ic->streams[s->vi];
   int64_t ts = (int64_t)llround(at / av_q2d(s->vtb));
   if (V->start_time != AV_NOPTS_VALUE && ts < V->start_time)
@@ -1494,10 +1707,42 @@ static int fresh(SbdSrc *s, double at, char *err, int errn) {
     say(err, errn, "seek", r);
     return -1;
   }
+  return 0;
+}
+static int fresh(SbdSrc *s, double at, char *err, int errn) {
+  mux_close(s);
+  q_clear(&s->vq);
+  q_clear(&s->aq);
+  s->npend = 0;
+  s->lastDts = AV_NOPTS_VALUE;
+  av_bsf_flush(s->bsf);
+  if (s->dec)
+    avcodec_flush_buffers(s->dec);
+  if (s->fifo)
+    av_audio_fifo_reset(s->fifo);
+  s->gridOn = 0;
+  if (!s->copyA && enc_open(s, err, errn) < 0)
+    return -1;
+  s->vEof = s->aEof = 0;
+  s->needKey = 1;
+  /* The probe queue can stand in for the same seek only on the first run. A retry needs a fresh seek. */
+  int replay = s->probeReady && at == s->seg[0];
+  s->probeReady = 0;
+  if (!replay) {
+    q_clear(&s->probe);
+    if (seek_input(s, at, err, errn) < 0)
+      return -1;
+  }
   return mux_open(s, err, errn);
 }
 static int read_one(SbdSrc *s, char *err, int errn) {
-  int r = av_read_frame(s->ic, s->pk);
+  int r = 0;
+  AVPacket *saved = q_pop(&s->probe);
+  if (saved) {
+    av_packet_move_ref(s->pk, saved);
+    av_packet_free(&saved);
+  } else
+    r = av_read_frame(s->ic, s->pk);
   if (r == AVERROR_EXIT && !(s->ic->pb && s->ic->pb->eof_reached && !(s->stop && *s->stop)))
     return -2;
   if (r < 0) { /* the end (or a read that keeps failing): everything left goes out */
@@ -1512,7 +1757,7 @@ static int read_one(SbdSrc *s, char *err, int errn) {
         av_packet_free(&o);
         break;
       }
-      video_out(s, o);
+      video_filtered(s, o);
     }
     dts_assign(s, 1);
     s->vEof = 1;

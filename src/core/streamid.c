@@ -44,6 +44,8 @@ int sb_stream_refresh(Stream *old, const Stream *fresh) {
   if (!sb_stream_same(old, fresh))
     return 0;
   int changed = old->cache != fresh->cache || old->debridVerified != fresh->debridVerified ||
+                old->hasAtmosTrack != fresh->hasAtmosTrack ||
+                memcmp(&old->audioHints, &fresh->audioHints, sizeof old->audioHints) ||
                 strcmp(old->title, fresh->title) || strcmp(old->name, fresh->name) ||
                 strcmp(old->labelTitle, fresh->labelTitle) || strcmp(old->videoTrack, fresh->videoTrack) ||
                 strcmp(old->audioTrack, fresh->audioTrack) || strcmp(old->companionTrack, fresh->companionTrack);
@@ -57,6 +59,8 @@ int sb_stream_refresh(Stream *old, const Stream *fresh) {
   }
   old->cache = fresh->cache;
   old->debridVerified = fresh->debridVerified;
+  old->hasAtmosTrack = fresh->hasAtmosTrack;
+  old->audioHints = fresh->audioHints;
   memcpy(old->title, fresh->title, sizeof old->title);
   memcpy(old->name, fresh->name, sizeof old->name);
   memcpy(old->labelTitle, fresh->labelTitle, sizeof old->labelTitle);

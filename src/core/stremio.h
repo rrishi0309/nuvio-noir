@@ -174,6 +174,20 @@ unsigned lib_version(void); /* bumps on every change: boards rebuild when it mov
    lines) sent with every request for it; binge: behaviorHints.bingeGroup; size / hash: videoSize / videoHash */
 #define SB_URL_MAX 4096 /* some addons' debrid links run past 2 KB (their whole setup sealed in the address) */
 typedef enum { STREAM_CACHE_UNKNOWN, STREAM_CACHE_READY, STREAM_CACHE_PENDING } StreamCache;
+#define STREAM_AUDIO_MAX 16
+enum {
+  STREAM_AUDIO_DEFAULT = 1,
+  STREAM_AUDIO_SELECTED = 2,
+  STREAM_AUDIO_EXTRA = 4 /* commentary or audio description */
+};
+typedef struct {
+  char label[32], lang[4];
+  unsigned char flags, channels;
+} StreamAudioTrack;
+typedef struct {
+  StreamAudioTrack tracks[STREAM_AUDIO_MAX];
+  unsigned char count, incomplete;
+} StreamAudioHints;
 typedef struct Stream {
   char addon[96], name[256], title[512], url[SB_URL_MAX], filename[256];
   int p2p;
@@ -188,6 +202,8 @@ typedef struct Stream {
   char editionLabel[64]; /* explicit edition metadata, even when the displayed filename omits it */
   int uploadDay; /* YYYYMMDD from provider upload metadata, zero when unknown */
   char releaseFile[56]; /* validated torrent hash and file index, for grouping displayed routes */
+  int hasAtmosTrack; /* includes alternate languages, independent of the selected track */
+  StreamAudioHints audioHints; /* independent of the viewer's preferences */
 } Stream;
 typedef struct {
   char name[96];

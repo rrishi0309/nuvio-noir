@@ -4,6 +4,22 @@
 //! kept, the display metadata untouched). Nothing is decoded or kept between calls.
 use dolby_vision::rpu::dovi_rpu::DoviRpu;
 
+/// Profile of a complete RPU payload after the HEVC NAL header, or 0 if invalid.
+///
+/// # Safety
+/// `src` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sbdovi_profile(src: *const u8, len: usize) -> i32 {
+    if src.is_null() || !(25..=64 * 1024).contains(&len) {
+        return 0;
+    }
+    let data = std::slice::from_raw_parts(src, len);
+    if data[0] != 0x19 || data[len - 1] != 0x80 {
+        return 0;
+    }
+    DoviRpu::parse_unspec62_nalu(data).map_or(0, |rpu| i32::from(rpu.dovi_profile))
+}
+
 /// The RPU in `src` for profile 8.1, written to `dst`. Its size, or -1: not an RPU, not one of profile 7 or 8 (5 and
 /// the others never pass for an HDR10 base), or larger than `cap`.
 ///
@@ -36,6 +52,20 @@ mod tests {
     use super::*;
     const FEL: &[u8] = include_bytes!("../../../tests/dovi/fel_orig.bin");
     const MEL: &[u8] = include_bytes!("../../../tests/dovi/mel_orig.bin");
+    const MEL_81: &[u8] = include_bytes!("../../../tests/dovi/mel_p81.bin");
+
+    #[test]
+    fn detects_rpu_profile_and_rejects_corruption() {
+        fn profile(payload: &[u8]) -> i32 {
+            unsafe { sbdovi_profile(payload.as_ptr(), payload.len()) }
+        }
+        assert_eq!(profile(&MEL[4..]), 7);
+        assert_eq!(profile(&MEL_81[2..]), 8);
+        let mut broken = MEL_81[2..].to_vec();
+        broken[10] ^= 1;
+        assert_eq!(profile(&broken), 0);
+        assert_eq!(profile(&MEL_81[2..15]), 0);
+    }
 
     fn conv(nal: &[u8], cap: usize) -> isize {
         let mut out = vec![0u8; cap.max(1)];

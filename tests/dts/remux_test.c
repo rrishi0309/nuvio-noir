@@ -28,6 +28,12 @@ static int rd(void *ud, long long pos, unsigned char *b, int n) {
 static int wr(void *ud, const unsigned char *p, int n) {
   return fwrite(p, 1, n, ud) == (size_t)n ? n : -1;
 }
+static int cut(void *ud, const unsigned char *p, int n) {
+  (void)ud;
+  (void)p;
+  (void)n;
+  return -1;
+}
 int main(int argc, char **argv) {
   if (argc < 4) {
     fprintf(stderr, "remux_test <lib> <file> <outdir> [order...]\n");
@@ -80,6 +86,13 @@ int main(int argc, char **argv) {
   if (!i->indexed) {
     order[0] = -1;
     n = 1;
+  }
+  if (getenv("RETRY")) {
+    sbd_stats st;
+    if (A->run(s, order[0], 0, cut, NULL, NULL, &st, err, sizeof err) != -2 || !st.vpkts) {
+      fprintf(stderr, "the interrupted conversion did not get as far as video output\n");
+      return 1;
+    }
   }
   double cpu = 0, mx = 0;
   size_t peak = 0;

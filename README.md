@@ -24,10 +24,12 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.6.2
+## What’s new in 0.6.3
 
-- **Dolby badges follow your setup.** If a file needs AC-3 conversion, Sources drops the Atmos badge. You can still see Dolby Vision when the picture supports it.
-- **Best for this TV** gives higher-bitrate files more weight when your connection can handle them. Look for **May buffer** beside a file that could struggle at your measured speed. [Release notes](docs/releases/0.6.2.md)
+- **Find more Atmos sources.** Press Red in Sources for **Atmos in file** when the addon lists Atmos tracks that your current setup might not play in Atmos.
+- **Watch more of the episode before the prompt.** An estimated **Next Episode** prompt waits until the final 15 seconds. When Noir knows where the credits start, it uses that time.
+- **Hear the original language on more shows.** **Force original language** can look up anime and other addon titles when the addon supplies an IMDb ID.
+- **Subtitle and playback updates.** Noir ships updated subtitle font libraries, checks the video before signalling Dolby Vision 8.1 on fallback, reuses local connections for converted segments and avoids re-downloading unneeded torrent pieces. [Release notes](docs/releases/0.6.3.md)
 
 ## Phone setup and playback
 
@@ -63,11 +65,11 @@ Move through the list to compare file size, picture format and sound. Hold OK to
 
 **Best for this TV** uses your ranking settings and the formats your setup can play. With picture ranking, a higher bitrate gives a file an edge when the other details are similar. Extra audio tracks can make a file larger without improving the picture. **May buffer** means the estimated bitrate leaves little room for peaks at your last measured connection speed.
 
-The Dolby badges and the Red button use the same playback estimate. For example, a TrueHD Atmos file that needs AC-3 conversion can still show Dolby Vision, but it loses the Atmos badge. A separate DD+ Atmos track in the same language can keep the badge. Open **Audio** during playback to see what the TV reports.
+The **Dolby Atmos** badge marks a file that could play in Atmos on your setup. **Atmos in file** means the addon lists an Atmos track, but it might be in another language or need conversion. For example, converting TrueHD to AC-3 keeps the picture in Dolby Vision if supported, but drops Atmos. Look for **DD+ Atmos** if you use the TV speakers or FlexConnect. Open **Audio** during playback to see what the TV reports.
 
 - **Yellow** cycles through quality, largest first, smallest first and, when an addon supplies upload dates, newest first. Undated files come last in date order.
 - **Blue** cycles through the editions in the list, such as IMAX, Encore, Director’s cut and Remastered.
-- **Red** filters for Dolby Vision, Dolby Atmos or both. You can combine it with Blue. To clear a filter, cycle back to **All formats** or **All editions**.
+- **Red** filters for Dolby Vision, Dolby Atmos or both. If more files list Atmos, **Atmos in file** shows them alongside the playback candidates. You can combine Red with Blue. To clear a filter, cycle back to **All formats** or **All editions**.
 - **Green** asks your addons for a fresh list.
 
 You can also filter by resolution, cached sources or preferred audio. Open **Addon health** to check for errors and retry an individual addon. **Settings → Playback → Preserve addon order** changes how you browse while keeping your autoplay ranking.

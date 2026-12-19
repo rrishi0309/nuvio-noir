@@ -25,6 +25,68 @@ static struct {
   double failAt;
 } Q[16];
 
+/* Addon-supplied title IDs and their IMDb equivalents, for the current profile. */
+static struct {
+  char id[64], imdb[24];
+} aliases[32];
+static unsigned aliasAt, aliasScope;
+
+static void check_alias_scope(void) {
+  unsigned scope = store_stream_scope();
+  if (scope != aliasScope) {
+    memset(aliases, 0, sizeof aliases);
+    aliasAt = 0;
+    aliasScope = scope;
+    ver++;
+  }
+}
+
+/* IMDb episodes append colon-separated season and episode fields. */
+static size_t imdb_title_len(const char *id) {
+  if (strncmp(id, "tt", 2))
+    return 0;
+  size_t digits = strspn(id + 2, "0123456789");
+  return digits && (!id[2 + digits] || id[2 + digits] == ':') ? 2 + digits : 0;
+}
+
+int audiolang_uses_alias(const char *id) {
+  return id && *id && !imdb_title_len(id) && strncmp(id, "tmdb:", 5) && strncmp(id, "anilist:", 8);
+}
+
+void audiolang_alias(const char *id, const char *imdb) {
+  if (!audiolang_uses_alias(id) || !imdb || strlen(id) >= sizeof aliases[0].id)
+    return;
+  size_t n = imdb_title_len(imdb);
+  if (!n || imdb[n] || n >= sizeof aliases[0].imdb)
+    return;
+  check_alias_scope();
+  size_t i = 0;
+  size_t count = sizeof aliases / sizeof aliases[0];
+  while (i < count && strcmp(aliases[i].id, id))
+    i++;
+  if (i == count)
+    i = aliasAt++ % count;
+  else if (!strcmp(aliases[i].imdb, imdb))
+    return;
+  snprintf(aliases[i].id, sizeof aliases[i].id, "%s", id);
+  snprintf(aliases[i].imdb, sizeof aliases[i].imdb, "%s", imdb);
+  ver++;
+}
+
+static const char *alias_of(const char *id) {
+  check_alias_scope();
+  const char *imdb = NULL;
+  size_t longest = 0;
+  for (size_t i = 0; i < sizeof aliases / sizeof aliases[0]; i++) {
+    size_t n = strlen(aliases[i].id);
+    if (n > longest && !strncmp(id, aliases[i].id, n) && (!id[n] || id[n] == ':')) {
+      longest = n;
+      imdb = aliases[i].imdb;
+    }
+  }
+  return imdb;
+}
+
 int audiolang_auto(void) {
   return strcmp(store_get("enableDefaultAudioTrack", "true"), "true") == 0;
 }
@@ -32,21 +94,22 @@ int audiolang_force(void) {
   return strcmp(store_get("forceOrigAudio", "false"), "true") == 0;
 }
 unsigned audiolang_version(void) {
+  check_alias_scope();
   return ver;
 }
 static long today(void) {
   return (long)(time(NULL) / 86400);
 }
 /* the title the lookup is for: "tt123" (an episode's "tt123:1:2" cut), "m:550" / "t:1399" for TMDB ids, an AniList
-   id through its IMDb one; 0 when it can't be asked */
+   or an addon's ID through its IMDb one; 0 when it can't be asked */
 static int title_key(const char *type, const char *id, char *out, size_t cap) {
   out[0] = 0;
   if (!id || !*id)
     return 0;
   int tv = type && (!strcmp(type, "series") || !strcmp(type, "tv") || !strcmp(type, "anime"));
-  if (!strncmp(id, "tt", 2)) {
-    size_t n = strcspn(id, ":");
-    if (n >= cap || n < 3)
+  size_t n = imdb_title_len(id);
+  if (n) {
+    if (n >= cap)
       return 0;
     memcpy(out, id, n);
     out[n] = 0;
@@ -63,7 +126,8 @@ static int title_key(const char *type, const char *id, char *out, size_t cap) {
     const char *im = anime_map_imdb(atoi(id + 8));
     return im ? title_key(type, im, out, cap) : 0;
   }
-  return 0; /* kitsu, mal and addon ids: no lookup (an anime id alone doesn't say the sound is Japanese) */
+  const char *im = alias_of(id);
+  return im ? title_key(type, im, out, cap) : 0;
 }
 static cJSON *kept(void) {
   cJSON *o = store_node("origLangs");

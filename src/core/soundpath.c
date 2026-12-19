@@ -67,13 +67,23 @@ int sound_path_notification(SoundPath *p, const char *payload) {
   cJSON_Delete(j);
   return result;
 }
+static int bluetooth(const char *out) {
+  return !strcasecmp(out, "bt_soundbar") || !strcasecmp(out, "bluetooth");
+}
+static int optical(const char *out) {
+  return !strcasecmp(out, "optical") || !strcasecmp(out, "external_optical") ||
+         !strcasecmp(out, "tv_speaker_optical");
+}
+static int speakers(const char *out) {
+  return !strcasecmp(out, "tv_speaker") || !strcasecmp(out, "dolbyAtmosFlexConnect");
+}
 const char *sound_output_label(const SoundPath *p) {
   if (p->out == SOUND_OUT_LOCAL) {
-    if (!strcasecmp(p->rawOutput, "tv_speaker") || !strcasecmp(p->rawOutput, "dolbyAtmosFlexConnect"))
+    if (speakers(p->rawOutput))
       return "TV speakers or FlexConnect";
-    if (!strcasecmp(p->rawOutput, "bt_soundbar") || !strcasecmp(p->rawOutput, "bluetooth"))
+    if (bluetooth(p->rawOutput))
       return "Bluetooth";
-    if (!strcasecmp(p->rawOutput, "optical") || !strcasecmp(p->rawOutput, "external_optical"))
+    if (optical(p->rawOutput))
       return "Optical";
   }
   if (p->out == SOUND_OUT_ARC || p->out == SOUND_OUT_EARC) {
@@ -148,11 +158,17 @@ void sound_path_receiver(SoundPath *p, const char *payload) {
   }
   cJSON_Delete(j);
 }
-/* ARC can carry DD+ with Atmos. TrueHD passthrough is checked separately. */
-int sound_path_allows_atmos(const SoundPath *p) {
-  if (p->out == SOUND_OUT_LOCAL)
-    return !strcasecmp(p->rawOutput, "tv_speaker") || !strcasecmp(p->rawOutput, "dolbyAtmosFlexConnect");
-  return p->out >= SOUND_OUT_ARC && p->link != SOUND_LINK_INACTIVE && p->digital != SOUND_DIGITAL_PCM;
+/* An absent or unfamiliar LG setting leaves the file a candidate. */
+int sound_path_atmos(const SoundPath *p) {
+  if (p->out == SOUND_OUT_LOCAL) {
+    if (speakers(p->rawOutput))
+      return 1;
+    if (bluetooth(p->rawOutput) || optical(p->rawOutput))
+      return 0;
+  }
+  if (p->out == SOUND_OUT_ARC || p->out == SOUND_OUT_EARC)
+    return p->link != SOUND_LINK_INACTIVE && p->digital != SOUND_DIGITAL_PCM;
+  return -1;
 }
 unsigned sound_path_caps(const SoundPath *p, int mode) {
   if (mode == SOUND_SPEAKERS || p->out == SOUND_OUT_LOCAL || p->digital == SOUND_DIGITAL_PCM ||
@@ -182,11 +198,34 @@ int sound_codec(const char *codec) {
                : SOUND_DTS;
   if (strstr(c, "truehd") || strstr(c, "true hd") || strstr(c, "mlp"))
     return SOUND_TRUEHD;
-  if (strstr(c, "eac3") || strstr(c, "e-ac3") || strstr(c, "e-ac-3") || strstr(c, "ec-3") || !strcmp(c, "ec3") ||
+  if (strstr(c, "eac3") || strstr(c, "e-ac3") || strstr(c, "eac-3") || strstr(c, "e-ac-3") ||
+      strstr(c, "ec-3") || !strcmp(c, "ec3") ||
       strstr(c, "ac3 plus") || strstr(c, "ac-3 plus") || strstr(c, "dd+") || !strncmp(c, "ddp", 3) ||
       strstr(c, "dolby digital plus") || strstr(c, "dolbydigitalplus"))
     return SOUND_EAC3;
   return strstr(c, "ac3") || strstr(c, "ac-3") ? SOUND_AC3 : SOUND_OTHER;
+}
+int sound_atmos_label(const char *text, int allowJoc) {
+  int negated = 0;
+  for (const char *p = text; *p;) {
+    if (!isalnum((unsigned char)*p)) {
+      p++;
+      continue;
+    }
+    const char *start = p;
+    while (isalnum((unsigned char)*p))
+      p++;
+    size_t n = (size_t)(p - start);
+    if (!negated && ((n == 5 && !strncasecmp(start, "atmos", n)) ||
+                     (allowJoc && n == 3 && !strncasecmp(start, "joc", n))))
+      return 1;
+    if (n == 5 && !strncasecmp(start, "dolby", n))
+      continue;
+    negated = (n == 2 && !strncasecmp(start, "no", n)) ||
+              (n == 3 && (!strncasecmp(start, "not", n) || !strncasecmp(start, "non", n))) ||
+              (n == 7 && !strncasecmp(start, "without", n));
+  }
+  return 0;
 }
 int sound_codec_passes(int codec, unsigned caps) {
   if (codec == SOUND_TRUEHD)

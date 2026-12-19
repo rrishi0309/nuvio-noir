@@ -23,6 +23,19 @@ what the selected track is playing. Leave Auto and the manual comparison
 modes available for other routes. After switching languages, wait for a
 fresh audio report and check again.
 
+In Sources, the **Dolby Atmos** badge is an estimate for the current audio
+setup. Press Red for **Atmos in file** if you also want to see files whose
+addon lists Atmos on a track that may need conversion or may be in another
+language. The **Audio** menu shows what webOS reports for the active track.
+
+## Checking the Dolby Vision 8.1 fallback
+
+Compare a known profile 8.1 file with an SDR file labelled as 8.1 and a file
+missing its Dolby metadata. When the converter tries 8.1 signalling on a
+fallback, only the valid 8.1 video should receive it. Check the selected route
+in Stats and the Dolby Vision badge on the TV. Use a profile 5 file as a
+separate comparison because it has its own routing.
+
 ## One evening on the TV
 
 0. Put the TV on FlexConnect and set **Settings › Audio › Sound system** to
@@ -44,7 +57,7 @@ fresh audio report and check again.
    starting with **Auto**, then **Always for DD+**, **None** and finally
    **Don’t send the audio object**.
    Record the speakers’ Atmos indicator and the Stats **declared** and
-   **audioInfo** lines each time. Profile 8 always plays directly.
+   **audioInfo** lines each time.
 3. On the route that showed both indicators, seek forward and back, compare
    lip sync and subtitle timing with Direct file, then exit and resume.
    Optionally repeat the route comparison on one indexed profile 7 MKV with

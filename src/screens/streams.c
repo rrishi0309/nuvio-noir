@@ -48,8 +48,11 @@ static const char *const orderNames[] = { "Quality", "Largest first", "Smallest 
 enum { CTRL_SORT, CTRL_EDITION, CTRL_FORMAT, CTRL_REFRESH, CTRL_COUNT };
 enum { QUICK_4K, QUICK_HD, QUICK_CACHED, QUICK_LANG, QUICK_HEALTH, QUICK_COUNT };
 enum { Q_4K = 1, Q_HD = 2, Q_CACHED = 4, Q_LANG = 8 };
-enum { FILTER_DV = 1, FILTER_ATMOS = 2 };
-static const char *const formatNames[] = { "All formats", "Dolby Vision", "Dolby Atmos", "DV + Atmos" };
+/* 3 combines the two playback candidates. 4 searches the original file. */
+enum { FILTER_DV = 1, FILTER_ATMOS = 2, FILTER_FILE_ATMOS = 4, FORMAT_COUNT };
+static const char *const formatNames[FORMAT_COUNT] = {
+  "All formats", "Dolby Vision", "Dolby Atmos", "DV + Atmos", "Atmos in file"
+};
 static const char *edition_name(int index) {
   return index ? best_editions[index - 1].label : "All editions";
 }
@@ -80,7 +83,7 @@ typedef struct {
 static struct {
   StreamPick pick; /* while choosing over live video, use the player's position-preserving switch */
   int playing;
-  FmtFactsInput playback;
+  FmtFactsInput playback; /* the current route's observations */
   int open, zone; /* 0 list, 1 addons, 2 watched, 3 sort/edition/format, 4 quick filters */
   Tween x,
       op; /* the panel's slide and fade: an even ease-out (the quick-tween curve put it all in the first two frames) */
@@ -210,6 +213,29 @@ static int same_route(const Stream *a, const Stream *b) {
 static int playing_row(int i) {
   return S.playing && S.groups[0].n && same_route(S.items[i], &S.groups[0].items[0]);
 }
+static int refresh_playback(void) {
+  FmtFactsInput now = { .immersive = -1 };
+#if SB_WEBOS || SB_STREAMS_TEST
+  if (S.playing && S.groups[0].n)
+    player_source_playback(&now);
+#endif
+  const FmtFactsInput *old = &S.playback;
+  if (now.observed == old->observed && now.route == old->route && now.immersive == old->immersive &&
+      !strcmp(now.playedRange ? now.playedRange : "", old->playedRange ? old->playedRange : "") &&
+      !strcmp(now.convertedAudio ? now.convertedAudio : "", old->convertedAudio ? old->convertedAudio : ""))
+    return 0;
+  S.playback = now;
+  return 1;
+}
+static FmtFactsInput playback_setup(FmtFactsInput in) {
+  fmtfacts_set_playback(&in, S.playback.route, S.playback.immersive, S.playback.playedRange, S.playback.convertedAudio);
+  return in;
+}
+static FmtFactsInput picker_setup(int dur) {
+  FmtFactsInput in = fmtfacts_setup(dur, S.langs.pri);
+  in.audioFallback = S.langs.fb;
+  return in;
+}
 static int source_quality(const Stream *s) {
   StreamFormat fmt;
   best_stream_format(s, &fmt);
@@ -256,7 +282,7 @@ static void group_quality(int n, double *arrived) {
   }
 }
 static unsigned char filter_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in);
-static void rebuild(void) {
+static void rebuild_rows(void) {
   const Stream *sel = S.idx < S.n ? S.items[S.idx] : NULL;
   int selKind = S.idx < S.n ? S.kind[S.idx] : 0;
   if (S.fixOn) { /* the rows were taken again: the focused one by who it is, not where it was */
@@ -279,14 +305,9 @@ static void rebuild(void) {
   unsigned char availableFormats[STREAMS_MAX_KEPT + 1];
   /* Keep the provider cache independent of the playing track. A filtered
      view can replace the Now playing row with the same file under its addon. */
-  S.playback = (FmtFactsInput){ 0 };
-#if SB_WEBOS || SB_STREAMS_TEST
-  if (S.playing && S.groups[0].n) {
-    S.playback = fmtfacts_setup(best_runtime(sb_meta_cached(S.type, S.id)), S.langs.pri);
-    S.playback.title = S.title;
-    player_source_playback(&S.playback);
-  }
-#endif
+  FmtFactsInput playback = { 0 };
+  if (S.playback.observed)
+    playback = playback_setup(picker_setup(best_runtime(sb_meta_cached(S.type, S.id))));
   const Stream *releases[STREAMS_MAX_KEPT + 1];
   int nr = 0;
   const Stream *keep = selKind != R_RESUME ? sel : NULL;
@@ -298,7 +319,7 @@ static void rebuild(void) {
       if (s && S.playback.observed && same_route(s, &S.groups[0].items[0])) {
         StreamFormat fmt;
         best_stream_format(s, &fmt);
-        availableFormats[nr] = filter_formats(s, &fmt, &S.playback);
+        availableFormats[nr] = filter_formats(s, &fmt, &playback);
       }
       releases[nr++] = s;
     }
@@ -328,7 +349,8 @@ static void rebuild(void) {
     memset(duplicate, 0, sizeof duplicate); /* provider tabs keep their own complete lists */
   /* Only offer combinations present in this tab. A DV + Atmos file is eligible for
      both individual filters too. Re-evaluate if a later reply replaces a row. */
-  unsigned tags[4] = { 0 }, formats = 0;
+  unsigned tags[FORMAT_COUNT] = { 0 }, formats = 0, fileOnlyEditions = 0;
+  int fileOnly = 0;
   /* A late reply can replace a duplicate, or metadata can change the wanted
      audio. Keep the active filters together whenever any such row survives. */
   int matched = !S.quick;
@@ -354,7 +376,11 @@ static void rebuild(void) {
         continue;
       if ((group->flags[j] & S.quick) != S.quick)
         continue;
-      for (int f = 0; f < 4; f++)
+      if ((availableFormats[i] & FILTER_FILE_ATMOS) && !(availableFormats[i] & FILTER_ATMOS)) {
+        fileOnly = 1;
+        fileOnlyEditions |= group->editions[j];
+      }
+      for (int f = 0; f < FORMAT_COUNT; f++)
         if ((availableFormats[i] & f) == f) {
           tags[f] |= group->editions[j];
           formats |= 1u << f;
@@ -367,9 +393,13 @@ static void rebuild(void) {
   if (!(S.editions & edition_bit(S.edition)))
     S.edition = 0;
   S.formats = 0;
-  for (int f = 1; f < 4; f++)
+  for (int f = 1; f < FORMAT_COUNT; f++)
     if (!S.edition || (tags[f] & edition_bit(S.edition)))
       S.formats |= formats & (1u << f);
+  /* Skip a redundant stop on Red. Preserve an active file search if LG's
+     route changes or a later provider reply updates the candidates. */
+  if (S.format != FILTER_FILE_ATMOS && (!fileOnly || (S.edition && !(fileOnlyEditions & edition_bit(S.edition)))))
+    S.formats &= ~(1u << FILTER_FILE_ATMOS);
   S.options = S.quick | (S.providers ? 1u << QUICK_HEALTH : 0);
   if ((S.control == CTRL_EDITION && !S.editions) || (S.control == CTRL_FORMAT && !S.formats))
     S.control = CTRL_SORT;
@@ -487,7 +517,7 @@ static void rebuild(void) {
     int provider[MAXG];
     int m = 0, dur = best_dur(sb_meta_cached(S.type, S.id), S.type);
     double mbps = best_net_mbps();
-    FmtFactsInput in = fmtfacts_setup(dur, S.langs.pri);
+    FmtFactsInput in = picker_setup(dur);
     const TvCaps *cp = best_caps();
     TvCaps caps;
     memset(&caps, 0, sizeof caps);
@@ -583,7 +613,7 @@ static void rebuild(void) {
   S.idx = k >= 0 ? k : (S.idx < S.n ? S.idx : (S.n ? S.n - 1 : 0));
   /* The recommendation can change between OK down and OK up. Follow the pressed
      file even when it moves out of the pinned row. Never accept a replacement. */
-  if (S.holding) {
+  if (S.holding && (S.idx >= S.n || !same_route(&S.infoCopy, S.items[S.idx]))) {
     int held = -1;
     for (int i = 0; i < S.n; i++)
       if (same_route(&S.infoCopy, S.items[i])) {
@@ -597,6 +627,10 @@ static void rebuild(void) {
   }
   S.laid = 0;
   S.rev++;
+}
+static void rebuild(void) {
+  refresh_playback();
+  rebuild_rows();
 }
 /* ---- each addon's rows, in the user's audio language first ----
    A group keeps what its addon sent (up to SRC_MAX: past that a stream in a better-fitting language takes the place
@@ -646,7 +680,7 @@ static int src_add(Group *g, const Stream *arr, int n) {
 }
 static unsigned char filter_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in) {
   FmtSource f = fmtfacts_source_formats(s, fmt, in);
-  return (f.dv ? FILTER_DV : 0) | (f.atmos ? FILTER_ATMOS : 0);
+  return (f.dv ? FILTER_DV : 0) | (f.atmos ? FILTER_ATMOS : 0) | (f.fileAtmos ? FILTER_FILE_ATMOS : 0);
 }
 static void derive(int gIdx) {
   Group *g = &S.groups[gIdx];
@@ -667,7 +701,7 @@ static void derive(int gIdx) {
     ord[j] = i;
   }
   int k = m < lim ? m : lim;
-  FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), S.langs.pri);
+  FmtFactsInput in = picker_setup(best_dur(sb_meta_cached(S.type, S.id), S.type));
   if (k && k < m && S.sort != SORT_ADDON) {
     const Stream *all[SRC_MAX];
     int na = 0;
@@ -675,12 +709,38 @@ static void derive(int gIdx) {
       if (g->tier[i] != BEST_TIER_HIDDEN)
         all[na++] = &g->src[i];
     const Stream *b = best_pick_for_setup(all, na, &in, &S.langs);
-    int bi = b ? (int)(b - g->src) : -1, kept = 0;
+    int bi = b ? (int)(b - g->src) : -1, bestSlot = -1;
     for (int i = 0; i < k; i++)
       if (ord[i] == bi)
-        kept = 1;
-    if (bi >= 0 && !kept)
-      ord[k - 1] = bi;
+        bestSlot = i;
+    if (bi >= 0 && bestSlot < 0) {
+      bestSlot = k - 1;
+      int displaced = ord[bestSlot];
+      ord[bestSlot] = bi;
+      for (int i = k; i < m; i++)
+        if (ord[i] == bi) {
+          ord[i] = displaced;
+          break;
+        }
+    }
+    /* Keep one Atmos candidate for Red. Prefer a route that can play Atmos on
+       this setup, even when an earlier file can only play it as ordinary audio. */
+    int slot = k - 1 - (bestSlot == k - 1);
+    int atmos = -1;
+    for (int i = 0; slot >= 0 && i < m; i++) {
+      const Stream *s = &g->src[ord[i]];
+      StreamFormat fmt;
+      best_stream_format(s, &fmt);
+      FmtSource f = fmtfacts_source_formats(s, &fmt, &in);
+      if (f.atmos && !f.unplayable) {
+        atmos = i;
+        break;
+      }
+      if (atmos < 0 && f.fileAtmos)
+        atmos = i;
+    }
+    if (atmos >= k)
+      ord[slot] = ord[atmos];
   }
   Stream *items = k > 0 ? realloc(g->items, k * sizeof *items) : g->items;
   if (k > 0 && !items)
@@ -713,7 +773,7 @@ static void refresh_formats(void) {
 #if SB_WEBOS
   S.soundRevision = best_sound_path()->revision;
 #endif
-  FmtFactsInput in = fmtfacts_setup(0, NULL);
+  FmtFactsInput in = picker_setup(0);
   focus_save();
   for (int g = 0; g < S.ng; g++) {
     Group *group = &S.groups[g];
@@ -1251,7 +1311,7 @@ static void control_act(int which, int rev) {
     if (!S.formats)
       return;
     do {
-      S.format = (S.format + 1) % 4;
+      S.format = (S.format + 1) % FORMAT_COUNT;
     } while (S.format && !(S.formats & (1u << S.format)));
   } else {
     if (S.loading || S.requestTruncated || emptyNote[0] || S.scope != store_stream_scope())
@@ -1697,8 +1757,9 @@ static void layout(void) {
   float y = 0;
   int lastQuality = -2;
   /* Only quote a bitrate or warn about buffering when we have a runtime. */
-  FmtFactsInput in = fmtfacts_setup(best_runtime(sb_meta_cached(S.type, S.id)), S.langs.pri);
+  FmtFactsInput in = picker_setup(best_runtime(sb_meta_cached(S.type, S.id)));
   in.title = S.title;
+  FmtFactsInput playback = playback_setup(in);
   const char *sound = T("Sound output unknown");
 #if SB_WEBOS
   const SoundPath *path = best_sound_path();
@@ -1723,8 +1784,10 @@ static void layout(void) {
     }
     lastQuality = S.quality[i];
     SourceLabel *row = &S.rows[i];
-    const FmtFactsInput *setup = S.playback.observed && playing_row(i) ? &S.playback : &in;
+    const FmtFactsInput *setup = S.playback.observed && playing_row(i) ? &playback : &in;
     source_label(row, S.items[i], setup, S.kind[i] != R_PLAIN);
+    if (row->fileAtmos && !row->atmos)
+      prepend_label(row->caption, sizeof row->caption, T("Atmos in file"));
 #if SB_WEBOS || SB_STREAMS_TEST
     if (row->losesAtmos)
       prepend_label(row->badges, sizeof row->badges, T("AC-3 conversion removes Atmos"));
@@ -1771,17 +1834,20 @@ static void tick(float dt) {
   qt_tick(&S.listY, dt);
   fpill_tick(&S.pill, dt);
   sglass_tick(&S.glass, dt);
+  int rowsChanged = S.open && S.playing && refresh_playback();
 #if SB_WEBOS
   if (S.open && S.soundRevision != best_sound_path()->revision) {
     refresh_formats();
-    rebuild();
+    rowsChanged = 1;
   }
 #endif
   if (S.open && audiolang_version() != S.langVer && langs_refresh()) { /* the title's original language came in */
     count_redo();
     render_chips();
-    rebuild();
+    rowsChanged = 1;
   }
+  if (rowsChanged)
+    rebuild_rows();
   layout();
   float y = S.idx > 1 && S.idx < S.n ? S.itemY[S.idx - 1] : 0;
   /* Keep the last page filled when several short rows fit without scrolling. */

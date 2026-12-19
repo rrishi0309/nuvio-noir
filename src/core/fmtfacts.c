@@ -1,6 +1,7 @@
 /* Source predictions and playback observations for the format strip. */
 #include "core/fmtfacts.h"
 #include "core/soundpath.h"
+#include "core/subs.h"
 #include "core/i18n.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -26,9 +27,9 @@ FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
   in.keepDv7 = in.noConverter || !strcmp(route, "direct") || (!strcmp(route, "auto") &&
                (best_dv_prefer() || !strcmp(store_get("dv7Convert", "true"), "false")));
   in.forceDvRestream = !in.noConverter && strcmp(route, "auto") && strcmp(route, "direct");
-  const SoundPath *path = best_sound_path();
-  in.noAtmos = path->out == SOUND_OUT_UNKNOWN ? !strcmp(store_get("soundSystem", "auto"), "auto")
-                                              : !sound_path_allows_atmos(path);
+  int atmos = sound_path_atmos(best_sound_path());
+  in.noAtmos = atmos == 0;
+  in.outputUnknown = atmos < 0 && !strcmp(store_get("soundSystem", "auto"), "auto");
 #endif
   return in;
 }
@@ -213,7 +214,7 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
     char *at = strstr(plays, " Atmos");
     if (other && at && (immersive == 0 || (in->caps && in->caps->noeac3)))
       memmove(at, at + 6, strlen(at + 6) + 1);
-    else if (other && at && immersive < 0 && (route != FMT_ROUTE_DIRECT || in->observed)) {
+    else if (other && at && immersive < 0 && (route != FMT_ROUTE_DIRECT || in->observed || in->outputUnknown)) {
       chip(c, FMT_UNKNOWN, name, NULL);
       return 0;
     }
@@ -232,7 +233,7 @@ static int sound(FmtChip *c, const FmtFactsInput *in, const char *audio, const c
       char played[24];
       snprintf(played, sizeof played, "DD+%s", ch);
       chip(c, FMT_FALLBACK, "DD+ Atmos", played);
-    } else if (immersive < 0 && (route != FMT_ROUTE_DIRECT || in->observed))
+    } else if (immersive < 0 && (route != FMT_ROUTE_DIRECT || in->observed || in->outputUnknown))
       chip(c, FMT_UNKNOWN, "DD+ Atmos", NULL);
     else {
       snprintf(name, sizeof name, "DD+ Atmos%s", ch);
@@ -268,6 +269,126 @@ static void why_line(char *out, size_t cap, int dv, int atmos, int direct, int i
       n++;
     }
 }
+static int native_dts(const FmtFactsInput *in, int learned) {
+  return !(in->pass & SOUND_PASS_TRUEHD) && (learned == 1 || (learned < 0 && in->caps && in->caps->dts));
+}
+static int audio_needs_conversion(int codec, const FmtFactsInput *in, int dtsLearned) {
+  if (codec == SOUND_TRUEHD)
+    return !(in->pass & SOUND_PASS_TRUEHD) && !(in->caps && in->caps->truehd);
+  int dtsUnavailable = !native_dts(in, dtsLearned) &&
+                       ((in->pass & SOUND_PASS_TRUEHD) || in->dtsUnavailable || dtsLearned == 0);
+  return sound_codec_bad(codec, in->pass, in->dtsMode, dtsUnavailable, 0);
+}
+static int audio_quality(const StreamAudioTrack *track, int codec, const char *audio, unsigned pass) {
+  int atmos = strstr(audio, "Atmos") != NULL;
+  return track->channels >= 6 || (!track->channels && codec == SOUND_EAC3 && atmos)
+           ? sound_atmos_priority(codec, atmos, pass, 0) : 0;
+}
+static int audio_priority(const char *lang, const char *const want[], int n) {
+  if (*lang)
+    for (int i = 0; i < n; i++)
+      if (!strcmp(lang, want[i]))
+        return 4 - i;
+  return 0;
+}
+/* Follow the player's language/default order before looking for a playable
+   upgrade in that language. Hints cannot stand in for the player's probe. */
+static void source_audio(const Stream *s, const FmtFactsInput *in, StreamFormat *fmt) {
+  const StreamAudioHints *hints = &s->audioHints;
+  if (!hints->count && !hints->incomplete)
+    return;
+  fmt->audio[0] = fmt->companion[0] = 0;
+  fmt->otherAudio = 0;
+  if (hints->incomplete)
+    return;
+
+  char pri[32], fb[32];
+  subs_lang_canon(in->audioLang ? in->audioLang : "eng", pri, sizeof pri);
+  subs_lang_canon(in->audioFallback, fb, sizeof fb);
+  const char *want[4];
+  int nw = 0;
+  const char *prefs[] = { pri, fb };
+  for (int i = 0; *pri && i < 2; i++)
+    if (*prefs[i]) {
+      want[nw++] = prefs[i];
+      const char *partner = subs_lang_fallback(prefs[i]);
+      if (partner)
+        want[nw++] = partner;
+    }
+
+  const StreamAudioTrack *tracks = hints->tracks;
+  int haveMain = 0, pick = 0, best = -1;
+  for (int i = 0; i < hints->count; i++)
+    haveMain |= !(tracks[i].flags & STREAM_AUDIO_EXTRA);
+  for (int i = 0; i < hints->count; i++) {
+    const StreamAudioTrack *track = &tracks[i];
+    if (haveMain && (track->flags & STREAM_AUDIO_EXTRA))
+      continue;
+    int rank = 4 * audio_priority(track->lang, want, nw) +
+               (track->flags & (STREAM_AUDIO_SELECTED | STREAM_AUDIO_DEFAULT));
+    if (rank > best) {
+      best = rank;
+      pick = i;
+    }
+  }
+  const StreamAudioTrack *primary = &tracks[pick];
+  best_audio_of(primary->label, fmt->audio, sizeof fmt->audio);
+  if (!fmt->audio[0])
+    return;
+  /* A partially labelled list can omit a better language match. Any track
+     with that missing language must agree before claiming a playback format. */
+  if (nw && audio_priority(primary->lang, want, nw) < 4)
+    for (int i = 0; i < hints->count; i++) {
+      const StreamAudioTrack *track = &tracks[i];
+      if (i == pick || track->lang[0] || (haveMain && (track->flags & STREAM_AUDIO_EXTRA)))
+        continue;
+      char audio[sizeof fmt->audio];
+      best_audio_of(track->label, audio, sizeof audio);
+      if (strcmp(audio, fmt->audio)) {
+        fmt->audio[0] = 0;
+        return;
+      }
+    }
+  if (!primary->lang[0] || hints->count == 1)
+    return;
+
+  int primaryCodec = sound_codec(fmt->audio), dtsLearned = lesson(in, "dts");
+  int convert = audio_needs_conversion(primaryCodec, in, dtsLearned);
+  int minChannels = convert && primary->channels < 6 ? primary->channels : 6;
+  /* The player's conversion fallback breaks quality ties by channel count and codec. */
+  int preferredQuality = convert ? -1 : audio_quality(primary, primaryCodec, fmt->audio, in->pass);
+  int preferredFallback = 0;
+  for (int i = 0; i < hints->count; i++) {
+    const StreamAudioTrack *track = &tracks[i];
+    if (i == pick || strcmp(primary->lang, track->lang) || (haveMain && (track->flags & STREAM_AUDIO_EXTRA)))
+      continue;
+    char audio[sizeof fmt->audio];
+    best_audio_of(track->label, audio, sizeof audio);
+    if (!audio[0] || !strncmp(audio, "Atmos", 5))
+      continue;
+    int codec = sound_codec(audio);
+    if (audio_needs_conversion(codec, in, dtsLearned) || (in->caps && ((codec == SOUND_EAC3 && in->caps->noeac3) ||
+                                                                      (codec == SOUND_AC3 && in->caps->noac3))))
+      continue;
+    int quality = audio_quality(track, codec, audio, in->pass);
+    if (track->channels < minChannels && !quality)
+      continue;
+    int fallback = convert ? 3 * track->channels + (codec == SOUND_EAC3 ? 2 : codec == SOUND_AC3) : 0;
+    if (quality > preferredQuality || (quality == preferredQuality && fallback > preferredFallback)) {
+      preferredQuality = quality;
+      preferredFallback = fallback;
+      snprintf(fmt->companion, sizeof fmt->companion, "%s", audio);
+    }
+  }
+  if (fmt->companion[0]) {
+    if (convert)
+      fmt->otherAudio = 1;
+    else {
+      snprintf(fmt->audio, sizeof fmt->audio, "%s", fmt->companion);
+      fmt->companion[0] = 0;
+    }
+  }
+}
 void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio) {
   in->route = route;
   in->immersive = immersive;
@@ -280,10 +401,8 @@ static FmtRoute source_route(const Stream *s, const StreamFormat *fmt, const Fmt
   const char *hdr = fmt->hdr, *audio = fmt->audio, *prof = dv_profile_name(fmt->dvProfile);
   int codec = sound_codec(audio), receiver = !!(in->pass & SOUND_PASS_TRUEHD);
   int dts = codec == SOUND_DTS || codec == SOUND_DTSHD, dl = dts ? lesson(in, "dts") : -1;
-  int nativeDts = !receiver && (dl == 1 || (dl < 0 && in->caps && in->caps->dts));
-  int convert = (codec == SOUND_TRUEHD && !(in->pass & SOUND_PASS_TRUEHD) && !(in->caps && in->caps->truehd)) ||
-                (dts && sound_codec_bad(codec, in->pass, in->dtsMode,
-                                        !nativeDts && (receiver || in->dtsUnavailable || dl == 0), 0));
+  int nativeDts = native_dts(in, dl);
+  int convert = audio_needs_conversion(codec, in, dl);
   int namedCompanion = convert && fmt->companion[0];
   char label[2048] = "";
   int dv = !strncmp(hdr, "DV", 2);
@@ -314,20 +433,34 @@ static FmtRoute source_route(const Stream *s, const StreamFormat *fmt, const Fmt
   const char *track = convert ? fmt->companion : audio;
   int outputAtmos = !in->noAtmos && !(in->convertedAudio && *in->convertedAudio) &&
                     !(prediction.observed && prediction.immersive == 0);
-  int usable = sound_codec(track) == SOUND_TRUEHD ? receiver : !(in->caps && in->caps->noeac3);
+  /* The current TV report can identify Atmos after a track switch or when
+     the addon omitted the codec. Do not infer the playing codec from that. */
+  if (outputAtmos && in->observed && in->immersive == 1 && !out->atmosHere) {
+    chip(&out->audio, FMT_EXACT, "Dolby Atmos", NULL);
+    out->atmosHere = 1;
+  }
+  int trackCodec = sound_codec(track);
+  int usable = trackCodec == SOUND_TRUEHD ? receiver : trackCodec == SOUND_EAC3 && !(in->caps && in->caps->noeac3);
   int videoOut = fmt->hi10 || (in->caps && ((!strcmp(fmt->codec, "AV1") && !in->caps->av1) ||
                                             (fmt->dvProfile == 5 && !in->caps->dv)));
   out->highlight.unplayable = videoOut || (noTrack && !fmt->otherAudio) ||
       (in->caps && !fmt->otherAudio && ((codec == SOUND_EAC3 && in->caps->noeac3) ||
                                        (codec == SOUND_AC3 && in->caps->noac3)));
   out->highlight.dv = out->dvHere || (dv && out->range.state == FMT_UNKNOWN && (!in->caps || in->caps->dv));
-  out->highlight.atmos = outputAtmos && usable && (out->atmosHere || strstr(track, "Atmos"));
+  out->highlight.fileAtmos = fmt->fileAtmos || out->atmosHere;
+  out->highlight.atmos = outputAtmos && (out->atmosHere || (usable && strstr(track, "Atmos")));
   int ac3 = in->convertedAudio && sound_codec(in->convertedAudio) == SOUND_AC3;
-  out->highlight.losesAtmos = (in->observed ? ac3 : localAudio) && codec == SOUND_TRUEHD && strstr(audio, "Atmos");
+  out->highlight.losesAtmos = in->observed ? ac3 && (strstr(audio, "Atmos") || strstr(fmt->companion, "Atmos"))
+                                          : localAudio && codec == SOUND_TRUEHD && strstr(audio, "Atmos");
   return route;
 }
 FmtSource fmtfacts_source_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in) {
+  StreamFormat effective = *fmt;
+  return fmtfacts_resolve_source(s, &effective, in);
+}
+FmtSource fmtfacts_resolve_source(const Stream *s, StreamFormat *fmt, const FmtFactsInput *in) {
   FmtFacts f = { 0 };
+  source_audio(s, in, fmt);
   source_route(s, fmt, in, &f);
   return f.highlight;
 }
@@ -335,10 +468,13 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   *out = (FmtFacts){ .observed = in->observed };
   StreamFormat fmt;
   best_stream_format(s, &fmt);
+  source_audio(s, in, &fmt);
   const char *hdr = fmt.hdr, *audio = fmt.audio;
   BestLangs langs = { 0 };
   if (in->audioLang)
     snprintf(langs.pri, sizeof langs.pri, "%s", in->audioLang);
+  if (in->audioFallback)
+    snprintf(langs.fb, sizeof langs.fb, "%s", in->audioFallback);
   StreamTags tags;
   best_stream_tags(s, &langs, in->title, &tags);
   const char *prof = dv_profile_name(fmt.dvProfile);
@@ -371,8 +507,9 @@ void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out) {
   const TvCaps anyPanel = { .maxRes = 2160, .hdr = 1, .dv = 1, .av1 = 1, .dts = 1, .truehd = 1 };
   BestRate rate;
   int eligible = best_rate(s, in->caps ? in->caps : &anyPanel, in->mbps, in->durMin, &rate);
+  int legacyMute = !s->audioHints.count && !s->audioHints.incomplete && eligible && rate.mute;
   out->out |= out->highlight.unplayable || (!out->needsDownload && !eligible) ||
-              (eligible && rate.mute && out->audio.state == FMT_UNKNOWN);
+              (legacyMute && out->audio.state == FMT_UNKNOWN);
   snprintf(out->release, sizeof out->release, "%s", tags.release);
   snprintf(out->source, sizeof out->source, "%s", tags.source);
   snprintf(out->codec, sizeof out->codec, "%s", tags.codec);
@@ -508,6 +645,10 @@ FmtInk fmtfacts_track(const char *codec, int channels, int immersive, int atmosN
   track_words(codec ? codec : "", channels, w, sizeof w);
   int k = sound_codec(codec ? codec : "");
   if (!w[0]) {
+    if (immersive == 1) {
+      chip(out, FMT_EXACT, "Dolby Atmos", NULL);
+      return FMT_INK_ATMOS;
+    }
     chip(out, FMT_UNKNOWN, "", NULL);
     out->text[0] = 0;
     return FMT_INK_AUDIO;

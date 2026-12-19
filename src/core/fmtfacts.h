@@ -18,9 +18,11 @@ typedef struct {
   int (*learned)(const char *what); /* best_learned() or supplied answers, -1 unknown */
   double durMin, mbps; /* 0 means unknown */
   const char *title; /* optional title to trim from the release label */
-  const char *audioLang; /* best_set_langs()'s audio setting, defaults to English */
+  const char *audioLang; /* NULL defaults to English; "" leaves the file's language choice alone */
+  const char *audioFallback; /* optional second choice when forcing the original language */
   FmtRoute route;
   int noAtmos; /* the selected sound path cannot be expected to carry Atmos */
+  int outputUnknown; /* keep file candidates, suppress claims about this setup */
   int immersive; /* set by fmtfacts_set_playback(), -1 unknown */
   const char *playedRange, *convertedAudio;
   int observed; /* set by fmtfacts_set_playback() */
@@ -29,6 +31,7 @@ typedef struct {
    A highlight is a candidate, not confirmation from the decoder. */
 typedef struct {
   int dv, atmos, losesAtmos, unplayable;
+  int fileAtmos; /* soundtrack metadata, independent of LG's selected output */
 } FmtSource;
 typedef struct {
   FmtChip res, range, audio, video; /* video is for codec warnings and Info, empty when unlabelled */
@@ -45,6 +48,8 @@ typedef struct {
 void fmtfacts_set_playback(FmtFactsInput *in, FmtRoute route, int immersive, const char *range, const char *audio);
 void fmtfacts(const Stream *s, const FmtFactsInput *in, FmtFacts *out);
 FmtSource fmtfacts_source_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in);
+/* Also returns the setup's audio prediction in fmt for scoring. */
+FmtSource fmtfacts_resolve_source(const Stream *s, StreamFormat *fmt, const FmtFactsInput *in);
 void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap);
 /* Source rows also show named formats while a playback route is unknown. */
 void fmtfacts_source_badges(const FmtFacts *f, char *out, size_t cap);

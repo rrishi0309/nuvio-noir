@@ -15,6 +15,9 @@ void audiolang_langs(const char *type, const char *id, BestLangs *out);
 /* the title's original language as a 3-letter code: "" while not known (asked for now), "-" when TMDB has none we
    read (or lookups can't run: no key) */
 const char *audiolang_original(const char *type, const char *id);
+/* Custom IDs need an IMDb title ID from the current profile's addon metadata. */
+int audiolang_uses_alias(const char *id);
+void audiolang_alias(const char *id, const char *imdb);
 void audiolang_prefetch(const char *type, const char *id); /* only while Force original language is on */
-unsigned audiolang_version(void); /* bumps when an original language arrives */
+unsigned audiolang_version(void); /* bumps when a lookup, alias or scope changes */
 #endif

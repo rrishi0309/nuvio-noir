@@ -1,5 +1,6 @@
 #include "platform/tizen/alternate_audio.h"
 #include "core/loadwatch.h"
+#include "core/creditprompt.h"
 #include "core/playtools.h"
 #include "core/playmetrics.h"
 #include "core/subedge.h"
@@ -4502,7 +4503,7 @@ static void sk_finish(void) {
       double off = atof(store_get(lk, "0"));
       if (off > 10) {
         has[2] = 1;
-        ss[2] = d - off;
+        ss[2] = d - episode_credit_lead(off);
         ee[2] = d;
       }
     }
@@ -5352,7 +5353,7 @@ static void check_prompt(void) {
   else if (in_seg(P.recap.has, P.recap.s, P.recap.e, t, 2) && !P.dismissed[2])
     want = 2;
   else if (!guest && !P.dismissed[3] && (P.next.has || P.sim)) {
-    int credits = P.outro.has ? t >= P.outro.s : (d > 600 && d - t <= 90 && d - t > 2);
+    int credits = credit_prompt_due(d, t, episodic(), P.outro.has, P.outro.s);
     if (credits) {
       want = 3;
       big = 1;
@@ -10100,7 +10101,14 @@ void player_tick(float dt) {
     if (!P.isTrailer && (!P.embKnown || !P.mkvTracksOk || mkv_state(mkv) == MKV_FALLBACK))
       load_emb_tracks(); /* until the file's list settles (the TV's own list may come late) */
     if (P.isP2p) {
-      p2p_pace(vs == VID_PLAYING, vs == VID_BUFFERING || vs == VID_LOADING, dur());
+      int seeking = P.seekT >= 0 || video_settling();
+      double ahead = -1;
+#if !SB_TPK
+      /* The buffered end may be stale during seeks. Tizen reports only whole percentages. */
+      if (!seeking && isfinite(t) && isfinite(b) && t >= 0 && b >= t)
+        ahead = b - t;
+#endif
+      p2p_pace(vs == VID_PLAYING, vs == VID_BUFFERING || vs == VID_LOADING || seeking, dur(), ahead);
       char ln[160];
       int has = p2p_peer_line(ln, sizeof ln);
       snprintf(P.p2pLine, sizeof P.p2pLine, "%s", has ? ln : "");

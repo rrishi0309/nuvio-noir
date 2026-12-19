@@ -1,6 +1,8 @@
 #include "core/fmtfacts.h"
+#include "core/addons.h"
 #include "screens/source_label.h"
 #include "core/soundpath.h"
+#include "core/streamid.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +20,13 @@ const TvCaps *best_caps(void) {
 }
 double best_net_mbps(void) {
   return 0;
+}
+cJSON *sb_addons(void) {
+  return NULL;
+}
+int sb_addon_on(const cJSON *addon) {
+  (void)addon;
+  return 1;
 }
 static int dts = -1, dv81 = -1, dv5 = -1, flac = -1, dv81Fmp4 = -1, dv5Fmp4 = -1, dv81Atmos = -1;
 static int learned(const char *what) {
@@ -47,6 +56,86 @@ static void chip(FmtChip c, FmtChipState state, const char *word) {
   if (c.state != state || strcmp(c.text, word))
     fprintf(stderr, "Expected %d [%s], got %d [%s]\n", state, word, c.state, c.text);
   assert(c.state == state && !strcmp(c.text, word));
+}
+static Stream hinted_audio(const char *hints) {
+  Stream s = { .url = "https://fixture.invalid/audio.mkv" };
+  cJSON *entry = cJSON_Parse(hints);
+  assert(entry);
+  addon_stream_labels(entry, &s);
+  cJSON_Delete(entry);
+  return s;
+}
+static void check_source_audio(const Stream *s, const FmtFactsInput *setup,
+                               const char *audio, int atmos, int fileAtmos) {
+  FmtFacts facts;
+  fmtfacts(s, setup, &facts);
+  assert(!strcmp(facts.labelAudio, audio));
+  assert(facts.highlight.atmos == atmos && facts.highlight.fileAtmos == fileAtmos);
+  char badges[128];
+  fmtfacts_source_badges(&facts, badges, sizeof badges);
+  assert((strstr(badges, "Atmos") != NULL) == atmos);
+  StreamFormat fmt;
+  best_stream_format(s, &fmt);
+  FmtSource filters = fmtfacts_source_formats(s, &fmt, setup);
+  assert(filters.atmos == atmos && filters.fileAtmos == fileAtmos);
+}
+static void preferred_audio(void) {
+  Stream fr = hinted_audio("{\"title\":\"1080p English French\",\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"DD+\",\"atmos\":true,\"language\":\"fra\",\"default\":true},"
+      "{\"codec\":\"AC3\",\"lang\":\"en-US\"}]}}");
+  Stream en = hinted_audio("{\"title\":\"1080p English French\",\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"AC3\",\"lang\":\"fre\",\"default\":true},"
+      "{\"codec\":\"A_EAC3\",\"profile\":\"JOC\",\"language\":\"English\"}]}}");
+  Stream plain = hinted_audio("{\"title\":\"1080p English\",\"behaviorHints\":{"
+      "\"audio\":{\"codec\":\"AC3\",\"language\":\"eng\"}}}");
+  FmtFactsInput setup = in;
+  check_source_audio(&fr, &setup, "AC-3", 0, 1);
+  check_source_audio(&en, &setup, "DD+ Atmos", 1, 1);
+  const Stream *rank[] = { &plain, &fr, &en };
+  BestLangs langs = { .pri = "eng" };
+  assert(best_pick_for_setup(rank, 2, &setup, &langs) == &plain);
+  assert(best_pick_for_setup(rank, 3, &setup, &langs) == &en);
+  setup.audioLang = "fr-CA";
+  check_source_audio(&fr, &setup, "DD+ Atmos", 1, 1);
+  check_source_audio(&en, &setup, "AC-3", 0, 1);
+  setup.audioLang = "";
+  check_source_audio(&fr, &setup, "DD+ Atmos", 1, 1);
+  check_source_audio(&en, &setup, "AC-3", 0, 1);
+  setup.audioLang = "jpn"; /* absent among a fully tagged list, use the default */
+  check_source_audio(&fr, &setup, "DD+ Atmos", 1, 1);
+  setup.audioFallback = "en";
+  check_source_audio(&fr, &setup, "AC-3", 0, 1);
+  setup.audioFallback = NULL;
+  setup.audioLang = NULL; /* setup without an explicit audio preference uses English */
+  check_source_audio(&fr, &setup, "AC-3", 0, 1);
+
+  Stream uncertain = hinted_audio("{\"filename\":\"Film.DDP.Atmos.mkv\",\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"DD+\",\"atmos\":true,\"language\":\"French\",\"default\":true},"
+      "{\"language\":\"eng\"},"
+      "{\"codec\":\"DD+\",\"atmos\":true,\"language\":\"eng\",\"name\":\"Commentary\"}]}}");
+  check_source_audio(&uncertain, &setup, "", 0, 1);
+  uncertain = hinted_audio("{\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"DD+\",\"atmos\":true,\"language\":\"fra\",\"selected\":true},"
+      "{\"codec\":\"AC3\",\"language\":\"English / French\"}]}}");
+  check_source_audio(&uncertain, &setup, "", 0, 1);
+  uncertain = hinted_audio("{\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"AC3\",\"lang\":\"eng\",\"default\":true},"
+      "{\"codec\":\"DD+\",\"atmos\":true},"
+      "{\"codec\":\"DD+\",\"atmos\":true,\"lang\":\"eng\",\"name\":\"Director commentary\"}]}}");
+  check_source_audio(&uncertain, &setup, "AC-3", 0, 1);
+  Stream same = hinted_audio("{\"behaviorHints\":{\"audioTracks\":["
+      "{\"codec\":\"AC3\",\"lang\":\"eng\",\"default\":true},"
+      "{\"codec\":\"DD+\",\"atmos\":true,\"lang\":\"en\",\"channels\":2},"
+      "{\"codec\":\"DD+\",\"atmos\":true,\"lang\":\"en\",\"channels\":6}]}}");
+  check_source_audio(&same, &setup, "DD+ Atmos 5.1", 1, 1);
+
+  /* A refresh for the same link can change only the audio language facts. */
+  Stream changed = fr;
+  strcpy(changed.audioHints.tracks[0].lang, "eng");
+  strcpy(changed.audioHints.tracks[1].lang, "fra");
+  assert(sb_stream_refresh(&fr, &changed));
+  check_source_audio(&fr, &setup, "DD+ Atmos", 1, 1);
+  assert(!sb_stream_refresh(&fr, &changed));
 }
 static FmtNowFacts playing(const char *label, const FmtNow *now) {
   Stream s = { .url = "https://example.com/stream", .addon = "Example" };
@@ -340,6 +429,29 @@ int main(void) {
   assert(!strcmp(f.addon, "Example") && !strcmp(f.release, "example"));
   assert(!strcmp(f.size, "18.4 GB") && !strcmp(f.bitrate, "25 Mb/s") && !strcmp(f.service, "RD+") && f.instant);
   assert(!strcmp(f.why, "Dolby Vision here · Atmos here · Plays direct"));
+  in.outputUnknown = 1;
+  f = facts("Dolby Atmos", "example.mkv");
+  assert(f.highlight.fileAtmos && !f.highlight.atmos && !f.atmosHere);
+  f = facts("Atmos | DD+ | TrueHD", "example.mkv");
+  assert(f.highlight.fileAtmos && !f.highlight.atmos && !f.atmosHere);
+  f = facts("DDP5.1 Atmos", "example.mp4");
+  assert(f.highlight.fileAtmos && f.highlight.atmos && !f.atmosHere && !strstr(f.why, "Atmos here"));
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, 1, NULL, NULL);
+  f = facts("DDP5.1 Atmos", "example.mp4");
+  assert(f.highlight.atmos && f.atmosHere);
+  f = facts("DDP5.1", "example.mp4");
+  assert(f.highlight.fileAtmos && f.highlight.atmos && f.atmosHere);
+  f = facts("2160p WEB", "example.mp4");
+  assert(f.highlight.fileAtmos && f.highlight.atmos && f.atmosHere);
+  chip(f.audio, FMT_EXACT, "Dolby Atmos");
+  FmtChip reported;
+  assert(fmtfacts_track("", 0, 1, 0, &reported) == FMT_INK_ATMOS);
+  chip(reported, FMT_EXACT, "Dolby Atmos");
+  fmtfacts_set_playback(&in, FMT_ROUTE_DIRECT, 0, NULL, NULL);
+  f = facts("DDP5.1 Atmos", "example.mp4");
+  assert(f.highlight.fileAtmos && !f.highlight.atmos && !f.atmosHere);
+  fmtfacts_set_playback(&in, FMT_ROUTE_AUTO, -1, NULL, NULL);
+  in.outputUnknown = 0;
   f = facts("[RD+] 2160p HDR10+ AAC English 18.4 GB", "example.mkv");
   assert(!f.mayBuffer && !strcmp(f.why, "Plays direct · Instant · Fits the measured line"));
   in.mbps = 40;
@@ -442,6 +554,7 @@ int main(void) {
   assert(best_pick_for_setup(mixed, 2, &in, NULL) == &usable);
   assert(!best_pick_for_setup(mixed, 1, &in, NULL));
   in.caps = &c6;
+  preferred_audio();
   strip_tests();
   puts("Format facts passed");
 }

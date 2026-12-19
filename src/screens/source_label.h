@@ -11,7 +11,7 @@ typedef struct {
   char name[256], badges[220], caption[176];
   char size[24], bitrate[24], resolution[16];
   unsigned edition;
-  int dv, atmos, losesAtmos, mayBuffer;
+  int dv, atmos, fileAtmos, losesAtmos, mayBuffer;
 } SourceLabel;
 
 /* Compact only a technical filename with a distinct trailing release
@@ -70,6 +70,7 @@ static inline void source_label(SourceLabel *row, const Stream *s, const FmtFact
   snprintf(row->resolution, sizeof row->resolution, "%.15s", f.res.state == FMT_EXACT ? f.res.text : "");
   row->dv = f.highlight.dv;
   row->atmos = f.highlight.atmos;
+  row->fileAtmos = f.highlight.fileAtmos;
   row->losesAtmos = f.highlight.losesAtmos;
   row->mayBuffer = f.mayBuffer;
   row->edition = best_edition(s);
