@@ -41,8 +41,7 @@ static int forget_previous(void) {
   }
   if (!store_scope_remove(name, GUIDE_STORE, 0))
     ok = 0;
-  store_forget_copies();
-  return ok;
+  return store_forget_copies() && ok;
 }
 static int save(const char *key, int enabled) {
   int revoke = !enabled && guide_has_key();

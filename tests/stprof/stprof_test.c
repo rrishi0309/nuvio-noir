@@ -7,6 +7,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <errno.h>
+#undef remove
+extern int remove(const char *path);
+static int refuseBackupDelete;
+int fixture_remove(const char *path) {
+  if (refuseBackupDelete && strstr(path, "state.json.bak")) {
+    errno = EACCES;
+    return -1;
+  }
+  return remove(path);
+}
 void plat_thread_background(int nice) {
   (void)nice;
 }
@@ -74,6 +85,24 @@ static void pin_recovery(const char *dir, int kid) {
   store_init(dir); /* corruption now recovers from the locked, revoked snapshot */
   row = cJSON_GetArrayItem(store_node("spProfiles"), 1);
   CHECK(row && !js_arr(row, "movieGenres") && !sp_pin_check(kid, ""), "recovery retains PIN and revoked sharing");
+
+  CHECK(sp_pin_set(kid, ""), "unlock to check backup cleanup failure");
+  CHECK(cJSON_AddItemToObject(row, "movieGenres", cJSON_Parse("[\"Drama\"]")), "opt in again");
+  store_set_node("spProfiles", store_node("spProfiles"));
+  CHECK(store_flush(), "save unlocked roster");
+  store_init(dir);
+  refuseBackupDelete = 1;
+  CHECK(sp_pin_set(kid, "1234"), "replace a stale backup if removing it fails");
+  refuseBackupDelete = 0;
+  copy_state(path, "{");
+  store_init(dir);
+  row = cJSON_GetArrayItem(store_node("spProfiles"), 1);
+  CHECK(row && !js_arr(row, "movieGenres") && !sp_pin_check(kid, ""), "failed unlink cannot restore sharing");
+  CHECK(store_flush() && !remove(backup) && !mkdir(backup, 0700), "block backup replacement");
+  refuseBackupDelete = 1;
+  CHECK(!sp_pin_set(kid, "1234"), "report failure when the backup cannot be retired or replaced");
+  refuseBackupDelete = 0;
+  CHECK(sp_pin_set(kid, "1234") && stat(backup, &st), "retry cleans up once the error clears");
 }
 int main(int argc, char **argv) {
   if (argc < 2)

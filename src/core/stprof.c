@@ -220,8 +220,8 @@ int sp_pin_set(int id, const char *pin) {
     cJSON_DeleteItemFromObjectCaseSensitive(r, "pin");
   store_set_node("spProfiles", (cJSON *)list());
   int saved = store_flush();
-  store_forget_copies(); /* deferred until the next successful save if storage is unavailable */
-  return saved;
+  int retired = store_forget_copies(); /* queue cleanup even if the primary write failed */
+  return saved && retired;
 }
 void sp_forget(void) {
   store_scope_forget("sp-");

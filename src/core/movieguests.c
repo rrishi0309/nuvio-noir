@@ -96,8 +96,8 @@ int movie_share(int on) {
     cJSON_DeleteItemFromObjectCaseSensitive(row, "movieGenres");
     store_set_node(key, store_node(key));
   }
-  if (!on)
-    store_forget_copies();
+  if (!on && !store_forget_copies())
+    return 0;
   return saved;
 }
 

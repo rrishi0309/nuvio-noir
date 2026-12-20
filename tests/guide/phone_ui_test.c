@@ -41,7 +41,7 @@ int store_set_node(const char *name, cJSON *node) {
   return 1;
 }
 int store_flush(void) { return 1; }
-void store_forget_copies(void) {}
+int store_forget_copies(void) { return 1; }
 int acct_is_nuvio(void) { return 1; }
 int nv_profile_current(void) { return profile + 1; }
 void nv_scope(int id, char *name, size_t cap) { snprintf(name, cap, "fixture-%d", id); }

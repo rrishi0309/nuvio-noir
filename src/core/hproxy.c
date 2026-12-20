@@ -663,6 +663,18 @@ static int rd_read_bytes(Reader *r, long long pos, unsigned char *buf, int n) {
     int rv = rd_fetch(r, at, want, 1, r->generation, &got, &weak);
     if (rv != 1)
       return rv < 0 ? -1 : 0;
+    /* A short 206 while reading through a small gap may end before the
+       requested byte. Retry once from the exact seek target. */
+    if (at < pos && got <= pos - at) {
+      if (r->size > 0 && pos >= r->size)
+        return 0;
+      r->start = at = pos;
+      r->len = 0;
+      weak = 1;
+      rv = rd_fetch(r, at, 512 << 10, 1, r->generation, &got, &weak);
+      if (rv != 1)
+        return rv < 0 ? -1 : 0;
+    }
     r->contig = at == end ? r->contig + 1 : 0;
     if (!(pos >= r->start && pos < r->start + r->len))
       return -1;
