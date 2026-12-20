@@ -810,12 +810,8 @@ static void tab_act(int i, int b) {
 /* a small glass chip with words (the tag on the still) */
 static float chip(float x, float y, const char *s, float f, int cur, int rtl) { /* f: how focused, 0..1 (it fades) */
   float w = text_width(s, 22, 700, 0.3f) + 36, h = 14 + text_line_height(22), cx = rtl ? x - w : x;
-  if (f < 0.999f) {
-    gfx_shadow(cx, y + 4, w, h, h / 2, 18, BLACK_A(110));
-    gfx_rrect(cx, y, w, h, h / 2, cur ? acc_a(0.55f) : RGBA(14, 12, 20, 178));
-    gfx_rrect_v(cx, y, w, h, h / 2, WHITE_A(26), WHITE_A(6));
-    gfx_ring(cx, y, w, h, h / 2, 1, WHITE_A(46));
-  }
+  if (f < 0.999f)
+    noir_pill(cx, y, w, h, h / 2, 0, cur);
   if (f > 0.001f) {
     gfx_opacity_push(f);
     gfx_rrect(cx, y, w, h, h / 2, ACC);
@@ -1015,8 +1011,8 @@ float revpanel_draw_comment(float x, float y, float w, const RevComment *c, int 
   uint32_t fg = lit ? ACC_FG : WHITE_A(255), dim = lit ? col_alpha(ACC_FG, 0.75f) : WHITE_A(150),
            body = lit ? col_alpha(ACC_FG, 0.92f) : WHITE_A(212);
   if (!lit) {
-    gfx_rrect(x, y, w, h, 18, WHITE_A(14));
-    gfx_ring(x, y, w, h, 18, 1, WHITE_A(18));
+    gfx_rrect_v(x, y, w, h, 18, RGBA(20, 26, 40, 168), RGBA(12, 16, 26, 184));
+    gfx_ring(x, y, w, h, 18, 1.0f, WHITE_A(30));
   }
   gfx_circle(ax + 20, y + 16 + 20, 20, lit ? col_alpha(ACC_FG, 0.22f) : acc_a(0.55f));
   {
@@ -1159,9 +1155,7 @@ static void draw_left(float x, float top, int rtl) {
           continue;
         float bx = rtl ? cx - ox : cx + ox, bl = rtl ? bx - ws[i] : bx;
         hit_add(bl, cy, ws[i], chh, NULL, sw_act, i, 0);
-        gfx_shadow(bl, cy + 4, ws[i], chh, chh / 2, 18, BLACK_A(110));
-        gfx_rrect(bl, cy, ws[i], chh, chh / 2, RGBA(14, 12, 20, 178));
-        gfx_ring(bl, cy, ws[i], chh, chh / 2, 1, WHITE_A(46));
+        noir_pill(bl, cy, ws[i], chh, chh / 2, 0, 0);
       }
       {
         float f = R.zone == 2 ? 1 : 0.55f, ox = R.spill.x.v - R.swX.v, pw = R.spill.w.v,
@@ -1287,11 +1281,13 @@ static void draw_right(float x, float top, float bottom, int rtl) {
       float bx = rtl ? x + RW - o->x.v - BD : x + o->x.v, fo = o->f ? nx : 0, fy = o->f ? ny : 0,
             hw = o->f ? BD + R.optW[i] + 26 : BD;
       hit_add(rtl ? bx + BD - hw : bx, y, hw, BD, opt_focus, opt_act, i, 0);
-      if (!o->f)
-        gfx_circle(bx + BD / 2, y + BD / 2, BD / 2,
-                   o->kind == O_WATCHED && ep_watched()   ? acc_a(0.4f)
-                   : o->kind == O_LIB && lib_has(R.it.id) ? acc_a(0.4f)
-                                                          : WHITE_A(46));
+      if (!o->f) {
+        uint32_t bg = o->kind == O_WATCHED && ep_watched()   ? acc_a(0.42f)
+                      : o->kind == O_LIB && lib_has(R.it.id) ? acc_a(0.42f)
+                                                             : RGBA(18, 23, 36, 185);
+        gfx_circle(bx + BD / 2, y + BD / 2, BD / 2, bg);
+        gfx_ring(bx, y, BD, BD, BD / 2, 1.2f, WHITE_A(62));
+      }
       uint32_t fg = o->f ? ACC_FG : WHITE_A(255);
       icon_draw(R.optIcon[i], (rtl ? bx + BD - 18 - 28 : bx + 18) + fo, y + 18 + fy, 28, fg);
       if (o->la.v > 0.001f) {
@@ -1348,8 +1344,7 @@ static void draw_right(float x, float top, float bottom, int rtl) {
       hit_add(bx, y, w, th, NULL, tab_act, t, 0);
       if (f < 0.999f) {
         gfx_opacity_push(1 - f);
-        gfx_rrect(bx, y, w, th, th / 2, R.tab == t ? acc_a(0.45f) : WHITE_A(16));
-        gfx_ring(bx, y, w, th, th / 2, 1, WHITE_A(R.tab == t ? 60 : 30));
+        noir_pill(bx, y, w, th, th / 2, 0, R.tab == t);
         gfx_opacity_pop();
       }
       text_draw(lb, bx + w / 2, y + 7, 22, 700, col_mix(WHITE_A(R.tab == t ? 255 : 190), ACC_FG, f), 0.3f, 0,
@@ -1387,8 +1382,8 @@ static void draw_right(float x, float top, float bottom, int rtl) {
       if (f)
         gfx_offset_push(nudge_x(&R.nudge), nudge_y(&R.nudge));
       else {
-        gfx_rrect(x, y, RW, h, 18, WHITE_A(14));
-        gfx_ring(x, y, RW, h, 18, 1, WHITE_A(18));
+        gfx_rrect_v(x, y, RW, h, 18, RGBA(20, 26, 40, 168), RGBA(12, 16, 26, 184));
+        gfx_ring(x, y, RW, h, 18, 1.0f, WHITE_A(30));
       }
       icon_draw("reviews", kx, y + 16 + 2, 36, f ? ACC_FG : ACC2);
       text_draw(T("People\xe2\x80\x99s comments come with a Trakt id"), ktx, y + 16, 26, 700, f ? ACC_FG : WHITE_A(255),
@@ -1488,18 +1483,14 @@ static void draw(void) {
   int pill = !R.page && R.from[2] > 0 &&
              R.from[4] >=
                  R.from[3] * 0.45f; /* opened from a round button: it starts as that button and swells into the panel */
+  noir_scrim(0.55f * e);
   gfx_opacity_push(pill || R.page ? 1 : e < 0.15f ? e / 0.15f : 1);
-  if (R.glass.ok && R.glass.a.v >= 0.999f && e >= 0.999f)
-    gfx_shadow_under(x, y + 30, w, h, r, 80, BLACK_A(150), x, y, w, h, r);
-  else
-    gfx_shadow(x, y + 24, w, h, r, 60, BLACK_A((int)(150 * e)));
-  sglass_draw(&R.glass, x, y, w, h, r);
+  noir_card_frame(&R.glass, x, y, w, h, r);
   gfx_rrect(x, y, w, h, r, BLACK_A((int)(60 * (1 - e) * (1 - e))));
   if (pill && e < 1) {
     float k = 1 - e;
     gfx_rrect(x, y, w, h, r, col_alpha(ACC | 0xff000000u, k * k * (3 - 2 * k)));
   } /* (the button's accent giving way to the glass) */
-  gfx_ring(x, y, w, h, r, 1, WHITE_A(22)); /* (the held picture's darkness gives way to the glass) */
   if (R.open && !R.closing && e >= 0.999f && R.glass.ok && R.glass.a.v >= 0.999f)
     app_occluder(x + 24, y + 24, w - 48, h - 48); /* still and opaque */
   if (ca > 0.004f) {

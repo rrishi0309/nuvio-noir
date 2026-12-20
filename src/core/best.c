@@ -1128,19 +1128,15 @@ const BestEdition best_editions[EDITION_COUNT] = {
   { EDITION_ANNIVERSARY, "anniversary", "Anniversary edition" },
 };
 int best_edition_preference(const char *id) {
-  if (!strcmp(id, "none"))
-    return -1;
+  /* Legacy "auto" and "encore" both mean no preference now. Encore is
+     still a searchable file label, never a ranking rule. */
   for (int i = 0; i < EDITION_COUNT; i++)
-    if (!strcmp(id, best_editions[i].id))
+    if (best_editions[i].bit != EDITION_ENCORE && !strcmp(id, best_editions[i].id))
       return (int)best_editions[i].bit;
   return 0;
 }
 unsigned best_edition_mask(const BestOrder *o) {
-  if (!o)
-    return EDITION_IMAX | EDITION_ENCORE;
-  if (!o->picture || o->edition < 0)
-    return 0;
-  return o->edition ? (unsigned)o->edition : EDITION_IMAX | EDITION_ENCORE;
+  return o && o->picture && o->edition > 0 ? (unsigned)o->edition & ~EDITION_ENCORE : 0;
 }
 
 static int edition_token(const char *p, const char *token) {
@@ -1383,6 +1379,11 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   o->edition = best_edition(s);
   o->place = 0;
   o->cache = cache;
+  o->group[0] = 0;
+  o->groupPref = 0;
+  o->groupOutput = (unsigned)(dv | (atmos << 1) | (route.losesAtmos << 2) | (fallbackHdr << 3));
+  if (curOrd && curOrd->groups.n && best_release_group(s, o->group))
+    o->groupPref = best_group_pref(&curOrd->groups, o->group);
   /* the summary: "4K  ·  DV HDR10  ·  EAC3 Atmos 5.1  ·  29.3 GB  ·  484 seeds" */
   char parts[5][48];
   int np = 0;
@@ -1501,6 +1502,30 @@ static int edition_bonus(const BestRate *r, const BestOrder *ord) {
     return best_dv_prefer() ? 28 : 180;
   return r->tier == 2 ? 28 : 0;
 }
+/* Run only after the existing ranking criteria tie. Equal scores can describe
+   different codecs, language tiers or outputs, so compare those too. */
+static int group_wins(const BestRate *a, const BestRate *b) {
+  if (a->groupPref <= b->groupPref || a->weak || b->weak || a->mute || b->mute ||
+      !best_rate_fits(a) || !best_rate_fits(b) || a->res != b->res || a->edition != b->edition ||
+      a->tier != b->tier || a->rank != b->rank || a->cache != b->cache || a->sized != b->sized ||
+      a->need != b->need || is_p2p(a->s) != is_p2p(b->s) || a->groupOutput != b->groupOutput ||
+      strcmp(a->sum, b->sum))
+    return 0;
+  StreamFormat af, bf;
+  best_stream_format(a->s, &af);
+  best_stream_format(b->s, &bf);
+  return af.dvProfile == bf.dvProfile && af.dvLevel == bf.dvLevel && af.dvCompat == bf.dvCompat &&
+         af.dv7Hint == bf.dv7Hint && af.hdrBase == bf.hdrBase && af.hi10 == bf.hi10 && af.fileAtmos == bf.fileAtmos &&
+         !strcmp(af.codec, bf.codec) && !strcmp(af.hdr, bf.hdr) && !strcmp(af.audio, bf.audio) &&
+         !strcmp(af.companion, bf.companion);
+}
+static void group_summary(BestRate *r, const BestOrder *order) {
+  if (!order || !r->groupPref)
+    return;
+  size_t used = strlen(r->sum);
+  snprintf(r->sum + used, sizeof r->sum - used, "%s%s", used ? "  ·  " : "",
+           best_group_reason(&order->groups, r->group));
+}
 static int better_rate(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
@@ -1526,7 +1551,9 @@ static int better_rate(const BestRate *candidate, const BestRate *best, const Be
   }
   if (a != b)
     return a > b;
-  return candidate->s->uploadDay > best->s->uploadDay;
+  if (candidate->s->uploadDay != best->s->uploadDay)
+    return candidate->s->uploadDay > best->s->uploadDay;
+  return group_wins(candidate, best);
 }
 /* ---- the ranking order ---- */
 static const char *const CRIT[BEST_C_N] = { "lang", "res", "quality", "size", "direct", "addon" };
@@ -1694,7 +1721,9 @@ static int better_ord(const BestRate *candidate, const BestRate *best, const Bes
   }
   if (!fits && candidate->need != best->need)
     return candidate->need < best->need;
-  return candidate->sc > best->sc;
+  if (candidate->sc != best->sc)
+    return candidate->sc > best->sc;
+  return group_wins(candidate, best);
 }
 static int better_by(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   return !ord || ord->picture || !ord->n ? better_rate(candidate, best, ord) : better_ord(candidate, best, ord);
@@ -1718,8 +1747,10 @@ static const Stream *pick_ord(const Stream *const *list, int n, double durMin, c
         rate(list[i], c, mbps, durMin, &candidate, setup) && better_by(&candidate, &best, ord))
       best = candidate;
   curOrd = wasOrd;
-  if (best.s && out)
+  if (best.s && out) {
+    group_summary(&best, ord);
     *out = best;
+  }
   return best.s;
 }
 const Stream *best_pick(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out) {
@@ -1736,9 +1767,8 @@ const Stream *best_pick_o(const Stream *const *list, int n, double durMin, const
 /* Use the same route-aware comparison for the pinned row, warm badges and
    autoplay. A separate Dolby shortlist used to override resolution and custom
    priorities, and could yield different picks when replies were grouped. */
-const Stream *best_pick_for_setup(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs) {
-  BestOrder order;
-  best_order_load(&order);
+const Stream *best_pick_for_setup_order(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs,
+                                       const BestOrder *order) {
   TvCaps panel = in->caps ? *in->caps : FALLBACK;
   panel.pass = in->pass;
   const BestLangs *was = curLangs;
@@ -1746,9 +1776,15 @@ const Stream *best_pick_for_setup(const Stream *const *list, int n, const FmtFac
   FmtFactsInput setup = *in;
   if (!setup.audioFallback && langs)
     setup.audioFallback = langs->fb;
-  const Stream *s = pick_ord(list, n, setup.durMin, &panel, setup.mbps, NULL, &order, &setup);
+  const Stream *s = pick_ord(list, n, setup.durMin, &panel, setup.mbps, NULL, order, &setup);
   curLangs = was;
   return s;
+}
+const Stream *best_pick_for_setup(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs) {
+  BestOrder order;
+  best_order_load(&order);
+  order.groups.n = 0; /* Background format badges use the baseline choice. */
+  return best_pick_for_setup_order(list, n, in, langs, &order);
 }
 const Stream *best_pick_l(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps, BestRate *out,
                           const BestLangs *langs) {
@@ -2004,6 +2040,180 @@ typedef struct {
   int ext, eligible, priority;
 } ReleaseKey;
 
+static int strip_media_extension(char *name) {
+  static const char *const extensions[] = { ".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm", ".mov" };
+  size_t len = strlen(name);
+  for (size_t i = 0; i < sizeof extensions / sizeof *extensions; i++) {
+    size_t n = strlen(extensions[i]);
+    if (len > n && !strcasecmp(name + len - n, extensions[i])) {
+      name[len - n] = 0;
+      return (int)i + 1;
+    }
+  }
+  return 0;
+}
+
+static int group_id(const char *s, size_t len, char out[BEST_GROUP_LEN]) {
+  if (len < 2 || len >= BEST_GROUP_LEN || !wch((unsigned char)s[0]) || s[0] == '_')
+    return 0;
+  int letters = 0;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (!wch(c))
+      return 0;
+    letters |= c != '_' && !is_dig(c);
+    out[i] = (char)tolower(c);
+  }
+  out[len] = 0;
+  return letters;
+}
+
+static int group_index(const BestGroups *groups, const char *id) {
+  for (int i = 0; i < groups->n; i++)
+    if (!strcasecmp(groups->entries[i].id, id))
+      return i;
+  return -1;
+}
+int best_group_pref(const BestGroups *groups, const char *id) {
+  int i = group_index(groups, id);
+  return i < 0 ? 0 : groups->entries[i].pref;
+}
+int best_group_set(BestGroups *groups, const char *id, int pref) {
+  char token[BEST_GROUP_LEN];
+  if (!group_id(id, strlen(id), token) || pref < -1 || pref > 1)
+    return 0;
+  int i = group_index(groups, token);
+  if (!pref) {
+    if (i >= 0) {
+      groups->n--;
+      memmove(&groups->entries[i], &groups->entries[i + 1], (groups->n - i) * sizeof groups->entries[0]);
+    }
+    return 1;
+  }
+  if (i < 0) {
+    if (groups->n == BEST_GROUP_MAX)
+      return 0;
+    i = groups->n++;
+  }
+  snprintf(groups->entries[i].id, sizeof groups->entries[i].id, "%s", token);
+  groups->entries[i].pref = pref;
+  return 1;
+}
+void best_groups_parse(BestGroups *groups, const char *saved) {
+  groups->n = 0;
+  while (*saved) {
+    size_t n = strcspn(saved, ",");
+    char id[BEST_GROUP_LEN];
+    if (n > 1 && (*saved == '+' || *saved == '-') && group_id(saved + 1, n - 1, id))
+      best_group_set(groups, id, *saved == '+' ? 1 : -1);
+    saved += n + (saved[n] == ',');
+  }
+}
+void best_groups_format(const BestGroups *groups, char out[BEST_GROUP_PREF_CAP]) {
+  size_t used = 0;
+  out[0] = 0;
+  for (int i = 0; i < groups->n; i++) {
+    const BestGroup *g = &groups->entries[i];
+    used += (size_t)snprintf(out + used, BEST_GROUP_PREF_CAP - used, "%s%c%s", i ? "," : "",
+                             g->pref > 0 ? '+' : '-', g->id);
+  }
+}
+const char *best_group_reason(const BestGroups *groups, const char *id) {
+  int pref = best_group_pref(groups, id);
+  if (pref > 0)
+    return T1("Preferred release group: {group}", "group", id);
+  if (pref < 0)
+    return T1("Avoided release group: {group}", "group", id);
+  return "";
+}
+
+static int group_tech_word(const char *s) {
+  static const char *const tags[] = {
+    "x264", "x265", "h264", "h265", "264", "265", "avc", "hevc", "av1", "xvid",
+    "remux", "bdremux", "bluray", "bdrip", "brrip", "webdl", "webrip", "hdtv",
+    "hdr", "hdr10", "hdr10plus", "hdr10+", "dv", "dovi", "atmos", "truehd", "eac3", "ac3", "ddp",
+    "aac", "flac", "opus", "dts", "10bit", "8bit"
+  };
+  for (size_t i = 0; i < sizeof tags / sizeof *tags; i++)
+    if (!strcmp(s, tags[i]))
+      return 1;
+  return 0;
+}
+static int group_suffix(const char *field, int file, char out[BEST_GROUP_LEN]) {
+  size_t len = strcspn(field, "\r\n");
+  char name[256];
+  if (!len || len >= sizeof name)
+    return 0;
+  memcpy(name, field, len);
+  name[len] = 0;
+  if (strstr(name, "://") || strpbrk(name, "?&#%@|:") || !strncmp(name, "//", 2))
+    return 0;
+  char *start = name;
+  for (char *p = name; *p; p++)
+    if (*p == '/' || *p == '\\') {
+      if (!file)
+        return 0;
+      start = p + 1;
+    }
+  start = (char *)skip_marks(start);
+  for (char *p = start; *p; p++)
+    *p = (char)tolower((unsigned char)*p);
+  char *end = start + strlen(start);
+  while (end > start && isspace((unsigned char)end[-1]))
+    *--end = 0;
+  strip_media_extension(start);
+  char *dash = strrchr(start, '-');
+  char id[BEST_GROUP_LEN];
+  if (!dash || dash == start || isspace((unsigned char)dash[-1]) || !group_id(dash + 1, strlen(dash + 1), id))
+    return 0;
+  static const char *const common[] = {
+    "dl", "rip", "proper", "repack", "repack2", "multi", "dual", "dub", "dubbed", "sub", "subs",
+    "sdh", "sample", "imax", "extended", "unrated", "unratedcut", "nf", "amzn", "atvp", "dsnp", "hmax"
+  };
+  for (size_t i = 0; i < sizeof common / sizeof *common; i++)
+    if (!strcmp(id, common[i]))
+      return 0;
+  for (size_t i = 0; i < sizeof ISO2 / sizeof *ISO2; i++)
+    if (!strcasecmp(id, ISO2[i][1]))
+      return 0;
+  if (group_tech_word(id) || best_lang_known(id) || langs_named(id, id) || *best_res_of(id))
+    return 0;
+  *dash = 0;
+  int webdl = dash - start >= 6 && !strcmp(dash - 6, "web-dl");
+  blank(start, "._-[]()");
+  end = dash;
+  while (end > start && end[-1] == ' ')
+    *--end = 0;
+  const char *last = strrchr(start, ' ');
+  if (!last || (!webdl && !group_tech_word(last + 1)) || !*best_res_of(start) ||
+      (!quality_rank(start) && !dv_named(start) && !hdr_base_named(start)))
+    return 0;
+  char first[24];
+  snprintf(first, sizeof first, "%.*s", (int)strcspn(start, " "), start);
+  if (!*first || *best_res_of(first) || group_tech_word(first))
+    return 0;
+  snprintf(out, BEST_GROUP_LEN, "%s", id);
+  return 1;
+}
+int best_release_group(const Stream *s, char out[BEST_GROUP_LEN]) {
+  out[0] = 0;
+  if (!s)
+    return 0;
+  if (group_suffix(s->filename, 1, out))
+    return 1;
+  char title[BEST_GROUP_LEN];
+  int labelled = group_suffix(s->labelTitle, 0, out);
+  if (group_suffix(s->title, 0, title)) {
+    if (labelled && strcmp(out, title)) {
+      out[0] = 0;
+      return 0;
+    }
+    memcpy(out, title, strlen(title) + 1);
+    return 1;
+  }
+  return labelled;
+}
+
 /* Generic filenames such as "video.mkv" occur on unrelated files. */
 static void release_name(const char *src, ReleaseKey *key) {
   const char *start = src;
@@ -2022,16 +2232,7 @@ static void release_name(const char *src, ReleaseKey *key) {
   len = strlen(name);
   while (len && isspace((unsigned char)name[len - 1]))
     name[--len] = 0;
-  static const char *const extensions[] = { ".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm", ".mov" };
-  int ext = 0;
-  for (size_t i = 0; i < sizeof extensions / sizeof *extensions; i++) {
-    size_t n = strlen(extensions[i]);
-    if (len > n && !strcmp(name + len - n, extensions[i])) {
-      name[len - n] = 0;
-      ext = (int)i + 1;
-      break;
-    }
-  }
+  int ext = strip_media_extension(name);
   if (!ext)
     return;
   char format[sizeof key->name];
@@ -2482,7 +2683,8 @@ int best_dts_mode(void) {
 #ifndef SB_BEST_PURE
 /* the preferences from the store into o (best_order_for cleared them) */
 static void best_prefs_read(BestOrder *o) {
-  o->edition = best_edition_preference(store_get("prefEdition", "auto"));
+  best_groups_parse(&o->groups, store_get(BEST_GROUP_KEY, ""));
+  o->edition = best_edition_preference(store_get("prefEdition", "none"));
   const char *pr = store_get("prefRes", "auto");
   o->res = !strcmp(pr, "2160") ? 2160 : !strcmp(pr, "1080") ? 1080 : !strcmp(pr, "720") ? 720 : 0;
   const char *pt = store_get("prefStreamType", "both");
@@ -3238,9 +3440,14 @@ static int first_usable_and_fresh(const Stream *s) {
 /* An early pick (best_pick_is_ideal: the panel's resolution, the wanted language, a direct stream) can hardly be
    bettered only for the presets: the web app's score and the language preset. A custom order (the addon criterion
    included) always waits for every addon or the timeout */
-static int order_allows_early(const BestOrder *o) {
+static int order_allows_early(const BestOrder *o, int groupPref) {
   if (o->stype == 2)
-    return 0; /* P2P preferred: a debrid stream is never ideal */
+    return 0; /* P2P preferred: a debrid stream is never ideal. */
+  if (o->groups.n && groupPref < 0)
+    return 0;
+  for (int i = 0; groupPref == 0 && i < o->groups.n; i++)
+    if (o->groups.entries[i].pref > 0)
+      return 0; /* A later addon may offer a preferred group within the usual window. */
   if (o->picture || !o->n)
     return 1;
   BestOrder lang;
@@ -3288,6 +3495,7 @@ static void decide(int force) {
       fprintf(stderr, "[best] first in addon %d's list\n", at + 1);
     }
   } else {
+    int channel = !strcmp(F.type, "tv");
     int early = !F.prefer && !F.done && !force && el < 12;
     double mbps = best_net_mbps();
     const TvCaps *c = best_caps();
@@ -3306,8 +3514,8 @@ static void decide(int force) {
         }
       }
     }
-    if (early &&
-        (!F.hasUse || now - F.useAt < BEST_EARLY_GRACE || !capsTrusted || !c || !isfinite(mbps) || mbps <= 0)) {
+    if (early && (!F.hasUse || now - F.useAt < BEST_EARLY_GRACE || !c ||
+                  (!channel && (!capsTrusted || !isfinite(mbps) || mbps <= 0)))) {
       curLangs = saved;
       curOrd = savedOrd;
       return;
@@ -3355,7 +3563,17 @@ static void decide(int force) {
     if (early) {
       if (b && F.ord.picture && F.ord.edition > 0 && !strcmp(F.type, "movie") && !(r.edition & F.ord.edition))
         return; /* give later addons a chance within the usual timeout */
-      if (!F.durKnown || !ideal_ord(&r, c, mbps, &F.langs, &F.ord) || !order_allows_early(&F.ord))
+      if (!order_allows_early(&F.ord, b ? r.groupPref : 0))
+        return;
+      if (channel) {
+        /* Live channels have neither file size nor runtime. Require a playable HTTP
+           reply and still wait when a requested language or custom rule is missing. */
+        char label[2048];
+        if (!b || is_p2p(b) || (strncmp(b->url, "http://", 7) && strncmp(b->url, "https://", 8)) ||
+            r.mute || r.weak || !qok_of(&r, qmask_of(&F.ord)) ||
+            (r.tier > 0 && (r.tier != 2 || F.noLangList || audio_named(b, &F.langs, label, sizeof label, NULL))))
+          return;
+      } else if (!F.durKnown || !ideal_ord(&r, c, mbps, &F.langs, &F.ord))
         return;
       fprintf(stderr, "[best] early pick after %.1f s, %d streams so far\n", el, F.n);
     }
@@ -3393,9 +3611,16 @@ static void decide(int force) {
     }
   }
   F.fin = 1;
-  fprintf(stderr, "[best] selected stream (resolution %d, P2P %d)\n", r.res, b->p2p);
+  fprintf(stderr, "[best] kind=%s mode=%s waitAll=%d wait=%.0fms complete=%d seen=%d res=%d p2p=%d audioTier=%d "
+                  "weak=%d groupPref=%d need=%.1fMbps knownSize=%d\n",
+          !strcmp(F.type, "tv") ? "live" : !strcmp(F.type, "movie") ? "movie" :
+          !strcmp(F.type, "series") ? "series" : "other",
+          F.first ? "first" : "ranked", F.waitAll, el * 1000, F.done, F.n, r.res, b->p2p,
+          F.first ? -1 : r.tier, r.weak, r.groupPref, r.need, r.sized);
   sb_streams_warm_clear();
   Stream pick = *b;
+  if (!F.first)
+    group_summary(&r, &F.ord);
   if (F.status)
     F.status(r.sum, F.ud);
   r.s = &pick;
@@ -3485,6 +3710,8 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
   F.first = best_first_on();
   F.waitAll = !strcmp(store_get("autoBestWaitAll", "false"), "true");
   best_order_load(&F.ord);
+  if (type && !strcmp(type, "tv"))
+    F.ord.groups.n = 0;
   F.noLangList = !strcmp(store_get("autoBestNoLang", "play"), "list");
   F.tok = ++tokN;
   F.on = 1;

@@ -73,9 +73,38 @@ without the words you typed or dictated.
   system keyboard is unavailable, Noir shows its own keys. Press Yellow
   to switch keyboards manually.
 
+## Following a title from Search to playback
+
+Start at the time you opened the title. The same movie can appear several
+times in a session, so keep the lines on either side of the problem.
+
+- `[catalog]` shows the HTTP status and reply size. Compare `rows` with
+  `usable` to see how many entries Noir could display.
+- `[guide]` counts channels and those with programme data (`withShows`).
+  Day `+0` and `+1` refer to today and tomorrow in UTC. The guide displays
+  programme times in the TV's local time.
+- `[streams]` distinguishes addons that returned no files from failures.
+  Timeouts count as failures. `received` covers the current request, which
+  may be a retry of just one addon. `retained` counts provider results after
+  limits, before filtering and removing duplicates. `displayed` counts rows
+  in the picker and can include a pinned Best or Resume row.
+- `[best]` shows how long selection took. `waitAll` is the setting and
+  `complete` tells you whether the lookup finished before selection.
+  `need` estimates the required bitrate. Audio tiers 0 and 1 mean the
+  preferred and fallback languages. Tier 2 covers English, multilingual or
+  unlabelled audio, 3 means another language and −1 means unranked.
+- `[episodes]` shows whether Next is waiting for an episode order, picked
+  an episode, reached the end or fell back to the original order.
+
+`fileAtmos` counts files with an Atmos label or track. `predictedAtmos`
+and `predictedDV` reflect the information available in Sources. Check
+`[playback]`, `[dv]` and `[sound]` for what the player and TV reported.
+For an interrupted stream, keep the range errors and the segment's
+`cuts` count alongside the seek and stall timings.
+
 ## Reading a playback report
 
-For a one-off report, use **Settings → About → Share logs**. The first section keeps up to 48 playback events from the current session and the latest interface timing sample. The usual 400 app lines follow. Timestamps use UTC.
+For a one-off report, use **Settings → About → Share logs**. The report keeps the latest catalogue, Sources and Best results separately for movies, shows and Live TV, plus the latest guide and episode order checks. It also keeps up to 48 playback events and the latest interface timing sample. The usual 400 app lines follow. Timestamps use UTC.
 
 - **Sound.** Look for `[sound]` before and after switching speakers. A new revision clears the previous Atmos result. If LG only reports `tv_speaker`, the log can’t tell which physical speakers were active. A missing immersive report means the TV hasn’t confirmed the format.
 - **Startup and seeking.** First picture time includes source selection. A seek is confirmed when the player’s clock reaches the requested place within tolerance. A ten-second timeout means the clock never confirmed in time. These numbers cannot tell you when sound reached a speaker.

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](docs/releases/0.7.0.md)
+
+- Set a finish time in **My List → Pick for tonight** to find an unwatched film. Other unlocked profiles can share their favourite genres on this TV and join the pick.
+- Use **TV Mix** to alternate between saved shows. Choose unwatched episodes in order or shuffle watched episodes for each show.
+- Choose air date, DVD or another available episode order. **Next episode** follows the selection and keeps the original episode numbers.
+- Press **Yellow** to jump to a sport or channel list on Live TV. **Blue** shows what’s on now and next. The channel buttons follow the guide order. **A–Z** sorts loaded channels and addon catalogues.
+- In **Sources**, mark release groups as preferred or avoided to break ties. **Clear filters** keeps your saved preferences.
+- Best no longer favours IMAX or Encore by default. When a better file arrives, focus stays on Best until you move to another file.
+- Long titles in Search wrap to two lines. Clicking Clear now works after typing on a keyboard. Menus, player controls and focus highlights have a new look.
+- Fixed a playback error where a failed download could leave part of a scene missing. The player can now retry the interrupted segment.
+
 ## [0.6.5](docs/releases/0.6.5.md)
 
 - On LG, select **Search** or press Green while browsing to open the TV keyboard in one step. Noir ignores a duplicate opening press and tries once more if the keyboard disappears immediately. Back keeps your text. Press OK in the search field to reopen the keyboard or Yellow to use Noir’s keys.

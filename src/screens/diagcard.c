@@ -7,6 +7,7 @@
 #include "core/i18n.h"
 #include "core/keys.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/qr.h"
 #include "ui/text.h"
 #include <math.h>
@@ -61,18 +62,20 @@ static void tick(float dt) {
 }
 static void option(float y, int i, const char *label) {
   const float x = 292, w = 420, h = 60;
-  gfx_rrect(x, y, w, h, 14, choice == i ? ACC : WHITE_A(14));
-  text_draw(T(label), x + 24, y + 11, 30, 600, WHITE_A(255), 0, w - 48, ALIGN_LEFT);
+  int foc = choice == i;
+  noir_pill(x, y, w, h, 16, foc, 0);
+  text_draw(T(label), x + 24, y + 11, 30, 600, foc ? NOIR_INK : WHITE_A(245), 0, w - 48, ALIGN_LEFT);
   hit_act(x, y, w, h, choose, i, 0);
 }
 static void draw(void) {
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(180));
+  noir_scrim(0.78f);
   hit_shield(0, 0, SB_W, SB_H);
   float scale = fminf(SB_W / 1920.0f, SB_H / 1080.0f);
   gfx_offset_push((SB_W - 1920 * scale) / 2, (SB_H - 1080 * scale) / 2);
   gfx_scale_push(scale, scale, 0, 0);
-  gfx_rrect(236, 300, 1448, 480, 32, RGB(16, 15, 24));
+  noir_card_frame(NULL, 236, 300, 1448, 480, 32);
   text_draw(T("Remote diagnostics"), 292, 346, 42, 700, WHITE_A(255), 0, 0, ALIGN_LEFT);
+  noir_divider(292, 400, 1336, 0.8f);
   if (left) {
     char timeLeft[24];
     snprintf(timeLeft, sizeof timeLeft, "%d:%02d:%02d", left / 3600, left / 60 % 60, left % 60);

@@ -23,6 +23,20 @@ static const char *testRoute, *testSound;
 static int mp4Lesson = -1, tsLesson = -1, atmosLesson = -1;
 static int disableAudio;
 static unsigned generation = 9;
+static cJSON *orders;
+unsigned store_scope_serial(void) { return 1; }
+unsigned store_stream_scope(void) { return 1; }
+cJSON *store_branch(const char *key, int array) { assert(0); return NULL; }
+cJSON *store_node(const char *key) { return !strcmp(key, "episodeOrders") ? orders : NULL; }
+static unsigned revision;
+static cJSON *dvd;
+int tmdb_episode_group_id(const char *id) { return !strcmp(id, "dvd"); }
+int tmdb_episode_group(const char *id, const char *group, const cJSON **groups) {
+  assert(!strcmp(id, "tt123") && !strcmp(group, "dvd"));
+  *groups = dvd;
+  return dvd ? TMDB_READY : revision ? TMDB_NONE : TMDB_PENDING;
+}
+unsigned tmdb_episode_orders_revision(void) { return revision; }
 const SoundPath *best_sound_path(void) { return &output; }
 const TvCaps *best_caps(void) { return &tvCaps; }
 void video_dolby_report(VidDolbyReport *out) { *out = screen; }
@@ -198,6 +212,47 @@ static void next_episode_release(void) {
       assert(!strcmp(P.next.vid, "tt123:1:2"));
     cJSON_Delete(P.meta);
   }
+  /* Air order is 1, 3, 2. The final episode must not loop back to 3. */
+  orders = cJSON_Parse("{\"tt123\":\"air\"}");
+  P.meta = cJSON_Parse("{\"videos\":["
+                       "{\"id\":\"tt123:1:1\",\"season\":1,\"episode\":1,\"released\":\"2000-01-01\"},"
+                       "{\"id\":\"tt123:1:2\",\"season\":1,\"episode\":2,\"released\":\"2000-01-03\"},"
+                       "{\"id\":\"tt123:1:3\",\"season\":1,\"episode\":3,\"released\":\"2000-01-02\"}]}");
+  assert(orders && P.meta);
+  fill_from_meta();
+  assert(!strcmp(P.name, "Show") && P.next.has && !strcmp(P.next.vid, "tt123:1:3"));
+  strcpy(P.vid, "tt123:1:2");
+  fill_from_meta();
+  assert(!P.next.has && !*P.next.vid);
+  cJSON_Delete(orders);
+  orders = cJSON_Parse("{\"tt123\":\"gdvd\"}");
+  strcpy(P.vid, "tt123:1:1");
+  fill_from_meta();
+  assert(P.trackOrderUpdates && P.orderPending && !P.next.has && !*P.next.vid);
+  assert(schedule_end_next(1));
+  assert(!end_next_ready(1.5) && !end_next_ready(5.5) && !P.next.has);
+  assert(end_next_ready(5.7) && P.next.has && !strcmp(P.next.vid, "tt123:1:2"));
+  fill_from_meta();
+  assert(P.orderPending && !end_next_ready(2));
+  dvd = cJSON_Parse("[{\"order\":0,\"episodes\":[{\"season_number\":1,\"episode_number\":1,\"order\":0},"
+                    "{\"season_number\":1,\"episode_number\":3,\"order\":1}]}]");
+  revision++;
+  assert(dvd && P.orderRev != tmdb_episode_orders_revision());
+  fill_from_meta();
+  assert(end_next_ready(2) && P.next.has && !strcmp(P.next.vid, "tt123:1:3") && P.orderRev == revision);
+  strcpy(P.vid, "tt123:1:3");
+  fill_from_meta();
+  assert(end_next_ready(2) && !P.orderPending && !P.next.has && !*P.next.vid);
+  assert(!schedule_end_next(2));
+  cJSON_Delete(dvd);
+  dvd = NULL;
+  revision++;
+  strcpy(P.vid, "tt123:1:1");
+  fill_from_meta();
+  assert(P.next.has && !strcmp(P.next.vid, "tt123:1:2"));
+  cJSON_Delete(orders);
+  orders = NULL;
+  cJSON_Delete(P.meta);
   memset(&P, 0, sizeof P);
 }
 
@@ -759,6 +814,15 @@ static void paused_controls(void) {
 }
 
 int main(void) {
+  memset(&P, 0, sizeof P);
+  strcpy(P.url, "https://example.invalid/live/42");
+  strcpy(P.type, "tv");
+  assert(live_channel() && !file_source() && !P.isHls);
+  strcpy(P.type, "movie");
+  assert(file_source());
+  P.isHls = 1;
+  assert(!file_source());
+  memset(&P, 0, sizeof P);
   paused_controls();
   remote_back();
   seek_feedback();

@@ -10,6 +10,7 @@ static cJSON *settings;
 static const char *streamType = "both";
 static int waitAll, firstMode;
 static const char *editionId;
+static const char *releaseGroups;
 static struct {
   StreamPartCb part;
   StreamDoneCb done;
@@ -35,6 +36,8 @@ const char *T1(const char *en, const char *k, const char *v) {
   return en;
 }
 const char *store_get(const char *key, const char *fallback) {
+  if (!strcmp(key, BEST_GROUP_KEY) && releaseGroups)
+    return releaseGroups;
   if (!strcmp(key, "prefEdition") && editionId)
     return editionId;
   if (!strcmp(key, "autoBestWaitAll") && waitAll)
@@ -82,7 +85,8 @@ void audiolang_langs(const char *type, const char *id, BestLangs *out) {
 unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans,
                        void *ud) {
   (void)ans;
-  assert(!strcmp(type, "movie") && !strcmp(vid, "title"));
+  assert((!strcmp(type, "movie") && !strcmp(vid, "title")) || (!strcmp(type, "tv") && !strcmp(vid, "channel")) ||
+         (!strcmp(type, "series") && !strcmp(vid, "show:2:5")));
   lookup.part = part;
   lookup.done = done;
   lookup.ud = ud;
@@ -120,6 +124,7 @@ static void picked(const Stream *s, const BestRate *r, void *ud) {
     return;
   }
   assert(r && r->s == s);
+  snprintf(lastSum, sizeof lastSum, "%s", r->sum);
   snprintf(lastTitle, sizeof lastTitle, "%.*s", (int)sizeof lastTitle - 1, s->title);
   calls++;
 }
@@ -276,13 +281,24 @@ static void wait_for_all_addons(void) {
   firstMode = 0;
 
   start("100");
-  unsigned tok = best_choose_preferred("movie", "title", 100, NULL, picked, NULL, prefer_episode);
+  unsigned tok = best_choose_preferred("series", "show:2:5", 42, NULL, picked, NULL, prefer_episode);
   assert(tok);
   offer_as("Season pack 1080p WEB-DL 4 GB", 0);
   assert(!calls);
   best_choose_cancel(tok);
   lookup.done(1, lookup.ud);
   assert(!calls && !nothing);
+  start("100");
+  assert(best_choose_preferred("series", "show:2:5", 42, NULL, picked, NULL, prefer_episode));
+  want_lang("eng", 0);
+  offer_as("Season pack French 1080p WEB-DL 4 GB", 0);
+  now = 14;
+  tick();
+  assert(!calls);
+  offer_as("Same release English 1080p WEB-DL 2 GB", 1);
+  assert(!calls);
+  lookup.done(2, lookup.ud);
+  assert(calls == 1 && strstr(lastTitle, "English"));
   waitAll = 0;
 }
 
@@ -379,7 +395,51 @@ static void edition_flow(void) {
     }
   }
 }
+static void live_channels(void) {
+  for (int i = 0; i < 6; i++) {
+    start("0");
+    snprintf(F.type, sizeof F.type, "%s", i == 1 ? "movie" : "tv");
+    F.durKnown = 0;
+    F.waitAll = i == 2;
+    F.noLangList = i == 3;
+    strcpy(F.langs.pri, "eng");
+    if (i == 4)
+      offer_p2p("News 720p English", 0);
+    else
+      offer_as(i == 5 ? "News 720p French" : "News 720p", 0);
+    now = BEST_EARLY_GRACE - .01;
+    tick();
+    assert(!calls);
+    now += .02;
+    tick();
+    assert(calls == (i == 0) && !listed);
+    flow_end();
+  }
+}
+
+static void release_group_flow(void) {
+  releaseGroups = "+PlayWEB,-FLUX";
+  start("100");
+  assert(best_choose("movie", "title", 100, NULL, picked, NULL));
+  offer_as("Movie.2024.1080p.WEB-DL.x265-FLUX\n4 GB", 0);
+  now = BEST_EARLY_GRACE + .1;
+  tick();
+  assert(!calls && F.on && F.rank.groupPref == -1);
+  offer_as("Movie.2024.1080p.WEB-DL.x265-PlayWEB\n4 GB", 1);
+  assert(calls == 1 && strstr(lastTitle, "PlayWEB") && strstr(lastSum, "Preferred release group"));
+
+  start("100");
+  assert(best_choose("tv", "channel", 0, NULL, picked, NULL));
+  offer_as("Channel 1080p WEB-DL x265-FLUX", 0);
+  now = BEST_EARLY_GRACE + .1;
+  tick();
+  assert(calls == 1 && strstr(lastTitle, "FLUX") && !strstr(lastSum, "release group"));
+  releaseGroups = NULL;
+}
+
 int main(void) {
+  live_channels();
+  release_group_flow();
   edition_flow();
   dolby_lessons();
   dolby_addon_flow();

@@ -96,15 +96,11 @@ static void draw(void) {
   float x = SB_W / 2 - CW / 2, y = SB_H / 2 - CH / 2, P = 56, QS = 280, cx = SB_W / 2;
   float tx = rtl ? x + CW - P : x + P, tw = CW - 3 * P - QS, qx = rtl ? x + P : x + CW - P - QS,
         qy = y + (CH - QS) / 2 - 10;
+  noir_scrim(0.72f * op);
   gfx_opacity_push(op);
   gfx_offset_push(0, dy);
   gfx_scale_push(sc, sc, cx, y + CH / 2);
-  if (glass.ok && glass.a.v >= 0.999f)
-    gfx_shadow_under(x, y + 30, CW, CH, 32, 80, BLACK_A(150), x, y, CW, CH, 32);
-  else
-    gfx_shadow(x, y + 30, CW, CH, 32, 80, BLACK_A(150));
-  sglass_draw(&glass, x, y, CW, CH, 32);
-  gfx_ring(x, y, CW, CH, 32, 1, WHITE_A(22));
+  noir_card_frame(&glass, x, y, CW, CH, 32);
   float ty = y + P;
   text_draw(T("Share logs"), tx, ty, 40, 700, WHITE_A(255), -0.5f, tw, al);
   ty += text_line_height(40) + 14;
@@ -132,6 +128,7 @@ static void draw(void) {
     gfx_rrect(qx, qy, QS, QS, 28, WHITE_A(18));
     gfx_ring(qx, qy, QS, QS, 28, 1, WHITE_A(26));
   }
+  noir_divider(x + P, y + CH - P - 28, CW - 2 * P, 0.8f);
   key_hint(rtl ? x + CW - P : x + P, y + CH - P + 6, K_OK, T("Close"), WHITE_A(200),
            rtl); /* the way out: the remote's key */
   gfx_scale_pop();

@@ -15,6 +15,12 @@ int sb_video_is_tba(const cJSON *v);
 /* the latest valid released or firstAired of an episode, a date alone being midnight UTC */
 int sb_video_release_at(const cJSON *v, time_t *out);
 
+/* A malformed coordinate must never borrow a different episode's watched flag. */
+static inline int sb_episode_coordinates(const cJSON *season, const cJSON *episode) {
+  return cJSON_IsNumber(season) && cJSON_IsNumber(episode) && season->valueint == season->valuedouble &&
+         episode->valueint == episode->valuedouble && season->valueint >= 0 && episode->valueint >= 0;
+}
+
 /* the videos in (season, episode) order, those without both first, stable; at most max and 1024 of them */
 int sb_ordered_videos(const cJSON *videos, const cJSON **out, int max);
 /* flags[i] (zeroed here) for videos[i]: watched per the library item's bitfield, "nvEps" and "watchedEpisodes" */

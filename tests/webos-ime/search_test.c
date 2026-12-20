@@ -18,6 +18,7 @@ static void close_panel(void) {}
 Scr SCR = SCR_SEARCH;
 TopNav topNav;
 Screen *app_overlay;
+SDL_bool SDL_IsTextInputActive(void) { return SDL_FALSE; }
 unsigned anim_moves;
 static int rtl, saves, phoneSeq, scope = 1, requests, opens;
 static const char *phoneText;
@@ -180,6 +181,14 @@ int main(void) {
   assert(press(K_YELLOW) && S.zone == QUERY_FIELD);
   supported = 0;
   assert(press(K_OK) && !webos_ime_active() && show_keys());
+  text_in("X");
+  assert(kbTyped && S.q[0]);
+  int beforeClear = saves;
+  key_activate(NK + 2, 0);
+  assert(!S.q[0] && !kbTyped && saves == beforeClear);
+  text_in("AB");
+  key_activate(NK + 1, 0);
+  assert(!strcmp(S.q, "A") && !kbTyped && saves == beforeClear);
   remote_keys(0, 0);
   supported = 1;
   query_clear(0, 0);

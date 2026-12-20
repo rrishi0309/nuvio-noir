@@ -86,11 +86,9 @@ static int write_file(const char *p, const void *data, size_t len, int durable) 
   remove(tmp);
   return 0;
 }
-static int write_state(const char *text) {
-  if (!write_file(path, text, strlen(text), 1))
-    return 0;
+static int sync_state_dir(void) {
 #ifndef _WIN32
-  /* The rename changes the directory entry. Sync it as well as the file contents. */
+  /* Renames and deletions change directory entries as well as file contents. */
   int fd = open(dir, O_RDONLY | O_DIRECTORY);
   if (fd < 0)
     return 0;
@@ -100,6 +98,9 @@ static int write_state(const char *text) {
 #else
   return 1;
 #endif
+}
+static int write_state(const char *text) {
+  return write_file(path, text, strlen(text), 1) && sync_state_dir();
 }
 /* the file as an object; NULL when it is missing, cannot be read or is not valid JSON. *present: 0 there is no such
    file, 1 it was read, -1 it is there and could not be read (permissions, a folder in its place, a failing disk) */
@@ -655,10 +656,11 @@ int store_flush(void) {
 }
 /* The main file must be current before retiring recovery copies. The writer
    reports completion through save_needed(), on the main thread. */
-void store_forget_copies(void) {
+int store_forget_copies(void) {
   cleanupWanted = 1;
   cleanupTries = 0;
   cleanup_copies(1);
+  return !cleanupWanted;
 }
 static void cleanup_copies(int force) {
   if (!cleanupWanted || dirty || noSave)
@@ -672,12 +674,24 @@ static void cleanup_copies(int force) {
   for (unsigned i = 0; i < sizeof ext / sizeof *ext; i++) {
     char p[1160];
     snprintf(p, sizeof p, "%s%s", path, ext[i]);
-    if (remove(p) != 0 && errno != ENOENT)
-      cleanupWanted = 1;
+    if (remove(p) == 0 || errno == ENOENT)
+      continue;
+    /* Startup can recover from .bak. If unlink failed, try to atomically
+       replace that snapshot with the state we just committed. */
+    if (!strcmp(ext[i], ".bak")) {
+      char *safe = cJSON_PrintUnformatted(root);
+      int ok = safe && write_file(p, safe, strlen(safe), 1);
+      free(safe);
+      if (ok)
+        continue;
+    }
+    cleanupWanted = 1;
   }
+  if (!sync_state_dir())
+    cleanupWanted = 1;
   if (cleanupWanted && ++cleanupTries >= 12) {
     cleanupWanted = 0;
-    fprintf(stderr, "[store] failed to remove old state after sign-out\n");
+    fprintf(stderr, "[store] failed to retire old recovery copies\n");
   }
 }
 /* while running, the state is printed here and written by the writer thread (the file is a few hundred KB with a

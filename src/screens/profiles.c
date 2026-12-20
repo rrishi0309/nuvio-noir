@@ -17,6 +17,7 @@
 #include "core/stremio.h"
 #include "core/store.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/img.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
@@ -212,7 +213,12 @@ static void pad_press(int k) {
         P.shakeAt = app_now();
         return;
       }
-      prof_pin_set(P.pinFor.index, P.pin);
+      if (!prof_pin_set(P.pinFor.index, P.pin)) {
+        P.pin[0] = P.pinFirst[0] = 0;
+        snprintf(P.err, sizeof P.err, "%s", T("Could not save changes"));
+        P.shakeAt = app_now();
+        return;
+      }
       close_now();
       return;
     }
@@ -366,11 +372,14 @@ int profile_avatar_draw_r(const char *av, float x, float y, float D, float r) {
   return t != 0;
 } /* (rounded square: the bar and the profile panel, as Netflix's) */
 static void disc(float x, float y, float D, unsigned color, const char *name, const char *av, float foc, int lock) {
-  float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.14f; /* rounded as the bar's and the menu's */
+  float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.18f;
   gfx_scale_push(s, s, cx, cy);
   if (foc > .001f) {
-    gfx_shadow(x, y + 10, D, D, r, 36, col_alpha(ACC, .22f * foc));
-    gfx_ring_out(x - 6, y - 6, D + 12, D + 12, r + 6, 4, WHITE_A((int)(249 * foc)));
+    gfx_shadow(x, y + 14, D, D, r, 46, BLACK_A((int)(160 * foc)));
+    gfx_shadow(x, y + 8, D, D, r, 34, col_alpha(ACC2 | 0xff000000u, 0.28f * foc));
+    gfx_ring_out(x - 6, y - 6, D + 12, D + 12, r + 6, 4.0f, col_alpha(NOIR_PEARL_TOP, foc));
+  } else {
+    gfx_shadow(x, y + 10, D, D, r, 24, BLACK_A(90));
   }
   gfx_opacity_push(0.76f + 0.24f * foc); /* the others a step back */
   gfx_rrect(x, y, D, D, r, RGB((color >> 16) & 255, (color >> 8) & 255, color & 255));
@@ -388,27 +397,40 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
     float px = D * 0.46f;
     text_draw(ini, cx, cy - text_line_height(px) / 2, px, 600, WHITE_A(255), 0, 0, ALIGN_CENTER);
   }
+  gfx_ring(x, y, D, D, r, 1.2f, WHITE_A(foc > 0.5f ? 78 : 34));
   gfx_opacity_pop();
   gfx_scale_pop();
   int ph = form_touch();
   float ny = y + D + (ph ? 10 : 34);
   int npx = ph ? 15 : 32;
-  text_draw(name, cx, ny + 8 * foc, npx, foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 160), 0, D + 40,
+  text_draw(name, cx, ny + 8 * foc, npx, foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 168), 0, D + 40,
             ALIGN_CENTER);
-  if (lock)
-    text_draw(T("PIN"), cx, ny + text_line_height(npx) + 4, ph ? 11 : 22, 600, WHITE_A(150), 1, 0, ALIGN_CENTER);
+  if (lock) {
+    int ppx = ph ? 11 : 18;
+    float pw = text_width(T("PIN"), ppx, 700, 1.0f) + (ph ? 14 : 24),
+          phh = text_line_height(ppx) + (ph ? 6 : 10),
+          py = ny + text_line_height(npx) + (ph ? 6 : 12);
+    gfx_rrect(cx - pw / 2, py, pw, phh, phh / 2, WHITE_A(foc > 0.5f ? 32 : 18));
+    gfx_ring(cx - pw / 2, py, pw, phh, phh / 2, 1.0f, WHITE_A(foc > 0.5f ? 78 : 36));
+    text_draw(T("PIN"), cx, py + (phh - text_line_height(ppx)) / 2, ppx, 700,
+              WHITE_A(foc > 0.5f ? 240 : 175), 1.0f, 0, ALIGN_CENTER);
+  }
 }
 static void add_tile(float x, float y, float D, float foc) {
-  float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.14f, l = D * 0.34f, t = D * 0.035f;
+  float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.18f, l = D * 0.34f, t = D * 0.035f;
   gfx_scale_push(s, s, cx, cy);
-  if (foc > .001f)
-    gfx_rrect(x, y, D, D, r, WHITE_A((int)(35 * foc)));
-  gfx_ring(x, y, D, D, r, 2 + 2 * foc, WHITE_A((int)(110 + 140 * foc)));
-  gfx_rrect(cx - l / 2, cy - t / 2, l, t, t / 2, WHITE_A((int)(170 + 85 * foc)));
-  gfx_rrect(cx - t / 2, cy - l / 2, t, l, t / 2, WHITE_A((int)(170 + 85 * foc))); /* a drawn plus, not a glyph */
+  if (foc > .001f) {
+    gfx_shadow(x, y + 14, D, D, r, 44, BLACK_A((int)(145 * foc)));
+    gfx_shadow(x, y + 8, D, D, r, 32, col_alpha(ACC2 | 0xff000000u, 0.26f * foc));
+    gfx_ring_out(x - 6, y - 6, D + 12, D + 12, r + 6, 4.0f, col_alpha(NOIR_PEARL_TOP, foc));
+  }
+  gfx_rrect_v(x, y, D, D, r, col_alpha(NOIR_OBS_TOP, 0.78f + 0.20f * foc), col_alpha(NOIR_OBS_BASE, 0.85f + 0.15f * foc));
+  gfx_ring(x, y, D, D, r, 1.5f + 1.0f * foc, WHITE_A((int)(56 + 150 * foc)));
+  gfx_rrect(cx - l / 2, cy - t / 2, l, t, t / 2, WHITE_A((int)(175 + 80 * foc)));
+  gfx_rrect(cx - t / 2, cy - l / 2, t, l, t / 2, WHITE_A((int)(175 + 80 * foc))); /* a drawn plus, not a glyph */
   gfx_scale_pop();
   text_draw(T("Add profile"), cx, y + D + (form_touch() ? 10 : 34) + 8 * foc, form_touch() ? 15 : 32,
-            foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 160), 0, D + 40, ALIGN_CENTER);
+            foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 168), 0, D + 40, ALIGN_CENTER);
 }
 static void draw(void) {
   if (!P.was)
@@ -430,14 +452,15 @@ static void draw(void) {
                                       (P.mode == PF_START && current_locked()));
   if (cover) {
     gfx_opacity_push(P.open ? 1 : op);
-    gfx_rrect_v(0, 0, SB_W, SB_H, 0, RGB(21, 28, 43), RGB(6, 8, 13));
+    gfx_rrect_v(0, 0, SB_W, SB_H, 0, RGB(14, 18, 30), RGB(6, 8, 14));
+    gfx_alpha_tex(gfx_radial_tex(), SB_W * 0.15f, -SB_H * 0.12f, SB_W * 0.70f, SB_H * 0.85f, RGBA(76, 108, 224, 34));
     gfx_opacity_pop();
   }
   gfx_opacity_push(op);
   if (P.mode == PF_SIGNIN)
     login_backdrop_draw();
   else if (!cover)
-    gfx_rect(0, 0, SB_W, SB_H, RGBA(14, 14, 16, 230));
+    noir_scrim(0.92f);
   if (P.open)
     hit_shield(0, 0, SB_W, SB_H);
   if (P.addMode) {
@@ -447,8 +470,10 @@ static void draw(void) {
     snprintf(shown, sizeof shown, "%s|", P.addName);
     text_draw(P.rename ? T("Rename profile") : T("Add profile"), SB_W / 2, ph ? 50 : 130, ph ? 26 : 60, 700,
               WHITE_A(255), -0.5f, 0, ALIGN_CENTER);
-    gfx_rrect(fx, fy, kw, fh, ph ? 12 : 20, WHITE_A(26));
-    text_draw(shown, SB_W / 2, fy + fh / 2 - text_line_height(ph ? 18 : 38) / 2, ph ? 18 : 38, 600, WHITE_A(240), 0,
+    gfx_shadow(fx, fy + 10, kw, fh, ph ? 12 : 20, 28, BLACK_A(120));
+    gfx_rrect_v(fx, fy, kw, fh, ph ? 12 : 20, RGBA(22, 28, 44, 215), RGBA(12, 16, 26, 230));
+    gfx_ring(fx, fy, kw, fh, ph ? 12 : 20, 2.0f, col_alpha(ACC2 | 0xff000000u, 0.85f));
+    text_draw(shown, SB_W / 2, fy + fh / 2 - text_line_height(ph ? 18 : 38) / 2, ph ? 18 : 38, 600, WHITE_A(245), 0,
               kw - 40, ALIGN_CENTER);
     if (P.busy || P.err[0])
       text_draw(P.busy ? T("Adding\xe2\x80\xa6") : P.err, SB_W / 2, fy + fh + 14, ph ? 14 : 26, 500,
@@ -506,25 +531,38 @@ static void draw(void) {
     text_draw(P.pinFor.name, SB_W / 2, y0 - 240 * K + text_line_height((int)(52 * K)) + 4, (int)(30 * K), 500,
               WHITE_A(190), 0, 800, ALIGN_CENTER);
     size_t n = strlen(P.pin);
-    float DS = 26 * K, DG = 22 * K, dw = n ? n * DS + (n - 1) * DG : 0;
-    for (size_t i = 0; i < n; i++)
-      gfx_rrect(SB_W / 2 - dw / 2 + i * (DS + DG), y0 - 66 * K, DS, DS, DS / 2, WHITE_A(P.busy ? 110 : 240));
     int wait = prof_local() ? 0 : nv_profile_pin_wait(P.pinFor.index);
+    if (!wait) {
+      size_t slots = n > 4 ? n : 4;
+      float DS = 26 * K, DG = 22 * K, dw = slots * DS + (slots - 1) * DG;
+      for (size_t i = 0; i < slots; i++) {
+        float dx = SB_W / 2 - dw / 2 + i * (DS + DG), dy = y0 - 66 * K;
+        if (i < n) {
+          gfx_shadow(dx, dy + 4 * K, DS, DS, DS / 2, 12 * K, col_alpha(ACC2 | 0xff000000u, P.busy ? 0.14f : 0.36f));
+          gfx_rrect_v(dx, dy, DS, DS, DS / 2, col_alpha(NOIR_PEARL_TOP, P.busy ? 0.48f : 1.0f),
+                      col_alpha(NOIR_PEARL_BOT, P.busy ? 0.48f : 1.0f));
+          gfx_ring(dx, dy, DS, DS, DS / 2, 1.2f, WHITE_A(P.busy ? 90 : 250));
+        } else {
+          gfx_rrect(dx, dy, DS, DS, DS / 2, WHITE_A(16));
+          gfx_ring(dx, dy, DS, DS, DS / 2, 1.5f, WHITE_A(44));
+        }
+      }
+    }
     if (wait) {
       char message[96];
       snprintf(message, sizeof message, T("Try again in %d seconds"), wait);
       text_draw(message, SB_W / 2, y0 - 66 * K, (int)(26 * K), 500, WHITE_A(220), 0, SB_W - 32, ALIGN_CENTER);
     } else if (P.err[0] || (P.busy && n)) {
       float st = (float)(app_now() - P.shakeAt), sx = st < 0.3f ? 14 * sinf(st * 63) * (1 - st / 0.3f) : 0;
-      text_draw(P.err[0] ? P.err : T("Checkingâ¦"), SB_W / 2 + sx, y0 - (30 + 36) * K + (P.err[0] ? 0 : 44 * K),
+      text_draw(P.err[0] ? P.err : T("Checking…"), SB_W / 2 + sx, y0 - (30 + 36) * K + (P.err[0] ? 0 : 44 * K),
                 (int)(26 * K), 500, P.err[0] ? RGB(0xff, 0x9a, 0x9a) : WHITE_A(170), 0, SB_W - 32, ALIGN_CENTER);
     } /* a wrong PIN shakes once (3 swings, 0.3 s); while it is checked, the dots dim and say so */
     for (int i = 0; i < 12; i++) {
       float x = x0 + (i % 3) * (KW + G), y = y0 + (i / 3) * (KH + G);
       int foc = ph ? touch_pressed(h_foc, h_act, i, 0) : i == P.pad;
-      gfx_rrect(x, y, KW, KH, 20 * K, foc ? WHITE_A(240) : WHITE_A(26));
+      noir_pill(x, y, KW, KH, 20 * K, foc, 0);
       text_draw(L[i], x + KW / 2, y + KH / 2 - text_line_height((int)(36 * K)) / 2, (int)(36 * K), 700,
-                foc ? RGB(10, 10, 16) : WHITE_A(235), 0, 0, ALIGN_CENTER);
+                foc ? NOIR_INK : WHITE_A(238), 0, 0, ALIGN_CENTER);
       if (P.open)
         hit_add(x, y, KW, KH, h_foc, h_act, i, 0);
     }

@@ -76,6 +76,24 @@ extern const BestEdition best_editions[EDITION_COUNT];
 int best_edition_preference(const char *id);
 unsigned best_edition(const Stream *s);
 double best_size_mb(const Stream *s);
+#define BEST_GROUP_LEN 25
+#define BEST_GROUP_MAX 8
+#define BEST_GROUP_PREF_CAP (BEST_GROUP_MAX * (BEST_GROUP_LEN + 1) + 1)
+#define BEST_GROUP_KEY "releaseGroups"
+typedef struct {
+  char id[BEST_GROUP_LEN];
+  int pref; /* +1 preferred, -1 avoided */
+} BestGroup;
+typedef struct {
+  BestGroup entries[BEST_GROUP_MAX];
+  int n;
+} BestGroups;
+int best_release_group(const Stream *s, char out[BEST_GROUP_LEN]);
+int best_group_pref(const BestGroups *groups, const char *id);
+int best_group_set(BestGroups *groups, const char *id, int pref); /* 0 if invalid or full */
+void best_groups_parse(BestGroups *groups, const char *saved);
+void best_groups_format(const BestGroups *groups, char out[BEST_GROUP_PREF_CAP]);
+const char *best_group_reason(const BestGroups *groups, const char *id);
 /* ---- the score (pure: no state, unit-testable) ---- */
 typedef struct {
   const Stream *s;
@@ -83,6 +101,9 @@ typedef struct {
   int mute, res, weak, sized, tier, rank, place;
   unsigned edition;
   StreamCache cache;
+  unsigned groupOutput;
+  int groupPref;
+  char group[BEST_GROUP_LEN];
   char sum[192];
 } BestRate; /* mute: its text names only DTS / TrueHD and this TV can't decode it; res: the resolution read from its
                text (0 none); weak: it plays, but on a stand-in (the sound is another track), or not at all (AV1, or
@@ -123,7 +144,8 @@ typedef struct {
   int res;
   unsigned qmask;
   int stype;
-  int edition; /* 0 automatic, -1 no preference, otherwise one EDITION_* bit */
+  int edition; /* zero by default, otherwise one explicitly chosen EDITION_* bit */
+  BestGroups groups;
 } BestOrder;
 unsigned best_edition_mask(const BestOrder *o);
 #define BEST_Q_REMUX 1u

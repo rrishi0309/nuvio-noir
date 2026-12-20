@@ -10,6 +10,7 @@
 #include "core/keys.h"
 #include "core/store.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/icon.h"
 #include "ui/qr.h"
 #include "ui/osk.h"
@@ -324,13 +325,12 @@ static const char *description(void) {
 static void draw(void) {
   if (!active())
     return;
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(156));
+  noir_scrim(0.75f);
   hit_shield(0, 0, SB_W, SB_H);
   float scale = fminf(1, fminf(SB_W / 1180, SB_H / 900));
   gfx_offset_push((SB_W - 1080 * scale) / 2, (SB_H - 780 * scale) / 2);
   gfx_scale_push(scale, scale, 0, 0);
-  gfx_rrect(0, 0, 1080, 780, 32, RGB(19, 18, 28));
-  gfx_ring(0, 0, 1080, 780, 32, 1.5f, WHITE_A(36));
+  noir_card_frame(NULL, 0, 0, 1080, 780, 32);
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float x = rtl ? 1020 : 60, dir = rtl ? -1 : 1;
   icon_draw("g_spark", rtl ? x - 40 : x, 57, 40, ACC2);
@@ -343,6 +343,7 @@ static void draw(void) {
   else if (G.page == SETTINGS)
     snprintf(status, sizeof status, "%s", guide_enabled() ? T("On") : T("Off"));
   text_draw(status, 1080 - x, 60, 28, 600, ACC2, 0, 230, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+  noir_divider(60, 114, 960, 0.85f);
   if (G.page == SCAN) {
     float edge = rtl ? 1020 : 60;
     text_draw_wrapped(description(), edge, 178, 468, 7, 28, TEXT_READING, WHITE_A(235), 0, al, 38);
@@ -361,7 +362,7 @@ static void draw(void) {
       strcat(mask, "•");
     size_t used = strlen(mask);
     snprintf(mask + used, sizeof mask - used, "  (%zu)", n);
-    gfx_rrect(60, 228, 960, 64, 14, WHITE_A(20));
+    noir_pill(60, 228, 960, 64, 16, 0, 1);
     text_draw(mask, 540, 242, 28, 600, WHITE_A(250), 0, 930, ALIGN_CENTER);
     osk_draw(&G.osk, 124, 323, 832);
   } else {
@@ -369,11 +370,12 @@ static void draw(void) {
     for (int i = 0; i < n; i++) {
       float y = 326 + 82 * i;
       int focused = i == G.focus;
-      gfx_rrect(60, y, 960, 70, 17, focused ? ACC : WHITE_A(18));
-      text_draw(label(a[i]), x + dir * 24, y + 16, 29, 600, focused ? ACC_FG : WHITE_A(240), 0, 912, al);
+      noir_pill(60, y, 960, 70, 18, focused, 0);
+      text_draw(label(a[i]), x + dir * 24, y + 16, 29, 600, focused ? NOIR_INK : WHITE_A(242), 0, 912, al);
       hit_act(60, y, 960, 70, choose, a[i], 0);
     }
   }
+  noir_divider(60, 678, 960, 0.8f);
   float w = key_hint(x, 720, K_BACK, G.page == WAIT ? T("Cancel") : T("Back"), WHITE_A(215), rtl);
   hit_act(rtl ? x - w : x, 688, w, 64, back, 0, 0);
   if (G.error)

@@ -29,7 +29,6 @@
   "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.": "Плавный режим игнорирует мелкие движения. В режиме «По щелчку» наведение не меняет выбор. При отключении остаются кнопка OK и колёсико.",
   "All formats": "Все форматы",
   "Preferred edition": "Предпочитаемая версия",
-  "Auto (IMAX or Encore)": "Авто (IMAX или Encore)",
   "No preference": "Без предпочтений",
   "At the same resolution, prefer this edition when it plays smoothly.": "При равном разрешении выбирать эту версию, если она воспроизводится плавно.",
   "Unrated": "Без рейтинга",
@@ -42,5 +41,6 @@
   "Restored": "Реставрация",
   "Open matte": "Open matte",
   "Collector’s edition": "Коллекционное издание",
-  "Anniversary edition": "Юбилейное издание"
+  "Anniversary edition": "Юбилейное издание",
+  "Clear filters": "Снять фильтры"
 }

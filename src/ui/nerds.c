@@ -222,12 +222,14 @@ void nerds_draw(void) {
     x = rtl ? SB_W - 40 - W : 40;
     y = 40;
   } /* (in the player: the free top corner, away from its clock and its trays) */
-  gfx_rrect(x, y, W, h, 18, RGBA(8, 12, 20, 242));
-  gfx_ring(x, y, W, h, 18, 1, WHITE_A(36));
-  text_draw("STATS FOR NERDS", x + PAD, y + PAD, 17, 800, ACC3, 1.6f, 0, ALIGN_LEFT);
+  gfx_shadow(x, y + 14, W, h, 22, 36, BLACK_A(150));
+  gfx_rrect_v(x, y, W, h, 22, RGBA(20, 26, 39, 244), RGBA(9, 12, 20, 248));
+  gfx_ring(x, y, W, h, 22, 1.2f, WHITE_A(42));
+  text_draw("STATS FOR NERDS", x + PAD, y + PAD - 2, 17, 800, ACC2, 1.8f, 0, ALIGN_LEFT);
+  gfx_rrect_h(x + PAD, y + PAD + 22, W - 2 * PAD, 1, 0, WHITE_A(42), WHITE_A(8));
   for (int i = 0; i < nlines; i++) {
     float ly = y + PAD + 34 + i * LH;
-    text_draw(lines[i][0], x + PAD, ly, 19, 600, WHITE_A(140), 0, LW - 8, ALIGN_LEFT);
-    text_draw(lines[i][1], x + PAD + LW, ly, 19, 500, WHITE_A(240), 0, W - 2 * PAD - LW, ALIGN_LEFT);
+    text_draw(lines[i][0], x + PAD, ly, 19, 600, WHITE_A(154), 0, LW - 8, ALIGN_LEFT);
+    text_draw(lines[i][1], x + PAD + LW, ly, 19, 500, WHITE_A(245), 0, W - 2 * PAD - LW, ALIGN_LEFT);
   }
 }

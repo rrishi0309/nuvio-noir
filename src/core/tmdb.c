@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include <time.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -1184,4 +1185,170 @@ unsigned tmdb_request(const char *path, NetCb cb, void *ud) {
   call_url(path, key, url, sizeof url, hdr, sizeof hdr);
   request_cache_key(cacheKey, sizeof cacheKey, requestKeyGen, path);
   return net_get_cached_json(url, hdr[0] ? hdr : NULL, cacheKey, REQUEST_MS, cb, ud);
+}
+
+/* Only the active series' group catalog, selected group and a candidate need to stay in memory.
+   The shared request cache handles revisits. Results go stale with the credential or profile. */
+typedef struct {
+  char id[TMDB_EPORDER_ID_CAP];
+  cJSON *data;
+  unsigned request, token, stamp;
+  int state;
+  double retryAt;
+} EpisodeGroups;
+static struct {
+  char imdb[16];
+  unsigned keyGen, scope, revision, clock, token;
+  EpisodeGroups catalog, groups[2];
+  int tvId;
+} EOG;
+
+int tmdb_episode_group_id(const char *id) {
+  static const char safe[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+  size_t n = id ? strspn(id, safe) : 0;
+  return n > 0 && n < TMDB_EPORDER_ID_CAP && !id[n];
+}
+static void episode_groups_clear(EpisodeGroups *slot) {
+  if (slot->request)
+    net_cancel(slot->request);
+  net_json_free(slot->data);
+  memset(slot, 0, sizeof *slot);
+}
+static int episode_orders_current(void) {
+  return EOG.keyGen == requestKeyGen && EOG.scope == store_scope_serial();
+}
+static void episode_orders_reset(const char *imdb) {
+  episode_groups_clear(&EOG.catalog);
+  for (size_t i = 0; i < sizeof EOG.groups / sizeof EOG.groups[0]; i++)
+    episode_groups_clear(&EOG.groups[i]);
+  snprintf(EOG.imdb, sizeof EOG.imdb, "%s", imdb);
+  EOG.keyGen = requestKeyGen;
+  EOG.scope = store_scope_serial();
+  EOG.tvId = 0;
+  EOG.revision++;
+}
+static EpisodeGroups *episode_groups_answer(void *ud) {
+  unsigned token = (unsigned)(uintptr_t)ud;
+  if (!episode_orders_current())
+    return NULL;
+  EpisodeGroups *slots[] = { &EOG.catalog, &EOG.groups[0], &EOG.groups[1] };
+  for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++)
+    if (slots[i]->request && slots[i]->token == token) {
+      slots[i]->request = 0;
+      return slots[i];
+    }
+  return NULL;
+}
+static void episode_groups_finish(EpisodeGroups *slot, cJSON *data) {
+  slot->request = 0;
+  slot->data = data;
+  slot->state = data ? TMDB_READY : TMDB_NONE;
+  slot->retryAt = app_now() + ERR_SEC;
+  EOG.revision++;
+}
+static void on_episode_groups(int st, const unsigned char *body, size_t n, void *ud) {
+  EpisodeGroups *slot = episode_groups_answer(ud);
+  if (!slot)
+    return;
+  cJSON *root = st == 200 && n ? net_json(body) : NULL;
+  int catalog = slot == &EOG.catalog;
+  const cJSON *list = js_arr(root, catalog ? "results" : "groups");
+  int valid = catalog || !strcmp(js_str(root, "id", ""), slot->id);
+  cJSON *owned = valid && list ? cJSON_DetachItemViaPointer(root, (cJSON *)list) : NULL;
+  net_json_free(root);
+  episode_groups_finish(slot, owned);
+}
+static void episode_groups_request(EpisodeGroups *slot, const char *path, NetCb cb) {
+  slot->state = TMDB_PENDING;
+  slot->token = ++EOG.token;
+  slot->request = tmdb_request(path, cb, (void *)(uintptr_t)slot->token);
+  if (!slot->request)
+    episode_groups_finish(slot, NULL);
+}
+static void on_episode_find(int st, const unsigned char *body, size_t n, void *ud) {
+  EpisodeGroups *slot = episode_groups_answer(ud);
+  if (!slot)
+    return;
+  cJSON *root = st == 200 && n ? net_json(body) : NULL;
+  const cJSON *results = js_arr(root, "tv_results");
+  const cJSON *show = cJSON_GetArraySize(results) == 1 ? cJSON_GetArrayItem(results, 0) : NULL;
+  double id = js_num(show, "id", 0);
+  net_json_free(root);
+  if (!(id > 0 && id <= INT_MAX && id == (int)id)) {
+    episode_groups_finish(slot, NULL);
+    return;
+  }
+  EOG.tvId = (int)id;
+  char path[64];
+  snprintf(path, sizeof path, "/tv/%d/episode_groups", EOG.tvId);
+  episode_groups_request(slot, path, on_episode_groups);
+}
+static int episode_groups_due(const EpisodeGroups *slot) {
+  return slot->state == TMDB_OFF || (slot->state == TMDB_NONE && app_now() >= slot->retryAt);
+}
+int tmdb_episode_orders(const char *imdb, const cJSON **orders) {
+  *orders = NULL;
+  if (!tmdb_imdb_id(imdb))
+    return TMDB_OFF;
+  drain();
+  if (!episode_orders_current() || strcmp(EOG.imdb, imdb))
+    episode_orders_reset(imdb);
+  if (!key[0])
+    return TMDB_OFF;
+  EpisodeGroups *slot = &EOG.catalog;
+  if (episode_groups_due(slot)) {
+    char path[80];
+    if (EOG.tvId) {
+      snprintf(path, sizeof path, "/tv/%d/episode_groups", EOG.tvId);
+      episode_groups_request(slot, path, on_episode_groups);
+    } else {
+      snprintf(path, sizeof path, "/find/%s?external_source=imdb_id", EOG.imdb);
+      episode_groups_request(slot, path, on_episode_find);
+    }
+  }
+  *orders = slot->data;
+  return slot->state;
+}
+int tmdb_episode_group(const char *imdb, const char *groupId, const cJSON **groups) {
+  *groups = NULL;
+  if (!tmdb_episode_group_id(groupId))
+    return TMDB_OFF;
+  const cJSON *orders;
+  int state = tmdb_episode_orders(imdb, &orders);
+  if (state != TMDB_READY)
+    return state;
+  const cJSON *entry;
+  cJSON_ArrayForEach(entry, orders)
+    if (!strcmp(js_str(entry, "id", ""), groupId))
+      break;
+  if (!entry)
+    return TMDB_NONE;
+  EpisodeGroups *slot = &EOG.groups[0];
+  for (size_t i = 0; i < sizeof EOG.groups / sizeof EOG.groups[0]; i++) {
+    EpisodeGroups *candidate = &EOG.groups[i];
+    if (!strcmp(candidate->id, groupId)) {
+      slot = candidate;
+      break;
+    }
+    if (candidate->stamp < slot->stamp)
+      slot = candidate;
+  }
+  if (strcmp(slot->id, groupId)) {
+    episode_groups_clear(slot);
+    snprintf(slot->id, sizeof slot->id, "%s", groupId);
+  }
+  slot->stamp = ++EOG.clock;
+  if (episode_groups_due(slot)) {
+    char path[96];
+    snprintf(path, sizeof path, "/tv/episode_group/%s", slot->id);
+    episode_groups_request(slot, path, on_episode_groups);
+  }
+  *groups = slot->data;
+  return slot->state;
+}
+unsigned tmdb_episode_orders_revision(void) {
+  drain();
+  if (!episode_orders_current() && EOG.imdb[0])
+    episode_orders_reset("");
+  return EOG.revision;
 }

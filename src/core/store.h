@@ -45,5 +45,6 @@ void store_scope_swap(const char *from, const char *to, const char *const *keys,
 /* For a shared Stremio account snapshot, only edit a matching profile (0 for a dedicated file). */
 int store_scope_remove(const char *scope, const char *key, int stremioProfile);
 void store_scope_forget(const char *prefix); /* removes every acct/ file starting with prefix */
-void store_forget_copies(void); /* a sign-out: removes state.json.bak, .corrupt and .unreadable (they keep the sign-in key) */
+/* Retire old state after sign-out or revocation. Returns 0 if cleanup is pending. */
+int store_forget_copies(void);
 #endif

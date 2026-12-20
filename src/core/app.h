@@ -74,6 +74,7 @@ int app_away_take_input_leave(void); /* 1 once, before queued input is filtered,
 int app_away_take_leave(void); /* 1 once for each transition to away */
 void app_away_tick(void); /* stop private playback once, before the away loop waits */
 void app_register(Scr s, Screen *sc);
+int app_in_catalog(void);
 void app_go(Scr s, const void *params, int noStack);
 void app_back(void);
 int app_swipe_back_ok(void); /* a phone: Back has somewhere to go (the edge swipe is armed) */

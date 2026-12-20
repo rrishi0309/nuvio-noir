@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "screens/detail.h"
+#include "screens/player.h"
+#include "screens/streams.h"
 #include "screens/revpanel.h"
 #include "screens/sheet.h"
 #include "core/app.h"
@@ -435,7 +437,9 @@ static void act(int a) {
     break;
   case A_STREAMS:
     menu_close();
-    if (it.ep) {
+    if (!strcmp(it.type, "tv")) {
+      streams_show("tv", it.id, it.id, it.name, "");
+    } else if (it.ep) {
       detail_open_streams(it.videoId);
     } else {
       DetailParams p = { .it = it, .openStreams = 1, .reopenStreams = 1 };
@@ -447,7 +451,10 @@ static void act(int a) {
     break;
   case A_PLAY:
     menu_close();
-    app_open_item(&it);
+    if (!strcmp(it.type, "tv"))
+      player_choose_best("tv", it.id, it.id);
+    else
+      app_open_item(&it);
     break;
   case A_RESTART:
     menu_close();
@@ -590,14 +597,20 @@ static void collection_done_hit(int a, int b) {
 static void draw(void) {
   if (M.editing) {
     float w = fminf(920, SB_W - 48), x = (SB_W - w) / 2, y = fmaxf(20, (SB_H - osk_height() - 150) / 2);
-    gfx_rect(0, 0, SB_W, SB_H, BLACK_A(180));
+    float bodyH = form_touch() ? 196.0f : 130.0f + osk_height();
+    float pad = form_touch() ? 20.0f : 44.0f;
+    float cardW = fminf(w + 2 * pad, SB_W - 24), cardX = (SB_W - cardW) / 2;
+    float cardY = fmaxf(12.0f, y - pad), cardH = fminf(bodyH + 2 * pad, SB_H - cardY - 12.0f);
+    noir_scrim(0.75f);
     hit_shield(0, 0, SB_W, SB_H);
+    noir_card_frame(NULL, cardX, cardY, cardW, cardH, 32);
     text_draw(T("New collection"), x + w / 2, y, 34, 700, WHITE_A(255), 0, w, ALIGN_CENTER);
-    gfx_rrect(x, y + 52, w, 62, 16, WHITE_A(32));
-    text_draw(M.collectionName[0] ? M.collectionName : T("Enter a name"), x + 20, y + 66, 27, 600, WHITE_A(230),
-              0, w - 40, ALIGN_START);
+    gfx_rrect_v(x, y + 52, w, 62, 16, RGBA(22, 28, 44, 210), RGBA(12, 16, 26, 225));
+    gfx_ring(x, y + 52, w, 62, 16, 1.8f, col_alpha(ACC2 | 0xff000000u, 0.85f));
+    text_draw(M.collectionName[0] ? M.collectionName : T("Enter a name"), app_rtl() ? x + w - 20 : x + 20, y + 66, 27,
+              600, WHITE_A(235), 0, w - 40, ALIGN_START);
     if (form_touch()) {
-      gfx_rrect(x, y + 130, w, 52, 16, acc_a(0.55f));
+      noir_cta(x, y + 130, w, 52, 16, 0, 1);
       text_draw(T("Done"), x + w / 2, y + 142, 24, 600, WHITE_A(255), 0, w - 24, ALIGN_CENTER);
       hit_act(x, y + 130, w, 52, collection_done_hit, 0, 0);
     } else {
@@ -618,24 +631,20 @@ static void draw_menu(void) {
     hit_act(0, 0, SB_W, SB_H, outside_act, 0, 0);
     hit_shield(cx, cy, CW, M.h);
   }
+  noir_scrim(0.45f * a);
   /* the card grows into place as it slides in (0.94 to 1) and settles back a little as it leaves */
   float sc = M.closing ? 0.98f + 0.02f * M.out.v : 0.96f + 0.04f * M.grow.v;
   gfx_opacity_push(a);
   gfx_offset_push(M.x.v * (rtl ? -1 : 1), 0);
   gfx_scale_push(sc, sc, cx + CW / 2, SB_H / 2);
-  if (M.glass.ok && M.glass.a.v >= 0.999f)
-    gfx_shadow_under(cx, cy + 30, CW, M.h, 28, 80, BLACK_A(140), cx, cy, CW, M.h, 28);
-  else
-    gfx_shadow(cx, cy + 30, CW, M.h, 28, 80, BLACK_A(140)); /* (the card opaque: its middle needs no shadow) */
-  sglass_draw(&M.glass, cx, cy, CW, M.h, 28);
-  gfx_ring(cx, cy, CW, M.h, 28, 1, WHITE_A(18));
+  noir_card_frame(&M.glass, cx, cy, CW, M.h, 30);
   if (M.open && !M.closing && a >= 0.999f && fabsf(M.x.v) < 0.01f && sc >= 0.9999f && M.glass.ok &&
       M.glass.a.v >= 0.999f)
     app_occluder(cx + 24, cy + 24, CW - 48, M.h - 48); /* still and opaque */
   float W = CW - 2 * PX, x0 = cx + PX, lx = rtl ? x0 + W : x0;
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float y = cy + 40;
-  text_draw(M.kind, lx, y + (30 - text_line_height(24)) / 2, 24, 600, WHITE_A(184), 0, W, al);
+  text_draw(M.kind, lx, y + (30 - text_line_height(22)) / 2, 22, 700, ACC2 | 0xff000000u, 1.0f, W, al);
   y += 30 + 6;
   text_draw_wrapped(M.it.name, lx, y + (46 - text_line_height(38)) / 2, W, 2, 38, 700, WHITE_A(255), -0.5f, al, 46);
   y += M.titleLines * 46;
@@ -644,6 +653,7 @@ static void draw_menu(void) {
     text_draw(M.sub, lx, y, 24, 400, WHITE_A(199), 0, W, al);
     y += text_line_height(24);
   }
+  noir_divider(x0, y + 12, W, 0.85f);
   y += 26;
   gfx_offset_push(x0 + nudge_x(&M.nudge), y + nudge_y(&M.nudge));
   if (M.open)
@@ -705,7 +715,8 @@ void cwmenu_show(const Item *it) {
   M.idx = 0;
   M.n = 0;
   app_overlay = &menu;
-  snprintf(M.kind, sizeof M.kind, "%s", T(!strcmp(it->type, "series") ? "Series" : "Movie"));
+  int channel = !strcmp(it->type, "tv");
+  snprintf(M.kind, sizeof M.kind, "%s", channel ? T("Live TV") : T(!strcmp(it->type, "series") ? "Series" : "Movie"));
   M.sub[0] = 0;
   const char *c = strrchr(it->videoId, ':');
   int se = -1, ep = 0;
@@ -721,7 +732,7 @@ void cwmenu_show(const Item *it) {
       ep = atoi(c + 1);
     }
   }
-  if (se >= 0) {
+  if (!channel && se >= 0) {
     char s[8], e[8];
     snprintf(s, sizeof s, "%d", se);
     snprintf(e, sizeof e, "%d", ep);
@@ -732,27 +743,27 @@ void cwmenu_show(const Item *it) {
     }
   }
   if (!it->ep && !it->up)
-    add(A_PLAY, "play", T(it->cw ? "Resume" : "Play"));
-  if (it->ep || !strcmp(it->type, "movie") || (it->cw && !it->up && it->videoId[0]))
+    add(A_PLAY, "play", T(it->cw && !channel ? "Resume" : "Play"));
+  if (channel || it->ep || !strcmp(it->type, "movie") || (it->cw && !it->up && it->videoId[0]))
     add(A_STREAMS, "p_src", T("Choose source"));
   Uint32 tm0 = SDL_GetTicks();
   CwInfo ci;
-  if (lib_cw_info(it, &ci) && (!it->ep || !strcmp(ci.vid, it->videoId)))
+  if (!channel && lib_cw_info(it, &ci) && (!it->ep || !strcmp(ci.vid, it->videoId)))
     add(A_RESTART, "restart", T("Watch from the beginning"));
   if (it->cw)
     add(A_REMOVE_CW, "minus", T("Remove from Continue Watching"));
   if (!it->ep)
     add(A_DETAILS, "info", T("Details"));
   int canMark = strcmp(it->type, "series") || strchr(it->videoId, ':');
-  if (canMark) {
+  if (!channel && canMark) {
     int w = lib_is_marked_watched(it);
     add(A_WATCHED, w ? "eyeOff" : "eye", T(w ? "Mark as unwatched" : "Mark as watched"));
   }
-  if (trailer_available(sb_meta_cached(it->type, it->id), it->id))
+  if (!channel && trailer_available(sb_meta_cached(it->type, it->id), it->id))
     add(A_TRAILER, "trailer", T("Trailer"));
-  if (!it->ep)
+  if (!channel && !it->ep)
     add(A_SIMILAR, "similar", T("Watch something similar"));
-  if (!it->ep && sb_is_imdb(it->id))
+  if (!channel && !it->ep && sb_is_imdb(it->id))
     add(A_REVIEWS, "reviews", T("Reviews"));
   int inL = lib_has(it->id);
   if (inL && !it->ep && acct_is_nuvio() &&

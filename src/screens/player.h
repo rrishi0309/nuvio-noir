@@ -6,6 +6,7 @@
 void player_warm_skips(const char *type, const char *id, const char *vid);
 #include "core/stremio.h"
 #include "core/party.h"
+#include "core/tvmix.h"
 #if SB_WEBOS
 #include "core/fmtfacts.h"
 void player_source_playback(FmtFactsInput *in);
@@ -31,6 +32,7 @@ void player_profile_locked(void); /* immediately drop playback for a re-gated ac
 int player_waiting(void);
 /* "Play the best stream automatically": the title art and the wait line at once, Back cancels, the pick plays */
 void player_choose_best(const char *type, const char *id, const char *vid);
+int player_tvmix(const TvMixQueue *queue);
 void player_shuffle_episodes(const char *type, const char *id, const cJSON *videos);
 int player_open(void);
 const char *player_ui_scene(void); /* fixed labels for frame timing, never media names */

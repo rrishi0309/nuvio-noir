@@ -227,14 +227,10 @@ static void draw(void) {
   if (!Q.closing && Q.pasteMode && !Q.done)
     hit_shield(x, y, CW, Q.h); /* a click on the card itself keeps it open */
   gfx_opacity_push(a);
+  noir_scrim(0.76f);
   gfx_offset_push(0, dy);
   gfx_scale_push(sc, sc, cx, SB_H / 2);
-  if (glass.ok && glass.a.v >= 0.999f)
-    gfx_shadow_under(x, y + 30, CW, Q.h, 32, 80, BLACK_A(153), x, y, CW, Q.h, 32);
-  else
-    gfx_shadow(x, y + 30, CW, Q.h, 32, 80, BLACK_A(153));
-  sglass_draw(&glass, x, y, CW, Q.h, 32);
-  gfx_ring(x, y, CW, Q.h, 32, 1, WHITE_A(20));
+  noir_card_frame(&glass, x, y, CW, Q.h, 32);
   float yy = y + PAD_T;
   if (Q.done) {
     float ta = Q.tick.on ? timer_x(&Q.tick) : 1; /* the tick fades in */
@@ -256,8 +252,8 @@ static void draw(void) {
     {
       const char *bl = T("Paste key");
       float bx = cx - BTN_W / 2;
-      gfx_rrect(bx, yy, BTN_W, BTN_H, BTN_H / 2, ACC);
-      text_draw(bl, cx, yy + BTN_H / 2 - text_line_height(26) / 2, 26, 700, WHITE_A(255), 0, BTN_W - 32, ALIGN_CENTER);
+      noir_cta(bx, yy, BTN_W, BTN_H, BTN_H / 2, 1, 1);
+      text_draw(bl, cx, yy + BTN_H / 2 - text_line_height(26) / 2, 26, 700, ACC_FG, 0, BTN_W - 32, ALIGN_CENTER);
       if (!Q.closing)
         hit_act(bx, yy, BTN_W, BTN_H, do_paste, 0, 0);
     }

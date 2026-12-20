@@ -29,7 +29,6 @@
   "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.": "Ruhig ignoriert kleine Bewegungen. Bei „Nur klicken“ wechselt die Auswahl erst beim Klick. OK und das Rad funktionieren auch bei „Aus“.",
   "All formats": "Alle Formate",
   "Preferred edition": "Bevorzugte Fassung",
-  "Auto (IMAX or Encore)": "Auto (IMAX oder Encore)",
   "No preference": "Keine Präferenz",
   "At the same resolution, prefer this edition when it plays smoothly.": "Bei gleicher Auflösung diese Fassung bevorzugen, wenn sie flüssig läuft.",
   "Unrated": "Unrated",
@@ -42,5 +41,6 @@
   "Restored": "Restauriert",
   "Open matte": "Open Matte",
   "Collector’s edition": "Collector’s Edition",
-  "Anniversary edition": "Jubiläumsausgabe"
+  "Anniversary edition": "Jubiläumsausgabe",
+  "Clear filters": "Filter löschen"
 }

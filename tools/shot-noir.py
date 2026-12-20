@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TITLES = ["The Last Meridian", "Arclight Bay", "Low Orbit", "Glass Tides", "Vela Station",
           "The Violet Reach", "Lacuna West", "Far North", "A Second Sun", "Night Transit"]
 MY_LIST = "150:up,172:right,185:right,198:right,211:right,224:right,237:right"
+LIST_TOOLS = MY_LIST + ",325:down,350:up"
+TONIGHT = LIST_TOOLS + ",375:left,400:left,425:ok"
 SCENES = {  # remote input, screenshot frame
     "home": ("150:up", 245),
     "home-choose": ("170:hold,254:down,278:ok", 450),
@@ -26,12 +28,20 @@ SCENES = {  # remote input, screenshot frame
     "title": ("", 215),
     "fallback": ("", 250),
     "empty-list": (MY_LIST, 345),
-    "calendar-button": (MY_LIST + ",325:down,350:up", 402),
+    "calendar-button": (LIST_TOOLS, 402),
+    "mix": (LIST_TOOLS + ",375:left,400:ok,456:down,480:ok", 546),
+    "mix-rtl": (LIST_TOOLS.replace("right", "left") + ",375:right,400:ok,456:down,480:ok", 546),
+    "tonight": (TONIGHT + ",450:right,465:right,480:down,505:down,530:down,555:down,580:ok", 695),
+    "tonight-guests": (TONIGHT + ",480:down,505:down,530:ok,575:ok", 650),
+    "episode-order": ("270:right,305:right,340:ok", 446),
+    "streams-groups": ("170:ok,335:up,360:right,385:right,410:right,435:right,460:right,485:right,510:ok,550:ok", 620),
     "calendar": (MY_LIST + ",325:down,350:up,385:ok", 500),
     "calendar-rtl": (MY_LIST.replace("right", "left") + ",325:down,350:yellow", 470),
     "calendar-pointer": (MY_LIST + ",325:move 1690 143,345:click 1690 143", 470),
     "calendar-detail": (MY_LIST + ",325:down,350:yellow,455:ok", 580),
     "recent": ("150:green", 240),
+    "search-titles": ("150:green,210:text Meridian", 405),
+    "search-next": ("150:green,210:text Meridian,375:move 793 418,410:down", 493),
     "login": ("", 170),
     "discover": ("150:up,175:right,207:ok", 320),
     "empty-results": ("150:up,175:right,207:ok", 330),
@@ -43,6 +53,7 @@ SCENES = {  # remote input, screenshot frame
     "whats-new-end": ("215:down,227:wheel -1,239:down,251:down,263:down,275:down,287:down", 345),
     "streams": ("170:ok", 365),
     "streams-info": ("170:ok,335:hold", 448),
+    "streams-info-back": ("170:ok,335:hold,421:back", 479),
     "streams-rtl": ("170:ok,335:down", 420),
     "streams-encore": ("170:ok,335:blue,370:blue", 440),
     "streams-dolby": ("170:ok,325:red,350:red,375:red", 450),
@@ -51,7 +62,9 @@ SCENES = {  # remote input, screenshot frame
     "sources-switch": ("190:down,210:right,230:right,250:ok,325:down,350:ok", 480),
     "streams-empty": ("170:ok", 365),
     "streams-retry": ("170:ok,365:ok", 510),
-    "streams-click": ("170:ok,350:move 948 400,365:click 948 400", 510),
+    # Try again is 80 px below the list origin (350 px clip + 14 px padding).
+    "streams-click": ("170:ok,350:move 970 464,365:click 970 464", 510),
+    "streams-click-rtl": ("170:ok,350:move 950 464,365:click 950 464", 510),
     "settings": ("150:red", 220),
     "pointer-settings": ("150:red,205:down,222:down,239:down,256:down,273:down,290:down,325:right,354:down,391:ok", 474),
     "streams-pointer": ("170:ok,300:move 1030 544,306:move 1032 542,312:move 1033 543", 395),
@@ -161,6 +174,8 @@ def serve():
                              vote_average=round(8.9 - i*.2, 1), popularity=100-i,
                              poster_path=f"/p{i}.jpg", backdrop_path=f"/b{i}.jpg")
                         for i, m in enumerate(movies)]}
+                elif "/catalog/movie/search/" in path:
+                    result = {"metas": [dict(m, name=f"Meridian {i + 1} · {m['name']}") for i, m in enumerate(movies)]}
                 elif "/catalog/" in path:
                     result = {"metas": movies if "origin" in path else movies[4:] + movies[:4]}
                 elif "/meta/series/" in path:
@@ -208,6 +223,8 @@ def serve():
                                           (16, "Signal Fire"), (23, "Long Way Home")], 1)])
         for i, m in enumerate(movies[:3])]
     server.library = {s["id"]: dict(s, _id=s["id"], removed=False, temp=False, state={}) for s in shows}
+    server.saved_movies = {m["id"]: dict(m, _id=m["id"], removed=False, temp=False, state={}, runtime="85 min")
+                           for m in movies[3:]}
     streams = []
     for i, (facts, size) in enumerate([("IMAX.2160p.WEB-DL.DDP5.1.Atmos.DV.H265-LUMEN", 25.4),
                                       ("2160p.BDRemux.DV.P7.TrueHD.Atmos.7.1-EMBER", 72.6),
@@ -244,7 +261,7 @@ def main():
               f'(allow network-outbound (remote ip "localhost:{server.server_port}"))')
     for scene in args.scenes or SCENES:
         keys, frame = SEEK_SCENE if scene == "seek-preview" else SCENES[scene]
-        server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click")
+        server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click", "streams-click-rtl")
         server.stream_calls.clear()
         with tempfile.TemporaryDirectory() as tmp:
             state = dict(guideSeen="1", whatsNewSeen=args.version, updAuto="false", addons=json.loads(json.dumps(addons)),
@@ -270,11 +287,16 @@ def main():
                 state.update(autoBest="true", autoBestWaitAll="true", netMbps="80")
             if scene == "tracks":
                 state["seriesTrackPrefs"] = [dict(key="series:series1", audio="jpn")]
-            if scene.startswith("calendar"):
+            if scene.startswith(("calendar", "mix", "tonight", "episode-order")):
                 state.update(authKey="offline-test", lib=server.library)
+                if scene.startswith("tonight"):
+                    state["lib"] = {**server.library, **server.saved_movies}
+                    state["spProfiles"][1]["movieGenres"] = ["Adventure"]
+                if scene == "episode-order":
+                    env["SB_OPEN"] = "stremio:///detail/series/series0"
                 for addon in state["addons"]:
                     addon["manifest"]["types"].append("series")
-                if scene == "calendar-rtl":
+                if scene.endswith("-rtl"):
                     state["uiLang"] = "ar"
             if scene in ("discover", "filters", "empty-results", "offline"):
                 env["SB_TMDB"] = f"http://127.0.0.1:{server.server_port}"
@@ -289,11 +311,14 @@ def main():
                     {"name": "genre", "options": ["Adventure", "Comedy", "Drama", "Mystery"]}]
             if scene == "recent":
                 state["searchHistory"] = ["Arclight Bay", "The Violet Reach", "Vela Station"]
+            if scene.startswith("search-"):
+                state["addons"][0]["manifest"]["catalogs"].append(
+                    dict(type="movie", id="search", name="Movie search", extra=[{"name": "search", "isRequired": True}]))
             if scene == "streams-click-only":
                 state["magicPointer"] = "click"
             if scene == "streams-off":
                 state["magicPointer"] = "off"
-            if scene == "streams-rtl":
+            if scene in ("streams-rtl", "streams-click-rtl"):
                 state["uiLang"] = "ar"
             if scene == "title" or scene.startswith("streams"):
                 env["SB_OPEN"] = "stremio:///detail/movie/sky0"

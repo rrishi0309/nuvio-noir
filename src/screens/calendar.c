@@ -12,6 +12,7 @@
 #include "core/store.h"
 #include "core/upnext.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/icon.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
@@ -477,7 +478,6 @@ static void click(int event, int unused) {
 }
 
 /* Logical coordinates. The app has already mirrored Left and Right. */
-static const uint32_t surface = RGBA(18, 18, 20, 255u);
 static float x_at(float x, float w) {
   return app_rtl() ? 1920 - x - w : x;
 }
@@ -491,9 +491,10 @@ static void arrow(float x, int k, int enabled) {
   float left = x_at(x - 32, 64);
   if (enabled) {
     int hover = app_ptr_over(left, 212, 64, 64);
-    gfx_circle(left + 32, 244, 31, WHITE_A(hover ? 235 : 22u));
+    gfx_circle(left + 32, 244, 31, hover ? NOIR_PEARL_TOP : WHITE_A(18u));
+    gfx_ring(left + 1, 213, 62, 62, 31, 1.2f, WHITE_A(hover ? 245u : 34u));
     hit_act(left, 212, 64, 64, action, k, 0);
-    icon_draw(app_mirror_key(k) == K_LEFT ? "k_left" : "k_right", left + 15, 227, 34, hover ? surface : WHITE_A(255u));
+    icon_draw(app_mirror_key(k) == K_LEFT ? "k_left" : "k_right", left + 15, 227, 34, hover ? NOIR_INK : WHITE_A(255u));
   } else
     icon_draw(app_mirror_key(k) == K_LEFT ? "k_left" : "k_right", left + 15, 227, 34, WHITE_A(65u));
 }
@@ -506,7 +507,7 @@ static void grid(int first) {
   int today = C->month == C->now ? C->today : 0;
   int selected = C->length ? C->events[C->rows[C->pos]].day : 0;
   snprintf(buf, sizeof buf, "%s %d", T(months[C->month % 12]), C->month / 12);
-  center(buf, 514, 244, 550, 38, 700, WHITE_A(255u));
+  center(buf, 514, 244, 550, 38, TEXT_DISPLAY, WHITE_A(255u));
   arrow(182, K_LEFT, C->month > C->now - MONTHS);
   arrow(846, K_RIGHT, C->month < C->now + MONTHS);
   for (int i = 0; i < 7; i++) {
@@ -514,16 +515,20 @@ static void grid(int first) {
     int px = 21;
     while (px > 15 && text_width(wd, px, 600, 0) > 102)
       px--;
-    center(wd, 514 + (i - 3) * 106, 323, 102, px, 600, WHITE_A(175u));
+    center(wd, 514 + (i - 3) * 106, 323, 102, px, 600, WHITE_A(178u));
   }
   int days = days_in(C->month);
   for (int d = 1; d <= days; d++) {
     int i = first + d - 1, dots = C->days[d], sel = d == selected;
     float cx = 514 + (i % 7 - 3) * 106, cy = 396 + (i / 7) * 86, x = x_at(cx - 46, 92);
-    if (sel || dots)
-      gfx_rrect(x, cy - 38, 92, 76, 20, sel ? ACC : acc_a(0.19f));
+    if (sel) {
+      noir_cta(x, cy - 38, 92, 76, 20, 1, 1);
+    } else if (dots) {
+      gfx_rrect(x, cy - 38, 92, 76, 20, acc_a(0.22f));
+      gfx_ring(x, cy - 38, 92, 76, 20, 1.2f, col_alpha(ACC2 | 0xff000000u, 0.45f));
+    }
     if (d == today || (dots && app_ptr_over(x, cy - 38, 92, 76)))
-      gfx_ring(x, cy - 38, 92, 76, 20, 3, WHITE_A(215u));
+      gfx_ring(x, cy - 38, 92, 76, 20, 2.5f, WHITE_A(235u));
     snprintf(buf, sizeof buf, "%d", d);
     center(buf, cx, cy - (dots ? 6 : 0), 86, 30, dots || d == today ? 700 : 450,
            sel ? ACC_FG : WHITE_A(dots || d == today ? 255 : 168u));
@@ -532,13 +537,13 @@ static void grid(int first) {
       if (dots > 3)
         dots = 3;
       for (int j = 0; j < dots; j++)
-        gfx_circle(x + 46 + 11 * (j - (dots - 1) * 0.5f), cy + 22, 3.5f, sel ? ACC_FG : ACC2);
+        gfx_circle(x + 46 + 11 * (j - (dots - 1) * 0.5f), cy + 22, 3.8f, sel ? ACC_FG : ACC2);
     }
   }
 }
 static void draw_agenda(int first) {
   char buf[320], season[12], episode[12];
-  label(T("Episodes"), 976, 244, 525, 33, 700, WHITE_A(255u));
+  label(T("Episodes"), 976, 244, 525, 33, TEXT_DISPLAY, WHITE_A(255u));
   if (!C->length) {
     const char *msg = !C->count   ? T("Save a series to see its release dates.")
                       : loading() ? T("Checking release dates…")
@@ -554,20 +559,22 @@ static void draw_agenda(int first) {
     float x = x_at(964, 784), cy = 333 + (i - C->top) * 98;
     hit_add(x, cy - 46, 784, 92, focus, click, index, 0);
     if (sel) {
-      gfx_rrect(x, cy - 46, 784, 92, 18, acc_a(0.26f));
-      gfx_ring(x, cy - 46, 784, 92, 18, 3, WHITE_A(250u));
+      noir_pill(x, cy - 46, 784, 92, 18, 1, 0);
+    } else {
+      gfx_rrect(x, cy - 46, 784, 92, 18, WHITE_A(10u));
+      gfx_ring(x, cy - 46, 784, 92, 18, 1.0f, WHITE_A(20u));
     }
     snprintf(buf, sizeof buf, "%02d", e->day);
-    center(buf, 1039, cy - 13, 128, 32, 700, sel ? WHITE_A(255u) : ACC3);
+    center(buf, 1039, cy - 13, 128, 32, 700, sel ? NOIR_INK : ACC3);
     const char *wd = e->month == C->now && e->day == C->today ? T("Today") : T(weekdays[(first + e->day - 1) % 7]);
-    center(wd, 1039, cy + 19, 138, 20, 500, WHITE_A(205u));
-    gfx_rect(x_at(1114, 1), cy - 25, 1, 50, WHITE_A(42u));
-    label(C->shows[e->show].name, 1138, cy - 16, 580, 28, 700, WHITE_A(255u));
+    center(wd, 1039, cy + 19, 138, 20, 500, sel ? NOIR_INK_SUB : WHITE_A(205u));
+    gfx_rect(x_at(1114, 1), cy - 25, 1, 50, sel ? RGBA(10, 14, 23, 52u) : WHITE_A(42u));
+    label(C->shows[e->show].name, 1138, cy - 16, 580, 28, 700, sel ? NOIR_INK : WHITE_A(255u));
     snprintf(season, sizeof season, "%d", e->season);
     snprintf(episode, sizeof episode, "%d", e->episode);
     snprintf(buf, sizeof buf, "%s%s%s", T2("S{s}E{e}", "s", season, "e", episode), e->title[0] ? "  ·  " : "",
              e->title);
-    label(buf, 1138, cy + 18, 580, 23, 450, WHITE_A(198u));
+    label(buf, 1138, cy + 18, 580, 23, sel ? 500 : 450, sel ? NOIR_INK_SUB : WHITE_A(198u));
   }
   if (C->length > VISIBLE) {
     float h = fmaxf(24, 580.0f * VISIBLE / C->length), x = x_at(1764, 5);
@@ -578,28 +585,31 @@ static void draw_agenda(int first) {
 static void draw(void) {
   if (!active())
     return;
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(184u));
+  noir_scrim(0.78f);
   hit_act(0, 0, SB_W, SB_H, action, K_BACK, 0);
   float scale = fminf(SB_W / 1920.0f, SB_H / 1080.0f);
   gfx_offset_push((SB_W - 1920 * scale) / 2, (SB_H - 1080 * scale) / 2);
   gfx_scale_push(scale, scale, 0, 0);
   hit_shield(92, 70, 1736, 940);
-  gfx_shadow(92, 86, 1736, 940, 38, 72, BLACK_A(160u));
-  gfx_rrect_v(92, 70, 1736, 940, 38, col_mix(surface, ACC, 0.085f), surface);
-  gfx_ring(92, 70, 1736, 940, 38, 1.5f, WHITE_A(36u));
+  gfx_shadow(92, 86, 1736, 940, 38, 76, BLACK_A(175u));
+  gfx_rrect_v(92, 70, 1736, 940, 38, NOIR_OBS_TOP, NOIR_OBS_BASE);
+  gfx_rrect_v(92, 70, 1736, 940 * 0.36f, 38, WHITE_A(14u), WHITE_A(0u));
+  lglass_rim(92, 70, 1736, 940, 38, 0, 0.30f, 1);
+  gfx_ring(92, 70, 1736, 940, 38, 1.5f, WHITE_A(44u));
   label(T("Release calendar"), 146, 136, 1000, 48, TEXT_DISPLAY, WHITE_A(255u));
   float w = key_hint(x_at(1768, 0), 136, K_BACK, T("Back"), WHITE_A(228u), !app_rtl());
   hit_act(x_at(1754 - w, w + 28), 101, w + 28, 70, action, K_BACK, 0);
-  gfx_rect(146, 192, 1628, 1, WHITE_A(40u));
-  gfx_rect(x_at(922, 1), 224, 1, 640, WHITE_A(32u));
+  noir_divider(146, 192, 1628, 0.9f);
+  gfx_rrect_v(x_at(922, 1), 224, 1.5f, 320, 0, WHITE_A(0u), WHITE_A(46u));
+  gfx_rrect_v(x_at(922, 1), 544, 1.5f, 320, 0, WHITE_A(46u), WHITE_A(0u));
   int first = weekday(C->month);
   grid(first);
   draw_agenda(first);
-  gfx_rect(146, 896, 1628, 1, WHITE_A(40u));
+  noir_divider(146, 896, 1628, 0.9f);
   float tx = x_at(148, 220);
   int hover = app_ptr_over(tx, 921, 220, 60);
   if (hover)
-    gfx_rrect(tx, 921, 220, 60, 30, WHITE_A(30u));
+    noir_pill(tx, 921, 220, 60, 30, 0, 1);
   key_hint(x_at(160, 0), 951, K_GREEN, T("Today"), WHITE_A(245u), app_rtl());
   hit_act(tx, 921, 220, 60, jump, 0, C->month);
   if (loading() ? C->length > 0 : C->partial)

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static const DiscoverGenre movieGenres[] = {
   {28, "Action"}, {12, "Adventure"}, {16, "Animation"}, {35, "Comedy"}, {80, "Crime"},
@@ -262,6 +263,32 @@ int catalog_has_order(const CatalogMetrics *m, CatalogOrder order) {
   return metric(m, order) >= 0;
 }
 
+/* Keep numbered channels and sequels together. Compare digit runs by length
+   first so even a long provider identifier cannot overflow a machine integer. */
+static int compare_names(const char *a, const char *b) {
+  while (*a && *b) {
+    if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+      while (*a == '0')
+        a++;
+      while (*b == '0')
+        b++;
+      size_t na = strspn(a, "0123456789"), nb = strspn(b, "0123456789");
+      if (na != nb)
+        return na < nb ? -1 : 1;
+      int d = memcmp(a, b, na);
+      if (d)
+        return d;
+      a += na;
+      b += nb;
+    } else {
+      int d = tolower((unsigned char)*a++) - tolower((unsigned char)*b++);
+      if (d)
+        return d;
+    }
+  }
+  return (unsigned char)*a - (unsigned char)*b;
+}
+
 int catalog_index(const Item *items, int n, int *out, CatalogOrder order, CatalogOrder score, int floorScore,
                   int includeUnrated) {
   int count = 0;
@@ -271,6 +298,21 @@ int catalog_index(const Item *items, int n, int *out, CatalogOrder order, Catalo
       continue;
     /* Keep provider order on ties. For a bounded grid, an index avoids moving poster-sized items. */
     int at = count++;
+    if (order == CAT_ORDER_NAME && *items[i].name) {
+      /* Find the insertion point after equal names. Unnamed channels stay at the end. */
+      int lo = 0, hi = at;
+      while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        const char *name = items[out[mid]].name;
+        if (!*name || compare_names(name, items[i].name) > 0)
+          hi = mid;
+        else
+          lo = mid + 1;
+      }
+      memmove(out + lo + 1, out + lo, (size_t)(at - lo) * sizeof *out);
+      out[lo] = i;
+      continue;
+    }
     double val = metric(&items[i].catalog, order);
     while (at > 0 && metric(&items[out[at - 1]].catalog, order) < val) {
       out[at] = out[at - 1];

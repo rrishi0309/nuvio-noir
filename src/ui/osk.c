@@ -152,7 +152,9 @@ void osk_draw(Osk *k, float x, float y, float w) {
     tween_to(&k->fw, tw, 0.14f, EASE_OUT);
   }
   gfx_offset_push(nudge_x(&k->nudge), nudge_y(&k->nudge));
-  gfx_rrect(k->fx.v, k->fy.v, k->fw.v, KH, 14, ACC);
+  gfx_shadow(k->fx.v, k->fy.v + 5, k->fw.v, KH, 15, 18, BLACK_A(115));
+  gfx_rrect_v(k->fx.v, k->fy.v, k->fw.v, KH, 15, RGB(248, 250, 255), RGB(222, 230, 244));
+  gfx_ring(k->fx.v, k->fy.v, k->fw.v, KH, 15, 1.5f, WHITE_A(250));
   gfx_offset_pop();
   hitK = k;
   for (int r = 0; r < 5; r++)
@@ -162,9 +164,12 @@ void osk_draw(Osk *k, float x, float y, float w) {
       float nx = f ? nudge_x(&k->nudge) : 0, ny = f ? nudge_y(&k->nudge) : 0;
       if (k->open && a > 0.99f)
         hit_add(kx, ky, kw, KH, key_focus, NULL, r, c);
-      if (!f)
-        gfx_rrect(kx, ky, kw, KH, 14, WHITE_A(r == 4 && c == 0 && k->shift ? 46 : 15));
-      uint32_t fg = f ? ACC_FG : WHITE_A(219);
+      if (!f) {
+        int sh = r == 4 && c == 0 && k->shift;
+        gfx_rrect_v(kx, ky, kw, KH, 15, WHITE_A(sh ? 54 : 22), WHITE_A(sh ? 34 : 12));
+        gfx_ring(kx, ky, kw, KH, 15, 1.0f, WHITE_A(sh ? 72 : 28));
+      }
+      uint32_t fg = f ? RGB(10, 14, 23) : WHITE_A(232);
       if (r < 4) {
         char s[2] = { ROWS[r][c], 0 };
         if (k->shift && s[0] >= 'a' && s[0] <= 'z')

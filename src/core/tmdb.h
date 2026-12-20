@@ -97,4 +97,12 @@ void tmdb_apply_meta(cJSON *meta, const TmdbLoc *L);
    0 when there is no key. path: "/movie/123/release_dates" */
 #include "core/net.h"
 unsigned tmdb_request(const char *path, NetCb cb, void *ud);
+
+/* Episode order metadata for an IMDb series. The catalog is the TMDB "results" array;
+   a named order returns the detail response's "groups" array. The arrays are borrowed. */
+#define TMDB_EPORDER_ID_CAP 65
+int tmdb_episode_group_id(const char *id);
+int tmdb_episode_orders(const char *imdb, const cJSON **orders);
+int tmdb_episode_group(const char *imdb, const char *groupId, const cJSON **groups);
+unsigned tmdb_episode_orders_revision(void); /* changes when asynchronous results settle */
 #endif

@@ -1,6 +1,8 @@
 /* My List: saved titles, channel grid, profile status and time filters. */
 #include "screens/board.h"
 #include "screens/calendar.h"
+#include "screens/tonight.h"
+#include "screens/tvmix.h"
 #include "screens/lib.h"
 #include "core/keys.h"
 #include "core/nuvio_merge.h"
@@ -10,6 +12,7 @@
 #include "core/store.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "screens/art.h"
 #include "ui/text.h"
 #include "ui/img.h"
@@ -44,7 +47,7 @@ static const char *const statusLabel[NM_STATUS_COUNT] = {
   "All statuses", "Watching", "Plan to Watch", "On Hold", "Completed", "Dropped"
 };
 static const int limits[] = { 0, 90, 120, 150 };
-enum { FILTER_STATUS, FILTER_RUNTIME, CALENDAR };
+enum { FILTER_STATUS, FILTER_RUNTIME, TONIGHT, TV_MIX, CALENDAR };
 
 typedef struct {
   Item it;
@@ -516,23 +519,26 @@ static void status_draw(void) {
     return;
   int rtl = app_rtl();
   float w = 750, h = 172 + picker.n * 78, x = (SB_W - w) / 2, y = (SB_H - h) / 2;
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(168));
+  noir_scrim(0.75f);
   hit_act(0, 0, SB_W, SB_H, status_close, 0, 0);
-  gfx_rrect(x, y, w, h, 36, RGB(28, 28, 30));
+  noir_card_frame(NULL, x, y, w, h, 36);
   hit_shield(x, y, w, h);
   float tx = rtl ? x + w - 52 : x + 52;
-  text_draw(T("List status"), tx, y + 28, 36, 600, WHITE_A(255), 0, w - 104, ALIGN_START);
+  text_draw(T("List status"), tx, y + 28, 36, TEXT_DISPLAY, WHITE_A(255), -0.6f, w - 104, ALIGN_START);
   text_draw(picker.title, tx, y + 82, 26, 400, WHITE_A(195), 0, w - 104, ALIGN_START);
+  noir_divider(x + 52, y + 120, w - 104, 0.9f);
   for (int i = 0; i < picker.n; i++) {
     float top = y + 136 + i * 78;
     int focus = i == picker.pos;
-    uint32_t ink = focus ? RGB(20, 20, 20) : WHITE_A(240);
-    if (focus)
-      gfx_rrect(x + 24, top, w - 48, 70, 35, WHITE_A(245));
+    int current = picker.choices[i] == picker.current;
+    uint32_t ink = focus ? NOIR_INK : WHITE_A(242);
+    noir_pill(x + 24, top, w - 48, 70, 20, focus, current && !focus);
     text_draw(T(statusLabel[picker.choices[i]]), tx, top + 35 - text_line_height(28) / 2,
-              28, 500, ink, 0, w - 170, ALIGN_START);
-    if (picker.choices[i] == picker.current)
-      icon_draw("check", rtl ? x + 52 : x + w - 84, top + 19, 32, ink);
+              28, focus ? 650 : 500, ink, 0, w - 170, ALIGN_START);
+    if (current) {
+      uint32_t chk = focus ? NOIR_INK : ACC2;
+      icon_draw("check", rtl ? x + 52 : x + w - 84, top + 19, 32, chk);
+    }
     hit_add(x + 24, top, w - 48, 70, status_hover, status_apply, i, 0);
   }
 }
@@ -574,6 +580,13 @@ static int key(int k) {
     if (k == K_RIGHT && L.header < CALENDAR)
       L.header++;
     if (k == K_OK) {
+      if (L.header == TONIGHT || L.header == TV_MIX) {
+        if (L.header == TONIGHT)
+          tonight_show();
+        else
+          tvmix_show();
+        return 1;
+      }
       if (L.header == FILTER_STATUS)
         L.status = (NmStatus)((L.status + 1) % NM_STATUS_COUNT);
       else
@@ -837,7 +850,9 @@ static void card_focus(int i, int b) {
 static void draw_card(const LibIt *o, float x, float y, int load) {
   const char *src = o->poster;
   if (L.tab == CHANNELS) {
-    ph_surface(x, y, LW, LH, CARD_R);
+    gfx_rrect_v(x, y, LW, LH, CARD_R, NOIR_OBS_TOP, NOIR_OBS_BASE);
+    gfx_rrect_v(x, y, LW, LH * 0.42f, CARD_R, WHITE_A(16), WHITE_A(0));
+    gfx_ring(x, y, LW, LH, CARD_R, 1.2f, WHITE_A(34));
     float aspect = 1;
     GLuint logo = src[0] && (load || img_loaded(src)) ? img_get(src, 240, 180, &aspect) : 0;
     if (logo && aspect > 0) {
@@ -861,15 +876,19 @@ static void draw_card(const LibIt *o, float x, float y, int load) {
   } /* the title only when the art failed */
   if (o->done) {
     float bx = app_rtl() ? x + 12 : x + LW - 12 - 46;
-    gfx_shadow(bx, y + 14, 46, 46, 23, 10, BLACK_A(140));
-    gfx_circle(bx + 23, y + 12 + 23, 23, acc_a(0.96f));
-    icon_draw("check", bx + 9, y + 12 + 9, 28, WHITE_A(255));
+    gfx_shadow(bx, y + 14, 46, 46, 23, 12, BLACK_A(155));
+    gfx_rrect_v(bx, y + 12, 46, 46, 23, ACC2, ACC);
+    gfx_ring(bx, y + 12, 46, 46, 23, 1.5f, WHITE_A(110));
+    icon_draw("check", bx + 9, y + 12 + 9, 28, ACC_FG);
   }
   if (o->cw) {
-    gfx_rrect(x + 12, y + LH - 12 - 5, LW - 24, 5, 2.5f, WHITE_A(64));
+    gfx_rrect(x + 12, y + LH - 12 - 6, LW - 24, 6, 3.0f, WHITE_A(56));
     float pw = (LW - 24) * clampf(o->pct, 0, 1);
-    if (pw > 1)
-      gfx_rrect(app_rtl() ? x + LW - 12 - pw : x + 12, y + LH - 12 - 5, pw, 5, 2.5f, WHITE_A(255));
+    if (pw > 1) {
+      int rtl = app_rtl();
+      gfx_rrect_h(rtl ? x + LW - 12 - pw : x + 12, y + LH - 12 - 6, pw, 6, 3.0f,
+                  rtl ? NOIR_PEARL_TOP : ACC2, rtl ? ACC2 : NOIR_PEARL_TOP);
+    }
   }
 }
 static void status_click(int a, int b) {
@@ -901,23 +920,29 @@ static void focused_facts(void) {
   const char *finish = finish_time(o, time(NULL), end, sizeof end) ? T1("Ends at {t}", "t", end) : "";
   snprintf(facts, sizeof facts, "%s%s%s%s%s", rating, *rating && (*rt || *finish) ? "  ·  " : "", rt,
            *rt && *finish ? "  ·  " : "", finish);
-  float right = SB_W - RAIL_X;
+  gfx_rrect_v(RAIL_X, 284, SB_W - 2 * RAIL_X, 50, 16, RGBA(255, 255, 255, 16), RGBA(255, 255, 255, 7));
+  gfx_ring(RAIL_X, 284, SB_W - 2 * RAIL_X, 50, 16, 1.0f, WHITE_A(28));
+  float pad = 18;
+  float right = SB_W - RAIL_X - pad;
   if (o->status) {
     const char *label = T(statusLabel[o->status]);
-    float width = fminf(400, text_width(label, 24, 500, 0) + 52);
-    float x = rtl ? RAIL_X : right - width;
-    gfx_rrect(rtl ? x + width - 38 : x, 298, 38, 22, 6, RGB(41, 112, 232));
-    text_draw(label, rtl ? x + width - 52 : x + 52, 309 - text_line_height(24) / 2, 24, 500,
-              WHITE_A(235), 0, width - 52, ALIGN_START);
+    float width = fminf(400, text_width(label, 22, 600, 0) + 52);
+    float x = rtl ? RAIL_X + pad : right - width;
+    noir_pill(x, 291, width, 36, 18, 0, 1);
+    gfx_circle(rtl ? x + width - 18 : x + 18, 309, 4.5f, ACC2);
+    text_draw(label, rtl ? x + width - 34 : x + 34, 309 - text_line_height(22) / 2, 22, 600,
+              WHITE_A(246), 0, width - 50, ALIGN_START);
     hit_act(x, 284, width, 50, status_click, 0, 0);
-    right -= width + 36;
+    right -= width + 28;
   }
-  float fw = fminf(840, text_width(facts, 24, 500, 0));
+  float fw = fminf(820, text_width(facts, 23, 500, 0));
   if (fw > 0)
-    text_draw(facts, rtl ? SB_W - right : right, 309 - text_line_height(24) / 2, 24, 500,
-              WHITE_A(213), 0, fw + 2, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
-  text_draw(o->it.name, rtl ? SB_W - RAIL_X : RAIL_X, 309 - text_line_height(28) / 2, 28, 600,
-            WHITE_A(248), 0, right - fw - RAIL_X - 36, ALIGN_START);
+    text_draw(facts, rtl ? SB_W - right : right, 309 - text_line_height(23) / 2, 23, 500,
+              WHITE_A(218), 0, fw + 2, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+  float titleW = right - fw - (RAIL_X + pad) - 28;
+  if (titleW > 40)
+    text_draw(o->it.name, rtl ? SB_W - RAIL_X - pad : RAIL_X + pad, 309 - text_line_height(27) / 2, 27, 650,
+              WHITE_A(250), 0, titleW, ALIGN_START);
 }
 static void header_draw(void) {
   int rtl = app_rtl();
@@ -929,23 +954,44 @@ static void header_draw(void) {
     snprintf(runtime, sizeof runtime, "≤ %s", T1("{m}min", "m", n));
   } else
     snprintf(runtime, sizeof runtime, "%s", T("Any runtime"));
-  for (int i = CALENDAR; i >= (L.nuvio ? FILTER_STATUS : FILTER_RUNTIME); i--) {
-    const char *label = i == CALENDAR ? T("Release calendar") : i == FILTER_RUNTIME ? runtime : T(statusLabel[L.status]);
-    float icon = i == CALENDAR ? 42 : 0;
-    float width = fminf(420, text_width(label, 26, 500, 0) + icon + 48);
+  const char *labels[] = { T(statusLabel[L.status]), runtime, T("Pick for tonight"), T("TV Mix"), T("Release calendar") };
+  const char *icons[] = { NULL, NULL, "g_spark", "shuffle", "lib_calendar" };
+  int first = L.nuvio ? FILTER_STATUS : FILTER_RUNTIME;
+  int px = 26;
+  float widths[CALENDAR + 1];
+  float available = SB_W - 2 * RAIL_X - fminf(text_width(T("My List"), 44, TEXT_DISPLAY, -0.8f), 305) - 40;
+  float total;
+  for (;; px -= 2) {
+    total = 0;
+    for (int i = CALENDAR; i >= first; i--) {
+      /* Reserve the focused label's weight before moving the highlight. */
+      widths[i] = fmaxf(text_width(labels[i], px, 500, 0), text_width(labels[i], px, 650, 0)) +
+                  (icons[i] ? 42 : 0) + 64;
+      total += widths[i];
+    }
+    if (total <= available || px <= 22)
+      break;
+  }
+  float shrink = fminf(1, available / total);
+  for (int i = CALENDAR; i >= first; i--) {
+    const char *label = labels[i];
+    float icon = icons[i] ? 42 : 0;
+    float width = widths[i] * shrink - 16;
     float x = rtl ? edge : SB_W - edge - width;
     int active = L.zone == 2 && L.header == i && !topNav.active;
     int selected = (i == FILTER_STATUS && L.status) || (i == FILTER_RUNTIME && L.limit);
-    uint32_t ink = active ? RGB(20, 20, 20) : WHITE_A(240);
-    gfx_rrect(x, 116, width, PILL_H, PILL_H / 2, active ? WHITE_A(245) : selected ? acc_a(0.85f) : WHITE_A(32));
+    uint32_t ink = active ? NOIR_INK : WHITE_A(242);
+    uint32_t iconInk = active ? NOIR_INK : ACC2;
+    noir_pill(x, 116, width, PILL_H, PILL_H / 2, active, selected);
     if (icon)
-      icon_draw("lib_calendar", rtl ? x + width - 54 : x + 24, 131, 30, ink);
-    text_draw(label, rtl ? x + width - 24 - icon : x + 24 + icon, 146 - text_line_height(26) / 2, 26, 500,
-              ink, 0, width - icon - 46, ALIGN_START);
+      icon_draw(icons[i], rtl ? x + width - 54 : x + 24, 131, 30, iconInk);
+    text_draw(label, rtl ? x + width - 24 - icon : x + 24 + icon, 146 - text_line_height(px) / 2, px,
+              active ? 650 : 500, ink, 0, width - icon - 46, ALIGN_START);
     hit_add(x, 116, width, PILL_H, header_focus, NULL, i, 0);
     edge += width + 16;
   }
-  text_draw(T("My List"), rtl ? SB_W - RAIL_X : RAIL_X, 118, 44, 600, WHITE_A(255), -0.4f, SB_W - edge - RAIL_X, ALIGN_START);
+  text_draw(T("My List"), rtl ? SB_W - RAIL_X : RAIL_X, 118, 44, TEXT_DISPLAY, WHITE_A(255), -0.8f, SB_W - edge - RAIL_X,
+            ALIGN_START);
 }
 static void draw(void) {
   int rtl = app_rtl();
@@ -961,7 +1007,7 @@ static void draw(void) {
       const Pill *p = ps[k];
       if (p->a.v > 0.001f) {
         gfx_opacity_push(p->a.v);
-        gfx_rrect(RX(p->x.v, p->w.v), RAIL_Y, p->w.v, PILL_H, PILL_H / 2, WHITE_A(46));
+        noir_pill(RX(p->x.v, p->w.v), RAIL_Y, p->w.v, PILL_H, PILL_H / 2, 0, k == 0);
         gfx_opacity_pop();
       }
     }
@@ -973,7 +1019,7 @@ static void draw(void) {
     float px = RX(L.pf.x.v, L.pf.w.v) + nx;
     gfx_opacity_push(L.pf.a.v);
     gfx_scale_push(pk, pk, px, RAIL_Y + PILL_H / 2);
-    gfx_rrect(px, RAIL_Y + ny, L.pf.w.v, PILL_H, PILL_H / 2, RGB(0xe5, 0xe5, 0xe5));
+    noir_pill(px, RAIL_Y + ny, L.pf.w.v, PILL_H, PILL_H / 2, 1, 0);
     gfx_scale_pop();
     gfx_opacity_pop();
   }
@@ -982,17 +1028,18 @@ static void draw(void) {
     float w = L.bw[i].v > 1 ? L.bw[i].v : btn_w(i), x = RX(L.bx[i].v, w), bxn = f ? nx : 0, byn = f ? ny : 0;
     hit_add(x, RAIL_Y, w, PILL_H, rail_focus, NULL, i, 0);
     (void)open;
-    uint32_t fg = f ? RGB(0x14, 0x14, 0x14) : WHITE_A(235);
+    uint32_t fg = f ? NOIR_INK : WHITE_A(238);
     float pad = 18, ty = RAIL_Y + PILL_H / 2 - text_line_height(L.railPx) / 2.0f + byn;
     if (i == NB - 1) { /* the sort: its icon, then the order in words (OK moves to the next order) */
-      icon_draw("lib_sort", (rtl ? x + w - 24 - 30 : x + 24) + bxn, RAIL_Y + 15 + byn, 30, fg);
+      icon_draw("lib_sort", (rtl ? x + w - 24 - 30 : x + 24) + bxn, RAIL_Y + 15 + byn, 30, f ? NOIR_INK : ACC2);
       pad = 24 + 30 + 10;
     }
     gfx_clip_push(x, RAIL_Y, w, PILL_H);
     float tx = (rtl ? x + w - pad : x + pad) + bxn;
-    float tw = text_draw(L.lbl[i], tx, ty, L.railPx, 500, fg, 0, 0, al);
+    float tw = text_draw(L.lbl[i], tx, ty, L.railPx, f ? 650 : 500, fg, 0, 0, al);
     if (i < NF)
-      text_draw(L.cnt[i], rtl ? tx - tw - 10 : tx + tw + 10, ty, L.railPx, 500, col_alpha(fg, 0.6f), 0, 0, al);
+      text_draw(L.cnt[i], rtl ? tx - tw - 10 : tx + tw + 10, ty, L.railPx, 500,
+                f ? NOIR_INK_SUB : col_alpha(fg, 0.6f), 0, 0, al);
     gfx_clip_pop();
   }
 #undef RX

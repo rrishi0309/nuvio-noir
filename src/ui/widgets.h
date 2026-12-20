@@ -32,7 +32,7 @@ float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int alig
 /* a poster card (264x396) or a wide Continue Watching card (430x242). label: the title under the art (library rows) */
 #define CARD_W 264
 #define CARD_H 396
-#define CARD_R 14
+#define CARD_R 16
 #define WIDE_W 430
 #define WIDE_H 242
 #define CARD_GAP 24

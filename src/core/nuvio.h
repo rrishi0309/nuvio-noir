@@ -27,6 +27,9 @@ void nv_login_email(const char *email, const char *password, NvDoneCb cb, void *
 
 /* profiles: index is Nuvio's profile_index (1 = the primary). cb may be NULL */
 void nv_pull_profiles(NvDoneCb cb, void *ud);
+/* Start a new lock and roster read for a guest action, after any pull already underway. */
+void nv_confirm_guest_profiles(NvDoneCb cb, void *ud);
+int nv_guest_profiles_fresh(void);
 int nv_profile_count(void);
 int nv_profiles_loading(void);
 int nv_profile_locks_fresh(void);

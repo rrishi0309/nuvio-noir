@@ -196,6 +196,7 @@ typedef struct {
   unsigned char prefix[64]; /* compare a renewed link with the opening bytes before switching */
   int havePrefix, changed;
   int inputError, inputHttp; /* latest range result for the player, under lk */
+  int interrupted; /* a failed range read reached the converter in this run (converter thread only) */
   /* Once pf starts, only the worker fetches. lk guards the window, policy and
      demand. The reader can invalidate an in-flight round by moving the window. */
   pthread_mutex_t lk;
@@ -640,8 +641,7 @@ static int rd_read_ahead(Reader *r, long long pos, unsigned char *buf, int n) {
   pthread_mutex_unlock(&r->lk);
   return rv;
 }
-static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
-  Reader *r = ud;
+static int rd_read_bytes(Reader *r, long long pos, unsigned char *buf, int n) {
   if (*r->dead || *r->stop)
     return -1;
   if (r->pf)
@@ -663,6 +663,18 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
     int rv = rd_fetch(r, at, want, 1, r->generation, &got, &weak);
     if (rv != 1)
       return rv < 0 ? -1 : 0;
+    /* A short 206 while reading through a small gap may end before the
+       requested byte. Retry once from the exact seek target. */
+    if (at < pos && got <= pos - at) {
+      if (r->size > 0 && pos >= r->size)
+        return 0;
+      r->start = at = pos;
+      r->len = 0;
+      weak = 1;
+      rv = rd_fetch(r, at, 512 << 10, 1, r->generation, &got, &weak);
+      if (rv != 1)
+        return rv < 0 ? -1 : 0;
+    }
     r->contig = at == end ? r->contig + 1 : 0;
     if (!(pos >= r->start && pos < r->start + r->len))
       return -1;
@@ -680,6 +692,18 @@ static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
   int k = rd_copy(r, pos, buf, n);
   pthread_mutex_unlock(&r->lk);
   return k;
+}
+static int rd_read(void *ud, long long pos, unsigned char *buf, int n) {
+  Reader *r = ud;
+  int got = rd_read_bytes(r, pos, buf, n);
+  if (got < 0) {
+    pthread_mutex_lock(&r->lk);
+    int e = r->inputError;
+    if (e == NR_NET || e == NR_TIMEOUT || e == NR_BUSY || e == NR_HTTP || e == NR_MOVED)
+      r->interrupted = 1;
+    pthread_mutex_unlock(&r->lk);
+  }
+  return got;
 }
 static const sbd_api *D;
 static int dTried;
@@ -1349,6 +1373,7 @@ static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
     char err[160] = "";
     Wr w = { .fd = fd, .strip = strip_dv(c), .chunked = chunked };
     int r;
+    c->rd.interrupted = 0;
     if (!split)
       r = D->run(c->src, seg, from, fd_write, &w, &c->stop, &st, err, sizeof err);
     else if (audio)
@@ -1374,11 +1399,16 @@ static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
     stopped = c->stop;
     keep = r == 0 && out->keep && !stopped;
     c->running = -100;
-    if (r == -1 && !stopped && err[0]) { /* a mux or input error ended the segment early */
+    /* The converter reports input and mux failures with the same return code.
+       Match its input diagnostics as well, since a seek can read past a fault
+       and then reach a genuine mux error. */
+    int retryRead = c->rd.interrupted &&
+                    (!strncmp(err, "read: ", 6) || !strncmp(err, "seek: ", 6) || !strncmp(err, "can't find ", 11));
+    if (r == -1 && !stopped && err[0] && !retryRead) {
       c->copyFailed = 1;
       snprintf(c->err, sizeof c->err, "%s", err);
     }
-    if (r == -2)
+    if (r != 0)
       c->stats.cuts++;
     if (mp4)
       pthread_cond_broadcast(&c->runChanged);

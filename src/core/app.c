@@ -641,9 +641,10 @@ static void toast_draw(void) {
     return;
   }
   gfx_opacity_push(a);
-  gfx_shadow(x, y + 16, w, h, 18, 40, BLACK_A(115));
-  gfx_rrect(x, y, w, h, 18, RGB(34, 34, 36)); /* neutral grey (was violet) */
-  gfx_ring(x, y, w, h, 18, 1, WHITE_A(15));
+  gfx_shadow(x, y + 18, w, h, h / 2, 46, BLACK_A(155));
+  gfx_rrect_v(x, y, w, h, h / 2, NOIR_OBS_TOP, NOIR_OBS_BASE);
+  gfx_rrect_v(x, y, w, h * 0.5f, h / 2, WHITE_A(20), WHITE_A(0));
+  gfx_ring(x, y, w, h, h / 2, 1.2f, WHITE_A(44));
   float cx = rtl ? x + w - 28 : x + 28; /* the pen: left to right, or right to left */
   if (toastKind) {
     float ix = rtl ? cx + 6 - 26 : cx - 6, iy = y + h / 2 - 13;
@@ -779,11 +780,11 @@ void app_clock_draw(float right, float y, float alpha) {
    words centred, one light pill that glides to the focused item, nothing at the end (a window: its fullscreen
    button). No glass, no accent: the page shows through ---- */
 #define BAR_Y 56.0f /* the bar's centre line */
-#define BAR_H 60.0f /* an item (its pill) */
-#define PIC_X 68.0f /* the profile picture: 48 square, rounded */
+#define BAR_H 58.0f /* an item (its pill) */
+#define PIC_X 68.0f /* the profile picture: 48 square, squircle */
 #define PIC_D 48.0f
-#define PILL_ON RGB(0xd9, 0xd9, 0xd9) /* the focus: a light pill, dark words */
-#define INK_ON RGB(0x14, 0x14, 0x14)
+#define PILL_ON NOIR_PEARL_TOP /* Apple tvOS luminous pearl focus pill */
+#define INK_ON NOIR_INK
 static float lg_drift_at(float ph) {
   float t = (float)NOW + ph;
   return 0.018f * sinf(t * 0.157f) + 0.012f * sinf(t * 0.263f + 1.3f) + 0.008f * sinf(t * 0.411f + 4.1f);
@@ -815,6 +816,8 @@ static int chipOn(int i) {
 static Scr tab_scr(void) {
   if (SCR == SCR_CAT && catgrid_is_discover())
     return SCR_CAT;
+  if (SCR == SCR_CAT && catgrid_is_channels() && board_disc_type() == 5 && nback && backStack[nback - 1] == SCR_DISC)
+    return SCR_DISC;
   return SCR == SCR_DETAIL || SCR == SCR_SIM || SCR == SCR_CAT ? SCR_HOME : SCR;
 }
 static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
@@ -1167,7 +1170,33 @@ void topnav_draw(void) {
   } /* rows under the bar: a soft dark fade at the top keeps the words readable (none over the billboard at rest) */
   float nx = nudge_x(&topNav.nudge), ny = nudge_y(&topNav.nudge);
   if (!signin) {
-    /* the page you are on: a dark grey pill */
+    /* Apple tvOS / visionOS floating liquid-glass capsule dock behind the navigation items */
+    float dockL = SB_W, dockR = 0;
+    for (int i = 0; i <= NAV_LIB; i++) {
+      if (!chipOn(i))
+        continue;
+      if (topNav.chipX[i] < dockL)
+        dockL = topNav.chipX[i];
+      if (topNav.chipX[i] + topNav.chipW[i] > dockR)
+        dockR = topNav.chipX[i] + topNav.chipW[i];
+    }
+    if (dockR > dockL) {
+      float dx = dockL - 7, dy = BAR_Y - BAR_H / 2 - 6, dw = (dockR - dockL) + 14, dh = BAR_H + 12, dr = dh / 2;
+      float bgA = 1.0f;
+      GLuint bgT = bg_glass_tex(&bgA);
+      if (!bgT)
+        bgT = app_ambient_glass_tex();
+      if (bgT && bgA > 0.05f) {
+        lglass_soft(0.72f);
+        lglass_liquid(bgT, dx, dy, dw, dh, dr, dx / SB_W, 1.0f - dy / SB_H, (dx + dw) / SB_W,
+                      1.0f - (dy + dh) / SB_H, 0.88f + 0.16f * topNav.pill.v, 0.24f, 3, 0);
+      } else {
+        lglass_light(lg_drift_at(37.0f));
+        lglass_shell(dx, dy, dw, dh, dr, RGBA(14, 18, 29, 172), 0.90f + 0.14f * topNav.pill.v);
+        lglass_light(0);
+      }
+    }
+    /* the page you are on: a recessed glass capsule */
     static Tween mk[NAV_LIB + 1];
 #if !SB_PRECISE_POINTER_NAV
     static Tween em[NAV_LIB + 1];
@@ -1181,17 +1210,24 @@ void topnav_draw(void) {
       tween_to(&mk[i], chipCur(i) && !topNav.active ? 1 : 0, 0.2f, EASE_CSS_EASE);
 #endif
       tween_tick(&mk[i], DT);
-      if (mk[i].v > 0.01f)
-        gfx_rrect(topNav.chipX[i], BAR_Y - BAR_H / 2, topNav.chipW[i], BAR_H, BAR_H / 2, WHITE_A((int)(46 * mk[i].v)));
+      if (mk[i].v > 0.01f) {
+        float mx0 = topNav.chipX[i], my0 = BAR_Y - BAR_H / 2, mw0 = topNav.chipW[i];
+        gfx_rrect_v(mx0, my0, mw0, BAR_H, BAR_H / 2, WHITE_A((int)(42 * mk[i].v)), WHITE_A((int)(20 * mk[i].v)));
+        gfx_ring(mx0, my0, mw0, BAR_H, BAR_H / 2, 1.0f, WHITE_A((int)(54 * mk[i].v)));
+      }
     }
-    /* keyboard focus glides between items */
+    /* keyboard focus glides between items as an Apple tvOS luminous pearl pill */
     float pa = topNav.pill.v;
     if (pa > 0.001f) {
       gfx_offset_push(nx, ny);
 #if SB_PRECISE_POINTER_NAV
       gfx_ring(topNav.px.v, BAR_Y - BAR_H / 2, topNav.pw.v, BAR_H, BAR_H / 2, 3, WHITE_A((int)(235 * pa)));
 #else
-      gfx_rrect(topNav.px.v, BAR_Y - BAR_H / 2, topNav.pw.v, BAR_H, BAR_H / 2, col_alpha(PILL_ON, pa));
+      float py0 = BAR_Y - BAR_H / 2;
+      gfx_shadow(topNav.px.v, py0 + 5, topNav.pw.v, BAR_H, BAR_H / 2, 18, BLACK_A((int)(110 * pa)));
+      gfx_rrect_v(topNav.px.v, py0, topNav.pw.v, BAR_H, BAR_H / 2, col_alpha(NOIR_PEARL_TOP, pa),
+                  col_alpha(NOIR_PEARL_BOT, pa));
+      gfx_ring(topNav.px.v, py0, topNav.pw.v, BAR_H, BAR_H / 2, 1.5f, WHITE_A((int)(250 * pa)));
 #endif
       gfx_offset_pop();
     }
@@ -1206,29 +1242,33 @@ void topnav_draw(void) {
 #else
       int f = chipFocused(i);
       tween_to(&em[i], f ? 1 : 0, 0.2f, EASE_CSS_EASE);
-      tween_tick(&em[i], DT); /* the words go dark as the pill arrives under them */
-      uint32_t rest = chipCur(i) && !topNav.active ? WHITE_A(255) : WHITE_A(230);
+      tween_tick(&em[i], DT); /* the words go dark ink as the pearl pill arrives under them */
+      uint32_t rest = chipCur(i) && !topNav.active ? WHITE_A(255) : WHITE_A(222);
       uint32_t col = col_mix(rest, INK_ON, em[i].v);
       if (f)
         gfx_offset_push(nx, ny);
 #endif
       if (i == NAV_SEARCH)
-        icon_draw("nav_search", x + (w - 32) / 2, BAR_Y - 16, 32, col);
+        icon_draw("nav_search", x + (w - 30) / 2, BAR_Y - 15, 30, col);
       else
-        text_draw(chipLabel(i), x + w / 2, BAR_Y - text_line_height(tabPx) / 2.0f, tabPx, 500, col, 0, 0, ALIGN_CENTER);
+        text_draw(chipLabel(i), x + w / 2, BAR_Y - text_line_height(tabPx) / 2.0f, tabPx,
+                  chipCur(i) || em[i].v > 0.5f ? 600 : 500, col, -0.15f, 0, ALIGN_CENTER);
 #if !SB_PRECISE_POINTER_NAV
       if (f)
         gfx_offset_pop();
 #endif
     }
-    /* the start: a notice out of the picture, then the picture, its caret and (an update waiting) a dot */
+    /* the start: a notice out of the picture, then the profile squircle, its caret and update dot */
     float px = topNav.chipX[NAV_SET], py = BAR_Y - PIC_D / 2, nk = update_dot_hide();
     update_pill_draw(px - 14);
     float pk = profpanel_k(); /* the menu out: its card holds the picture */
-    if (pk < 0.001f)
-      app_profile_pic(px, py, PIC_D, 8);
+    if (pk < 0.001f) {
+      gfx_shadow(px, py + 5, PIC_D, PIC_D, 14, 16, BLACK_A(115));
+      app_profile_pic(px, py, PIC_D, 14);
+      gfx_ring(px, py, PIC_D, PIC_D, 14, 1.2f, WHITE_A(64));
+    }
     if (app_ptr_over(rtl ? px - 34 : px, BAR_Y - 30, PIC_D + 34, BAR_H))
-      gfx_ring(px - 4, py - 4, PIC_D + 8, PIC_D + 8, 12, 2, WHITE_A(204));
+      gfx_ring(px - 4, py - 4, PIC_D + 8, PIC_D + 8, 17, 2, WHITE_A(220));
     if (nk < 0.999f && pk < 0.999f) {
       gfx_opacity_push((1 - nk) * (1 - pk));
       caret_draw(rtl ? px - 20 - 12 : px + PIC_D + 20, BAR_Y, WHITE_A(217));
@@ -1632,6 +1672,9 @@ void app_touch(void) {
 /* the page Settings or Search was opened from: its colour key pressed again there goes back to it */
 static Scr colorFrom;
 static int colorFromSet;
+int app_in_catalog(void) {
+  return SCR == SCR_CAT || (SCR == SCR_DETAIL && nback && backStack[nback - 1] == SCR_CAT);
+}
 void app_go(Scr s, const void *params, int noStack) {
 #if SB_PRECISE_POINTER_NAV
   wheelPage++;
@@ -1860,7 +1903,7 @@ void app_open_external(const char *url, const char *name) {
   qrcard_show(&o);
 }
 void app_open_item(const Item *it) {
-  if (it->cw && !it->up) {
+  if (it->cw && !it->up && strcmp(it->type, "tv")) {
     const char *vid = it->videoId[0] ? it->videoId : it->id;
     Stream st;
     ResumeStream saved = sb_resume_lookup(it->id, vid, &st);
@@ -1868,7 +1911,7 @@ void app_open_item(const Item *it) {
       app_play_auto(&st, it->type, it->id, vid, 0);
       return;
     }
-    if (saved == RESUME_P2P_BLOCKED && best_on() && strcmp(it->type, "tv")) {
+    if (saved == RESUME_P2P_BLOCKED && best_on()) {
       player_choose_best(it->type, it->id, vid);
       return;
     }
@@ -2983,24 +3026,22 @@ void app_glow_kick(void) {
   orbs_pulse(ORB_PHONE, 1);
 }
 static void ambient_draw(void) {
-  int srch = SCR == SCR_SEARCH && !ambGuide, want = 0; /* 3.0.0: Search, Settings and the guide all sit on the plain
-                                                           page (no drifting glows) */
+  int srch = SCR == SCR_SEARCH && !ambGuide,
+      want = SCR == SCR_SEARCH || SCR == SCR_SET || ambGuide != 0; /* subtle studio corner glows on Search, Settings & Guide */
   Orbs *o = orbs_app();
   if (want && !ambIn) {
     ambIn = 1;
     if (ambA.v < 0.02f)
       orbs_place(o, srch, 4);
-  } /* arriving: out of the middle, wide, to their corners */
+  }
   if (!want)
     ambIn = 0;
   tween_to(&ambA, want ? 1 : 0, want ? 0.45f : 0.42f, EASE_CSS_EASE);
   tween_tick(&ambA, DT);
   if (ambA.v <= 0.001f)
     return;
-  /* coming in or going: quick and plain to see; between the two pages: a slow glide; going, they rush in towards the
-     middle and spread as they fade, melting into the next page's colours */
   orbs_step(o, (float)DT, srch, want ? 1 : 5, want ? (ambA.v < 0.98f ? 7.5f : 2.6f) : 8.0f);
-  orbs_draw(o, ambA.v);
+  orbs_draw(o, 0.36f * ambA.v);
 }
 /* the glows, small, for the glass over the pages that have them (Settings, Search, the guide): made in the tick, they
  * move */

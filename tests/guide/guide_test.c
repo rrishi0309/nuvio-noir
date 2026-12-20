@@ -39,7 +39,7 @@ int store_set_node(const char *key, cJSON *node) {
   return 1;
 }
 int store_flush(void) { return !failSave; }
-void store_forget_copies(void) { cleanup++; }
+int store_forget_copies(void) { cleanup++; return 1; }
 int sb_video_unreleased(const cJSON *v) { return js_bool(v, "future", 0); }
 const char *i18n_lang(void) { return "pt-BR"; }
 const char *T(const char *s) { return s; }

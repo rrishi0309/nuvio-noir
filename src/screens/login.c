@@ -655,10 +655,9 @@ GLuint login_glow_tex(void) {
 /* the liquid glass over the glows (the bar's), and the accent's glass lit over it when focused */
 static void lpill(float x, float y, float w, float h, float r, int foc, int seed) {
   (void)seed;
-  gfx_rrect(x, y, w, h, r, foc ? WHITE_A(255) : WHITE_A(22));
-} /* a field, a button or the switch's track: a flat light-grey shape at rest, white with dark words when focused (the
-     top bar's focus) */
-#define INK (PAGE | 0xff000000u) /* the words on a focused, white control */
+  noir_pill(x, y, w, h, r, foc, 0);
+}
+#define INK NOIR_INK /* the words on a focused, pearl control */
 void login_backdrop_draw(void) {
   char uri[1024];
   float aspect = 0;
@@ -865,11 +864,16 @@ static void draw(void) {
         float x = sx + i * sw;
         int sel = L.svc == 1 - i;
         if (sel)
-          gfx_rrect(x + 6 + nx, sy + 6 + ny, sw - 12, sh - 12, (sh - 12) / 2, foc ? WHITE_A(255) : WHITE_A(40));
+          noir_pill(x + 6 + nx, sy + 6 + ny, sw - 12, sh - 12, (sh - 12) / 2, foc, !foc);
         text_draw(N[i], x + sw / 2 + nx, sy + sh / 2 - text_line_height(30) / 2 + ny, 30, 700,
-                  sel && foc ? INK : sel ? WHITE_A(255) : WHITE_A(150), 0, 0, ALIGN_CENTER);
+                  sel && foc ? INK : sel ? WHITE_A(255) : WHITE_A(160), 0, 0, ALIGN_CENTER);
         hit_add(x, sy, sw, sh, NULL, sw_act, 1 - i, 0);
       }
+      gfx_opacity_pop();
+    }
+    { /* unified obsidian glass stage framing QR and email form */
+      gfx_opacity_push(k1 < 0.004f ? 0.004f : k1);
+      noir_card_frame(NULL, bx - 52, by - 26, boxW + 104, boxH + 52, 34);
       gfx_opacity_pop();
     }
     { /* the name, at the top start corner (as Home's bar has its picture there), coming in with the form */
@@ -913,8 +917,13 @@ static void draw(void) {
     text_draw(L.stat, qcx, y, 24, 400, WHITE_A(191), 0, qrW, ALIGN_CENTER);
     gfx_offset_pop();
     gfx_opacity_pop();
-    /* the divider */
-    gfx_rect(rtl ? bx + fW + 90 : bx + qrW + 90, by, 1, boxH, WHITE_A((int)(36 * k1)));
+    /* the divider: crisp vertical prism fade */
+    {
+      float dx = rtl ? bx + fW + 90 : bx + qrW + 90, dh = boxH * 0.5f;
+      uint32_t dmid = WHITE_A((int)(62 * k1)), dedge = WHITE_A(0);
+      gfx_rrect_v(dx, by, 1.5f, dh, 0, dedge, dmid);
+      gfx_rrect_v(dx, by + dh, 1.5f, boxH - dh, 0, dmid, dedge);
+    }
     /* the form */
     float fx = rtl ? bx : bx + qrW + 90 + 1 + 90;
     y = by + (boxH - fH) / 2;
@@ -998,12 +1007,13 @@ void login_loading_draw(double since, float a) {
   gfx_opacity_push(a);
   text_draw(T("Signed in! Loading…"), SB_W / 2, SB_H / 2 - 44, 32, 700, WHITE_A(255), 0, 0, ALIGN_CENTER);
   float ly = SB_H / 2 - 44 + text_line_height(32) + 28, lx = SB_W / 2 - 190;
-  gfx_rrect(lx, ly, 380, 4, 2, WHITE_A(31));
+  gfx_rrect(lx, ly, 380, 4, 2, WHITE_A(28));
   gfx_clip_push(lx, ly, 380, 4);
   float ph = fmodf((float)(app_now() - since) / 1.25f, 1), p = ease_apply(EASE_IN_OUT, ph),
         sx = lx + 380 * 0.42f * (-1 + 3.4f * p);
-  gfx_rrect_h(sx, ly, 380 * 0.21f, 4, 2, WHITE_A(0), WHITE_A(255));
-  gfx_rrect_h(sx + 380 * 0.21f, ly, 380 * 0.21f, 4, 2, WHITE_A(255), WHITE_A(0));
+  uint32_t glow = ACC2 | 0xff000000u;
+  gfx_rrect_h(sx, ly, 380 * 0.21f, 4, 2, col_alpha(glow, 0), glow);
+  gfx_rrect_h(sx + 380 * 0.21f, ly, 380 * 0.21f, 4, 2, glow, col_alpha(glow, 0));
   gfx_clip_pop();
   gfx_opacity_pop();
 }

@@ -79,7 +79,62 @@ static void check_late_rows(Board *b) {
   assert(fabsf(b->hostY.v - before.v) < .001f && b->hostY.to == before.to);
   assert(b->hostY.on && b->hostY.velocity == before.velocity);
 }
+static int tuned;
+void player_choose_best(const char *t, const char *id, const char *vid) {
+  assert(!strcmp(t, "tv") && !strcmp(id, "ch1") && !strcmp(vid, id));
+  tuned++;
+}
+static int opened;
+static void live_shelf(void) {
+  Board *b = &boards[B_LIVE];
+  b->n = 1;
+  b->kind = 1;
+  b->winRow = -1;
+  Row *r = &b->rows[0];
+  r->hasDef = r->def.skip = 1;
+  strcpy(r->def.type, "tv");
+  ItemList *l = calloc(1, sizeof *l);
+  cards(l, 20, "ch");
+  l->total = 100;
+  on_catalog(l, 0, tok(b, 0));
+  assert(r->more && r->skipAt == 20);
+  strcpy(r->items.items[1].type, "tv");
+  r->col = 1;
+  assert(board_key(b, K_PLAY) && tuned == 1);
+  r->paging = 1;
+  l = calloc(1, sizeof *l);
+  cards(l, 3, "ch");
+  strcpy(l->items[0].id, "ch20");
+  strcpy(l->items[1].id, "ch21");
+  on_page(l, 1, tok(b, 0));
+  assert(r->items.n == 22 && !strcmp(r->items.items[20].id, "ch20"));
+  assert(r->col == 1 && r->skipAt == 23 && r->more);
+  strcpy(r->title, "Formula 1");
+  BoardChoice jump;
+  b->rowScope = scope;
+  b->built = 1;
+  assert(!board_live_shortcuts(&jump, 1));
+  SCR = SCR_DISC;
+  discBoard = B_LIVE;
+  assert(board_live_shortcuts(&jump, 1) == 1 && !strcmp(jump.title, r->title));
+  board_live_open(jump.key);
+  assert(opened == 1);
+  r->hidden = 1;
+  assert(!board_live_shortcuts(&jump, 1));
+  r->resolved = 0;
+  assert(board_live_shortcuts(&jump, 1) == 1); /* a later, unfetched sports row */
+  r->hidden = 0;
+  b->gen++;
+  board_live_open(jump.key);
+  assert(opened == 1);
+  b->rowScope++;
+  assert(!board_live_shortcuts(&jump, 1));
+  discBoard = 1;
+  SCR = SCR_HOME;
+  row_clear(r);
+}
 int main(void) {
+  live_shelf();
   Board *b = &boards[0];
   refresh(b);
   assert(spotOn(b));
@@ -172,7 +227,10 @@ int sb_pinned_defs(CatalogDef *out, int max) {
 void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) { assert(0); }
 
 /* The board also hosts other tabs. No requests to them should be made. */
-void app_go(Scr s, const void *p, int clear) { assert(0); }
+void app_go(Scr s, const void *p, int clear) {
+  assert(s == SCR_CAT && !clear && !strcmp(((const CatParams *)p)->title, "Formula 1"));
+  opened++;
+}
 void app_open_item(const Item *it) { assert(0); }
 void board_live_options(void) { assert(0); }
 int app_anime_on(void) { return 0; }

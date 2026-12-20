@@ -21,7 +21,8 @@ gcc $F $UI_FLAGS -ffunction-sections -fdata-sections $(sdl2-config --cflags) -I"
   "$ROOT/src/core/upnext.c" "$ROOT/third_party/cjson/cJSON.c" $STRIP -lz -lm -o "$O/activity" || exit 1
 python3 "$ROOT/tools/sbkeys.py" /dev/null "$O/sbkeys.h" || exit 1
 gcc $F -ffunction-sections -fdata-sections -I"$O" $(sdl2-config --cflags) -I"$sdl_include" "$HERE/session_test.c" \
-  "$ROOT/src/core/nuvio.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/store.c" "$ROOT/third_party/cjson/cJSON.c" \
+  "$ROOT/src/core/nuvio.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/store.c" \
+  "$ROOT/src/core/movieguests.c" "$ROOT/src/core/prof.c" "$ROOT/src/core/stprof.c" "$ROOT/src/core/tonight.c" "$ROOT/third_party/cjson/cJSON.c" \
   $STRIP -lm -lpthread -o "$O/session" || exit 1
 # leak checking exists on Linux only (macOS AddressSanitizer aborts when asked for it)
 LEAKS=0; [ "$(uname -s)" = Linux ] && LEAKS=1

@@ -46,6 +46,8 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 - **[0.6.4](releases/0.6.4.md)** automatically selects playable Atmos in your language, adds a Dolby Vision 8.1 retry and improves recovery on converted streams. Muted previews use video-only clips on LG, and playback diagnostics show converter throughput.
 - **[0.6.5](releases/0.6.5.md)** opens the LG keyboard directly from Search, keeps the selected poster in place as results arrive and clears the controls from a paused picture.
 
+- **[0.7.0](releases/0.7.0.md)** adds a Live TV guide, shared movie picks, TV Mix, alternate episode orders and release group preferences.
+
 ## Next C6 playback test
 
 1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.

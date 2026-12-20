@@ -1,28 +1,68 @@
 {
-  "version": "0.6.5",
+  "version": "0.7.0",
   "items": [
     {
       "icon": "nav_search",
-      "title": "Open the LG keyboard in one step",
-      "text": "Choose Search or press Green while browsing. If the keyboard closes as it opens, Noir tries once more. Back keeps your text and Yellow switches to Noir’s keys."
+      "title": "See more of each title",
+      "text": "Long names in Search now wrap onto two lines. Look for the brighter highlight as you move between posters, menus and playback controls."
     },
     {
-      "icon": "g_dpad",
-      "title": "Keep your place in Search",
-      "text": "Submit a search to select the first result when it arrives. Your selection stays on that title as more addons reply."
+      "icon": "g_spark",
+      "title": "Find a movie that fits your evening",
+      "text": "Open Pick for tonight in My List. Choose a finish time and genre, then pick an unwatched movie. Select Pick another for a different suggestion."
+    },
+    {
+      "icon": "wn_people",
+      "title": "Choose a film together",
+      "text": "Turn on Share my genres in each profile that wants to join. In Pick for tonight, use Watch with to find a movie that suits everyone."
+    },
+    {
+      "icon": "g_stack",
+      "title": "Build a TV Mix",
+      "text": "Combine saved shows and anime in My List. Play unwatched episodes in order for one show and shuffle familiar episodes from another."
+    },
+    {
+      "icon": "lib_calendar",
+      "title": "Change the episode order",
+      "text": "Open Episode order on a series page. Choose air date or another available order, such as DVD. Next episode follows your choice."
     },
     {
       "icon": "wn_av",
-      "title": "See the whole paused picture",
-      "text": "After eight seconds, the controls and dimming fade away. The video stays paused. Episode checkmarks update when you return to the series."
+      "title": "See what’s on now and next",
+      "text": "Press Yellow on a Live TV row to jump to a sport or channel list. Blue opens the current row. Programme times follow your TV clock."
     },
     {
       "icon": "p_src",
-      "title": "Keep the best pick in view",
-      "text": "With Preserve addon order on, Best for this TV appears above the original list in All. Your addons keep their order."
+      "title": "Remember release groups",
+      "text": "Set a group to Preferred or Avoided to break ties between similar files. Best no longer favours a particular cut by default. Blue still finds editions."
     }
   ],
   "releases": [
+    {
+      "version": "0.6.5",
+      "items": [
+        {
+          "icon": "nav_search",
+          "title": "Open the LG keyboard in one step",
+          "text": "Choose Search or press Green while browsing. If the keyboard closes as it opens, Noir tries once more. Back keeps your text and Yellow switches to Noir’s keys."
+        },
+        {
+          "icon": "g_dpad",
+          "title": "Keep your place in Search",
+          "text": "Submit a search to select the first result when it arrives. Your selection stays on that title as more addons reply."
+        },
+        {
+          "icon": "wn_av",
+          "title": "See the whole paused picture",
+          "text": "After eight seconds, the controls and dimming fade away. The video stays paused. Episode checkmarks update when you return to the series."
+        },
+        {
+          "icon": "p_src",
+          "title": "Keep the best pick in view",
+          "text": "With Preserve addon order on, Best for this TV appears above the original list in All. Your addons keep their order."
+        }
+      ]
+    },
     {
       "version": "0.6.4",
       "items": [

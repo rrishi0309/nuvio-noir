@@ -12,11 +12,13 @@ static int fail_alloc, free_mb = 512;
 int plat_mem_free_mb(void) {
   return free_mb;
 }
-static int reads, delay_read;
+static int reads, delay_read, short_read;
 static volatile int *cancel;
 int net_range_get(NetRange *r, const char *path, long long at, long n, unsigned char **out, long *got, long long *total,
                   int *status, int timeout) {
   __atomic_add_fetch(&reads, 1, __ATOMIC_RELAXED);
+  if (short_read && n > 16)
+    n = 16;
   if (delay_read && at == 0)
     usleep(350000);
   if (cancel) {
@@ -142,6 +144,13 @@ static void read_ahead(void) {
     assert(pwrite(fd, &i, 1, i * RP_MIB) == 1);
   r->size = lseek(fd, 0, SEEK_END);
   close(fd);
+  /* A short 206 can stop before the demuxer's requested offset on a small forward seek. */
+  unsigned char sample;
+  short_read = 1;
+  assert(rd_read(r, RP_MIB - 80, &sample, 1) == 1 && sample == 0);
+  assert(rd_read(r, RP_MIB, &sample, 1) == 1 && sample == 1);
+  assert(reads == 3 && !r->interrupted && !r->inputError && !r->pf);
+  short_read = reads = r->contig = r->len = 0;
   /* A probe that straddles both the old and new ring boundaries. */
   r->start = 16 * RP_MIB - 1;
   unsigned char probe[] = { 17, 18 }, copy[2];

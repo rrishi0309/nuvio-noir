@@ -1,5 +1,8 @@
 /* Drive the production account code against an in-memory transport. */
 #include "core/net.h"
+#include "core/json.h"
+#include "core/movieguests.h"
+#include "core/stprof.h"
 #include "core/nuvio.h"
 #include "core/nuvio_merge.h"
 #include "core/store.h"
@@ -38,6 +41,11 @@ int plat_random(void *buffer, int n) {
   return random_ok;
 }
 void lib_invalidate(void) {}
+int sb_signed_in(void) { return acct_is_nuvio() ? nv_signed_in() : sb_auth_key() != NULL; }
+static cJSON *movie_cache;
+cJSON *sb_meta_cached(const char *type, const char *id) {
+  return !strcmp(type, "movie") ? cJSON_GetObjectItemCaseSensitive(movie_cache, id) : NULL;
+}
 unsigned lib_version(void) { return 0; }
 cJSON *lib_all(void) { return store_branch("lib", 0); }
 void recs_account_changed(void) {}
@@ -158,20 +166,129 @@ static unsigned addon_pull(int profile, int expectCreds) {
   reply(req + expectCreds + 1, 200, "[{\"enabled\":false}]");
   return req;
 }
+static void guest_library(void) {
+  assert(store_set_node("lib", cJSON_Parse(
+      "{\"movie1\":{\"_id\":\"movie1\",\"type\":\"movie\",\"removed\":false,\"genres\":[\"Comedy\",\"Comedy\",\"private\"]},"
+      "\"movie2\":{\"_id\":\"movie2\",\"type\":\"movie\",\"removed\":false,\"genres\":[\"Drama\",\"Science Fiction\"]},"
+      "\"movie3\":{\"_id\":\"movie3\",\"type\":\"movie\",\"removed\":false,\"genres\":[\"Drama\"]},"
+      "\"movie4\":{\"_id\":\"movie4\",\"type\":\"movie\",\"removed\":true,\"genres\":[\"Horror\"]}}")));
+}
+static void local_guests(void) {
+  MovieGuest g;
+  store_set("authKey", "local-test");
+  assert(sp_add("Guest", "Host") == 2);
+  guest_library();
+  assert(cJSON_AddItemToObject(lib_all(), "watched", cJSON_Parse(
+      "{\"_id\":\"watched\",\"type\":\"movie\",\"removed\":false,\"state\":{\"timesWatched\":1}}")));
+  movie_cache = cJSON_Parse("{\"watched\":{\"genres\":[\"Mystery\"]}}");
+  assert(movie_cache);
+  assert(!movie_sharing() && movie_can_share() && !movie_guests(&g, 1));
+  unsigned req = count;
+  assert(movie_share(1) && movie_sharing() && !movie_guests(&g, 1));
+  sp_select(2);
+  int ok = -1;
+  movie_confirm_guests(done, &ok);
+  assert(ok == 1 && count == req);
+  assert(!movie_sharing() && movie_guests(&g, 1) == 1 && g.n == 4 && !strcmp(g.name, "Host"));
+  assert(!strcmp(g.genres[0], "Drama") && !strcmp(g.genres[2], "Mystery") && !strcmp(g.genres[3], "Sci-Fi"));
+  cJSON_Delete(movie_cache);
+  movie_cache = NULL;
+  sp_select(1);
+  assert(movie_share(0) && !movie_sharing());
+  sp_select(2);
+  assert(!movie_guests(&g, 1));
+  guest_library();
+  assert(movie_share(1));
+  sp_pin_set(2, "1234");
+  assert(!movie_can_share() && !movie_sharing() && !movie_share(1));
+  sp_select(1);
+  assert(!movie_guests(&g, 1));
+  sp_pin_set(2, "");
+  assert(!movie_guests(&g, 1));
+  sp_forget();
+  store_remove("authKey");
+  store_remove("lib");
+}
+
+static void assert_persisted_revocation(void) {
+  char path[1400], contents[8192];
+  snprintf(path, sizeof path, "%s/state.json", store_data_dir());
+  FILE *file = fopen(path, "r");
+  assert(file);
+  size_t n = fread(contents, 1, sizeof contents, file);
+  assert(feof(file));
+  fclose(file);
+  cJSON *saved = cJSON_ParseWithLength(contents, n);
+  assert(saved);
+  const cJSON *row = cJSON_GetArrayItem(js_arr(saved, "nvProfiles"), 0);
+  assert(js_num(row, "i", 0) == 1 && js_bool(row, "pin", 0) && !js_arr(row, "movieGenres"));
+  cJSON_Delete(saved);
+}
+
 static void profile_credentials(void) {
+  local_guests();
   save_kept_profiles();
   store_set("nvHasTmdb", "1"); /* stale global hint from an older version */
+  store_set("nvAvAt", "4102444800");
+  assert(store_set_node("nvAvCat", cJSON_CreateObject()));
   unsigned req = count;
   nv_pull_profiles(NULL, NULL);
   reply(req, 200, "[]");
   reply(req + 1, 200, "[{\"profile_index\":1},{\"profile_index\":2}]");
   assert(!nv_has_tmdb_key());
+  MovieGuest guest;
+  guest_library();
+  assert(movie_share(1) && movie_sharing());
+  nv_profile_select(2);
+  assert(movie_guests(&guest, 1) == 1 && guest.id == 1 && guest.n == 3);
+  const char *rows = "[{\"profile_index\":1},{\"profile_index\":2}]";
+  int ok = -1;
+  req = count;
+  nv_pull_profiles(NULL, NULL);
+  assert(!movie_guests(&guest, 1));
+  reply(req, 200, "[]");
+  int abandoned = -1;
+  movie_confirm_guests(done, &abandoned);
+  movie_confirm_guests(done, &ok);
+  assert(count == req + 2 && ok == -1 && abandoned == 0);
+  reply(req + 1, 200, rows);
+  assert(count == req + 4 && ok == -1 && !movie_guests(&guest, 1));
+  assert(strstr(requests[req + 2].url, "sync_pull_profile_locks"));
+  reply(req + 3, 200, rows);
+  assert(ok == -1 && !movie_guests(&guest, 1));
+  reply(req + 2, 200, "[]");
+  assert(ok == 1 && movie_guests(&guest, 1) == 1);
+
+  req = count;
+  ok = -1;
+  movie_confirm_guests(done, &ok);
+  reply(req, 503, "[]");
+  reply(req + 1, 200, rows);
+  assert(ok == 0 && !movie_guests(&guest, 1) && nv_profile_can_open(2));
+
+  req = count;
+  ok = -1;
+  movie_confirm_guests(done, &ok);
+  reply(req, 200, "[{\"profile_index\":1,\"pin_enabled\":true}]");
+  assert(ok == -1 && !nv_profile_can_open(1));
+  assert_persisted_revocation();
+  reply(req + 1, 503, "[]");
+  assert(ok == 0 && !movie_guests(&guest, 1) && nv_profile_can_open(2));
+  req = count;
+  movie_confirm_guests(done, &ok);
+  reply(req, 200, "[]");
+  reply(req + 1, 200, rows);
+  assert(ok == 1 && !movie_guests(&guest, 1));
+  nv_profile_select(1);
   reply(addon_pull(1, 1), 200, credential);
   assert(nv_has_tmdb_key() && imported && !store_get("nvHasTmdb", NULL));
   addon_pull(1, 0);
   store_set("nvTmdbValidated", "profile-one");
   store_set_node("seriesTrackPrefs", cJSON_Parse("[{\"key\":\"series:tt1\",\"audio\":\"jpn\"}]"));
   store_set("rememberSeriesTracks", "false");
+  store_set("releaseGroups", "+studio");
+  store_set_node("tvMix", cJSON_Parse("[{}]"));
+  store_set_node("episodeOrders", cJSON_Parse("{\"tt1\":\"air\"}"));
   store_set("episodeGuide", "fixture");
   store_set("sceneMarks", "my scenes");
   store_set("homeRows", "my home");
@@ -182,6 +299,7 @@ static void profile_credentials(void) {
   nv_use_tmdb_key();
   nv_profile_select(2);
   assert(!store_node("seriesTrackPrefs") && !store_node("rememberSeriesTracks"));
+  assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
   assert(!store_node("savedCollections") && !store_node("remoteGreen"));
   assert(!store_node("episodeGuide") && !store_node("sceneMarks") && !store_node("homeRows") && !store_node("liveRows"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvTmdbValidated", NULL));
@@ -204,6 +322,8 @@ static void profile_credentials(void) {
   assert(!strcmp(store_get("nvTmdbValidated", ""), "profile-one") && !imported);
   assert(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1);
   assert(!strcmp(store_get("rememberSeriesTracks", ""), "false"));
+  assert(cJSON_IsObject(store_node("episodeOrders")) && cJSON_IsArray(store_node("tvMix")));
+  assert(!strcmp(store_get("releaseGroups", ""), "+studio"));
   assert(!strcmp(store_get("episodeGuide", ""), "fixture") && !strcmp(store_get("sceneMarks", ""), "my scenes"));
   assert(!strcmp(store_get("savedCollections", ""), "my collections") && !strcmp(store_get("remoteGreen", ""), "sleep"));
   assert(!strcmp(store_get("homeRows", ""), "my home") && !strcmp(store_get("liveRows", ""), "my channels"));
@@ -211,7 +331,10 @@ static void profile_credentials(void) {
   assert(imported);
   acct_begin_add();
   assert(!acct_is_nuvio() && !imported && !nv_has_tmdb_key() && !store_get("nvTmdbValidated", NULL));
+  assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
   assert(acct_restore_kept() && !imported);
+  assert(cJSON_IsObject(store_node("episodeOrders")) && cJSON_IsArray(store_node("tvMix")));
+  assert(!strcmp(store_get("releaseGroups", ""), "+studio"));
   req = count;
   nv_pull_profiles(NULL, NULL);
   reply(req, 200, "[]");
@@ -222,6 +345,7 @@ static void profile_credentials(void) {
   nv_use_tmdb_key();
   nv_logout();
   reply(req, 200, credential);
+  assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvHasTmdb", NULL) && !store_get("nvTmdbValidated", NULL));
 }
 static void profile_locks(void) {

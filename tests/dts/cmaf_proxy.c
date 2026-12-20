@@ -1,4 +1,4 @@
-/* Drive the real loopback proxy with a local file in place of the range reader. */
+/* Drive the loopback proxy with a local file or the production range reader. */
 #include "core/hproxy.h"
 #include "core/net.h"
 #include <stdio.h>
@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#ifndef SBD_TEST_HTTP
 NetRange *net_range_new(void) {
   return malloc(1);
 }
@@ -70,6 +71,10 @@ int net_pipe_sync(const char *u, const char *h, const char *range, int head, Net
   (void)sec;
   return -1;
 }
+#else
+const char *plat_device_name(void) { return "fixture"; }
+const char *update_current(void) { return "test"; }
+#endif
 int plat_mem_free_mb(void) {
   return -1;
 }
@@ -105,6 +110,8 @@ int main(int argc, char **argv) {
       flags = HC_KEEP_DV81;
     else if (!strcmp(argv[i], "ts-base"))
       flags = 0;
+    else if (!strcmp(argv[i], "ts-copy"))
+      flags = HC_COPYAUDIO;
     else
       return 2;
   }

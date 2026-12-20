@@ -11,6 +11,7 @@
 
 static const char *const KEYS[] = { "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
+  "episodeOrders", "releaseGroups", "tvMix",
   "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
   "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder",
                                     "recsLang1", "recsLang2", "recsLang3",     "recsLang4",       "recsLang5",
@@ -178,6 +179,8 @@ int sp_rename(int id, const char *name) {
   cJSON_ArrayForEach(p, list())
     if ((int)js_num(p, "i", 0) != id && !strcasecmp(js_str(p, "name", ""), name))
       return 0;
+  if (strcmp(name, js_str(r, "name", "")))
+    cJSON_DeleteItemFromObjectCaseSensitive(r, "movieGenres");
   cJSON_DeleteItemFromObjectCaseSensitive(r, "name");
   cJSON_AddStringToObject(r, "name", name);
   store_set_node("spProfiles", (cJSON *)list());
@@ -199,17 +202,26 @@ int sp_pin_check(int id, const char *pin) {
   pin_hash(id, pin ? pin : "", c, sizeof c);
   return !strcmp(h, c);
 }
-void sp_pin_set(int id, const char *pin) {
+int sp_pin_set(int id, const char *pin) {
   cJSON *r = find_row(id);
   if (!r)
-    return;
-  cJSON_DeleteItemFromObjectCaseSensitive(r, "pin");
+    return 0;
   if (pin && *pin) {
     char c[24];
     pin_hash(id, pin, c, sizeof c);
-    cJSON_AddStringToObject(r, "pin", c);
-  }
+    cJSON *old = cJSON_GetObjectItemCaseSensitive(r, "pin"), *value = cJSON_CreateString(c);
+    if (!value || !(old ? cJSON_ReplaceItemInObjectCaseSensitive(r, "pin", value)
+                       : cJSON_AddItemToObject(r, "pin", value))) {
+      cJSON_Delete(value);
+      return 0;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(r, "movieGenres");
+  } else
+    cJSON_DeleteItemFromObjectCaseSensitive(r, "pin");
   store_set_node("spProfiles", (cJSON *)list());
+  int saved = store_flush();
+  int retired = store_forget_copies(); /* queue cleanup even if the primary write failed */
+  return saved && retired;
 }
 void sp_forget(void) {
   store_scope_forget("sp-");

@@ -46,7 +46,7 @@ enum { R_PLAIN, R_RESUME, R_BEST };
 enum { SORT_QUALITY, SORT_LARGE, SORT_SMALL, SORT_NEW, SORT_ADDON, SORT_COUNT };
 static const char *const orderNames[] = { "Quality", "Largest first", "Smallest first", "Newest first", "Addon order" };
 enum { CTRL_SORT, CTRL_EDITION, CTRL_FORMAT, CTRL_REFRESH, CTRL_COUNT };
-enum { QUICK_4K, QUICK_HD, QUICK_CACHED, QUICK_LANG, QUICK_HEALTH, QUICK_COUNT };
+enum { QUICK_4K, QUICK_HD, QUICK_CACHED, QUICK_LANG, QUICK_HEALTH, QUICK_RESET, QUICK_GROUPS, QUICK_COUNT };
 enum { Q_4K = 1, Q_HD = 2, Q_CACHED = 4, Q_LANG = 8 };
 /* 3 combines the two playback candidates. 4 searches the original file. */
 enum { FILTER_DV = 1, FILTER_ATMOS = 2, FILTER_FILE_ATMOS = 4, FORMAT_COUNT };
@@ -94,6 +94,10 @@ static struct {
   int ng, per, extra; /* streams kept per addon, plus one for the first extra addons */
   unsigned tok, request, scope, resumeVer; /* resumeVer: sb_resume_version() when the Resume row was read */
   int loading, providers, health, original;
+  BestGroups groupPrefs;
+  int groupEditor, groupFocus, groupN, groupFirst, groupError;
+  unsigned groupScope;
+  char groupRows[STREAMS_MAX_KEPT + BEST_GROUP_MAX + 1][BEST_GROUP_LEN];
   StreamAddon provider[ADDONS_MAX];
   AddonReply replies[ADDONS_MAX];
   double t;
@@ -123,7 +127,7 @@ static struct {
   const Stream *seen[MAXITEMS];
   int nseen;
   char setup[240], bestName[256], resumeName[256];
-  int bestShown;
+  int bestShown, rowChosen;
   /* the tabs: the focus highlight and the current tab's underline glide from tab to tab (in the row's own x) */
   FPill chipPill;
   QT ulX, ulW;
@@ -283,15 +287,24 @@ static void group_quality(int n, double *arrived) {
 }
 static unsigned char filter_formats(const Stream *s, const StreamFormat *fmt, const FmtFactsInput *in);
 static void rebuild_rows(void) {
+  BestOrder order;
+  best_order_load(&order);
+  if (!strcmp(S.type, "tv"))
+    order.groups.n = 0;
+  S.groupPrefs = order.groups;
   const Stream *sel = S.idx < S.n ? S.items[S.idx] : NULL;
   int selKind = S.idx < S.n ? S.kind[S.idx] : 0;
+  int followBest = S.idx == 0 && selKind == R_BEST && !S.rowChosen && !S.holding && !S.info;
   if (S.fixOn) { /* the rows were taken again: the focused one by who it is, not where it was */
     S.fixOn = 0;
     if (selKind != R_RESUME && S.fixG >= 0) {
       sel = NULL;
-      for (int j = 0; S.fixG >= 0 && S.fixG < S.ng && j < S.groups[S.fixG].n; j++)
+      for (int j = 0; S.fixG < S.ng && j < S.groups[S.fixG].n; j++)
         if (S.groups[S.fixG].iord[j] == S.fixOrd)
           sel = &S.groups[S.fixG].items[j];
+      for (int j = 0; !sel && S.fixG < S.ng && j < S.groups[S.fixG].nsrc; j++)
+        if (S.groups[S.fixG].sord[j] == S.fixOrd)
+          sel = &S.groups[S.fixG].src[j];
     }
   }
   double now = app_now();
@@ -310,7 +323,7 @@ static void rebuild_rows(void) {
     playback = playback_setup(picker_setup(best_runtime(sb_meta_cached(S.type, S.id))));
   const Stream *releases[STREAMS_MAX_KEPT + 1];
   int nr = 0;
-  const Stream *keep = selKind != R_RESUME ? sel : NULL;
+  const Stream *keep = !followBest && selKind != R_RESUME ? sel : NULL;
   for (int g = 0; g < S.ng; g++) {
     offset[g] = nr;
     for (int i = 0; i < S.groups[g].n; i++) {
@@ -401,6 +414,10 @@ static void rebuild_rows(void) {
   if (S.format != FILTER_FILE_ATMOS && (!fileOnly || (S.edition && !(fileOnlyEditions & edition_bit(S.edition)))))
     S.formats &= ~(1u << FILTER_FILE_ATMOS);
   S.options = S.quick | (S.providers ? 1u << QUICK_HEALTH : 0);
+  if (strcmp(S.type, "tv"))
+    S.options |= 1u << QUICK_GROUPS;
+  if (S.quick || S.edition || S.format || S.filter >= 0)
+    S.options |= 1u << QUICK_RESET;
   if ((S.control == CTRL_EDITION && !S.editions) || (S.control == CTRL_FORMAT && !S.formats))
     S.control = CTRL_SORT;
   for (int g = 0; g < S.ng; g++) {
@@ -514,8 +531,8 @@ static void rebuild_rows(void) {
      size, date and filtered views still show only the requested results. */
   int original = S.original && S.sort == SORT_ADDON;
   if (S.filter < 0 && n && !S.edition && !S.format && !S.quick && (!S.sort || original)) {
-    /* every stream that came, not only the rows shown: each addon's own best, then the best of those (the same
-       pick: the overall best is also the best of its addon, and the order stays the addons' order) */
+    /* Consider every retained stream, including streams outside the visible page.
+       The normal ranking can reuse each addon's cached winner. */
     const Stream *list[MAXG];
     int provider[MAXG];
     int m = 0, dur = best_dur(sb_meta_cached(S.type, S.id), S.type);
@@ -530,6 +547,35 @@ static void rebuild_rows(void) {
       Group *G = &S.groups[g];
       if (G->resume || !G->n)
         continue;
+      if (order.groups.n) {
+        /* Fold the previous winner into each comparison so a group tie
+           is resolved against the same baseline across providers. Include
+           retained files outside the provider's display quota without
+           changing the order or the size of its tab. */
+        const Stream *one[SRC_MAX + 1];
+        int k = 0;
+        if (m)
+          one[k++] = list[0];
+        for (int i = 0; i < G->n; i++)
+          if (!duplicate[offset[g] + i])
+            one[k++] = &G->items[i];
+        for (int i = 0; G->nsrc > G->n && i < G->nsrc; i++) {
+          if (G->tier[i] == BEST_TIER_HIDDEN)
+            continue;
+          int j = 0;
+          while (j < G->n && G->iord[j] != G->sord[i])
+            j++;
+          if (j == G->n)
+            one[k++] = &G->src[i];
+        }
+        const Stream *winner = best_pick_for_setup_order(one, k, &in, &S.langs, &order);
+        if (winner && (!m || winner != list[0])) {
+          provider[0] = g;
+          list[0] = winner;
+          m = 1;
+        }
+        continue;
+      }
       if (!G->bestOk || G->bestDur != dur || G->bestMbps != mbps || G->bestCapsOn != (cp != NULL) ||
           G->bestPass != in.pass ||
           memcmp(&G->bestCaps, &caps, sizeof caps)) {
@@ -537,7 +583,7 @@ static void rebuild_rows(void) {
         int k = 0;
         for (int i = 0; i < G->n && k < 40; i++)
           one[k++] = &G->items[i];
-        G->best = best_pick_for_setup(one, k, &in, &S.langs);
+        G->best = best_pick_for_setup_order(one, k, &in, &S.langs, &order);
         G->bestPass = in.pass;
         G->bestOk = 1, G->bestDur = dur, G->bestMbps = mbps, G->bestCapsOn = cp != NULL, G->bestCaps = caps;
       }
@@ -548,14 +594,14 @@ static void rebuild_rows(void) {
         for (int i = 0; i < G->n; i++)
           if (!duplicate[offset[g] + i])
             one[k++] = &G->items[i];
-        pick = best_pick_for_setup(one, k, &in, &S.langs);
+        pick = best_pick_for_setup_order(one, k, &in, &S.langs, &order);
       }
       if (pick) {
         provider[m] = g;
         list[m++] = pick;
       }
     }
-    const Stream *b = best_pick_for_setup(list, m, &in, &S.langs);
+    const Stream *b = best_pick_for_setup_order(list, m, &in, &S.langs, &order);
     if (b && !(S.playing && S.groups[0].n && same_route(b, &S.groups[0].items[0]))) {
       int at = S.playing && S.kind[0] == R_RESUME ? 1 : 0;
       memmove(S.items + at + 1, S.items + at, (n - at) * sizeof *S.items);
@@ -612,7 +658,9 @@ static void rebuild_rows(void) {
   for (int i = 0; i < n && S.nseen < MAXITEMS; i++)
     S.seen[S.nseen++] = S.items[i];
   int k = -1;
-  if (sel)
+  /* Before the first navigation, keep the recommendation in view. Later
+     replies must not take someone from the top to the old winner's new row. */
+  if (sel && !followBest)
     for (int i = 0; i < S.n; i++)
       if (S.items[i] == sel) {
         k = i; /* Follow the file if the recommendation changes. */
@@ -661,6 +709,13 @@ static void focus_save(void) {
     if (&S.groups[g].items[j] == S.items[S.idx]) { /* (compared, never read: the rows may be gone) */
       S.fixG = g;
       S.fixOrd = S.groups[g].iord[j];
+      return;
+    }
+  for (int j = 0; j < S.groups[g].nsrc; j++)
+    if (&S.groups[g].src[j] == S.items[S.idx]) {
+      S.fixG = g;
+      S.fixOrd = S.groups[g].sord[j];
+      return;
     }
 }
 static int src_add(Group *g, const Stream *arr, int n) {
@@ -886,7 +941,7 @@ static void add(const Stream *arr, int n, int gIdx, const char *gName, int resum
 /* the Resume row: the saved stream, its specs laid out as the best fit's are; 0 when there is none */
 static int resume_load(Stream *r) {
   S.resumeVer = sb_resume_version();
-  if (!sb_resume_stream(S.id, S.vid, r))
+  if (!strcmp(S.type, "tv") || !sb_resume_stream(S.id, S.vid, r))
     return 0;
   snprintf(r->name, sizeof r->name, "%s", T("Resume last stream"));
   return 1;
@@ -910,7 +965,6 @@ static void on_reply(int idx, AddonReply reply, void *ud) {
     S.replies[idx] = reply;
 }
 static void on_done(int total, void *ud) {
-  (void)total;
   if ((unsigned)(uintptr_t)ud != S.tok)
     return;
   S.request = 0;
@@ -918,24 +972,49 @@ static void on_done(int total, void *ud) {
   for (int i = 0; i < S.providers; i++)
     if (!S.replies[i].state)
       S.replies[i].state = ADDON_FAILED;
-  if (S.open)
+  if (S.open) {
     rebuild();
+    int empty = 0, failed = 0, late = 0, kept = 0, dv = 0, atmos = 0, fileAtmos = 0;
+    for (int i = 0; i < S.providers; i++) {
+      const AddonReply *r = &S.replies[i];
+      empty += r->state == ADDON_EMPTY;
+      failed += r->state != ADDON_OK && r->state != ADDON_EMPTY;
+      late += r->state == ADDON_TIMEOUT;
+    }
+    for (int g = 0; g < S.ng; g++) {
+      const Group *group = &S.groups[g];
+      if (group->resume)
+        continue;
+      kept += group->n;
+      for (int i = 0; i < group->n; i++) {
+        unsigned f = group->formats[i];
+        dv += !!(f & FILTER_DV);
+        atmos += !!(f & FILTER_ATMOS);
+        fileAtmos += !!(f & FILTER_FILE_ATMOS);
+      }
+    }
+    fprintf(stderr, "[streams] kind=%s inPlayer=%d elapsed=%.0fms providers=%d empty=%d failed=%d "
+                    "timeouts=%d received=%d retained=%d displayed=%d predictedDV=%d predictedAtmos=%d fileAtmos=%d\n",
+            !strcmp(S.type, "movie") ? "movie" : !strcmp(S.type, "tv") ? "live" :
+            !strcmp(S.type, "series") ? "series" : "other", !!S.pick, (app_now() - S.t) * 1000,
+            S.providers, empty, failed, late, total, kept, S.n, dv, atmos, fileAtmos);
+  }
 }
 static int key(int k);
 static void tick(float dt);
 /* a rounded pill with an icon and a word: focused (accent) or resting (rest); w is the width it needs */
 static void draw_pill(float px, float py, float w, float h, int focused, uint32_t rest, const char *icon, const char *lb,
                       int rtl, int al) {
-  uint32_t fg = focused ? ACC_FG : WHITE_A(240);
+  uint32_t fg = focused ? NOIR_INK : WHITE_A(242);
   if (focused) {
-    gfx_rrect(px, py, w, h, h / 2, ACC | 0xff000000u);
-    gfx_ring_out(px, py, w, h, h / 2, 4, acc_a(0.34f));
+    noir_pill(px, py, w, h, h / 2, 1, 0);
   } else {
     gfx_rrect(px, py, w, h, h / 2, rest);
-    gfx_ring(px, py, w, h, h / 2, 1, WHITE_A(46));
+    gfx_rrect_v(px, py, w, h * 0.5f, h / 2, WHITE_A(16), WHITE_A(0));
+    gfx_ring(px, py, w, h, h / 2, 1, WHITE_A(44));
   }
   icon_draw(icon, rtl ? px + w - 14 - 24 : px + 14, py + 8, 24, fg);
-  text_draw(lb, rtl ? px + w - 46 : px + 46, py + (h - text_line_height(21)) / 2, 21, 600, fg, 0, 0, al);
+  text_draw(lb, rtl ? px + w - 46 : px + 46, py + (h - text_line_height(21)) / 2, 21, 650, fg, 0, 0, al);
 }
 static void draw(void);
 static int sheet_menu(void);
@@ -957,7 +1036,7 @@ void streams_show(const char *type, const char *id, const char *vid, const char 
 void streams_in_video(const char *type, const char *id, const char *vid, const char *title, const char *epLabel,
                       const Stream *playing, StreamPick pick) {
   S.pick = pick;
-  S.health = 0;
+  S.health = S.groupEditor = 0;
   S.playing = playing && playing->url[0];
   S.holding = S.info = 0;
   tween_set(&S.infoK, 0);
@@ -995,13 +1074,16 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.preferred = best_edition_mask(&order);
   /* minimised and reopened: keep the results (and the focus) instead of asking every addon again */
   unsigned scope = store_stream_scope();
-  if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
+  /* Live endpoints can rotate between programmes. Only reuse a just-opened list. */
+  int live = !strcmp(type, "tv");
+  if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < (live ? 30 : 600)) {
     if (langs_refresh())
       count_redo();
     else
       refresh_formats();
     /* Always open the player picker on the actual file, even after a filtered selection. */
     if (pick) {
+      S.rowChosen = 0;
       S.n = S.idx = S.chipIdx = S.edition = S.format = S.control = S.quick = S.fixOn = 0;
       int before = S.sort;
       S.sort = S.original ? SORT_ADDON : SORT_QUALITY;
@@ -1032,7 +1114,7 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.rev++;
   S.idx = 0;
   S.nseen = 0;
-  S.bestShown = 0;
+  S.bestShown = S.rowChosen = 0;
   S.showAll = 0;
   S.sort = S.original ? SORT_ADDON : SORT_QUALITY;
   S.quick = S.edition = S.format = S.control = 0;
@@ -1069,7 +1151,7 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
     add(S.playing ? playing : &r, 1, 0, T("Last used"), 1);
   } else
     rebuild();
-  S.request = sb_streams_sources(type, vid, -1, 0, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+  S.request = sb_streams_sources(type, vid, -1, live, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
 }
 void streams_close(int instant) {
   if (!S.open && !instant)
@@ -1080,7 +1162,7 @@ void streams_close(int instant) {
   }
   S.pick = NULL;
   S.playing = 0;
-  S.open = S.health = 0;
+  S.open = S.health = S.groupEditor = 0;
   if (app_overlay == &sheet)
     app_overlay = NULL;
   S.info = 0;
@@ -1178,7 +1260,7 @@ static void layout(void);
 static void info_open(void);
 /* a desktop's right button on the best or resume row: its details, as holding OK does */
 static int sheet_menu(void) {
-  if (!S.open || S.health || S.info || S.zone != 0 || S.idx >= S.n)
+  if (!S.open || S.health || S.groupEditor || S.info || S.zone != 0 || S.idx >= S.n)
     return 0;
   S.holding = 0;
   info_open();
@@ -1187,6 +1269,7 @@ static int sheet_menu(void) {
 static void info_open(void) {
   if (S.idx >= S.n)
     return;
+  S.rowChosen = 1;
   const Stream *s = S.items[S.idx];
   S.infoCopy = *s;
   S.infoS = &S.infoCopy;
@@ -1231,7 +1314,7 @@ static void info_close(void) {
 }
 /* an episode's list: its Watched pill by its name at the top (Up from the list or the providers) */
 static int is_ep_list(void) {
-  return S.ep[0] && strchr(S.vid, ':') != NULL;
+  return S.ep[0] && strcmp(S.type, "tv") && strchr(S.vid, ':') != NULL;
 }
 static Item ep_item(void) {
   Item it;
@@ -1333,7 +1416,7 @@ static void control_act(int which, int rev) {
     }
     S.ng = S.groups[0].items ? 1 : 0;
     S.filter = -1;
-    S.quick = S.edition = S.format = S.chipIdx = S.nseen = S.fixOn = S.bestShown = 0;
+    S.quick = S.edition = S.format = S.chipIdx = S.nseen = S.fixOn = S.bestShown = S.rowChosen = 0;
     S.loading = 1;
     S.t = app_now();
     S.tok++;
@@ -1475,13 +1558,13 @@ static void health_draw(void) {
   float w = 1200, x = (SB_W - w) / 2, left = rtl ? x + w - 56 : x + 56, right = rtl ? x + 56 : x + w - 56;
   hit_act(0, 0, SB_W, SB_H, health_close, 0, 0);
   hit_shield(x, 72, w, 936);
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(145));
-  gfx_rrect_v(x, 72, w, 936, 42, RGB(33, 42, 59), RGB(13, 18, 28));
-  gfx_ring(x, 72, w, 936, 42, 1.5f, WHITE_A(48));
-  text_draw(T("Addon health"), left, 105, 36, TEXT_DISPLAY, WHITE_A(255), -.5f, 760, al);
+  noir_scrim(0.76f);
+  noir_card_frame(NULL, x, 72, w, 936, 40);
+  text_draw(T("Addon health"), left, 105, 38, TEXT_DISPLAY, WHITE_A(255), -.6f, 760, al);
   char line[400];
   snprintf(line, sizeof line, "%s  ·  %d / %d", H.title ? T("This title") : T("This session"), H.n ? H.idx + 1 : 0, H.n);
   text_draw(line, right, 114, 23, 600, WHITE_A(202), 0, 320, end);
+  noir_divider(x + 56, 156, w - 112, 0.85f);
   if (!H.n)
     text_draw(T("No addons"), left, 200, 26, 500, WHITE_A(200), 0, 990, al);
   int first = H.idx > 2 ? H.idx - 2 : 0;
@@ -1501,35 +1584,177 @@ static void health_draw(void) {
     success_text(stats.lastSuccess > a.manifest.lastSuccess ? stats.lastSuccess : a.manifest.lastSuccess,
                  date, sizeof date);
     hit_add(x + 28, y, w - 56, 148, health_focus, health_act, i, S.rev);
-    gfx_rrect(x + 28, y, w - 56, 148, 24, focus ? acc_a(.24f) : WHITE_A(13));
-    if (focus)
-      gfx_ring(x + 28, y, w - 56, 148, 24, 2, ACC);
-    text_draw(public_name(H.addons[i].name), left, y + 13, 27, 700, WHITE_A(255), 0, 540, al);
-    text_draw(status, right, y + 14, 24, 600, reply.state >= ADDON_INVALID ? RGB(255, 163, 155) : WHITE_A(230), 0, 520, end);
+    noir_pill(x + 28, y, w - 56, 148, 24, focus, 0);
+    uint32_t pri = focus ? NOIR_INK : WHITE_A(252), sec = focus ? NOIR_INK_SUB : WHITE_A(206);
+    text_draw(public_name(H.addons[i].name), left, y + 13, 27, 700, pri, 0, 540, al);
+    text_draw(status, right, y + 14, 24, 600,
+              reply.state >= ADDON_INVALID ? (focus ? RGB(168, 28, 36) : RGB(255, 163, 155)) : sec, 0, 520, end);
     snprintf(line, sizeof line, "%s  %s", T("Last success"), date);
-    text_draw(line, left, y + 57, 22, 500, WHITE_A(210), 0, 510, al);
+    text_draw(line, left, y + 57, 22, 500, sec, 0, 510, al);
     if (a.manifest.requests)
       snprintf(line, sizeof line, "%s  %s  ·  %u/%u", T("Manifest"), manifest,
                a.manifest.succeeded, a.manifest.requests);
     else
       snprintf(line, sizeof line, "%s  %s", T("Manifest"), manifest);
-    text_draw(line, right, y + 57, 22, 500, WHITE_A(210), 0, 560, end);
+    text_draw(line, right, y + 57, 22, 500, sec, 0, 560, end);
     snprintf(line, sizeof line, "%s  ·  %s %u  ·  %s %u  ·  %s %u  ·  %s %u", T("Sources"), T("Requests"), stats.requests,
              T("Successful"), stats.succeeded, T("Empty"), stats.empty, T("Failed"), stats.requests - stats.succeeded);
-    text_draw(line, left, y + 99, 21, 500, WHITE_A(180), 0, health_retryable(i) ? 810 : 1080, al);
+    text_draw(line, left, y + 99, 21, 500, focus ? NOIR_INK_SUB : WHITE_A(178), 0, health_retryable(i) ? 810 : 1080, al);
     if (health_retryable(i))
-      text_draw(T("OK to retry"), right, y + 99, 21, 700, ACC2, 0, 250, end);
+      text_draw(T("OK to retry"), right, y + 99, 21, 700, focus ? ACC : ACC2, 0, 250, end);
   }
 }
+static void group_close(int unused, int rev) {
+  if (rev == S.rev && S.groupEditor) {
+    S.groupEditor = 0;
+    S.rev++;
+  }
+}
+static int group_current(int rev) {
+  return S.open && S.groupEditor && rev == S.rev && S.groupScope == store_scope_serial() &&
+         S.scope == store_stream_scope();
+}
+static void group_row_add(const char *id) {
+  if (S.groupN >= (int)(sizeof S.groupRows / sizeof *S.groupRows))
+    return;
+  for (int i = 0; i < S.groupN; i++)
+    if (!strcmp(id, S.groupRows[i]))
+      return;
+  snprintf(S.groupRows[S.groupN++], BEST_GROUP_LEN, "%s", id);
+}
+static void group_editor_open(void) {
+  char id[BEST_GROUP_LEN];
+  S.groupN = S.groupFocus = S.groupFirst = S.groupError = 0;
+  if (S.idx < S.n && best_release_group(S.items[S.idx], id))
+    group_row_add(id);
+  for (int i = 0; i < S.groupPrefs.n; i++)
+    group_row_add(S.groupPrefs.entries[i].id);
+  for (int g = 0; g < S.ng; g++)
+    for (int i = 0; i < S.groups[g].nsrc; i++)
+      if (best_release_group(&S.groups[g].src[i], id))
+        group_row_add(id);
+  S.groupScope = store_scope_serial();
+  S.groupEditor = 1;
+  S.rev++;
+}
+static void group_focus(int i, int rev) {
+  if (group_current(rev))
+    S.groupFocus = i;
+}
+static void group_act(int i, int rev) {
+  if (!group_current(rev) || i < 0 || i > S.groupN + 1)
+    return;
+  if (i == S.groupN + 1) {
+    group_close(0, rev);
+    return;
+  }
+  S.groupFocus = i;
+  BestGroups prefs;
+  best_groups_parse(&prefs, store_get(BEST_GROUP_KEY, ""));
+  S.groupError = 0;
+  if (i == S.groupN)
+    prefs.n = 0;
+  else {
+    const char *id = S.groupRows[i];
+    int pref = best_group_pref(&prefs, id);
+    if (!best_group_set(&prefs, id, pref == 0 ? 1 : pref == 1 ? -1 : 0)) {
+      S.groupError = 1;
+      return;
+    }
+  }
+  char saved[BEST_GROUP_PREF_CAP];
+  best_groups_format(&prefs, saved);
+  store_set(BEST_GROUP_KEY, saved);
+  rebuild();
+}
+static int group_key(int k) {
+  enum { VISIBLE = 7 };
+  if (!group_current(S.rev) || k == K_BACK || k == K_LEFT)
+    group_close(0, S.rev);
+  else if (k == K_OK)
+    group_act(S.groupFocus, S.rev);
+  else {
+    int step = k == K_UP ? -1 : k == K_DOWN ? 1 : k == K_CH_UP ? -VISIBLE : k == K_CH_DOWN ? VISIBLE : 0;
+    int next = S.groupFocus + step;
+    S.groupFocus = next < 0 ? 0 : next > S.groupN + 1 ? S.groupN + 1 : next;
+    if (S.groupFocus < S.groupFirst)
+      S.groupFirst = S.groupFocus;
+    else if (S.groupFocus >= S.groupFirst + VISIBLE && S.groupFocus < S.groupN)
+      S.groupFirst = S.groupFocus - VISIBLE + 1;
+  }
+  return 1;
+}
+static void group_button(float x, float y, float w, int i, const char *label, const char *state, int rtl) {
+  int focused = i == S.groupFocus;
+  hit_add(x, y, w, 59, group_focus, group_act, i, S.rev);
+  noir_pill(x, y, w, 59, 15, focused, 0);
+  text_draw(label, rtl ? x + w - 20 : x + 20, y + 15, 25, 650, focused ? NOIR_INK : WHITE_A(252), 0,
+            state ? w / 2 : w - 40, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  if (state)
+    text_draw(state, rtl ? x + 20 : x + w - 20, y + 16, 24, 600, focused ? NOIR_INK_SUB : WHITE_A(211), 0,
+              w / 2 - 40, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+}
+static void group_draw(void) {
+  if (!group_current(S.rev)) {
+    group_close(0, S.rev);
+    return;
+  }
+  int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+  enum { VISIBLE = 7 };
+  int rows = S.groupN < VISIBLE ? S.groupN : VISIBLE;
+  int first = S.groupFirst;
+  float w = 900, h = 309 + 67 * (rows ? rows : 1), x = (SB_W - w) / 2, y = (SB_H - h) / 2;
+  float tx = rtl ? x + w - 36 : x + 36;
+  hit_act(0, 0, SB_W, SB_H, group_close, 0, S.rev);
+  hit_shield(x, y, w, h);
+  noir_scrim(0.76f);
+  noir_card_frame(NULL, x, y, w, h, 34);
+  text_draw(T("Release groups"), tx, y + 26, 36, TEXT_DISPLAY, WHITE_A(255), 0, w - 72, al);
+  if (rows < S.groupN) {
+    char position[32];
+    snprintf(position, sizeof position, "%d–%d / %d", first + 1, first + rows, S.groupN);
+    text_draw(position, rtl ? x + 36 : x + w - 36, y + 35, 23, 600, WHITE_A(211), 0, 180,
+              rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+  }
+  text_draw(S.groupError ? T("Release group list is full.") : T("Release groups break ties between comparable sources."),
+            tx, y + 78, 24, 500, WHITE_A(211), 0, w - 72, al);
+  y += 125;
+  if (!rows)
+    text_draw(T("No release groups found."), tx, y + 17, 24, 500, WHITE_A(211), 0, w - 72, al);
+  for (int j = 0; j < rows; j++) {
+    int i = first + j, pref = best_group_pref(&S.groupPrefs, S.groupRows[i]);
+    const char *state = pref > 0 ? T("Preferred") : pref < 0 ? T("Avoided") : T("No preference");
+    group_button(x + 36, y + 67 * j, w - 72, i, S.groupRows[i], state, rtl);
+  }
+  y += 67 * (rows ? rows : 1) + 8;
+  group_button(x + 36, y, w - 72, S.groupN, T("Reset release groups"), NULL, rtl);
+  group_button(x + 36, y + 67, w - 72, S.groupN + 1, T("Done"), NULL, rtl);
+}
 static void quick_focus(int which, int rev) {
-  if (rev == S.rev && !S.health && !S.info && !S.holding && (S.options & (1u << which))) {
+  if (rev == S.rev && !S.health && !S.groupEditor && !S.info && !S.holding && (S.options & (1u << which))) {
     S.zone = 4;
     S.quickFocus = which;
   }
 }
 static void quick_act(int which, int rev) {
-  if (rev != S.rev || !S.open || S.health || S.info || S.holding || !(S.options & (1u << which)))
+  if (rev != S.rev || !S.open || S.health || S.groupEditor || S.info || S.holding || !(S.options & (1u << which)))
     return;
+  if (which == QUICK_GROUPS) {
+    if (!S.closing && S.scope == store_stream_scope())
+      group_editor_open();
+    return;
+  }
+  if (which == QUICK_RESET) {
+    if (!S.closing && S.scope == store_stream_scope()) {
+      /* Keep the selected file and sort order. No new lookup or change to language exclusions. */
+      S.quick = S.edition = S.format = S.chipIdx = 0;
+      S.filter = -1;
+      S.zone = 0;
+      qt_set(&S.chipsX, 0);
+      rebuild();
+    }
+    return;
+  }
   if (which == QUICK_HEALTH) {
     H.scope = S.scope;
     H.n = S.providers;
@@ -1548,8 +1773,12 @@ static void quick_act(int which, int rev) {
   rebuild();
 }
 static int key(int k) {
+  if (S.n && S.zone == 0 && (k == K_OK || k == K_DOWN || k == K_UP || k == K_CH_UP || k == K_CH_DOWN))
+    S.rowChosen = 1;
   if (S.health)
     return health_key(k);
+  if (S.groupEditor)
+    return group_key(k);
   if (S.zone == 4 && k != K_YELLOW && k != K_BLUE && k != K_RED && k != K_GREEN) {
     if (k == K_OK)
       quick_act(S.quickFocus, S.rev);
@@ -1602,7 +1831,7 @@ static int key(int k) {
   if (S.zone == 2) { /* the Watched pill */
     if (k == K_OK)
       ep_toggle();
-    else if (k == K_UP && !S.n && !emptyNote[0] && S.providers)
+    else if (k == K_UP && !S.n && !emptyNote[0] && (S.providers || S.groupPrefs.n))
       S.zone = 4;
     else if (k == K_DOWN) {
       S.zone = S.nchips > 1 ? 1 : 0;
@@ -1670,7 +1899,7 @@ static int key(int k) {
   } else if (k == K_UP) {
     if (S.idx > 0)
       S.idx--;
-    else if (!emptyNote[0] && (S.n || (!is_ep_list() && S.providers)))
+    else if (!emptyNote[0] && (S.n || (!is_ep_list() && (S.providers || S.groupPrefs.n))))
       S.zone = 4;
     else if (S.nchips > 1)
       S.zone = 1;
@@ -1679,7 +1908,7 @@ static int key(int k) {
     } else
       nudge_start(&S.nudge, k);
   } else if (k == K_RIGHT) {
-    if (!S.n && S.providers && !emptyNote[0])
+    if (!S.n && (S.providers || S.groupPrefs.n) && !emptyNote[0])
       S.zone = 4;
     else if (chip_cur() < S.nchips - 1)
       chip_go(chip_cur() + 1); /* the next source, without going up to the tabs (#36) */
@@ -1795,6 +2024,9 @@ static void layout(void) {
     SourceLabel *row = &S.rows[i];
     const FmtFactsInput *setup = S.playback.observed && playing_row(i) ? &playback : &in;
     source_label(row, S.items[i], setup, S.kind[i] != R_PLAIN);
+    char group[BEST_GROUP_LEN];
+    if (S.groupPrefs.n && best_release_group(S.items[i], group))
+      prepend_label(row->badges, sizeof row->badges, best_group_reason(&S.groupPrefs, group));
     if (row->fileAtmos && !row->atmos)
       prepend_label(row->caption, sizeof row->caption, T("Atmos in file"));
 #if SB_WEBOS || SB_STREAMS_TEST
@@ -1838,6 +2070,8 @@ static void tick(float dt) {
   tween_tick(&S.out, dt);
   if (S.closing && !S.out.on && S.out.v <= 0)
     S.closing = 0;
+  if (S.groupEditor && !group_current(S.rev))
+    group_close(0, S.rev);
   nudge_tick(&S.nudge, dt);
   qt_tick(&S.chipsX, dt);
   qt_tick(&S.listY, dt);
@@ -1913,6 +2147,7 @@ static void chip_act(int i, int b) {
 static void item_focus(int i, int b) {
   if (S.health || S.info || S.holding || b != S.rev || i >= S.n)
     return;
+  S.rowChosen = 1;
   if (S.zone != 0 || S.idx != i) {
     S.zone = 0;
     S.idx = i;
@@ -2116,9 +2351,10 @@ static void inspector(int rtl) {
     int n = !!values[0][0] + !!values[1][0] + !!values[2][0];
     if (n) {
       float part = w / n;
-      gfx_rrect_v(left, y, w, 126, 28, WHITE_A(30), WHITE_A(15));
-      gfx_ring(left, y, w, 126, 28, 1.2f, WHITE_A(44));
-      lglass_rim(left, y, w, 126, 28, 0, .24f, 1);
+      gfx_shadow(left, y + 12, w, 126, 28, 36, BLACK_A(120));
+      gfx_rrect_v(left, y, w, 126, 28, RGBA(22, 28, 42, 188), RGBA(11, 14, 22, 206));
+      gfx_ring(left, y, w, 126, 28, 1.2f, WHITE_A(46));
+      lglass_rim(left, y, w, 126, 28, 0, .28f, 1);
       int slot = 0;
       for (int j = 0; j < 3; j++) {
         if (!values[j][0])
@@ -2152,15 +2388,14 @@ static void inspector(int rtl) {
     const char *file = *s->filename ? s->filename : name;
     text_draw_wrapped(file, x, y, w, 3, 24, 500, WHITE_A(181), 0, al, 34);
   }
-  gfx_rect(rtl ? x - w : x, 790, w, 1, WHITE_A(50));
+  noir_divider(rtl ? x - w : x, 790, w, 0.9f);
   text_draw_wrapped(S.setup, x, 810, w, 2, 23, 500, WHITE_A(196), 0, al, 32);
   if (S.n && !S.info) {
     const char *action = playing_row(S.idx) ? T("Back") : T("Play");
-    float tx = rtl ? x - w : x;
-    float width = key_hint(tx, 920, K_OK, action, WHITE_A(232), 0);
+    float width = key_hint(x, 920, K_OK, action, WHITE_A(232), rtl);
     const char *hint = T(SB_WINDOWED ? "Right-click for details" : "Hold for details");
-    text_draw(hint, tx + width + 30, 920 - text_line_height(23) / 2, 23, 500, WHITE_A(198), 0,
-              w - width - 30, ALIGN_LEFT);
+    float tx = rtl ? x - width - 30 : x + width + 30;
+    text_draw(hint, tx, 920 - text_line_height(23) / 2, 23, 500, WHITE_A(198), 0, w - width - 30, al);
   }
 }
 static void controls(float x0, int rtl) {
@@ -2192,11 +2427,14 @@ static void controls(float x0, int rtl) {
   }
 }
 static void quick_controls(float x0, int rtl) {
-  const char *labels[] = { "4K", "1080p", T("Cached"), T("Preferred audio"), T("Addon health") };
-  const float widths[] = { 104, 144, 180, 245, LW - 721 };
+  const char *labels[] = { "4K", "1080p", T("Cached"), T("Preferred audio"), T("Addon health"), T("Clear filters"),
+                           T("Release groups") };
+  const float widths[] = { 68, 89, 104, 152, 140, 140, 183 };
+  int count = strcmp(S.type, "tv") ? QUICK_COUNT : QUICK_GROUPS;
+  const float liveWidths[] = { 83, 111, 139, 188, 194, LW - 775 };
   float pos = 0;
-  for (int i = 0; i < QUICK_COUNT; i++) {
-    float w = widths[i], x = rtl ? x0 + LW - pos - w : x0 + pos, y = 281;
+  for (int i = 0; i < count; i++) {
+    float w = (count == QUICK_COUNT ? widths : liveWidths)[i], x = rtl ? x0 + LW - pos - w : x0 + pos, y = 281;
     int focused = S.zone == 4 && S.quickFocus == i;
     int active = (S.quick & (1u << i)) != 0;
     int enabled = (S.options & (1u << i)) != 0;
@@ -2209,14 +2447,20 @@ static void quick_controls(float x0, int rtl) {
     if (active)
       gfx_circle(rtl ? x + w - 18 : x + 18, y + 25, 5, focused ? ACC_FG : ACC2);
     int px = 22;
-    while (px > 18 && text_width(labels[i], px, 600, 0) > w - 35)
+    float room = w - (active ? 34 : 16);
+    while (px > 17 && text_width(labels[i], px, 600, 0) > room)
       px--;
     text_draw(labels[i], x + w / 2 + (active ? (rtl ? -6 : 6) : 0), y + (50 - text_line_height(px)) / 2,
-              px, 600, focused ? ACC_FG : WHITE_A(enabled ? 242 : 117), 0, w - 35, ALIGN_CENTER);
+              px, 600, focused ? ACC_FG : WHITE_A(enabled ? 242 : 117), 0, room, ALIGN_CENTER);
     pos += w + 12;
   }
 }
+static void draw_picker(float sx, int rtl);
 static void draw(void) {
+  if (S.groupEditor && S.open) {
+    group_draw();
+    return;
+  }
   if (S.health && S.open) {
     health_draw();
     return;
@@ -2242,10 +2486,24 @@ static void draw(void) {
     hit_act(0, 0, SB_W, SB_H, outside_act, 0, 0);
     hit_shield(sx, 44, SW, SB_H - 88);
   }
-  gfx_shadow(sx, 54, SW, SB_H - 88, 44, 44, BLACK_A(110));
-  gfx_rrect_v(sx, 44, SW, SB_H - 88, 44, RGBA(33, 42, 59, 234), RGBA(13, 18, 28, 242));
-  gfx_ring(sx, 44, SW, SB_H - 88, 44, 1.5f, WHITE_A(48));
-  lglass_rim(sx, 44, SW, SB_H - 88, 44, 0, .36f, 1);
+  /* The details card replaces the picker. Keep its header and other rows
+     from peeking out above and below the expanded card. */
+  float detail = S.infoS ? clampf(S.infoK.v, 0, 1) : 0;
+  if (detail < 0.999f) {
+    gfx_opacity_push(1 - detail);
+    draw_picker(sx, rtl);
+    gfx_opacity_pop();
+  }
+  if (detail > 0.001f)
+    draw_info(sx + PADX, rtl);
+  gfx_offset_pop();
+  gfx_opacity_pop();
+}
+static void draw_picker(float sx, int rtl) {
+  gfx_shadow(sx, 58, SW, SB_H - 88, 42, 64, BLACK_A(155));
+  gfx_rrect_v(sx, 44, SW, SB_H - 88, 42, RGBA(22, 28, 42, 240), RGBA(10, 13, 21, 248));
+  gfx_ring(sx, 44, SW, SB_H - 88, 42, 1.5f, WHITE_A(46));
+  lglass_rim(sx, 44, SW, SB_H - 88, 42, 0, .38f, 1);
   float x0 = sx + PADX, lx = rtl ? x0 + LW : x0;
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float hw = text_draw(T("Sources"), lx, 75, 36, TEXT_DISPLAY, WHITE_A(255), -0.65f, LW - 380, al);
@@ -2270,7 +2528,7 @@ static void draw(void) {
     draw_chip_row(x0, CHIPS_Y, rtl);
   if (!emptyNote[0] && (S.n || S.zone == 3))
     controls(x0, rtl);
-  if (!emptyNote[0] && (S.n || S.providers))
+  if (!emptyNote[0] && (S.n || S.providers || S.groupPrefs.n))
     quick_controls(x0, rtl);
   /* the list */
   gfx_clip_push(x0 - 16, CLIP_Y, LW + 32, SB_H - CLIP_Y - 70);
@@ -2354,16 +2612,16 @@ a name line and two lines of words in the waiting look), fading down the list */
   }
   if (S.zone == 0 && S.n) {
     float pdy, pa = row_in(S.idx, S.idx - vis0, now, &pdy); /* the highlight comes in with its row */
-    gfx_opacity_push(pa * (1 - S.infoK.v));
+    gfx_opacity_push(pa);
     gfx_offset_push(x0 + nudge_x(&S.nudge), nudge_y(&S.nudge) + pdy);
     const FPill *p = &S.pill;
     float scale = fpill_scale(p, .97f);
     if (scale != 1)
       gfx_scale_push(scale, scale, p->x.v + p->w.v / 2, p->y.v + p->h.v / 2);
     gfx_opacity_push(p->a.v);
-    gfx_rrect_v(p->x.v, p->y.v, p->w.v, p->h.v, 18, RGB(247, 251, 255), RGB(204, 221, 246));
-    gfx_rrect_h(p->x.v, p->y.v, p->w.v, p->h.v, 18, acc_a(.05f), acc_a(.19f));
-    gfx_ring(p->x.v, p->y.v, p->w.v, p->h.v, 18, 2, WHITE_A(224));
+    gfx_shadow(p->x.v, p->y.v + 8, p->w.v, p->h.v, 18, 24, BLACK_A(120));
+    gfx_rrect_v(p->x.v, p->y.v, p->w.v, p->h.v, 18, NOIR_PEARL_TOP, NOIR_PEARL_BOT);
+    gfx_ring(p->x.v, p->y.v, p->w.v, p->h.v, 18, 1.5f, WHITE_A(250));
     gfx_opacity_pop();
     if (scale != 1)
       gfx_scale_pop();
@@ -2398,11 +2656,11 @@ a name line and two lines of words in the waiting look), fading down the list */
     float tag = tag_width(&S.rows[i]);
     if (tag) {
       float ax = rtl ? x0 + 24 + cacheW + nx : x0 + LW - 24 - cacheW - tag + nx;
-      gfx_rrect(ax, ty, tag, 33, 10, f ? RGBA(48, 71, 140, 36) : RGBA(161, 177, 255, 37));
+      gfx_rrect(ax, ty, tag, 33, 10, f ? RGBA(10, 14, 23, 32) : RGBA(161, 177, 255, 37));
       text_draw(format_tag(&S.rows[i]), ax + tag / 2, ty + (33 - text_line_height(20)) / 2, 20, 700,
-                f ? RGB(12, 24, 44) : RGB(206, 219, 255), 0, tag, ALIGN_CENTER);
+                f ? NOIR_INK : RGB(206, 219, 255), 0, tag, ALIGN_CENTER);
     }
-    uint32_t nc = f ? RGB(12, 24, 44) : WHITE_A(248);
+    uint32_t nc = f ? NOIR_INK : WHITE_A(248);
     if (cache)
       icon_draw(cache, rtl ? x0 + 24 + nx : x0 + LW - 24 - CACHE_ICO + nx, ty + (NM_LH - CACHE_ICO) / 2, CACHE_ICO, nc);
     if (ico) {
@@ -2413,13 +2671,13 @@ a name line and two lines of words in the waiting look), fading down the list */
                                LW - 48 - (ico ? ICO + 10 : 0) - cacheW - (tag ? tag + 12 : 0), 2, NM_PX, 700, nc, -0.25f, al, NM_LH);
     ty += nl * NM_LH + 5;
     if (S.rows[i].badges[0]) {
-      text_draw(S.rows[i].badges, rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? RGB(12, 24, 44) : ACC3, 0,
+      text_draw(S.rows[i].badges, rtl ? lx - 24 + nx : x0 + 24 + nx, ty, 24, 600, f ? NOIR_INK : ACC3, 0,
                 LW - 48, al);
       ty += DS_LH;
     }
     if (ds[0])
       text_draw_wrapped(ds, rtl ? lx - 24 + nx : x0 + 24 + nx, ty + (DS_LH - text_line_height(DS_PX)) / 2, LW - 48,
-                        DS_MAX, DS_PX, TEXT_READING, f ? RGB(12, 24, 44) : WHITE_A(204), 0, al, DS_LH);
+                        DS_MAX, DS_PX, TEXT_READING, f ? NOIR_INK_SUB : WHITE_A(204), 0, al, DS_LH);
     if (f) {
       float hk = S.holding ? app_hold_k(S.holdAt) : 0;
       if (hk > 0)
@@ -2432,9 +2690,5 @@ a name line and two lines of words in the waiting look), fading down the list */
   }
   gfx_offset_pop();
   gfx_clip_pop();
-  if (S.infoK.v > 0.001f && S.infoS)
-    draw_info(x0, rtl);
-  gfx_offset_pop();
-  gfx_opacity_pop();
 }
 /* movie streams minimised (opened, then closed with Left/Back): hint how to bring them back */

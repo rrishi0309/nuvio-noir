@@ -202,10 +202,10 @@ static int map_run(Scan *s, const cJSON *st, long *work) {
     while (ne && ne->child && s->vn) {
       const cJSON *se = cJSON_GetObjectItemCaseSensitive(s->vn, "season"),
                   *ep = cJSON_GetObjectItemCaseSensitive(s->vn, "episode");
-      int has = cJSON_IsNumber(se) && cJSON_IsNumber(ep);
+      int has = sb_episode_coordinates(se, ep);
       char key[48] = "";
       if (has)
-        snprintf(key, sizeof key, "%d:%d", (int)se->valuedouble, (int)ep->valuedouble);
+        snprintf(key, sizeof key, "%d:%d", se->valueint, ep->valueint);
       if (!s->mid) {
         if (!spend(work, 1))
           return 0;

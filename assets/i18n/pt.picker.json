@@ -29,7 +29,6 @@
   "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.": "Estável ignora pequenos movimentos. Só cliques muda a seleção apenas ao clicar. Com o ponteiro desligado, OK e a roda continuam a funcionar.",
   "All formats": "Todos os formatos",
   "Preferred edition": "Edição preferida",
-  "Auto (IMAX or Encore)": "Auto (IMAX ou Encore)",
   "No preference": "Sem preferência",
   "At the same resolution, prefer this edition when it plays smoothly.": "Com a mesma resolução, preferir esta edição se a reprodução for fluida.",
   "Unrated": "Sem classificação",
@@ -42,5 +41,6 @@
   "Restored": "Restaurada",
   "Open matte": "Open matte",
   "Collector’s edition": "Edição de colecionador",
-  "Anniversary edition": "Edição de aniversário"
+  "Anniversary edition": "Edição de aniversário",
+  "Clear filters": "Limpar filtros"
 }
