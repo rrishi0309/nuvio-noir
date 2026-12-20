@@ -1378,7 +1378,7 @@ static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
       c->copyFailed = 1;
       snprintf(c->err, sizeof c->err, "%s", err);
     }
-    if (r == -2)
+    if (r != 0)
       c->stats.cuts++;
     if (mp4)
       pthread_cond_broadcast(&c->runChanged);

@@ -14,6 +14,10 @@ SDL="${MACSDL:-${ORIGIN_BUILD:-$HOME/origin-build}/mac/sdl2}"
 cc -std=c11 -D_DARWIN_C_SOURCE -Isrc -I"$SDL/include" -Isrc/platform/desktop -include target.h \
   tests/dts/cmaf_proxy.c src/core/hproxy.c \
   $("$SDL/bin/sdl2-config" --static-libs) -o "$O/cmaf_proxy"
+cc -std=c11 -D_DARWIN_C_SOURCE -DSBD_TEST_HTTP -Isrc -I"$SDL/include" -Ithird_party/cjson \
+  -Isrc/platform/desktop -include target.h tests/dts/cmaf_proxy.c src/core/hproxy.c src/core/net.c \
+  src/core/url.c third_party/cjson/cJSON.c $(curl-config --cflags) $(curl-config --libs) \
+  $("$SDL/bin/sdl2-config" --static-libs) -o "$O/range_proxy"
 cc -std=c11 -D_DARWIN_C_SOURCE -Isrc -I"$SDL/include" -Isrc/platform/desktop -include target.h \
   tests/dts/proxy_stop_test.c $("$SDL/bin/sdl2-config" --static-libs) -o "$O/proxy_stop_test"
 "$O/proxy_stop_test"

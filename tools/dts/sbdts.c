@@ -1728,6 +1728,11 @@ static int fresh(SbdSrc *s, double at, char *err, int errn) {
   /* The probe queue can stand in for the same seek only on the first run. A retry needs a fresh seek. */
   int replay = s->probeReady && at == s->seg[0];
   s->probeReady = 0;
+  /* AVIO keeps the previous read error even after a successful seek. */
+  if (s->io->error < 0) {
+    s->io->error = 0;
+    s->io->eof_reached = 0;
+  }
   if (!replay) {
     q_clear(&s->probe);
     if (seek_input(s, at, err, errn) < 0)
@@ -1743,10 +1748,20 @@ static int read_one(SbdSrc *s, char *err, int errn) {
     av_packet_free(&saved);
   } else
     r = av_read_frame(s->ic, s->pk);
-  if (r == AVERROR_EXIT && !(s->ic->pb && s->ic->pb->eof_reached && !(s->stop && *s->stop)))
+  /* A failed input read sets both AVIO's error and its EOF flag. The demuxer
+     may still return a buffered packet, so check the input before using it. */
+  if (s->io->error < 0) {
+    r = s->io->error;
+    av_packet_unref(s->pk);
+    if (r == AVERROR_EXIT || (s->stop && *s->stop))
+      return -2;
+    say(err, errn, "read", r);
+    return -1;
+  }
+  if (r == AVERROR_EXIT)
     return -2;
-  if (r < 0) { /* the end (or a read that keeps failing): everything left goes out */
-    if (r != AVERROR_EOF && r != AVERROR_EXIT && !(s->ic->pb && s->ic->pb->eof_reached)) {
+  if (r < 0) { /* at the end, everything left goes out */
+    if (r != AVERROR_EOF && !s->io->eof_reached) {
       say(err, errn, "read", r);
       return -1;
     }

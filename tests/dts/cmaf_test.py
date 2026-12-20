@@ -1,6 +1,7 @@
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from threading import Event, Lock, Thread
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
@@ -25,8 +27,8 @@ def fetch(url):
 
 
 @contextlib.contextmanager
-def proxy(root, source, convert=False, variant=None, log=None):
-    args = [root / "cmaf_proxy", source] + (["dv81"] if convert else []) + ([variant] if variant else [])
+def proxy(root, source, convert=False, variant=None, log=None, binary="cmaf_proxy"):
+    args = [root / binary, source] + (["dv81"] if convert else []) + ([variant] if variant else [])
     p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
     try:
         url = p.stdout.readline().strip()
@@ -375,6 +377,93 @@ def check_audio_ahead(root):
         assert 'playlists=1 inits=1 video=1 audio=2 cuts=0 pack=none' in trace, trace
 
 
+@contextlib.contextmanager
+def range_origin(data, cutoff):
+    deny, busy = Event(), Event()
+    lock = Lock()
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            start, end = map(int, re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers["Range"]).groups())
+            end = min(end, len(data) - 1)
+            with lock:
+                blocked = deny.is_set()
+                if blocked and start >= cutoff:
+                    status = 403
+                elif busy.is_set():
+                    busy.clear()
+                    status = 503
+                else:
+                    status = 206
+                    if blocked:
+                        end = min(end, cutoff - 1)
+                requests.append((status, start))
+            self.send_response(status)
+            self.send_header("Content-Length", str(end - start + 1 if status == 206 else 0))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.end_headers()
+            if status == 206:
+                self.wfile.write(data[start:end + 1])
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/fixture.mkv", deny, busy, requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def check_range_failure(root, source):
+    # Halfway through the third two-second GOP, in byte order.
+    positions = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                         "packet=pos", "-of", "csv=p=0", source], text=True).splitlines()
+    data = source.read_bytes()
+    cutoff = int(positions[60])
+    for mode, name in (("muxed", "2.m4s"), ("ts-copy", "2.ts")):
+        with tempfile.TemporaryFile(mode="w+") as log, range_origin(data, cutoff) as (upstream, deny, busy, requests):
+            with proxy(root, upstream, variant=mode, log=log, binary="range_proxy") as url:
+                assert name in fetch(urljoin(url, "index.m3u8")).decode().splitlines()
+                segment = urlsplit(urljoin(url, name))
+                deny.set()
+                with contextlib.closing(HTTPConnection(segment.netloc, timeout=10)) as conn:
+                    conn.request("GET", segment.path)
+                    with conn.getresponse() as failed:
+                        assert failed.status == 200 and failed.chunked
+                        try:
+                            body = failed.read()
+                        except IncompleteRead:
+                            pass
+                        else:
+                            raise AssertionError(f"{mode} finalized a failed segment ({len(body)} bytes)")
+                assert sum(status == 403 and pos == cutoff for status, pos in requests) >= 2, requests
+                deny.clear()
+                busy.set()
+                recovered = fetch(segment.geturl())
+                assert any(status == 503 for status, _ in requests), requests
+                with proxy(root, source, variant=mode, log=log) as clean:
+                    assert recovered == fetch(urljoin(clean, name))
+                init = fetch(urljoin(url, "init.mp4")) if mode == "muxed" else b""
+                output = root / ("recovered.mp4" if init else "recovered.ts")
+                output.write_bytes(init + recovered)
+                count = subprocess.check_output(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                                                 "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", output],
+                                                text=True).split()
+                assert count and set(count) == {"24"}, count
+            log.seek(0)
+            trace = log.read()
+            assert "range recovered" in trace and "cuts=1" in trace, trace
+    print("Range failures cut CMAF and TS responses short. Same-segment retries matched clean responses.")
+
+
 def check_audio_ends_early(root, source):
     short_audio = root / 'short.eac3'
     fixture = root / 'short-audio.mkv'
@@ -512,6 +601,7 @@ root = Path(sys.argv[1])
 check_muted_preview(root, root / "input.mkv")
 check_audio_first(root, root / "input.mkv")
 check_audio_ahead(root)
+check_range_failure(root, root / "large-fragments.mkv")
 check_audio_ends_early(root, root / "input.mkv")
 check_audio_starts_late(root, root / "input.mkv")
 check(root, root / "input.mkv", 0, 0, seek=True, video_range="PQ", expected_rpu=[])
