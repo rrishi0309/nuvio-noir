@@ -65,6 +65,7 @@ FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang) {
 }
 
 static cJSON *fixtureAddons;
+static char releasePrefs[BEST_GROUP_PREF_CAP];
 static double now;
 static unsigned scope = 1, issued, promoted;
 static int timedOut, allowP2p;
@@ -81,9 +82,19 @@ static unsigned profileScope = 1;
 unsigned store_scope_serial(void) { return profileScope; }
 cJSON *store_node(const char *key) { return !strcmp(key, "addons") ? fixtureAddons : NULL; }
 const char *store_get(const char *key, const char *fallback) {
+  if (!strcmp(key, BEST_GROUP_KEY))
+    return releasePrefs;
   if (originalOrder && !strcmp(key, "preserveAddonOrder"))
     return "true";
   return !allowP2p && !strcmp(key, "prefStreamType") ? "debrid" : fallback;
+}
+void store_set(const char *key, const char *value) {
+  assert(!strcmp(key, BEST_GROUP_KEY));
+  snprintf(releasePrefs, sizeof releasePrefs, "%s", value);
+  BestOrder order;
+  best_order_load(&order);
+  best_groups_parse(&order.groups, releasePrefs);
+  best_set_order(&order);
 }
 cJSON *store_branch(const char *key, int array) { return NULL; }
 int store_set_node(const char *key, cJSON *node) { abort(); }
@@ -1042,6 +1053,66 @@ static void channel_links(void) {
   streams_close(1);
 }
 
+static void picker_release_groups(int livePicker) {
+  const char *files = "{\"streams\":["
+    "{\"url\":\"https://fixture.invalid/flux\",\"title\":\"Show.S01E20.1080p.WEB-DL.x265-FLUX\"},"
+    "{\"url\":\"https://fixture.invalid/playweb\",\"title\":\"Show.S01E20.1080p.WEB-DL.x265-PlayWEB\"}]}";
+  unsigned before = issued;
+  originalOrder = 1;
+  store_set(BEST_GROUP_KEY, "-stale");
+  Stream current = { .url = "https://fixture.invalid/current" };
+  if (livePicker)
+    streams_in_video("series", "test", "test:1:20", "Title", "Episode 20", &current, switched);
+  else
+    streams_show("series", "test", "test:1:21", "Title", "Episode 21");
+  unsigned last = issued;
+  finish(before + 1, 200, files);
+  for (unsigned req = before + 2; req <= last; req++)
+    finish(req, 200, "{\"streams\":[]}");
+  int pin = livePicker ? 1 : 0;
+  assert(S.kind[pin] == R_BEST && strstr(S.items[pin]->url, "/flux"));
+  assert(S.sort == SORT_ADDON && S.n == pin + 3);
+  if (livePicker)
+    assert(S.kind[0] == R_RESUME && playing_row(0));
+  key(K_UP);
+  while (S.quickFocus != QUICK_GROUPS)
+    key(K_RIGHT);
+  key(K_OK);
+  assert(S.groupEditor && S.groupN == 3);
+  int playweb = -1;
+  for (int i = 0; i < S.groupN; i++)
+    if (!strcmp(S.groupRows[i], "playweb"))
+      playweb = i;
+  assert(playweb >= 0);
+  group_focus(playweb, S.rev); /* Pointer focus and activation follow the same saved row. */
+  group_act(playweb, S.rev);
+  assert(strstr(releasePrefs, "+playweb"));
+  assert(S.kind[pin] == R_BEST && strstr(S.items[pin]->url, "/playweb"));
+  assert(strstr(S.items[pin + 1]->url, "/flux") && strstr(S.items[pin + 2]->url, "/playweb"));
+  layout();
+  assert(strstr(S.rows[pin].badges, "Preferred release group"));
+  key(K_OK);
+  assert(strstr(releasePrefs, "-playweb") && strstr(S.items[pin]->url, "/flux"));
+  key(K_BACK);
+  assert(S.open && !S.groupEditor);
+  quick_act(QUICK_HD, S.rev);
+  assert(S.quick == Q_HD);
+  quick_act(QUICK_RESET, S.rev);
+  assert(!S.quick && strstr(releasePrefs, "-playweb"));
+  quick_act(QUICK_GROUPS, S.rev);
+  int rev = S.rev;
+  profileScope++;
+  group_act(S.groupN, rev);
+  assert(strstr(releasePrefs, "-playweb"));
+  key(K_BACK);
+  quick_act(QUICK_GROUPS, S.rev);
+  group_act(S.groupN, S.rev);
+  assert(!*releasePrefs && S.open && S.groupEditor && issued == last);
+  key(K_BACK);
+  streams_close(1);
+  originalOrder = 0;
+}
+
 int main(void) {
   stream_inputs();
   fixtureAddons = cJSON_Parse("[{\"transportUrl\":\"https://fixture.invalid/manifest.json\","
@@ -1114,6 +1185,8 @@ int main(void) {
   picker_audio_language(1);
   clipped_playback_atmos();
   channel_links();
+  picker_release_groups(0);
+  picker_release_groups(1);
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
   puts("Stream joins, reuse, scope cancellation, filters, order, provider retries and addon health passed");

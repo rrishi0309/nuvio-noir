@@ -56,6 +56,9 @@ void fmtfacts_badges(const FmtFacts *f, char *out, size_t cap);
 void fmtfacts_source_badges(const FmtFacts *f, char *out, size_t cap);
 const Stream *best_pick_for_setup(const Stream *const *list, int n, const FmtFactsInput *in, const BestLangs *langs);
 
+const Stream *best_pick_for_setup_order(const Stream *const *list, int n, const FmtFactsInput *in,
+                                        const BestLangs *langs, const BestOrder *order);
+
 #ifndef SB_BEST_PURE
 FmtFactsInput fmtfacts_setup(int durMin, const char *audioLang);
 void sb_streams_warm_badges(const char *type, const char *vid, int durMin, const BestLangs *langs, char *out, size_t cap);

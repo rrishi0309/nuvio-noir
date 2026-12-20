@@ -19,6 +19,7 @@
 #include "core/fmtfacts.h"
 #include "core/prefetch.h"
 #include "core/tmdb.h"
+#include "core/eporder.h"
 #include "core/trailer.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
@@ -32,6 +33,7 @@
 #include "core/parental.h"
 #include "core/rating.h"
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -41,7 +43,7 @@
 #include "core/tvguide.h"
 
 #define EP_W 617.0f /* episode card 589 + gap */
-#define MAXBTN 10
+#define MAXBTN 11
 #define MAXSEASON 64
 #define MAXPPL 9
 #define PP_STEP 154.0f /* a face's column 140 + 14 */
@@ -86,6 +88,10 @@ static struct {
   FPill pill;
   Nudge nudge;
   Season seasons[MAXSEASON];
+  const cJSON **orderVideos; /* alternate rails borrow slices of this array */
+  char orderName[128], orderChecked[EPORDER_KEY_CAP];
+  unsigned orderRevision, orderScope;
+  int orderOpening;
   int nseasons, seasonIdx, epIdx;
   const cJSON **eps;
   int neps;
@@ -227,13 +233,16 @@ static const char *first_unwatched(void) {
     if (D.seasons[s].n == 0)
       continue;
     for (int e = 0; e < D.seasons[s].neps; e++)
-      if (!ep_watched(D.seasons[s].eps[e]))
+      if (!ep_watched(D.seasons[s].eps[e]) && *js_str(D.seasons[s].eps[e], "id", ""))
         return js_str(D.seasons[s].eps[e], "id", NULL);
   }
   return D.nseasons && D.seasons[0].neps ? js_str(D.seasons[0].eps[0], "id", NULL) : NULL;
 }
 
 /* ---- seasons / episodes ---- */
+static int episode_number(double value, int fallback) {
+  return value >= 0 && value <= INT_MAX && value == (int)value ? (int)value : fallback;
+}
 static int cmp_ep(const void *a, const void *b) {
   const cJSON *x = *(const cJSON **)a, *y = *(const cJSON **)b;
   double ex = js_num(x, "episode", js_num(x, "number", 0)), ey = js_num(y, "episode", js_num(y, "number", 0));
@@ -250,15 +259,22 @@ static void build_eps(void) {
   tween_set(&D.epsX, 0);
   tween_set(&D.epRingX, 0);
 }
-static void build_seasons(void) {
-  D.ver++;
-  for (int i = 0; i < D.nseasons; i++)
-    free(D.seasons[i].eps);
+static void free_seasons(void) {
+  if (D.orderVideos)
+    free(D.orderVideos);
+  else
+    for (int i = 0; i < D.nseasons; i++)
+      free(D.seasons[i].eps);
+  D.orderVideos = NULL;
   D.nseasons = 0;
+  D.sPending = 0;
+}
+static void build_seasons(void) {
+  free_seasons();
   const cJSON *videos = js_arr(D.meta, "videos");
   const cJSON *v;
   cJSON_ArrayForEach(v, videos) {
-    int sn = (int)js_num(v, "season", 0);
+    int sn = episode_number(js_num(v, "season", 0), 0);
     int k = -1;
     for (int i = 0; i < D.nseasons; i++)
       if (D.seasons[i].n == sn) {
@@ -294,14 +310,28 @@ static void build_seasons(void) {
   D.epIdx = 0;
   build_eps();
 }
+enum { ORDER_MAIN = -1, ORDER_OTHER = -2 };
+static void build_ordered(EpisodeOrder order) {
+  free_seasons();
+  D.orderVideos = order.videos;
+  D.seasons[D.nseasons++] = (Season){ ORDER_MAIN, order.videos, order.matched };
+  if (order.regular > order.matched)
+    D.seasons[D.nseasons++] = (Season){ ORDER_OTHER, order.videos + order.matched, order.regular - order.matched };
+  if (order.count > order.regular)
+    D.seasons[D.nseasons++] = (Season){ 0, order.videos + order.regular, order.count - order.regular };
+  D.seasonIdx = 0;
+  build_eps();
+}
 static int select_episode(const char *vid, int season, int episode, int focus) {
   /* The calendar and the title page can receive different providers' video IDs. */
   for (int s = 0; s < D.nseasons; s++) {
-    if (!vid && D.seasons[s].n != season)
+    if (!vid && !D.orderVideos && D.seasons[s].n != season)
       continue;
     for (int e = 0; e < D.seasons[s].neps; e++) {
       const cJSON *v = D.seasons[s].eps[e];
-      if (vid ? strcmp(js_str(v, "id", ""), vid) != 0 : js_num(v, "episode", js_num(v, "number", 0)) != episode)
+      if (vid ? strcmp(js_str(v, "id", ""), vid) != 0
+              : (D.orderVideos && episode_number(js_num(v, "season", 0), 0) != season) ||
+                    js_num(v, "episode", js_num(v, "number", 0)) != episode)
         continue;
       if (s != D.seasonIdx || D.eps != D.seasons[s].eps) {
         D.seasonIdx = s;
@@ -507,9 +537,10 @@ static void play_best(void) {
 }
 
 /* ---- buttons: Play (best stream on), Trailer, Similar, Library, Reviews, the watched eye ---- */
-enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_GUIDE, NB_KIND };
+enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_GUIDE, B_ORDER, NB_KIND };
 static const char *desc_text(void);
 static int desc_cut(void);
+static void show_episode_orders(void);
 static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {
   case B_PLAY: {
@@ -526,6 +557,10 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   case B_SHUFFLE:
     *icon = "shuffle";
     snprintf(out, cap, "%s", T("Shuffle episodes"));
+    break;
+  case B_ORDER:
+    *icon = "lib_sort";
+    snprintf(out, cap, "%s", T("Episode order"));
     break;
   case B_TRAILER:
     *icon = "trailer";
@@ -609,6 +644,8 @@ static void make_btns(void) {
   int episodes = is_series() ? cJSON_GetArraySize(js_arr(D.meta, "videos")) : 0;
   if (episodes > 1)
     kinds[n++] = B_SHUFFLE;
+  if (!strcmp(D.p.it.type, "series") && episodes > 1)
+    kinds[n++] = B_ORDER;
   if (episodes)
     kinds[n++] = B_GUIDE;
   if (!channel && trailer_available(D.meta, ID()))
@@ -687,9 +724,26 @@ static void show_reviews(void) {
   }
   Item it = meta_item();
   int sl[40], n = 0;
-  for (int i = 0; i < D.nseasons && n < 40; i++)
-    if (D.seasons[i].n > 0)
-      sl[n++] = D.seasons[i].n;
+  if (D.orderVideos) {
+    const cJSON *video;
+    cJSON_ArrayForEach(video, js_arr(D.meta, "videos")) {
+      int season = episode_number(js_num(video, "season", 0), 0);
+      if (!season)
+        continue;
+      int i = 0;
+      while (i < n && sl[i] < season)
+        i++;
+      if (i == 40 || (i < n && sl[i] == season))
+        continue;
+      if (n < 40)
+        n++;
+      memmove(sl + i + 1, sl + i, (size_t)(n - i - 1) * sizeof *sl);
+      sl[i] = season;
+    }
+  } else
+    for (int i = 0; i < D.nseasons && n < 40; i++)
+      if (D.seasons[i].n > 0)
+        sl[n++] = D.seasons[i].n;
   revpanel_seasons(sl, n); /* the whole series first, then each season */
   D.pageZone = 0;
   revpanel_show_page(&it);
@@ -722,6 +776,12 @@ static void btn_act(int kind) {
     }
   } else if (kind == B_SHUFFLE) {
     player_shuffle_episodes(D.p.it.type, ID(), js_arr(D.meta, "videos"));
+  } else if (kind == B_ORDER) {
+    if (revpanel_page_k() > 0) {
+      D.orderOpening = 1;
+      revpanel_page_close();
+    } else
+      show_episode_orders();
   } else if (kind == B_RESTART) {
     char vid[80];
     Stream st;
@@ -1019,7 +1079,7 @@ static struct {
   int nameN;
   float descH, namesH;
   MetaParts mp[2]; /* the meta line: without / with the translated name */
-  char sLbl[MAXSEASON][48];
+  char sLbl[MAXSEASON][128];
   float sW[MAXSEASON][2]; /* the seasons, at 600 and 700 */
   EpRec *ep;
   unsigned char *epOk;
@@ -1116,6 +1176,10 @@ static void dc_check(void) {
     char *lbl = DC.sLbl[i];
     if (D.seasons[i].n == 0)
       snprintf(lbl, sizeof DC.sLbl[i], "%s", T("Specials"));
+    else if (D.orderVideos && D.seasons[i].n == ORDER_MAIN)
+      snprintf(lbl, sizeof DC.sLbl[i], "%s", D.orderName);
+    else if (D.orderVideos && D.seasons[i].n == ORDER_OTHER)
+      snprintf(lbl, sizeof DC.sLbl[i], "%s", T("Other episodes"));
     else {
       char n[8];
       snprintf(n, sizeof n, "%d", D.seasons[i].n);
@@ -1123,6 +1187,10 @@ static void dc_check(void) {
     }
     DC.sW[i][0] = text_width(lbl, 27, 600, 0);
     DC.sW[i][1] = text_width(lbl, 27, 700, 0);
+    if (D.orderVideos && D.seasons[i].n == ORDER_MAIN) {
+      DC.sW[i][0] = fminf(560, DC.sW[i][0]);
+      DC.sW[i][1] = fminf(560, DC.sW[i][1]);
+    }
   }
   DC.desc = desc_text();
   DC.descH = desc_h_now();
@@ -1161,8 +1229,9 @@ static void ep_make(EpRec *r, int i) {
   r->unrel = unreleased(v);
   r->w = ep_watched(v);
   rel_date(v, r->rel, sizeof r->rel);
-  r->epNum = (int)js_num(v, "episode", js_num(v, "number", i + 1));
-  int season = (int)js_num(v, "season", -1);
+  int fallback = D.orderVideos ? 0 : i + 1;
+  r->epNum = episode_number(js_num(v, "episode", js_num(v, "number", fallback)), fallback);
+  int season = episode_number(js_num(v, "season", -1), -1);
   r->src[0] = 0;
   const char *th = js_str(v, "thumbnail", NULL);
   if (th && *th)
@@ -1193,7 +1262,11 @@ static void ep_make(EpRec *r, int i) {
   } /* (sentence case, on dark glass: see draw_ep) */
   r->res = !strcmp(js_str(v, "id", ""), D.resVid);
   const char *nm = js_str(v, "name", js_str(v, "title", NULL));
-  if (nm && *nm)
+  if (D.orderVideos && season >= 0 && r->epNum > 0)
+    snprintf(r->title, sizeof r->title, "S%d · E%d%s%s", season, r->epNum, nm && *nm ? " · " : "", nm ? nm : "");
+  else if (D.orderVideos && r->epNum <= 0)
+    snprintf(r->title, sizeof r->title, "%s", nm ? nm : "");
+  else if (nm && *nm)
     snprintf(r->title, sizeof r->title, "%d. %s", r->epNum, nm);
   else {
     char n[16];
@@ -1322,6 +1395,264 @@ static void paint(void) {
     tween_set(&D.pRingA, 1);
   bg_follow();
 }
+
+static const char *group_order_name(const cJSON *group) {
+  const char *name = js_str(group, "name", "");
+  return *name ? name : js_num(group, "type", 0) == 3 ? T("DVD order") : T("Alternate order");
+}
+static const char *order_name(const char *choice) {
+  if (!*choice)
+    return T("Original order");
+  if (!strcmp(choice, EPORDER_AIR))
+    return T("Air date order");
+  const cJSON *catalog, *group;
+  tmdb_episode_orders(ID(), &catalog);
+  cJSON_ArrayForEach(group, catalog)
+    if (!strcmp(js_str(group, "id", ""), choice + 1))
+      return group_order_name(group);
+  return T("Alternate order");
+}
+static void order_apply(EpisodeOrder order, const char *choice, int initial) {
+  const cJSON *selected = NULL;
+  if (!initial && D.eps && D.epIdx < D.neps && !D.sPending) {
+    const cJSON *ep = D.eps[D.epIdx];
+    const char *id = js_str(ep, "id", ""), *first = first_unwatched();
+    if (D.zone == 2 || *D.resVid || !first || strcmp(id, first))
+      selected = ep;
+  }
+  if (order.videos) {
+    snprintf(D.orderName, sizeof D.orderName, "%s", order_name(choice));
+    build_ordered(order);
+  } else
+    build_seasons();
+  if (initial)
+    return;
+  int found = 0;
+  if (selected) {
+    for (int s = 0; s < D.nseasons && !found; s++)
+      for (int e = 0; e < D.seasons[s].neps; e++)
+        if (D.seasons[s].eps[e] == selected) {
+          D.seasonIdx = s;
+          build_eps();
+          D.epIdx = e;
+          found = 1;
+          break;
+        }
+  }
+  if (!found) {
+    const char *id = first_unwatched();
+    if (id && *id)
+      select_episode(id, 0, 0, 0);
+  }
+  D.epHold = 0;
+  D.epK = 0;
+  D.epRingOn = 0;
+  D.sPillOn = 0;
+  fpill_snap(&D.sPill);
+  tween_set(&D.epsX, episode_offset());
+  tween_set(&D.epRingX, D.epIdx * EP_W);
+  make_btns();
+  paint();
+}
+static void order_refresh(int initial) {
+  const char *saved = !strcmp(D.p.it.type, "series") ? eporder_saved(ID()) : "";
+  unsigned revision = *saved == 'g' ? tmdb_episode_orders_revision() : 0;
+  unsigned scope = store_scope_serial();
+  if (!initial && !strcmp(D.orderChecked, saved) && D.orderScope == scope && D.orderRevision == revision)
+    return;
+  int pending;
+  EpisodeOrder order = eporder_resolve(ID(), js_arr(D.meta, "videos"), saved, &pending);
+  snprintf(D.orderChecked, sizeof D.orderChecked, "%s", saved);
+  D.orderScope = scope;
+  D.orderRevision = *saved == 'g' ? tmdb_episode_orders_revision() : 0;
+  if (initial || order.videos || D.orderVideos)
+    order_apply(order, saved, initial);
+}
+
+/* Use the same modal controls as the library's status picker. Choices keep stable keys while
+   the independently loaded TMDB catalog and candidate are pending. */
+#define ORDER_CHOICES 64
+#define ORDER_VISIBLE 7
+static Screen orderPicker;
+static struct {
+  unsigned pageGen, scope;
+  int n, pos, top, catalogState;
+  char choices[ORDER_CHOICES][EPORDER_KEY_CAP];
+  char labels[ORDER_CHOICES][128];
+  char pending[EPORDER_KEY_CAP];
+} OP;
+static void order_close(int a, int b) {
+  (void)a;
+  (void)b;
+  if (app_overlay == &orderPicker)
+    app_overlay = NULL;
+}
+static int order_picker_valid(void) {
+  if (app_overlay == &orderPicker && SCR == SCR_DETAIL && D.gen == OP.pageGen && store_scope_serial() == OP.scope)
+    return 1;
+  order_close(0, 0);
+  return 0;
+}
+static void order_hover(int i, int b) {
+  (void)b;
+  OP.pos = i;
+  if (OP.pos < OP.top)
+    OP.top = OP.pos;
+  if (OP.pos >= OP.top + ORDER_VISIBLE)
+    OP.top = OP.pos - ORDER_VISIBLE + 1;
+}
+static void order_page(int direction, int b) {
+  (void)b;
+  int pos = direction < 0 ? OP.top - 1 : OP.top + ORDER_VISIBLE;
+  if (pos >= 0 && pos < OP.n)
+    order_hover(pos, 0);
+}
+static void order_choose(int i, int b) {
+  (void)b;
+  if (!order_picker_valid() || i < 0 || i >= OP.n)
+    return;
+  const char *key = OP.choices[i];
+  int pending;
+  EpisodeOrder order = eporder_resolve(ID(), js_arr(D.meta, "videos"), key, &pending);
+  if (pending) {
+    snprintf(OP.pending, sizeof OP.pending, "%s", key);
+    return;
+  }
+  OP.pending[0] = 0;
+  if (*key && !order.videos) {
+    toast(T("Episode orders unavailable"), 2500, NULL);
+    return;
+  }
+  if (!eporder_save(ID(), key)) {
+    free(order.videos);
+    toast(T("Could not save episode order"), 2500, NULL);
+    return;
+  }
+  order_close(0, 0);
+  snprintf(D.orderChecked, sizeof D.orderChecked, "%s", key);
+  D.orderScope = store_scope_serial();
+  D.orderRevision = *key == 'g' ? tmdb_episode_orders_revision() : 0;
+  if (order.videos || D.orderVideos)
+    order_apply(order, key, 0);
+}
+static void order_picker_tick(float dt) {
+  (void)dt;
+  if (!order_picker_valid())
+    return;
+  const cJSON *catalog;
+  int state = tmdb_episode_orders(ID(), &catalog);
+  if (OP.catalogState != state) {
+    OP.catalogState = state;
+    OP.n = 2;
+    const char *saved = eporder_saved(ID());
+    const cJSON *entry;
+    cJSON_ArrayForEach(entry, catalog) {
+      const char *id = js_str(entry, "id", "");
+      if (OP.n >= ORDER_CHOICES)
+        break;
+      if (!tmdb_episode_group_id(id))
+        continue;
+      int duplicate = 0;
+      for (int i = 2; i < OP.n; i++)
+        duplicate |= !strcmp(OP.choices[i] + 1, id);
+      if (duplicate)
+        continue;
+      snprintf(OP.choices[OP.n], sizeof OP.choices[OP.n], "g%s", id);
+      snprintf(OP.labels[OP.n], sizeof OP.labels[OP.n], "%s", group_order_name(entry));
+      OP.n++;
+    }
+    for (int i = 0; i < OP.n; i++)
+      if (!strcmp(OP.choices[i], saved))
+        order_hover(i, 0);
+    if (OP.pos >= OP.n) {
+      OP.pos = 0;
+      OP.top = 0;
+    }
+  }
+  if (OP.pending[0]) {
+    for (int i = 2; i < OP.n; i++)
+      if (!strcmp(OP.pending, OP.choices[i])) {
+        order_choose(i, 0);
+        return;
+      }
+    if (state != TMDB_PENDING)
+      OP.pending[0] = 0;
+  }
+}
+static int order_picker_key(int k) {
+  if (!order_picker_valid())
+    return 1;
+  if (k == K_BACK)
+    order_close(0, 0);
+  else if (k == K_OK)
+    order_choose(OP.pos, 0);
+  else if (k == K_UP && OP.pos > 0)
+    order_hover(OP.pos - 1, 0);
+  else if (k == K_DOWN && OP.pos + 1 < OP.n)
+    order_hover(OP.pos + 1, 0);
+  return 1;
+}
+static void order_picker_draw(void) {
+  if (!order_picker_valid())
+    return;
+  int rtl = app_rtl(), visible = OP.n < ORDER_VISIBLE ? OP.n : ORDER_VISIBLE;
+  const char *status = "";
+  if (OP.pending[0] || OP.catalogState == TMDB_PENDING)
+    status = T("Loading episode orders…");
+  else if (OP.catalogState == TMDB_NONE || (!D.orderVideos && *eporder_saved(ID())))
+    status = T("Episode orders unavailable");
+  float w = 750, h = 104 + visible * 78 + (*status ? 46 : 0), x = (SB_W - w) / 2, y = (SB_H - h) / 2;
+  float tx = rtl ? x + w - 52 : x + 52;
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(168));
+  hit_act(0, 0, SB_W, SB_H, order_close, 0, 0);
+  gfx_rrect(x, y, w, h, 36, RGB(28, 28, 30));
+  hit_shield(x, y, w, h);
+  text_draw(T("Episode order"), tx, y + 26, 36, 600, WHITE_A(255), 0, w - 104, ALIGN_START);
+  if (OP.n > ORDER_VISIBLE) {
+    float px = rtl ? x + 36 : x + w - 140;
+    for (int i = 0; i < 2; i++) {
+      int dir = i ? 1 : -1, enabled = i ? OP.top + visible < OP.n : OP.top > 0;
+      float bx = px + i * 52;
+      gfx_rrect(bx, y + 23, 48, 42, 21, WHITE_A(enabled ? 35 : 12));
+      text_draw(i ? "▾" : "▴", bx + 24, y + 28, 27, 500, WHITE_A(enabled ? 245 : 80), 0, 0, ALIGN_CENTER);
+      if (enabled)
+        hit_act(bx, y + 23, 48, 42, order_page, dir, 0);
+    }
+  }
+  const char *saved = eporder_saved(ID());
+  for (int i = OP.top; i < OP.n && i < OP.top + visible; i++) {
+    float top = y + 82 + (i - OP.top) * 78;
+    int focus = i == OP.pos;
+    uint32_t ink = focus ? RGB(20, 20, 20) : WHITE_A(240);
+    if (focus)
+      gfx_rrect(x + 24, top, w - 48, 70, 35, WHITE_A(245));
+    text_draw(OP.labels[i], tx, top + 35 - text_line_height(28) / 2, 28, 500, ink, 0, w - 170, ALIGN_START);
+    if (!strcmp(OP.choices[i], saved))
+      icon_draw("check", rtl ? x + 52 : x + w - 84, top + 19, 32, ink);
+    hit_add(x + 24, top, w - 48, 70, order_hover, order_choose, i, 0);
+  }
+  if (*status)
+    text_draw(status, tx, y + h - 50, 24, 400, WHITE_A(185), 0, w - 104, ALIGN_START);
+}
+#ifndef SB_DETAIL_NAV_TEST
+static Screen orderPicker = {
+  .key = order_picker_key, .tick = order_picker_tick, .draw = order_picker_draw, .instantClose = 1
+};
+#endif
+static void show_episode_orders(void) {
+  if (app_overlay)
+    return;
+  memset(&OP, 0, sizeof OP);
+  OP.pageGen = D.gen;
+  OP.scope = store_scope_serial();
+  OP.catalogState = -1;
+  snprintf(OP.labels[0], sizeof OP.labels[0], "%s", T("Original order"));
+  snprintf(OP.labels[1], sizeof OP.labels[1], "%s", T("Air date order"));
+  snprintf(OP.choices[1], sizeof OP.choices[1], "%s", EPORDER_AIR);
+  app_overlay = &orderPicker;
+  order_picker_tick(0);
+}
+
 static void show_more(void) {
   if (!D.moreWait)
     return;
@@ -1351,7 +1682,6 @@ static void logo_pick(void) {
 static void render(void) {
   D.ver++;
   int hadPpl = D.nppl;
-  make_btns();
   load_watched();
   ppl_build();
   facts_build();
@@ -1363,13 +1693,15 @@ static void render(void) {
   D.hadPpl = D.nppl > 0;
   D.col = -1;
   if (is_series())
-    build_seasons();
+    order_refresh(1);
+  make_btns();
   int snap = app_now() - D.openAt < 3;
   if (is_series()) {
     if (D.p.focusSeason > 0 && D.p.focusEpisode > 0) {
       int found = select_episode(NULL, D.p.focusSeason, D.p.focusEpisode, 1);
       D.p.focusSeason = D.p.focusEpisode = 0;
       if (found) {
+        make_btns();
         tween_set(&D.epsX, episode_offset());
         collapse(2, 1);
         paint();
@@ -1399,6 +1731,7 @@ static void render(void) {
       char vid[80];
       snprintf(vid, sizeof vid, "%s", av);
       if (select_episode(vid, 0, 0, oe)) {
+        make_btns();
         tween_set(&D.epsX, episode_offset());
         if (oe && snap) {
           D.col = -1;
@@ -1489,9 +1822,7 @@ static void enter(const void *pp) {
   memset(&D.tw, 0, sizeof D.tw);
   D.tgen = tmdb_generation();
   D.locDone = 0;
-  for (int i = 0; i < D.nseasons; i++)
-    free(D.seasons[i].eps);
-  D.nseasons = 0;
+  free_seasons();
   D.eps = NULL;
   D.neps = 0;
   D.sPending = 0;
@@ -1550,6 +1881,8 @@ static void enter(const void *pp) {
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
 }
 static void leave(void) {
+  D.orderOpening = 0;
+  order_close(0, 0);
   detail_warm_clear();
   streams_close(1);
   faces_cancel();
@@ -1573,9 +1906,14 @@ static void ep_label(const char *vid, char *out, size_t cap) {
     if (*p == ':')
       snprintf(out, cap, "S%d · E%d", atoi(p + 1), atoi(c + 1));
   }
-  for (int i = 0; i < D.neps; i++)
-    if (!strcmp(js_str(D.eps[i], "id", ""), vid)) {
-      const char *n = js_str(D.eps[i], "name", js_str(D.eps[i], "title", ""));
+  const cJSON *episode;
+  cJSON_ArrayForEach(episode, js_arr(D.meta, "videos"))
+    if (!strcmp(js_str(episode, "id", ""), vid)) {
+      int s = episode_number(js_num(episode, "season", -1), -1);
+      int e = episode_number(js_num(episode, "episode", js_num(episode, "number", -1)), -1);
+      if (s >= 0 && e > 0)
+        snprintf(out, cap, "S%d · E%d", s, e);
+      const char *n = js_str(episode, "name", js_str(episode, "title", ""));
       if (*n) {
         size_t l = strlen(out);
         snprintf(out + l, cap - l, "%s%s", l ? "  ·  " : "", n);
@@ -1838,6 +2176,10 @@ static int key_in(int k) {
   return 1;
 }
 static void tick(float dt) {
+  if (D.orderOpening && !app_overlay) {
+    D.orderOpening = 0;
+    show_episode_orders();
+  }
   detail_warm_tick();
   if (D.meta && !strcmp(D.p.it.type, "tv") && time(NULL) >= D.liveFactsAt)
     facts_build();
@@ -2017,6 +2359,8 @@ static void tick(float dt) {
       adopt();
     }
   } /* a key added or removed: the details again */
+  if (D.meta && is_series())
+    order_refresh(0);
   if (D.sPending && app_now() >= D.sT) {
     D.sPending = 0;
     build_eps();
@@ -2680,7 +3024,7 @@ static void draw(void) {
                 f     ? ACC_FG
                 : cur ? WHITE_A(255)
                       : WHITE_A(209),
-                0, 0, ALIGN_CENTER);
+                0, ws[i] - 60, ALIGN_CENTER);
       if (ea < 1)
         gfx_opacity_pop();
     }

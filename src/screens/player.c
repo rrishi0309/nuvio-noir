@@ -1,6 +1,7 @@
 #include "platform/tizen/alternate_audio.h"
 #include "core/loadwatch.h"
 #include "core/creditprompt.h"
+#include "core/eporder.h"
 #include "core/playtools.h"
 #include "core/playmetrics.h"
 #include "core/subedge.h"
@@ -27,6 +28,7 @@
 #include "core/prefetch.h"
 #include "core/playpolicy.h"
 #include "core/partyapp.h"
+#include "core/tvmix.h"
 #include "core/reltime.h"
 #include "core/seekpreview.h"
 #include "core/store.h"
@@ -312,6 +314,8 @@ static struct {
   int isTrailer, isHls;
   cJSON *meta;
   const cJSON *videos;
+  unsigned orderRev;
+  int trackOrderUpdates;
   int season, episode;
   char epTitle[256], year[8], genre[64];
   struct {
@@ -1065,6 +1069,29 @@ static inline int own_connection_retry(const char *why) {
 }
 #endif
 
+static struct {
+  TvMixQueue queue;
+  unsigned scope;
+  int at, party;
+} mix;
+
+static const TvMixEntry *mix_current(void) {
+  if (!mix.queue.count)
+    return NULL;
+  const TvMixEntry *entry = &mix.queue.entries[mix.at];
+  const TvMixTitle *title = &mix.queue.titles[entry->title];
+  return !strcmp(P.type, title->type) && !strcmp(P.id, title->id) && !strcmp(P.vid, entry->video.vid) ? entry : NULL;
+}
+
+static const char *next_episode_label(void) {
+  return T(mix.queue.count ? "TV Mix · Next episode" : "Next episode");
+}
+
+static int mix_owns_progress(void) {
+  const TvMixEntry *entry = mix_current();
+  return !entry || (mix.scope == store_scope_serial() && mix.queue.titles[entry->title].mode != TVMIX_SHUFFLE);
+}
+
 /* ---- library / progress ---- */
 /* episodes: a series, or any title whose metadata lists videos and where a video (not the title itself) plays (anime
    and channel addons give their own types: "anime", "tv"...; their ids may be "kitsu:123:5", with no season) */
@@ -1074,7 +1101,7 @@ static int episodic(void) {
   if (!strcmp(P.type, "movie") || !strcmp(P.type, "other") || !P.vid[0] || !strcmp(P.vid, P.id))
     return 0;
   const cJSON *v = P.meta ? js_arr(P.meta, "videos") : NULL;
-  return v && cJSON_GetArraySize(v) > 1;
+  return v && (mix_current() || cJSON_GetArraySize(v) > 1);
 }
 static Item lib_item(void) {
   Item it;
@@ -1143,6 +1170,10 @@ static int resume_pending(void) {
 }
 static void save_progress(int push) {
   double d = dur();
+  if (!mix_owns_progress()) {
+    P.lastSave = now_();
+    return;
+  }
   if (P.dts.suspended || !P.id[0] || P.isTrailer || !strcmp(P.type, "tv") || !isfinite(d) || d <= 0 ||
       getenv("SB_PLAY_NOSAVE"))
     return; /* (SB_PLAY_NOSAVE: development plays leave the library alone) */
@@ -1172,8 +1203,11 @@ static void save_progress(int push) {
   P.lastSave = now_();
 }
 static void mark_watched(void) {
-  if (P.isTrailer || P.marked || !strcmp(P.type, "tv") || getenv("SB_PLAY_NOSAVE") || clip_suspect())
+  if (!mix_owns_progress() || P.isTrailer || P.marked || !strcmp(P.type, "tv") || getenv("SB_PLAY_NOSAVE") ||
+      clip_suspect())
     return;
+  if (mix_current() && !P.videos)
+    return; /* Wait for the real episode list before recording a watched entry. */
   P.marked = 1;
   Item it = lib_item();
   cJSON *l = lib_get(P.id);
@@ -5318,7 +5352,7 @@ static void build_btns(void) {
   } while (0)
   B("pp", "p_pause", "", 1);
   if (!P.isTrailer && P.next.has) {
-    B("nxt", "p_next", T("Next episode"), 0);
+    B("nxt", "p_next", next_episode_label(), 0);
     P.btns[i - 1].nx = 1;
   }
   if (!P.isTrailer) {
@@ -5629,6 +5663,10 @@ static void shuffle_follow(const char *vid) {
 static void choose_prepared(const char *vid, int fromStart);
 static void go_next(void);
 static void next_auto(void);
+static int next_autoplay_enabled(void) {
+  return strcmp(store_get("bingeWatch", "true"), "false") &&
+         strcmp(store_get("enableNextVideo", "true"), "false");
+}
 static void dismiss_prompt(void) {
   if (P.prompt.k)
     P.dismissed[P.prompt.k] = 1;
@@ -5698,7 +5736,7 @@ static void check_prompt(void) {
   double t = video_time();
   check_stingers(t, d);
   int guest = partyapp_guest();
-  int hold = P.stingers || P.sleep.minutes < 0 || guest;
+  int hold = P.stingers || P.sleep.minutes < 0 || guest || (mix.queue.count && !next_autoplay_enabled());
   if (hold && P.prompt.k == 3 && P.prompt.autoN) {
     P.prompt.autoN = 0;
     paint_prompt();
@@ -5740,12 +5778,11 @@ static void check_prompt(void) {
     snprintf(P.prompt.b[0].lb, 48, "%s", T("Watch credits"));
     P.prompt.b[0].main = 0;
     P.prompt.b[1].id = P.next.has ? "next" : "sim";
-    snprintf(P.prompt.b[1].lb, 48, "%s", T(P.next.has ? "Next episode" : "Something similar"));
+    snprintf(P.prompt.b[1].lb, 48, "%s", P.next.has ? next_episode_label() : T("Something similar"));
     P.prompt.b[1].main = 1;
     P.prompt.nbtn = 2;
     /* credits + autoplay on: "Next episode" fills up and plays by itself unless you pick something */
-    if (!hold && !paused() && P.next.has && strcmp(store_get("bingeWatch", "true"), "false") &&
-        strcmp(store_get("enableNextVideo", "true"), "false")) {
+    if (!hold && !paused() && P.next.has && next_autoplay_enabled()) {
       P.prompt.autoN = 1;
       P.prompt.t0 = now_();
       P.prompt.adur = 10;
@@ -5844,6 +5881,10 @@ static int next_release(const Stream *s) {
   return *first && !strcasecmp(first, next);
 }
 static void go_next(void) {
+  if (mix.queue.count) {
+    next_auto();
+    return;
+  }
   if (P.next.has && !P.nextTried) {
     P.nextTried = 1;
     next_auto();
@@ -7159,6 +7200,8 @@ static void switch_source(const Stream *s, const char *vid) {
   int same = !strcmp(vid, P.vid);
   if (same && !strcmp(s->url, P.st.url) && !strcmp(s->hdrs, P.st.hdrs) && !strcmp(s->rhdrs, P.st.rhdrs))
     return;
+  if (!same && mix.queue.count)
+    save_progress(1);
   autoPick = autoFromStart = 0;
   play_stream(s, vid, same ? video_time() : 0);
 }
@@ -8278,7 +8321,61 @@ void player_key(int k, int down) {
 }
 
 /* ---- open / start / close ---- */
+static const TvMixEntry *mix_upcoming(int *position, int recheck) {
+  if (!mix.queue.count || mix.scope != store_scope_serial() || partyapp_active())
+    return NULL;
+  for (int i = mix.at + 1; i < mix.queue.count; i++) {
+    const TvMixEntry *entry = &mix.queue.entries[i];
+    const TvMixTitle *title = &mix.queue.titles[entry->title];
+    const cJSON *item = lib_get(title->id);
+    if (!tvmix_saved(item, title->type))
+      continue;
+    if (recheck) {
+      const cJSON *meta = sb_meta_cached(title->type, title->id);
+      if (meta && !tvmix_still_eligible(title, item, js_arr(meta, "videos"), entry->video.vid, time(NULL)))
+        continue;
+    }
+    if (position)
+      *position = i;
+    return entry;
+  }
+  return NULL;
+}
+
+static void mix_fill_next(void) {
+  memset(&P.next, 0, sizeof P.next);
+  P.sim = 0;
+  const TvMixEntry *entry = mix_upcoming(NULL, 0);
+  if (!entry)
+    return;
+  const TvMixTitle *title = &mix.queue.titles[entry->title];
+  const cJSON *cached = sb_meta_cached(title->type, title->id);
+  const cJSON *item = lib_get(title->id);
+  P.next.has = 1;
+  snprintf(P.next.vid, sizeof P.next.vid, "%s", entry->video.vid);
+  snprintf(P.next.title, sizeof P.next.title, "%s", js_str(item, "name", title->id));
+  snprintf(P.next.thumb, sizeof P.next.thumb, "%s", js_str(cached, "background", js_str(item, "background", "")));
+  const cJSON *video;
+  cJSON_ArrayForEach(video, js_arr(cached, "videos")) {
+    if (strcmp(js_str(video, "id", ""), entry->video.vid))
+      continue;
+    int season = (int)js_num(video, "season", -1), episode = (int)js_num(video, "episode", -1);
+    if (season > 0 && episode > 0)
+      snprintf(P.next.se, sizeof P.next.se, "S%d · E%d", season, episode);
+    else if (episode > 0)
+      snprintf(P.next.se, sizeof P.next.se, "E%d", episode);
+    const char *name = js_str(video, "name", js_str(video, "title", ""));
+    snprintf(P.next.ov, sizeof P.next.ov, "%s", name);
+    const char *thumb = js_str(video, "thumbnail", "");
+    if (*thumb)
+      snprintf(P.next.thumb, sizeof P.next.thumb, "%s", thumb);
+    break;
+  }
+}
+
 static void fill_from_meta(void) {
+  if (mix.queue.count)
+    mix_fill_next();
   if (shuffleIds && shufflePos + 1 < shuffleCount) {
     P.next.has = 1;
     snprintf(P.next.vid, sizeof P.next.vid, "%s", shuffleIds[shufflePos + 1]);
@@ -8286,7 +8383,9 @@ static void fill_from_meta(void) {
   const cJSON *m = P.meta;
   if (!m)
     return;
-  snprintf(P.name, sizeof P.name, "%s", js_str(m, "name", P.name));
+  const char *name = js_str(m, "name", NULL);
+  if (name && *name)
+    snprintf(P.name, sizeof P.name, "%s", name);
   const char *lg = js_str(m, "logo", NULL);
   if (lg && *lg)
     snprintf(P.logo, sizeof P.logo, "%s", lg);
@@ -8298,7 +8397,7 @@ static void fill_from_meta(void) {
     snprintf(P.genre, sizeof P.genre, "%s", cJSON_GetArrayItem(gs, 0)->valuestring);
   {
     const cJSON *vv = js_arr(m, "videos");
-    if (!strcmp(P.type, "series") ||
+    if (!strcmp(P.type, "series") || mix.queue.count ||
         (vv && cJSON_GetArraySize(vv) > 1 && strcmp(P.type, "movie") && strcmp(P.type, "other") &&
          strcmp(P.type, "tv")))
       P.videos = (cJSON *)vv;
@@ -8318,10 +8417,13 @@ static void fill_from_meta(void) {
         }
       }
     }
+    const cJSON *cur = NULL;
     {
       const cJSON *v0;
       cJSON_ArrayForEach(v0, P.videos)
         if (!strcmp(js_str(v0, "id", ""), P.vid)) {
+          cur = v0;
+          snprintf(P.epTitle, sizeof P.epTitle, "%s", js_str(cur, "name", js_str(cur, "title", "")));
           if (js_num(v0, "season", -1) >= 0)
             P.season = (int)js_num(v0, "season", 0);
           if (js_num(v0, "episode", -1) >= 0)
@@ -8329,10 +8431,10 @@ static void fill_from_meta(void) {
           break;
         }
     }
-    const cJSON *cur = NULL, *nxt = NULL, *first = NULL, *v;
+    if (mix.queue.count)
+      return;
+    const cJSON *nxt = NULL, *first = NULL, *v;
     cJSON_ArrayForEach(v, P.videos) {
-      if (!strcmp(js_str(v, "id", ""), P.vid))
-        cur = v;
       int s = (int)js_num(v, "season", -1), e = (int)js_num(v, "episode", -1);
       if (s == P.season && e == P.episode + 1)
         nxt = v;
@@ -8368,12 +8470,18 @@ static void fill_from_meta(void) {
             break;
           }
     }
-    if (nxt && sb_video_unreleased(nxt)) {
+    if (!shuffleIds && !strcmp(P.type, "series") && !P.isTrailer) {
+      memset(&P.next, 0, sizeof P.next);
+      P.trackOrderUpdates = *eporder_saved(P.id) == 'g';
+      eporder_next(P.id, P.videos, P.vid, &nxt);
+      if (P.trackOrderUpdates)
+        P.orderRev = tmdb_episode_orders_revision();
+    }
+    const char *nextId = js_str(nxt, "id", "");
+    if (nxt && (!*nextId || strlen(nextId) >= sizeof P.next.vid || sb_video_unreleased(nxt))) {
       P.next.has = 0; /* refreshed metadata can also invalidate a queued shuffle pick */
       nxt = NULL;
     }
-    if (cur)
-      snprintf(P.epTitle, sizeof P.epTitle, "%s", js_str(cur, "name", js_str(cur, "title", "")));
     if (nxt) {
       P.next.has = 1;
       snprintf(P.next.vid, 80, "%s", js_str(nxt, "id", ""));
@@ -8387,7 +8495,7 @@ static void fill_from_meta(void) {
       snprintf(P.next.thumb, 512, "%s", js_str(nxt, "thumbnail", ""));
       snprintf(P.next.ov, 600, "%s", js_str(nxt, "overview", js_str(nxt, "description", "")));
     }
-  } else if (P.type[0] && strcmp(P.type, "other"))
+  } else if (!mix.queue.count && P.type[0] && strcmp(P.type, "other"))
     P.sim = 1;
 }
 /* the title's metadata: from memory at once, else from the disk cache (that answer can come back before the player
@@ -8988,6 +9096,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   snprintf(P.vid, sizeof P.vid, "%s", v);
   scenes_open(&P.scenes, type, id, v);
   shuffle_follow(P.vid);
+  if (mix.queue.count && !mix_current())
+    mix.queue.count = 0;
   snprintf(P.name, sizeof P.name, "%s", name);
   snprintf(P.poster, sizeof P.poster, "%s", poster);
   snprintf(P.bg, sizeof P.bg, "%s", bg);
@@ -9153,7 +9263,8 @@ static void on_best_status(const char *t, void *ud) {
     set_status(t);
 }
 static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
-  if (!P.open || P.closing || P.started || (unsigned)(uintptr_t)ud != bestSess)
+  if (!P.open || P.closing || P.started || (unsigned)(uintptr_t)ud != bestSess ||
+      (mix.queue.count && mix.scope != store_scope_serial()))
     return;
   bestTok = 0;
   if (!s) {
@@ -9197,7 +9308,36 @@ static void next_best_done(const Stream *s, const BestRate *r, void *ud) {
   }
   on_best_done(s, r, ud);
 }
+static void open_title_impl(const char *type, const char *id);
+static void mix_play_entry(void) {
+  const TvMixEntry *entry = &mix.queue.entries[mix.at];
+  const TvMixTitle *title = &mix.queue.titles[entry->title];
+  if (!P.open || strcmp(P.type, title->type) || strcmp(P.id, title->id))
+    open_title_impl(title->type, title->id);
+  choose_prepared(entry->video.vid, title->mode == TVMIX_SHUFFLE);
+}
+
 static void next_auto(void) {
+  if (mix.queue.count) {
+    if (partyapp_active() || mix.scope != store_scope_serial())
+      return;
+    int position;
+    if (!mix_upcoming(&position, 1)) {
+      memset(&P.next, 0, sizeof P.next);
+      dismiss_prompt();
+      build_btns();
+      toast(T("TV Mix finished"), 2500, NULL);
+      if (P.ended)
+        close_player(0, 0);
+      return;
+    }
+    if (P.ended || (dur() > 0 && video_time() / dur() > 0.95 && r81_place_sure()))
+      mark_watched();
+    save_progress(1);
+    mix.at = position;
+    mix_play_entry();
+    return;
+  }
   if (!P.next.has) {
     go_next();
     return;
@@ -9223,7 +9363,7 @@ static void next_auto(void) {
 /* the logo the page showed (its own address, which can differ from the details' one: a translated logo, a board's):
    the player shows that very picture, already loaded, so it always flies in and is never drawn again */
 static char pageLogo[512], pageLogoId[64];
-static void open_title(const char *type, const char *id) {
+static void open_title_impl(const char *type, const char *id) {
   shuffle_clear();
   if (P.open && P.rateI && strcmp(P.id, id)) {
     P.rateI = 0;
@@ -9242,7 +9382,8 @@ static void open_title(const char *type, const char *id) {
     snprintf(pageLogo, sizeof pageLogo, "%s", u ? u : "");
     snprintf(pageLogoId, sizeof pageLogoId, "%s", id);
   }
-  if (P.open && strcmp(P.id, id)) {
+  if (P.open && (strcmp(P.id, id) || strcmp(P.type, type))) {
+    metaTok++;
     P.name[0] = P.poster[0] = P.bg[0] = P.logo[0] = P.epTitle[0] = P.year[0] = P.genre[0] = 0;
     P.season = P.episode = 0;
     P.locked = P.menu = P.scrub = 0;
@@ -9303,8 +9444,30 @@ static void open_title(const char *type, const char *id) {
     accent_scope(id, pu, lu);
   }
 }
-/* the title's art at once, before there is anything to play (a trailer being found): status lines on it, a failure on
-   it, Back closes it; the play that follows starts behind the same art */
+static void open_title(const char *type, const char *id) {
+  mix.queue.count = 0;
+  open_title_impl(type, id);
+}
+
+int player_tvmix(const TvMixQueue *queue) {
+  if (!queue->count || P.open || partyapp_active())
+    return 0;
+  mix.queue = *queue;
+  mix.at = -1;
+  mix.party = 0;
+  mix.scope = store_scope_serial();
+  int position;
+  if (!mix_upcoming(&position, 1)) {
+    mix.queue.count = 0;
+    return 0;
+  }
+  mix.at = position;
+  btr_release();
+  mix_play_entry();
+  return 1;
+}
+
+/* Show the art and status before a stream starts. */
 void player_prepare(const char *type, const char *id, const char *vid, const char *trailerName) {
   open_title(type, id);
   prepare(vid, 0, 0);
@@ -9642,6 +9805,7 @@ static void finish_close(int refresh) {
   seek_preview_clear(); /* Profile lock also closes the player directly. */
 #endif
   shuffle_clear();
+  mix.queue.count = 0;
   sync_stop(0);
   gfx_target_free(&handSnap);
   gfx_layer_free(&subLayer);
@@ -9993,7 +10157,7 @@ static void loc_apply(void) {
   const char *nm, *ov;
   if (P.season > 0 && P.episode > 0 && tmdb_episode(L, P.season, P.episode, &nm, &ov) && *nm)
     snprintf(P.epTitle, sizeof P.epTitle, "%s", nm);
-  if (P.next.has) {
+  if (P.next.has && !mix.queue.count) {
     int s = 0, e = 0;
     const char *c = strrchr(P.next.vid, ':');
     if (c && c > P.next.vid) {
@@ -10336,6 +10500,17 @@ static void playback_sample(VidState vs) {
 }
 #endif
 void player_tick(float dt) {
+  if (mix.queue.count && mix.scope != store_scope_serial()) {
+    player_profile_locked();
+    return;
+  }
+  if (mix.queue.count && !P.closing && mix.party != partyapp_active()) {
+    mix.party = partyapp_active();
+    mix_fill_next();
+    if (P.prompt.k == 3)
+      dismiss_prompt();
+    build_btns();
+  }
   static unsigned lastParty;
   if (P.open && P.mode == 2 && P.tray.kind == 6) {
     unsigned serial = partyapp_serial();
@@ -10645,6 +10820,22 @@ void player_tick(float dt) {
       fail(fail_reason());
   }
 #endif
+  /* Episode groups may arrive after the original metadata. A late answer must
+     also be able to remove Next when this episode ends the chosen order. */
+  if (P.trackOrderUpdates && P.videos && !mix.queue.count && !shuffleIds && !P.closing &&
+      P.orderRev != tmdb_episode_orders_revision()) {
+    char previous[sizeof P.next.vid];
+    snprintf(previous, sizeof previous, "%s", P.next.vid);
+    fill_from_meta();
+    P.locDone = 0;
+    if (strcmp(previous, P.next.vid)) {
+      if (P.prompt.k == 3) {
+        dismiss_prompt();
+        P.dismissed[3] = 0;
+      }
+      build_btns();
+    }
+  }
   if (P.metaRetryAt && now_() >= P.metaRetryAt) {
     P.metaRetryAt = 0;
     if (!P.next.has || !P.videos)
@@ -10801,13 +10992,15 @@ void player_tick(float dt) {
         close_player(0, 0);
         return;
       }
-      if (partyapp_guest())
-        return; /* Keep the room open for the host's next media event. */
-      if (strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false") &&
-          P.next.has)
+      if (partyapp_guest() || (mix.queue.count && partyapp_active()))
+        return; /* Keep the room open for its next media event. */
+      if (next_autoplay_enabled() && P.next.has)
         P.endGoAt = now_() + 0.6;
-      else
+      else {
+        if (mix.queue.count && !P.next.has)
+          toast(T("TV Mix finished"), 2500, NULL);
         close_player(0, 0);
+      }
     }
     if (P.endGoAt && (partyapp_guest() || !r81_place_sure())) { /* (#81: a seek after the end: the film goes on from there) */
       P.endGoAt = 0;
@@ -10815,6 +11008,12 @@ void player_tick(float dt) {
     }
     if (P.endGoAt && now_() >= P.endGoAt) {
       P.endGoAt = 0;
+      if (mix.queue.count && partyapp_active())
+        return;
+      if (mix.queue.count && !next_autoplay_enabled()) {
+        close_player(0, 0);
+        return;
+      }
       go_next();
       if (!P.open || P.closing)
         return;
@@ -12097,7 +12296,16 @@ static void draw_osd(void) {
       }
       PG.npr = 2;
     } else if (pr->k == 3 && P.next.has) {
-      float cw = 540, cx = W - rm - cw;
+      /* Use the widest countdown throughout so the image and hit box stay
+         still as the timer ticks. Allow room for both localized key hints. */
+      static UMemo upU;
+      const char *up = um_upper(&upU, next_episode_label());
+      float heading = text_width(up, 21, 800, 2.0f);
+      if (pr->autoN)
+        heading += text_width(" · ", 21, 600, 0.4f) + text_width(T1("Starts in {n} s", "n", "10"), 21, 600, 0.4f);
+      float hints = 2 * (38 + 10) + 28 + text_width(next_episode_label(), 22, 600, 0) +
+                    text_width(T("Watch credits"), 22, 600, 0);
+      float cw = fminf(W - 2 * rm, fmaxf(540, 48 + ceilf(fmaxf(hints, heading)))), cx = W - rm - cw;
       float artH = 286, lh2 = text_line_height(21);
       static TMemo ovW;
       float ovn = P.next.ov[0] ? tm_wrap(&ovW, P.next.ov, cw - 44, 2, 24, 400, 0) : 0;
@@ -12110,7 +12318,7 @@ static void draw_osd(void) {
       PG.prH[0] = ch;
       lglass_shell(cx, cy, cw, ch, 28, RGBA(14, 12, 22, 220), 1);
       float ax = cx + 16, ay = cy + 16;
-      const char *th = P.next.thumb[0] ? P.next.thumb : P.bg;
+      const char *th = P.next.thumb[0] ? P.next.thumb : mix.queue.count ? "" : P.bg;
       GLuint t = th[0] ? img_get_shaped(th, (int)(cw - 32), (int)artH, 18, 1) : 0;
       ph_picture(t, ax, ay, cw - 32, artH, 18, WHITE_A(255));
       if (pr->autoN) {
@@ -12120,8 +12328,6 @@ static void draw_osd(void) {
         gfx_clip_pop();
       }
       float y = ay + artH + 18;
-      static UMemo upU;
-      const char *up = um_upper(&upU, T("Next episode"));
       float w = text_draw(up, ax + 6, y, 21, 800, ACC2, 2.0f, 0, ALIGN_LEFT);
       if (pr->autoN) {
         int left = (int)(10 - (now_() - pr->t0) + 0.999);
@@ -12136,7 +12342,9 @@ static void draw_osd(void) {
       y += lh2 + 6;
       {
         float sw = text_draw(P.next.se, ax + 6, y, 30, 800, WHITE_A(255), -0.3f, 0, ALIGN_LEFT);
-        if (P.next.title[0]) {
+        if (P.next.title[0] && !P.next.se[0]) {
+          text_draw(P.next.title, ax + 6, y, 30, 800, WHITE_A(255), -0.3f, cw - 44, ALIGN_LEFT);
+        } else if (P.next.title[0]) {
           static TMemo mdW;
           float dw = tm_width(&mdW, "·", 30, 800, 0);
           text_draw("·", ax + 6 + sw + 12, y, 30, 800, WHITE_A(102), 0, 0, ALIGN_LEFT);
@@ -12153,7 +12361,7 @@ static void draw_osd(void) {
       y += 18;
       {
         float hx = ax + 6, cy2 = y + 18;
-        hx += key_hint(hx, cy2, K_OK, T("Next episode"), WHITE_A(230), 0) + 28;
+        hx += key_hint(hx, cy2, K_OK, next_episode_label(), WHITE_A(230), 0) + 28;
         key_hint(hx, cy2, K_BACK, T("Watch credits"), WHITE_A(230), 0);
       }
     } /* the remote's keys, as everywhere */
@@ -13457,7 +13665,7 @@ static const char *ph_item_label(const char *id, char *buf, size_t cap) {
              : !strcmp(P.aspect, "zoom") ? T("Zoom")
                                          : T("Original"));
   else if (!strcmp(id, "nxt"))
-    snprintf(buf, cap, "%s", T("Next episode"));
+    snprintf(buf, cap, "%s", next_episode_label());
   else
     snprintf(buf, cap, "%s", T("Sources"));
   return buf;

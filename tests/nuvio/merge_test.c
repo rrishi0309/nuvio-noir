@@ -653,6 +653,7 @@ static void t_status_sync(void) {
   cJSON *it = cJSON_GetObjectItem(lib, "a");
   CHECK(nm_status(it) == NM_HOLD && !out.writes, "phone edit imports with no echo");
   CHECK(js_num(it, "imdbRating", 0) == 8.4, "IMDb rating imported for My List");
+  CHECK(cJSON_GetArraySize(js_arr(it, "genres")) == 1, "phone genres available for local movie picks");
   nm_out_free(&out);
   CHECK(!nm_status_activity(it, NOW - 1e10, 0), "old progress leaves a manual pause alone");
   CHECK(nm_status_choose(it, NM_DROPPED, NOW), "TV chooses a newer status");

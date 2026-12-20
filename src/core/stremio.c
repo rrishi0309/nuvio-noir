@@ -233,6 +233,9 @@ void sb_forget_local(void) {
   store_remove("searchHistoryOff");
   store_remove("seriesTrackPrefs");
   store_remove("rememberSeriesTracks");
+  store_remove("episodeOrders");
+  store_remove("releaseGroups");
+  store_remove("tvMix");
   store_remove("episodeGuide");
   store_remove("homeRows");
   store_remove("savedCollections");
@@ -1975,7 +1978,14 @@ void lib_toggle(const Item *it) {
     if (!nm_status_choose(l, initial, now))
       nv_stamp(l, NM_LIBRARY_EDIT, 1);
     CatalogMetrics metrics;
-    catalog_metrics_read(&metrics, sb_meta_cached(it->type, it->id));
+    const cJSON *metadata = sb_meta_cached(it->type, it->id);
+    catalog_metrics_read(&metrics, metadata);
+    const cJSON *genres = js_arr(metadata, "genres");
+    if (genres && genres->child && cJSON_GetArraySize(genres) <= 32 && !js_arr(l, "genres")) {
+      cJSON *copy = cJSON_Duplicate(genres, 1);
+      if (!cJSON_AddItemToObject(l, "genres", copy))
+        cJSON_Delete(copy);
+    }
     if (!metrics.runtime)
       metrics.runtime = it->catalog.runtime;
     if (!metrics.imdbScore)

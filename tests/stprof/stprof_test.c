@@ -49,6 +49,9 @@ int main(int argc, char **argv) {
   store_set_node("streams", cJSON_Parse("{\"tt1_x\":{\"addon\":\"a\"}}"));
   store_set_node("seriesTrackPrefs", cJSON_Parse("[{\"key\":\"series:tt1\",\"audio\":\"fra\"}]"));
   store_set("rememberSeriesTracks", "false");
+  store_set("releaseGroups", "+studio");
+  store_set_node("tvMix", cJSON_Parse("[{}]"));
+  store_set_node("episodeOrders", cJSON_Parse("{\"tt1\":\"air\"}"));
   int kid = sp_add("Kids", "Alice");
   CHECK(kid == 2 && sp_count() == 2 && sp_current() == SP_MAIN, "Kids is 2, the account's own is the one in use");
   NvProfile p;
@@ -64,12 +67,15 @@ int main(int argc, char **argv) {
   sp_select(kid);
   CHECK(sp_current() == kid && sp_local_only() && !strcmp(sp_name(), "Kids"), "Kids in use, and local only");
   CHECK(!store_node("lib") && !store_node("streams"), "a new profile starts empty");
+  CHECK(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"), "private picks");
   CHECK(!store_node("seriesTrackPrefs") && !store_node("rememberSeriesTracks"), "track choices stay with the viewer");
   CHECK(cJSON_IsArray(store_node("spProfiles")) && store_node("user"), "the list and the account stay");
   put_lib("tt2", "Cartoon");
   store_set("recsLang1", "hi");
   for (int i = 0; i < 20; i++) {
     sp_select(SP_MAIN);
+    CHECK(cJSON_IsObject(store_node("episodeOrders")) && cJSON_IsArray(store_node("tvMix")) &&
+              !strcmp(store_get("releaseGroups", ""), "+studio"), "saved picks restored");
     char *now = cJSON_PrintUnformatted(store_node("lib")), *ns = cJSON_PrintUnformatted(store_node("streams"));
     CHECK(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1 &&
               !strcmp(store_get("rememberSeriesTracks", ""), "false"), "track choices and switch return together");

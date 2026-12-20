@@ -566,6 +566,25 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds) {
         mark(c, l);
       }
     }
+    const cJSON *genres = js_arr(row, "genres");
+    if (genres && genres->child && cJSON_GetArraySize(genres) <= 32 &&
+        !cJSON_Compare(js_arr(l, "genres"), genres, 1)) {
+      const cJSON *g;
+      cJSON_ArrayForEach(g, genres)
+        if (!cJSON_IsString(g) || strlen(g->valuestring) > 80)
+          break;
+      if (!g) {
+        cJSON *copy = cJSON_Duplicate(genres, 1);
+        if (copy) {
+          int ok = fld(l, "genres") ? cJSON_ReplaceItemInObjectCaseSensitive(l, "genres", copy)
+                                    : cJSON_AddItemToObject(l, "genres", copy);
+          if (ok)
+            mark(c, l);
+          else
+            cJSON_Delete(copy);
+        }
+      }
+    }
     double rating = js_numstr(row, "imdb_rating", 0);
     if (rating > 0 && rating <= 10 && rating != js_numstr(l, "imdbRating", 0)) {
       set_n(l, "imdbRating", rating);

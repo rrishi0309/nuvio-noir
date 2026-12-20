@@ -157,7 +157,69 @@ static void bitrate(void) {
   want("picture: a larger file can lose playable Atmos", pick("picture", "", NULL, pair, 2), 0);
   want("custom size first: largest playable file", pick("custom", "size", NULL, pair, 2), 1);
 }
+static void release_groups(void) {
+  Stream a = mk("Addon", "Movie English", 8, 0), b = a;
+  strcpy(a.filename, "folder/Movie.2024.1080p.WEB-DL.DDP5.1.H.265-Flux.mkv");
+  strcpy(b.filename, "Movie.2024.1080p.WEB-DL.DDP5.1.H.265-PlayWEB.MKV");
+  char id[BEST_GROUP_LEN];
+  want("canonical group from the media filename", best_release_group(&a, id) && !strcmp(id, "flux"), 1);
+  Stream raw = mk("Movie.2024.1080p.WEB-DL.x265-Provider", "", 0, 0);
+  strcpy(raw.url, "https://fixture.invalid/Movie.2024.1080p.WEB-DL.x265-Provider.mp4");
+  want("ignore the provider name and URL", best_release_group(&raw, id), 0);
+  strcpy(raw.filename, raw.url);
+  want("ignore URLs supplied as filenames too", best_release_group(&raw, id), 0);
+  strcpy(raw.filename, "Movie.2024.1080p.WEB-DL.mkv");
+  want("WEB-DL does not name a group", best_release_group(&raw, id), 0);
+  strcpy(raw.filename, "Movie.2024.1080p.WEB-DL.x265-EN.mkv");
+  want("language suffix does not name a group", best_release_group(&raw, id), 0);
+  strcpy(raw.title, "🎬 Movie.2024.1080p.WEB-DL-NTb\nSize 4 GB");
+  want("first description line can name a release", best_release_group(&raw, id) && !strcmp(id, "ntb"), 1);
+  strcpy(raw.labelTitle, "Movie.2024.1080p.WEB-DL.x265-Flux");
+  want("conflicting description and title groups are ambiguous", best_release_group(&raw, id), 0);
+
+  BestOrder ord = { .picture = 1 };
+  best_groups_parse(&ord.groups, "+FLUX,-playweb,+xx?bad,-Flux,+PlayWEB,-https://fixture.invalid");
+  char saved[BEST_GROUP_PREF_CAP];
+  best_groups_format(&ord.groups, saved);
+  want("normalize valid profile entries, with later values taking precedence", !strcmp(saved, "-flux,+playweb"), 1);
+  want("remove one preference", best_group_set(&ord.groups, "FlUX", 0) && !best_group_pref(&ord.groups, "flux"), 1);
+  const Stream *pair[] = { &a, &b };
+  BestLangs en = { .pri = "eng" };
+  BestRate r;
+  want("preferred compatible release wins a tie",
+       best_pick_o(pair, 2, durMin, &TV4K, 500, &r, &en, &ord) == &b, 1);
+  want("Best explains the preference", strstr(r.sum, "Preferred release group") != NULL, 1);
+  best_groups_parse(&ord.groups, "-flux");
+  want("neutral wins a tie over avoided", best_pick_o(pair, 2, durMin, &TV4K, 500, &r, &en, &ord) == &b, 1);
+  want("avoided remains a fallback", best_pick_o(pair, 1, durMin, &TV4K, 500, &r, &en, &ord) == &a, 1);
+  BestLangs pt = { .pri = "por" };
+  strcpy(a.title, "Movie Portuguese");
+  want("requested language outranks a group", best_pick_o(pair, 2, durMin, &TV4K, 500, &r, &pt, &ord) == &a, 1);
+  strcpy(a.title, "Movie English Director's Cut");
+  ord.edition = EDITION_DIRECTOR;
+  want("explicit edition outranks a group", best_pick_o(pair, 2, durMin, &TV4K, 500, &r, &en, &ord) == &a, 1);
+  ord.edition = -1;
+  strcpy(a.title, "Movie English Dolby Vision HDR10");
+  best_set_dv_prefer(1);
+  strcpy(b.title, "Movie English Dolby Vision");
+  want("preferred HDR10 output outranks a group",
+       best_pick_o(pair, 2, durMin, &TV4K, 500, &r, &en, &ord) == &a, 1);
+  best_set_dv_prefer(0);
+  strcpy(a.title, "Movie English");
+  strcpy(b.title, "Movie English");
+  b.size = 100e9;
+  want("bandwidth fit outranks a group", best_pick_o(pair, 2, durMin, &TV4K, 25, &r, &en, &ord) == &a, 1);
+  b.size = a.size;
+  strcpy(a.filename, "Movie.2024.1080p.BluRay.DDP5.1.H.265-Flux.mkv");
+  want("source quality outranks a group", best_pick_o(pair, 2, durMin, &TV4K, 500, &r, &en, &ord) == &a, 1);
+  strcpy(a.filename, "Movie.2024.1080p.WEB-DL.DDP5.1.H.265-Flux.mkv");
+  best_order_for("custom", "lang,res", &ord);
+  best_groups_parse(&ord.groups, "+PlayWEB");
+  want("preference resolves a custom order tie", best_pick_o(pair, 2, durMin, &TV4K, 500, &r, &en, &ord) == &b, 1);
+}
+
 int main(void) {
+  release_groups();
   editions();
   bitrate();
   {

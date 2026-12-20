@@ -1,6 +1,8 @@
 /* My List: saved titles, channel grid, profile status and time filters. */
 #include "screens/board.h"
 #include "screens/calendar.h"
+#include "screens/tonight.h"
+#include "screens/tvmix.h"
 #include "screens/lib.h"
 #include "core/keys.h"
 #include "core/nuvio_merge.h"
@@ -44,7 +46,7 @@ static const char *const statusLabel[NM_STATUS_COUNT] = {
   "All statuses", "Watching", "Plan to Watch", "On Hold", "Completed", "Dropped"
 };
 static const int limits[] = { 0, 90, 120, 150 };
-enum { FILTER_STATUS, FILTER_RUNTIME, CALENDAR };
+enum { FILTER_STATUS, FILTER_RUNTIME, TONIGHT, TV_MIX, CALENDAR };
 
 typedef struct {
   Item it;
@@ -574,6 +576,13 @@ static int key(int k) {
     if (k == K_RIGHT && L.header < CALENDAR)
       L.header++;
     if (k == K_OK) {
+      if (L.header == TONIGHT || L.header == TV_MIX) {
+        if (L.header == TONIGHT)
+          tonight_show();
+        else
+          tvmix_show();
+        return 1;
+      }
       if (L.header == FILTER_STATUS)
         L.status = (NmStatus)((L.status + 1) % NM_STATUS_COUNT);
       else
@@ -929,18 +938,32 @@ static void header_draw(void) {
     snprintf(runtime, sizeof runtime, "≤ %s", T1("{m}min", "m", n));
   } else
     snprintf(runtime, sizeof runtime, "%s", T("Any runtime"));
-  for (int i = CALENDAR; i >= (L.nuvio ? FILTER_STATUS : FILTER_RUNTIME); i--) {
-    const char *label = i == CALENDAR ? T("Release calendar") : i == FILTER_RUNTIME ? runtime : T(statusLabel[L.status]);
-    float icon = i == CALENDAR ? 42 : 0;
-    float width = fminf(420, text_width(label, 26, 500, 0) + icon + 48);
+  const char *labels[] = { T(statusLabel[L.status]), runtime, T("Pick for tonight"), T("TV Mix"), T("Release calendar") };
+  const char *icons[] = { NULL, NULL, "g_spark", "shuffle", "lib_calendar" };
+  int first = L.nuvio ? FILTER_STATUS : FILTER_RUNTIME;
+  int px = 26;
+  float available = SB_W - 2 * RAIL_X - fminf(text_width(T("My List"), 44, 600, -0.4f), 305) - 40;
+  float total;
+  for (;; px -= 2) {
+    total = 0;
+    for (int i = CALENDAR; i >= first; i--)
+      total += text_width(labels[i], px, 500, 0) + (icons[i] ? 42 : 0) + 64;
+    if (total <= available || px <= 22)
+      break;
+  }
+  float shrink = fminf(1, available / total);
+  for (int i = CALENDAR; i >= first; i--) {
+    const char *label = labels[i];
+    float icon = icons[i] ? 42 : 0;
+    float width = (text_width(label, px, 500, 0) + icon + 64) * shrink - 16;
     float x = rtl ? edge : SB_W - edge - width;
     int active = L.zone == 2 && L.header == i && !topNav.active;
     int selected = (i == FILTER_STATUS && L.status) || (i == FILTER_RUNTIME && L.limit);
     uint32_t ink = active ? RGB(20, 20, 20) : WHITE_A(240);
     gfx_rrect(x, 116, width, PILL_H, PILL_H / 2, active ? WHITE_A(245) : selected ? acc_a(0.85f) : WHITE_A(32));
     if (icon)
-      icon_draw("lib_calendar", rtl ? x + width - 54 : x + 24, 131, 30, ink);
-    text_draw(label, rtl ? x + width - 24 - icon : x + 24 + icon, 146 - text_line_height(26) / 2, 26, 500,
+      icon_draw(icons[i], rtl ? x + width - 54 : x + 24, 131, 30, ink);
+    text_draw(label, rtl ? x + width - 24 - icon : x + 24 + icon, 146 - text_line_height(px) / 2, px, 500,
               ink, 0, width - icon - 46, ALIGN_START);
     hit_add(x, 116, width, PILL_H, header_focus, NULL, i, 0);
     edge += width + 16;

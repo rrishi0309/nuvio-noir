@@ -11,6 +11,7 @@
 
 static const char *const KEYS[] = { "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
+  "episodeOrders", "releaseGroups", "tvMix",
   "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
   "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder",
                                     "recsLang1", "recsLang2", "recsLang3",     "recsLang4",       "recsLang5",
@@ -178,6 +179,8 @@ int sp_rename(int id, const char *name) {
   cJSON_ArrayForEach(p, list())
     if ((int)js_num(p, "i", 0) != id && !strcasecmp(js_str(p, "name", ""), name))
       return 0;
+  if (strcmp(name, js_str(r, "name", "")))
+    cJSON_DeleteItemFromObjectCaseSensitive(r, "movieGenres");
   cJSON_DeleteItemFromObjectCaseSensitive(r, "name");
   cJSON_AddStringToObject(r, "name", name);
   store_set_node("spProfiles", (cJSON *)list());
@@ -205,6 +208,7 @@ void sp_pin_set(int id, const char *pin) {
     return;
   cJSON_DeleteItemFromObjectCaseSensitive(r, "pin");
   if (pin && *pin) {
+    cJSON_DeleteItemFromObjectCaseSensitive(r, "movieGenres");
     char c[24];
     pin_hash(id, pin, c, sizeof c);
     cJSON_AddStringToObject(r, "pin", c);

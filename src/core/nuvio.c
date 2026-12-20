@@ -362,6 +362,7 @@ const char *nv_email(void) {
 static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
   "partyOn", "nvPartyDev",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
+  "episodeOrders", "releaseGroups", "tvMix",
   "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
   "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder",
                                       "nvLastSync", "nvLastSyncError", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
@@ -414,6 +415,7 @@ static const char *const ACCT_KEYS[] = {
   "discoverMovie", "discoverTV", "nvLastSync", "nvLastSyncError", "nvSyncState", "spProfiles", "spProfile",
   "partyOn", "nvPartyDev",
   "nvTmdbValidated", "seriesTrackPrefs", "rememberSeriesTracks",
+  "episodeOrders", "releaseGroups", "tvMix",
   "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
   "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder"
 }; /* (a Stremio account's profiles go with it) */
@@ -588,6 +590,9 @@ static void replace_session(const cJSON *j) {
   lost = 0;
   invalidate_profile();
   store_remove("nvTmdbValidated");
+  cJSON *profile;
+  cJSON_ArrayForEach(profile, store_node("nvProfiles"))
+    cJSON_DeleteItemFromObjectCaseSensitive(profile, "movieGenres");
   keep_tokens(j);
   store_set("acctKind", "nuvio");
   store_flush();
@@ -723,6 +728,27 @@ static int apply_locks(cJSON *profiles, const cJSON *locks) {
   return 1;
 }
 
+/* The TV's consent belongs to an unlocked roster entry. A replaced, renamed,
+   removed or PIN-protected profile must opt in again. */
+static void keep_movie_genres(cJSON *profiles) {
+  cJSON *p;
+  cJSON_ArrayForEach(p, profiles) {
+    if (js_bool(p, "pin", 1))
+      continue;
+    const cJSON *old;
+    cJSON_ArrayForEach(old, store_node("nvProfiles")) {
+      const cJSON *genres = js_arr(old, "movieGenres");
+      if (genres && !js_bool(old, "pin", 1) && js_num(p, "i", 0) == js_num(old, "i", -1) &&
+          !strcmp(js_str(p, "name", ""), js_str(old, "name", ""))) {
+        cJSON *copy = cJSON_Duplicate(genres, 1);
+        if (!cJSON_AddItemToObject(p, "movieGenres", copy))
+          cJSON_Delete(copy);
+        break;
+      }
+    }
+  }
+}
+
 static void profiles_done(ProfilePull *x) {
   if (--x->pending)
     return;
@@ -733,6 +759,8 @@ static void profiles_done(ProfilePull *x) {
     int index = nv_profile_current();
     int wasOpen = nv_profile_can_open(index);
     int fresh = apply_locks(x->profiles, x->locks);
+    if (fresh)
+      keep_movie_genres(x->profiles);
     if (fresh || (!nv_profile_count() && x->profiles)) {
       int published = store_set_node("nvProfiles", x->profiles);
       x->profiles = NULL;
