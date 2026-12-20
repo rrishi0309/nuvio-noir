@@ -618,7 +618,7 @@ static void row_draw(int row, const char *label, const char *value, float y) {
 }
 
 static void draw_guests(void) {
-  float x = 486, w = 948, y = 256;
+  float x = 486, w = 948, y = 296;
   text(T("Watch with"), x, y - 52, w, 31, TEXT_DISPLAY, WHITE_A(252));
   if (C.guestAction) {
     wrap(T("Checking profile locks…"), x, y + 16, w, 3, 27, WHITE_A(216));
@@ -644,21 +644,21 @@ static void draw_guests(void) {
   if (C.ng > VISIBLE_GUESTS) {
     char page[40];
     snprintf(page, sizeof page, "%d–%d / %d", C.guestTop + 1, C.guestTop + VISIBLE_GUESTS, C.ng);
-    text(page, x, 709, w - 132, 22, 500, WHITE_A(190));
+    text(page, x, 745, w - 132, 22, 500, WHITE_A(190));
     for (int step = -1; step <= 1; step += 2) {
       int available = step < 0 ? C.guestTop > 0 : C.guestTop + VISIBLE_GUESTS < C.ng;
       float bx = x_at(x + w - (step < 0 ? 118 : 52), 52);
-      gfx_rrect(bx, 694, 52, 49, 12, WHITE_A(available ? 24 : 9));
-      icon_draw(step < 0 ? "k_up" : "k_down", bx + 12, 705, 28, WHITE_A(available ? 230 : 80));
+      gfx_rrect(bx, 730, 52, 49, 12, WHITE_A(available ? 24 : 9));
+      icon_draw(step < 0 ? "k_up" : "k_down", bx + 12, 741, 28, WHITE_A(available ? 230 : 80));
       if (available)
-        hit_act(bx, 694, 52, 49, guest_page, step, 0);
+        hit_act(bx, 730, 52, 49, guest_page, step, 0);
     }
   }
   int doneSel = C.guestFocus == DONE;
-  noir_cta(x_at(x, w), 756, w, 62, 16, doneSel, 1);
+  noir_cta(x_at(x, w), 796, w, 62, 16, doneSel, 1);
   uint32_t doneInk = doneSel ? ACC_FG : WHITE_A(250);
-  text(T("Done"), x + 22, 771, w - 44, 26, 700, doneInk);
-  hit_add(x_at(x, w), 756, w, 62, guest_hover, guest_click, DONE, 0);
+  text(T("Done"), x + 22, 811, w - 44, 26, 700, doneInk);
+  hit_add(x_at(x, w), 796, w, 62, guest_hover, guest_click, DONE, 0);
 }
 
 static void draw(void) {

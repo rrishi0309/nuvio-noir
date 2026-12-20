@@ -2392,11 +2392,10 @@ static void inspector(int rtl) {
   text_draw_wrapped(S.setup, x, 810, w, 2, 23, 500, WHITE_A(196), 0, al, 32);
   if (S.n && !S.info) {
     const char *action = playing_row(S.idx) ? T("Back") : T("Play");
-    float tx = rtl ? x - w : x;
-    float width = key_hint(tx, 920, K_OK, action, WHITE_A(232), 0);
+    float width = key_hint(x, 920, K_OK, action, WHITE_A(232), rtl);
     const char *hint = T(SB_WINDOWED ? "Right-click for details" : "Hold for details");
-    text_draw(hint, tx + width + 30, 920 - text_line_height(23) / 2, 23, 500, WHITE_A(198), 0,
-              w - width - 30, ALIGN_LEFT);
+    float tx = rtl ? x - width - 30 : x + width + 30;
+    text_draw(hint, tx, 920 - text_line_height(23) / 2, 23, 500, WHITE_A(198), 0, w - width - 30, al);
   }
 }
 static void controls(float x0, int rtl) {

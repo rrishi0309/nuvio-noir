@@ -228,16 +228,22 @@ static void next_episode_release(void) {
   orders = cJSON_Parse("{\"tt123\":\"gdvd\"}");
   strcpy(P.vid, "tt123:1:1");
   fill_from_meta();
-  assert(P.trackOrderUpdates && !P.next.has && !*P.next.vid);
+  assert(P.trackOrderUpdates && P.orderPending && !P.next.has && !*P.next.vid);
+  assert(schedule_end_next(1));
+  assert(!end_next_ready(1.5) && !end_next_ready(5.5) && !P.next.has);
+  assert(end_next_ready(5.7) && P.next.has && !strcmp(P.next.vid, "tt123:1:2"));
+  fill_from_meta();
+  assert(P.orderPending && !end_next_ready(2));
   dvd = cJSON_Parse("[{\"order\":0,\"episodes\":[{\"season_number\":1,\"episode_number\":1,\"order\":0},"
                     "{\"season_number\":1,\"episode_number\":3,\"order\":1}]}]");
   revision++;
   assert(dvd && P.orderRev != tmdb_episode_orders_revision());
   fill_from_meta();
-  assert(P.next.has && !strcmp(P.next.vid, "tt123:1:3") && P.orderRev == revision);
+  assert(end_next_ready(2) && P.next.has && !strcmp(P.next.vid, "tt123:1:3") && P.orderRev == revision);
   strcpy(P.vid, "tt123:1:3");
   fill_from_meta();
-  assert(!P.next.has && !*P.next.vid);
+  assert(end_next_ready(2) && !P.orderPending && !P.next.has && !*P.next.vid);
+  assert(!schedule_end_next(2));
   cJSON_Delete(dvd);
   dvd = NULL;
   revision++;

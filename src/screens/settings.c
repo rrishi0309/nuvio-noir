@@ -2671,7 +2671,8 @@ static int key(int k) {
       else if (!strcmp(op->k, "__profpin"))
         profiles_open_set_pin();
       else if (!strcmp(op->k, "__profpinoff")) {
-        prof_pin_set(prof_current(), "");
+        if (!prof_pin_set(prof_current(), ""))
+          toast(T("Could not save changes"), 3000, NULL);
         prof_refresh();
       } else if (!strncmp(op->k, "__profrm", 8)) {
         int id = atoi(op->k + 8);
@@ -3413,12 +3414,14 @@ static void pick_outside(int a, int b) {
 static void line(const char *s, float x, float y, float L, int px, int wt, uint32_t c, float tr, float maxW, int al) {
   text_draw(s, x, y + (L - text_line_height(px)) / 2, px, wt, c, tr, maxW, al);
 }
-/* the edges of a scrolled list fade where there is more to see: the panel's own colour laid over them */
-static void edge_fades(float x, float y, float w, float h, int top, int bottom) {
-  if (top)
-    gfx_rrect_v(x, y, w, 40, 0, col_alpha(NOIR_OBS_BASE, 0.72f), col_alpha(NOIR_OBS_BASE, 0));
-  if (bottom)
-    gfx_rrect_v(x, y + h - 72, w, 72, 0, col_alpha(NOIR_OBS_BASE, 0), col_alpha(NOIR_OBS_BASE, 0.72f));
+/* the edges of a scrolled list fade by row opacity so no opaque block masks the ambient backdrop */
+static float row_edge_alpha(float ry, float rh, float scroll, float viewH, int topFade, int botFade) {
+  float a = 1.0f, top = -scroll, bot = -scroll + viewH;
+  if (topFade && ry < top + 28.0f)
+    a = fminf(a, fmaxf(0.0f, (ry + rh - top) / (rh + 12.0f)));
+  if (botFade && ry + rh > bot - 28.0f)
+    a = fminf(a, fmaxf(0.0f, (bot - ry) / (rh + 12.0f)));
+  return a;
 }
 static void draw_row(const Setting *o, int i, float x, float y, float h, int f, float nx, float ny) {
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, ar = rtl ? ALIGN_LEFT : ALIGN_RIGHT;
@@ -3445,8 +3448,9 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     gfx_offset_push(0, 5 * (1 - tk));
   }
   if (o->sub) { /* joined to the row above: a thin line down from it that turns in towards the words */
-    float d = rtl ? -1 : 1, gx = L + d * 12, ey = y + 16 + 17, rr = 12, top = y - 2, ex = L + d * (SUBIN - 10);
-    uint32_t jc = light ? col_alpha(SET_FOCUS_TEXT, 0.7f) : SET_DESC;
+    float d = rtl ? -1 : 1, gx = L + d * 8, ey = y + 16 + 17, rr = 10, top = y - 2,
+          ex = L + d * (light ? 21 : SUBIN - 12);
+    uint32_t jc = SET_DESC;
     gfx_rrect(gx - 1, top, 2, ey - rr - top, 1, jc);
     for (int k = 0; k <= 14; k++) {
       float t = k * 1.5708f / 14;
@@ -3880,7 +3884,7 @@ static void draw(void) {
     const Cat *c = &cats[S.shown];
     int inZ = S.zone != 0 && S.cat == S.shown;
     gfx_offset_push(ox, fy);
-    gfx_clip_push(clx, CLY, CLW, CLH);
+    gfx_clip_push(clx - 24, CLY, CLW + 48, CLH);
     gfx_opacity_push(oa);
     gfx_offset_push(0, CLY + S.optsY.v);
     {
@@ -3906,6 +3910,7 @@ static void draw(void) {
         preview_look(clx, y, CLW, cur_val(&lookS[0]));
     }
     float vis0 = -S.optsY.v - 120, vis1 = -S.optsY.v + CLH + 20;
+    int topFade = S.optsY.v < -0.5f, botFade = S.optTot + S.optsY.v > CLH + 2;
     for (int i = 0; i < S.optN; i++) {
       if (S.optY[i] + S.optH[i] < vis0 || S.optY[i] > vis1)
         continue; /* only what can be seen */
@@ -3918,14 +3923,18 @@ static void draw(void) {
         hit_add(clx, ry, CLW, S.optH[i], opt_focus, NULL, i, 0);
 #endif
       float nx = f && S.zone == 1 ? nudge_x(&S.nudge) : 0, ny = f && S.zone == 1 ? nudge_y(&S.nudge) : 0;
+      float ea = f ? 1.0f : row_edge_alpha(ry, S.optH[i], S.optsY.v, CLH, topFade, botFade);
+      if (ea < 0.999f)
+        gfx_opacity_push(ea);
       draw_row(&c->opts[i], i, clx, ry, S.optH[i], f, nx, ny);
+      if (ea < 0.999f)
+        gfx_opacity_pop();
     }
     if (oe < 1) {
       gfx_offset_pop();
       gfx_opacity_pop();
     }
     gfx_offset_pop();
-    edge_fades(clx, CLY, CLW, CLH, S.optsY.v<-0.5f, S.optTot + S.optsY.v> CLH + 2);
     gfx_clip_pop();
 #if SB_PRECISE_POINTER_NAV
     draw_scrollbar(clx, CLY, CLW, CLH, S.optTot, S.optsY.v);
@@ -3952,10 +3961,11 @@ static void draw(void) {
     else if (ordMode)
       text_draw_wrapped(ord_hint(), rtl ? clx + CLW - 24 : clx + 24, PKY + 4, CLW - 48, 2, DS_PX, 400, SET_DESC, 0, al,
                         DS_LH);
-    gfx_clip_push(clx, listY, CLW, listH);
+    gfx_clip_push(clx - 24, listY, CLW + 48, listH);
     gfx_offset_push(0, listY + S.pickY.v);
     hl_draw(&S.hp, clx, CLW, 0);
     float pt = since(S.pickAt);
+    int pTopFade = S.pickY.v < -0.5f, pBotFade = o->nopts * 72.0f - ROWGAP + 28 + S.pickY.v > listH + 2;
     for (int j = 0; j < o->nopts; j++) {
       float y = j * 72.0f;
       if (y + 68 < -S.pickY.v - 10 || y > -S.pickY.v + listH + 10)
@@ -3964,6 +3974,8 @@ static void draw(void) {
       if (e <= 0.001f)
         continue; /* each opening: they come in from the right, one after another */
       int f = j == S.pick, on = choice_selected(o, j, cur);
+      if (!f)
+        e *= row_edge_alpha(y, 68.0f, S.pickY.v, listH, pTopFade, pBotFade);
       float nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0, ex = 18 * (1 - e) * (rtl ? -1 : 1);
       if (S.zone == 2)
 #if SB_PRECISE_POINTER_NAV
@@ -3992,7 +4004,6 @@ static void draw(void) {
       gfx_opacity_pop();
     }
     gfx_offset_pop();
-    edge_fades(clx, listY, CLW, listH, S.pickY.v<-0.5f, o->nopts * 72.0f - ROWGAP + 28 + S.pickY.v> listH + 2);
     gfx_clip_pop();
 #if SB_PRECISE_POINTER_NAV
     draw_scrollbar(clx, listY, CLW, listH, choices_height(o), S.pickY.v);

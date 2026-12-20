@@ -31,6 +31,50 @@ static void put_lib(const char *id, const char *name) {
   snprintf(j, sizeof j, "{\"%s\":{\"_id\":\"%s\",\"name\":\"%s\"}}", id, id, name);
   store_set_node("lib", cJSON_Parse(j));
 }
+static void copy_state(const char *path, const char *json) {
+  FILE *f = fopen(path, "wb");
+  CHECK(f != NULL, "open state fixture");
+  if (f) {
+    CHECK(fputs(json, f) >= 0, "write state fixture");
+    CHECK(fclose(f) == 0, "close state fixture");
+  }
+}
+static void pin_recovery(const char *dir, int kid) {
+  cJSON *row = cJSON_GetArrayItem(store_node("spProfiles"), 1);
+  CHECK(row && cJSON_AddItemToObject(row, "movieGenres", cJSON_Parse("[\"Comedy\"]")), "opt in while unlocked");
+  store_set_node("spProfiles", store_node("spProfiles"));
+  CHECK(store_flush(), "persist unlocked opt-in");
+  store_init(dir); /* a clean start saves the previous unlocked state as .bak */
+  char path[1300], backup[1300], corrupt[1300], unreadable[1300];
+  snprintf(path, sizeof path, "%s/state.json", dir);
+  snprintf(backup, sizeof backup, "%s/state.json.bak", dir);
+  snprintf(corrupt, sizeof corrupt, "%s/state.json.corrupt", dir);
+  snprintf(unreadable, sizeof unreadable, "%s/state.json.unreadable", dir);
+  struct stat st;
+  CHECK(!stat(backup, &st), "unlocked snapshot exists");
+  char *stale = cJSON_PrintUnformatted(store_node("spProfiles"));
+  CHECK(stale && strstr(stale, "movieGenres"), "unlocked snapshot has sharing");
+  if (stale) {
+    copy_state(corrupt, stale);
+    copy_state(unreadable, stale);
+    free(stale);
+  }
+  char moved[1320];
+  snprintf(moved, sizeof moved, "%s.saved", path);
+  CHECK(!rename(path, moved) && !mkdir(path, 0700), "block replacement of state file");
+  CHECK(!sp_pin_set(kid, "1234"), "report failed PIN write");
+  CHECK(!sp_pin_check(kid, "") && !js_arr(cJSON_GetArrayItem(store_node("spProfiles"), 1), "movieGenres"),
+        "failed PIN write still protects current session");
+  CHECK(!remove(path) && !rename(moved, path), "restore writable state file");
+  CHECK(sp_pin_set(kid, "1234"), "retry persists PIN");
+  CHECK(stat(backup, &st) && stat(corrupt, &st) && stat(unreadable, &st), "stale recovery copies retired");
+  store_init(dir);
+  CHECK(!sp_pin_check(kid, "") && sp_pin_check(kid, "1234"), "PIN was flushed before restart");
+  copy_state(path, "{");
+  store_init(dir); /* corruption now recovers from the locked, revoked snapshot */
+  row = cJSON_GetArrayItem(store_node("spProfiles"), 1);
+  CHECK(row && !js_arr(row, "movieGenres") && !sp_pin_check(kid, ""), "recovery retains PIN and revoked sharing");
+}
 int main(int argc, char **argv) {
   if (argc < 2)
     return 2;
@@ -94,7 +138,7 @@ int main(int argc, char **argv) {
 
   /* the PIN */
   CHECK(sp_pin_check(kid, "1234"), "no PIN: any is fine");
-  sp_pin_set(kid, "1234");
+  pin_recovery(dir, kid);
   CHECK(sp_get(1, &p) && p.pin, "the list says it is locked");
   CHECK(sp_pin_check(kid, "1234") && !sp_pin_check(kid, "1235") && !sp_pin_check(kid, ""), "only its PIN opens it");
   CHECK(sp_pin_check(SP_MAIN, "1234") && sp_get(0, &p) && !p.pin, "another profile is not locked by it");

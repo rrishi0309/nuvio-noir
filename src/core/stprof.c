@@ -202,18 +202,26 @@ int sp_pin_check(int id, const char *pin) {
   pin_hash(id, pin ? pin : "", c, sizeof c);
   return !strcmp(h, c);
 }
-void sp_pin_set(int id, const char *pin) {
+int sp_pin_set(int id, const char *pin) {
   cJSON *r = find_row(id);
   if (!r)
-    return;
-  cJSON_DeleteItemFromObjectCaseSensitive(r, "pin");
+    return 0;
   if (pin && *pin) {
-    cJSON_DeleteItemFromObjectCaseSensitive(r, "movieGenres");
     char c[24];
     pin_hash(id, pin, c, sizeof c);
-    cJSON_AddStringToObject(r, "pin", c);
-  }
+    cJSON *old = cJSON_GetObjectItemCaseSensitive(r, "pin"), *value = cJSON_CreateString(c);
+    if (!value || !(old ? cJSON_ReplaceItemInObjectCaseSensitive(r, "pin", value)
+                       : cJSON_AddItemToObject(r, "pin", value))) {
+      cJSON_Delete(value);
+      return 0;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(r, "movieGenres");
+  } else
+    cJSON_DeleteItemFromObjectCaseSensitive(r, "pin");
   store_set_node("spProfiles", (cJSON *)list());
+  int saved = store_flush();
+  store_forget_copies(); /* deferred until the next successful save if storage is unavailable */
+  return saved;
 }
 void sp_forget(void) {
   store_scope_forget("sp-");

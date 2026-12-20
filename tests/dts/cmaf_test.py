@@ -460,7 +460,7 @@ def check_range_failure(root, source):
                 assert count and set(count) == {"24"}, count
             log.seek(0)
             trace = log.read()
-            assert "range recovered" in trace and "cuts=1" in trace, trace
+            assert "range recovered" in trace and "cuts=1 pack=none" in trace, trace
     print("Range failures cut CMAF and TS responses short. Same-segment retries matched clean responses.")
 
 

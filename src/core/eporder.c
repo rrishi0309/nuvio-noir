@@ -181,16 +181,15 @@ EpisodeOrder eporder_resolve(const char *series, const cJSON *videos, const char
   }
   return eporder_arrange(videos, groups);
 }
-int eporder_next(const char *series, const cJSON *videos, const char *current, const cJSON **next) {
+EpisodeNext eporder_next(const char *series, const cJSON *videos, const char *current, const cJSON **next) {
   if (!series || !current || !*current || !next)
-    return 0;
+    return EPORDER_NEXT_ORIGINAL;
   int pending;
   const char *key = eporder_saved(series);
   EpisodeOrder order = eporder_resolve(series, videos, key, &pending);
   if (pending) {
-    *next = NULL; /* A late DVD order can disagree with the conventional successor. */
     fprintf(stderr, "[episodes] order=group next=pending\n");
-    return 1;
+    return EPORDER_NEXT_PENDING;
   }
   int found = 0, limit = order.count;
   for (int i = 0; i < limit; i++) {
@@ -212,5 +211,5 @@ int eporder_next(const char *series, const cJSON *videos, const char *current, c
     fprintf(stderr, "[episodes] order=%s matched=%d regular=%d next=%s\n", *key == 'g' ? "group" : "air",
             order.matched, order.regular, !found ? "original" : *next ? "selected" : "end");
   free(order.videos);
-  return found;
+  return found ? EPORDER_NEXT_ORDERED : EPORDER_NEXT_ORIGINAL;
 }

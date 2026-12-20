@@ -5,7 +5,65 @@
 #include "../../src/core/hproxy.c"
 #include <assert.h>
 
+static const char *runError;
+static int failing_run(SbdSrc *src, int seg, double from, sbd_write write, void *ud, volatile int *stop, sbd_stats *st,
+                       char *err, int cap) {
+  (void)src;
+  (void)seg;
+  (void)from;
+  (void)write;
+  (void)ud;
+  (void)stop;
+  (void)st;
+  unsigned char b;
+  assert(rd_read(&conv->rd, 0, &b, 1) == -1);
+  snprintf(err, cap, "%s", runError);
+  return -1;
+}
+static double one_segment(SbdSrc *src, int seg) {
+  (void)src;
+  (void)seg;
+  return 1;
+}
+static void check_pack_failure(void) {
+  static const sbd_api api = { .run = failing_run, .seg_start = one_segment, .seg_dur = one_segment };
+  Conv *c = calloc(1, sizeof *c);
+  assert(c);
+  assert(pthread_mutex_init(&c->runMu, NULL) == 0);
+  assert(pthread_mutex_init(&c->rd.lk, NULL) == 0);
+  assert(pthread_cond_init(&c->runChanged, NULL) == 0);
+  assert(pthread_cond_init(&c->rd.cv, NULL) == 0);
+  c->flags = SBD_FMP4 | SBD_MUXED;
+  c->info.indexed = c->info.nseg = c->state = c->refs = 1;
+  c->rd.pf = 1;
+  c->rd.target = 1024;
+  c->rd.dead = &c->dead;
+  c->rd.stop = &c->stop;
+  D = &api;
+  conv = c;
+  Request q = { .path = "/h/1/0.m4s", .http11 = 1 };
+  for (int mux = 0; mux <= 1; mux++) {
+    int sockets[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    ConvOutput out = { .fd = sockets[0] };
+    c->rd.pfFail = 1;
+    c->rd.inputError = NR_TIMEOUT;
+    runError = mux ? "write: Invalid argument" : "read: Input/output error";
+    assert(!conv_serve(c, &out, &q));
+    char why[160];
+    assert(hls_conv_pack_failure(why, sizeof why) == mux);
+    assert(hls_conv_stats().cuts == (unsigned)mux + 1);
+    if (mux)
+      assert(!strcmp(why, runError));
+    close(sockets[0]);
+    close(sockets[1]);
+  }
+  hls_conv_stop();
+  puts("Converter distinguishes interrupted range reads from mux failures");
+}
+
 int main(void) {
+  check_pack_failure();
   int sockets[2];
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
   int size = 2048;

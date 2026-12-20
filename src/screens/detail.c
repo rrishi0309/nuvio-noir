@@ -1608,7 +1608,8 @@ static void order_picker_draw(void) {
   hit_act(0, 0, SB_W, SB_H, order_close, 0, 0);
   noir_card_frame(NULL, x, y, w, h, 34);
   hit_shield(x, y, w, h);
-  text_draw(T("Episode order"), tx, y + 24, 36, TEXT_DISPLAY, WHITE_A(255), -0.5f, w - 104, ALIGN_START);
+  text_draw(T("Episode order"), tx, y + 24, 36, TEXT_DISPLAY, WHITE_A(255), -0.5f,
+            OP.n > ORDER_VISIBLE ? w - 204 : w - 104, ALIGN_START);
   noir_divider(x + 32, y + 76, w - 64, 0.85f);
   if (OP.n > ORDER_VISIBLE) {
     float px = rtl ? x + 36 : x + w - 140;
@@ -3057,11 +3058,11 @@ static void draw(void) {
     /* more seasons that way: arrows at the edges */
     float ml = D.seasonsX.v > 2 ? 1 : 0, mr = D.seasonsX.v < tot - vw - 2 ? 1 : 0;
     if (ml)
-      text_draw("\xe2\x80\xb9", rtl ? X1 - 2 : X0 + 2, sy - 2, 44, 300, WHITE_A(255), 0, 0,
+      text_draw(rtl ? "\xe2\x80\xba" : "\xe2\x80\xb9", rtl ? X1 - 2 : X0 + 2, sy - 2, 44, 300, WHITE_A(255), 0, 0,
                 rtl ? ALIGN_RIGHT : ALIGN_LEFT);
     if (mr)
-      text_draw("\xe2\x80\xba", rtl ? X1 - vw + 2 : X0 + vw - 2, sy - 2, 44, 300, WHITE_A(255), 0, 0,
-                rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+      text_draw(rtl ? "\xe2\x80\xb9" : "\xe2\x80\xba", rtl ? X1 - vw + 2 : X0 + vw - 2, sy - 2, 44, 300, WHITE_A(255),
+                0, 0, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
     /* the episodes */
     float ey = sy + sh + 24;
     gfx_clip_push(X0 - 40, ey - 30, W + 80,

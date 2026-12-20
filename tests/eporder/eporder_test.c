@@ -89,14 +89,13 @@ static void ordering(void) {
   assert(eporder_save(series, "gdvd-id"));
   groupState = TMDB_PENDING;
   assert(!eporder_resolve(series, videos, "gdvd-id", &pending).videos && pending);
-  assert(eporder_next(series, videos, "one", &next) && !next);
-  next = cJSON_GetArrayItem(videos, 3);
+  assert(eporder_next(series, videos, "one", &next) == EPORDER_NEXT_PENDING && next == cJSON_GetArrayItem(videos, 3));
   groupState = TMDB_NONE;
   assert(!eporder_next(series, videos, "one", &next) && next == cJSON_GetArrayItem(videos, 3));
   assert(!eporder_resolve(series, videos, "gdvd-id", &pending).videos && !pending);
   groupState = TMDB_READY;
   assert(eporder_next(series, videos, "three", &next) && next == cJSON_GetArrayItem(videos, 3));
-  assert(eporder_next(series, videos, "one", &next) && !next);
+  assert(eporder_next(series, videos, "one", &next) == EPORDER_NEXT_ORDERED && !next);
   assert(eporder_next(series, videos, "bad-clock", &next) && !strcmp(js_str(next, "id", ""), "unknown-season"));
   assert(eporder_next(series, videos, "split-B", &next) && !next);
   assert(eporder_next(series, videos, "special", &next) && !next);

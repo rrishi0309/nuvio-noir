@@ -35,7 +35,7 @@ static double echoUntil;
 #define SMAX 24
 #define NCAT 16
 #define SGC 4
-#define SPITCH 450.0f /* poster, focus lift and two lines for names of sequels */
+#define SPITCH 468.0f /* poster, focus lift and two lines for names of sequels */
 #define LEFT_X 72.0f
 #define TOP_Y 132.0f
 #define RIGHT_X (72.0f + 620)
@@ -1315,7 +1315,7 @@ static void tick(float dt) {
   }
   int row = S.ri / SGC;
   if (!app_scroll_hold())
-    tween_to(&S.gridY, -(row > 0 ? (row - 1) * SPITCH + (S.nsug ? 100 : 40) : 0), 0.3f,
+    tween_to(&S.gridY, -(row > 0 ? (row - 1) * SPITCH + (S.nsug ? 118 : 58) : 0), 0.3f,
              EASE_OUT); /* (a desktop's hover: the results stay put) */
   if (act && S.zone == 2 && S.ri < S.items.n) {
     float gx = (app_rtl() ? SB_W - RIGHT_X - 236 - (S.ri % SGC) * 272 : RIGHT_X + (S.ri % SGC) * 272),

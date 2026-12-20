@@ -21,8 +21,8 @@ typedef struct {
 EpisodeOrder eporder_arrange(const cJSON *videos, const cJSON *groups);
 EpisodeOrder eporder_resolve(const char *series, const cJSON *videos, const char *key, int *pending);
 
-/* Return 1 and update *next when an order applies. NULL ends the current
-   rail or suspends Next until a pending group resolves. Return 0 to keep the
-   original order on failure. The caller checks release and queue precedence. */
-int eporder_next(const char *series, const cJSON *videos, const char *current, const cJSON **next);
+typedef enum { EPORDER_NEXT_ORIGINAL, EPORDER_NEXT_ORDERED, EPORDER_NEXT_PENDING } EpisodeNext;
+/* An applied order sets *next to NULL at the end of the rail. A pending
+   group leaves the original successor available to the caller as a fallback. */
+EpisodeNext eporder_next(const char *series, const cJSON *videos, const char *current, const cJSON **next);
 #endif

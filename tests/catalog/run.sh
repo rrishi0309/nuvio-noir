@@ -36,6 +36,13 @@ gl_es=
   "$ROOT/tests/catalog/focus_test.c" "$OUT/catalog_cjson.o" "$dead_strip" -lm -o "$OUT/focus_test"
 "$OUT/focus_test"
 
+"${CC:-cc}" -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -O1 -g $gl_es \
+  -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function \
+  ${SB_ASAN:+-fsanitize=address,undefined -fno-omit-frame-pointer} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
+  -I"$(sdl2-config --prefix)/include" \
+  "$ROOT/tests/catalog/channel_test.c" "$ROOT/src/core/catalog.c" "$OUT/catalog_cjson.o" "$dead_strip" -lm -o "$OUT/channel_test"
+"$OUT/channel_test"
+
 "${CC:-cc}" -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -O1 -g \
   -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers \
   ${SB_ASAN:+-fsanitize=address,undefined -fno-omit-frame-pointer} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \

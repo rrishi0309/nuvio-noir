@@ -6,7 +6,6 @@ typedef struct {
   char title[96];
   int discover, tv;
   char channel[sizeof(((Item *)0)->id)];
-  int channelIndex;
 } CatParams;
 extern Screen catScreen;
 int catgrid_discover_available(void);

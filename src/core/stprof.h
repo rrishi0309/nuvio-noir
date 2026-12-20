@@ -25,7 +25,7 @@ void sp_set_color(int id, unsigned rgb);
 int sp_remove(int id); /* its data goes. 0 for the account's own, the one in use, or one that is not there */
 void sp_select(int id); /* the one in use's data set aside, this one's put back: instant, nothing downloaded */
 int sp_pin_check(int id, const char *pin); /* 1: no PIN is set, or it is this one */
-void sp_pin_set(int id, const char *pin); /* NULL or "": no PIN */
+int sp_pin_set(int id, const char *pin); /* NULL or "": no PIN. 1 when persisted. */
 void sp_scope(int id, char *out, size_t cap); /* the name of a profile's own data (its file in acct/) */
 void sp_forget(void); /* signing out: the list, and every profile's data, gone */
 const char *const *sp_keys(int *n); /* the store keys a profile owns */

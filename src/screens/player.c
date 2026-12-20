@@ -315,7 +315,7 @@ static struct {
   cJSON *meta;
   const cJSON *videos;
   unsigned orderRev;
-  int trackOrderUpdates;
+  int trackOrderUpdates, orderPending;
   int season, episode;
   char epTitle[256], year[8], genre[64];
   struct {
@@ -7623,7 +7623,6 @@ static void play_action(const char *action, int value) {
   } else if (!strcmp(action, "timer")) {
     sleep_set(&P.sleep, value, now_());
     if (value < 0) {
-      P.endGoAt = 0;
       if (P.prompt.k == 3)
         dismiss_prompt();
     }
@@ -8384,7 +8383,8 @@ static void mix_fill_next(void) {
   }
 }
 
-static void fill_from_meta(void) {
+static void fill_from_meta_order(int savedOrder) {
+  P.orderPending = 0;
   if (mix.queue.count)
     mix_fill_next();
   if (shuffleIds && shufflePos + 1 < shuffleCount) {
@@ -8483,10 +8483,14 @@ static void fill_from_meta(void) {
     }
     if (!shuffleIds && !strcmp(P.type, "series") && !P.isTrailer) {
       memset(&P.next, 0, sizeof P.next);
-      P.trackOrderUpdates = *eporder_saved(P.id) == 'g';
-      eporder_next(P.id, P.videos, P.vid, &nxt);
-      if (P.trackOrderUpdates)
-        P.orderRev = tmdb_episode_orders_revision();
+      if (savedOrder) {
+        P.trackOrderUpdates = *eporder_saved(P.id) == 'g';
+        if (P.trackOrderUpdates)
+          P.orderRev = tmdb_episode_orders_revision();
+        P.orderPending = eporder_next(P.id, P.videos, P.vid, &nxt) == EPORDER_NEXT_PENDING;
+        if (P.orderPending)
+          return;
+      }
     }
     const char *nextId = js_str(nxt, "id", "");
     if (nxt && (!*nextId || strlen(nextId) >= sizeof P.next.vid || sb_video_unreleased(nxt))) {
@@ -8495,7 +8499,7 @@ static void fill_from_meta(void) {
     }
     if (nxt) {
       P.next.has = 1;
-      snprintf(P.next.vid, 80, "%s", js_str(nxt, "id", ""));
+      snprintf(P.next.vid, sizeof P.next.vid, "%s", nextId);
       if (js_num(nxt, "season", -1) >= 0)
         snprintf(P.next.se, 32, "S%d · E%d", (int)js_num(nxt, "season", 0), (int)js_num(nxt, "episode", 0));
       else if (js_num(nxt, "episode", -1) >= 0)
@@ -8508,6 +8512,26 @@ static void fill_from_meta(void) {
     }
   } else if (!mix.queue.count && P.type[0] && strcmp(P.type, "other"))
     P.sim = 1;
+}
+static void fill_from_meta(void) {
+  fill_from_meta_order(1);
+}
+static int schedule_end_next(double now) {
+  if (!next_autoplay_enabled() || (!P.next.has && !P.orderPending))
+    return 0;
+  P.endGoAt = now + 0.6;
+  return 1;
+}
+static int end_next_ready(double now) {
+  if (now < P.endGoAt)
+    return 0;
+  if (P.orderPending && !mix.queue.count && !shuffleIds) {
+    /* Give the saved group four more seconds after the usual transition delay. */
+    if (now < P.endGoAt + 4.0)
+      return 0;
+    fill_from_meta_order(0);
+  }
+  return 1;
 }
 /* the title's metadata: from memory at once, else from the disk cache (that answer can come back before the player
    is open) or the network; a series still missing its episodes or next episode asks again 20 s later */
@@ -11006,28 +11030,35 @@ void player_tick(float dt) {
       }
       if (partyapp_guest() || (mix.queue.count && partyapp_active()))
         return; /* Keep the room open for its next media event. */
-      if (next_autoplay_enabled() && P.next.has)
-        P.endGoAt = now_() + 0.6;
-      else {
+      if (!schedule_end_next(now_())) {
         if (mix.queue.count && !P.next.has)
           toast(T("TV Mix finished"), 2500, NULL);
         close_player(0, 0);
       }
     }
-    if (P.endGoAt && (partyapp_guest() || !r81_place_sure())) { /* (#81: a seek after the end: the film goes on from there) */
+    if (P.endGoAt && (partyapp_guest() || vs != VID_ENDED || !r81_place_sure())) {
       P.endGoAt = 0;
       P.ended = 0;
     }
-    if (P.endGoAt && now_() >= P.endGoAt) {
-      P.endGoAt = 0;
-      if (mix.queue.count && partyapp_active())
+    if (P.endGoAt) {
+      double now = now_();
+      if (mix.queue.count && partyapp_active()) {
+        P.endGoAt = 0;
         return;
-      if (mix.queue.count && !next_autoplay_enabled()) {
+      }
+      if (P.sleep.minutes < 0 || sleep_expired(&P.sleep, now) || !next_autoplay_enabled()) {
         close_player(0, 0);
         return;
       }
-      go_next();
-      if (!P.open || P.closing)
+      if (end_next_ready(now)) {
+        P.endGoAt = 0;
+        if (P.next.has || mix.queue.count)
+          go_next();
+        else
+          close_player(0, 0);
+        if (!P.open || P.closing)
+          return;
+      } else if (P.orderPending)
         return;
     }
     check_prompt();
@@ -13107,7 +13138,7 @@ static void draw_tray(void) {
   } else if (srcs)
     draw_srcs(ix, lstTop, W);
   else { /* a row: the focused card second from the left, a lit plate (and an accent line) behind it */
-    gfx_clip_push(ix, lstTop, W - 2, listH + 16);
+    gfx_clip_push(ix, lstTop, W - 2, listH + 20);
     float want = P.tray.idx > 0 && P.tray.idx < P.tray.n ? 30 + xs[P.tray.idx - 1] - 8 : 0, mx = 60 + rowW - (W - 2);
     if (want > mx)
       want = mx;
@@ -13139,7 +13170,7 @@ static void draw_tray(void) {
       float rx = P.tray.ringX.v, rw = P.tray.ringW, rh = P.tray.ringH;
       gfx_opacity_push(P.tray.ringA.v);
       gfx_rrect(rx, 0, rw, rh, 20, WHITE_A(33));
-      gfx_rrect(rx + rw * 0.22f, rh + 5, rw * 0.56f, 4, 2, ACC2);
+      gfx_rrect(rx + rw * 0.22f, rh + 4, rw * 0.56f, 4, 2, ACC2);
       gfx_opacity_pop();
     }
     int rf = TM.rowA.v < 0.999f;

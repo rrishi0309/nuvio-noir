@@ -26,7 +26,9 @@ const char *eporder_saved(const char *id) {
   order_reads++;
   return "";
 }
-int eporder_next(const char *id, const cJSON *videos, const char *vid, const cJSON **next) { return 0; }
+EpisodeNext eporder_next(const char *id, const cJSON *videos, const char *vid, const cJSON **next) {
+  return EPORDER_NEXT_ORIGINAL;
+}
 unsigned tmdb_episode_orders_revision(void) { return 0; }
 int sb_video_unreleased(const cJSON *video) {
   time_t at;

@@ -178,7 +178,7 @@ static void on_page(ItemList *page, int lastPage, void *ud) {
   G.duplicatePages = added ? 0 : G.duplicatePages + 1;
   if (G.items.n >= CATALOG_GRID_LIMIT || G.duplicatePages >= 3)
     G.more = 0;
-  if (!G.more || (catgrid_is_channels() && G.skipAt > G.p.channelIndex))
+  if (!G.more)
     G.restore.id[0] = 0;
   if (!G.more && G.header == HEADER_MORE)
     G.header = G.nview ? -1 : HEADER_FILTERS;
@@ -407,6 +407,7 @@ static void open_it(const Item *it) {
   if (catgrid_is_channels() && !strcmp(it->type, "tv")) {
     if (!channel_scope_current())
       return;
+    G.restore.id[0] = 0;
     if (best_on())
       player_choose_best("tv", it->id, it->id);
     else
@@ -678,7 +679,6 @@ static void apply(void) {
   }
   app_overlay = NULL;
   if (refresh) {
-    G.p.channelIndex = 0; /* A new category may not contain the channel we came from. */
     load();
   } else {
     update_view();
@@ -760,6 +760,8 @@ static void open_filters(void) {
 static void header_focus(int id, int unused) {
   (void)unused;
   topnav_leave();
+  if (catgrid_is_channels())
+    G.restore.id[0] = 0;
   G.header = id;
 }
 
@@ -784,6 +786,9 @@ static int key(int k) {
     G.nview = G.paging = G.loading = 0;
     return 0;
   }
+  if (catgrid_is_channels() && (k == K_UP || k == K_DOWN || k == K_CH_UP || k == K_CH_DOWN ||
+                                ((G.header >= 0 || !G.nview) && (k == K_LEFT || k == K_RIGHT))))
+    G.restore.id[0] = 0;
   if (G.header >= 0 || !G.nview) {
     if (k == K_UP)
       topnav_focus();
@@ -805,12 +810,12 @@ static int key(int k) {
     else if (k == K_UP || k == K_DOWN || k == K_CH_UP || k == K_CH_DOWN) {
       G.idx += k == K_UP ? -1 : k == K_DOWN ? 1 : k == K_CH_UP ? -TV_ROWS : TV_ROWS;
       G.idx = G.idx < 0 ? 0 : G.idx >= G.nview ? G.nview - 1 : G.idx;
-      G.restore.id[0] = 0;
       show_channel();
     } else if (k == K_OK)
       open_it(at(G.idx));
     else if ((k == K_PLAY || k == K_PLAYPAUSE) && channel_scope_current()) {
       const Item *it = at(G.idx);
+      G.restore.id[0] = 0;
       if (!strcmp(it->type, "tv"))
         player_choose_best("tv", it->id, it->id);
     }
@@ -883,9 +888,9 @@ static void tick(float dt) {
   timer_tick(&G.fade, dt);
   timer_tick(&G.slide, dt);
   sglass_tick(&filterGlass, dt);
-  if (!G.p.discover && G.nview && G.more && !G.paging && !G.failed && !G.active.floor &&
+  if (!G.p.discover && G.more && !G.paging && !G.failed && !G.active.floor &&
       G.active.order == CAT_ORDER_ORIGINAL && G.header < 0 && !app_overlay && !player_open() &&
-      (G.nview - G.idx <= COLS * 3 || (catgrid_is_channels() && G.restore.id[0])))
+      ((G.nview && G.nview - G.idx <= COLS * 3) || (catgrid_is_channels() && G.restore.id[0])))
     ask_page();
   if (catgrid_is_channels()) {
     if (!app_overlay && !player_open() && G.nview) {

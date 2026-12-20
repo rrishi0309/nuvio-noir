@@ -335,7 +335,6 @@ static void see_all_open(const Row *r) {
   p.def = r->def;
   if (channel_at(&r->items, r->col)) {
     snprintf(p.channel, sizeof p.channel, "%s", r->items.items[r->col].id);
-    p.channelIndex = r->col;
   }
   snprintf(p.title, sizeof p.title, "%s", T(r->title));
   app_go(SCR_CAT, &p, 0);

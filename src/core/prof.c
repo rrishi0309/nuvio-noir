@@ -78,8 +78,7 @@ int prof_remove(int index) {
 int prof_pin_set(int index, const char *pin) {
   if (!prof_local() || index < 1 || index > SP_MAX)
     return 0;
-  sp_pin_set(index, pin);
-  return 1;
+  return sp_pin_set(index, pin);
 }
 int prof_rename(int index, const char *name) {
   return prof_local() && sp_rename(index, name);
