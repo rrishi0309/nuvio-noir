@@ -59,6 +59,13 @@ static unsigned summaryHead, summaryN;
 enum { PLAY_EVENTS = 48 };
 static char *events[PLAY_EVENTS], *frameStats;
 static unsigned eventHead, eventN;
+/* One scrubbed summary per lookup and media type. A Home refresh can log
+   dozens of catalogues and must not evict a movie's playback errors. */
+static const char *const lookupTags[] = {
+  "[catalog] kind=", "[streams] kind=", "[best] kind=", "[episodes] order=", "[guide] day="
+};
+enum { LOOKUP_KINDS = 4 };
+static char lookup[sizeof lookupTags / sizeof *lookupTags][LOOKUP_KINDS][320];
 static void remember_playback(const char *line) {
   const char *text = strchr(line, ' ');
   if (!text)
@@ -67,6 +74,18 @@ static void remember_playback(const char *line) {
   if (!strncmp(text, "[frame] ", 8) && strstr(text, "UI work p99/max")) {
     free(frameStats);
     frameStats = strdup(line);
+    return;
+  }
+  for (size_t i = 0; i < sizeof lookupTags / sizeof *lookupTags; ++i) {
+    size_t n = strlen(lookupTags[i]);
+    if (strncmp(text, lookupTags[i], n))
+      continue;
+    const char *value = text + n;
+    int kind = !strncmp(value, "movie ", 6) ? 0 : !strncmp(value, "series ", 7) ? 1 :
+               !strncmp(value, "live ", 5) ? 2 : 3;
+    size_t len = strlen(line);
+    if (len < sizeof lookup[i][kind])
+      memcpy(lookup[i][kind], line, len + 1);
     return;
   }
   static const char *const prefixes[] = {
@@ -709,6 +728,17 @@ char *applog_bundle(void) {
   }
 #endif
   pthread_mutex_lock(&mu);
+  int anyLookup = 0;
+  for (size_t i = 0; i < sizeof lookupTags / sizeof *lookupTags; ++i)
+    for (int k = 0; k < LOOKUP_KINDS; ++k) {
+      if (!lookup[i][k][0])
+        continue;
+      if (!anyLookup)
+        b_add(&b, "\n\n== latest lookups this session (UTC) ==");
+      anyLookup = 1;
+      b_add(&b, "\n");
+      b_add(&b, lookup[i][k]);
+    }
   if (eventN || frameStats) {
     b_add(&b, "\n\n== playback this session (UTC) ==\n");
     for (unsigned i = 0; i < eventN; i++) {

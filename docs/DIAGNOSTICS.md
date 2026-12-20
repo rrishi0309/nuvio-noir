@@ -104,7 +104,7 @@ For an interrupted stream, keep the range errors and the segment's
 
 ## Reading a playback report
 
-For a one-off report, use **Settings → About → Share logs**. The first section keeps up to 48 playback events from the current session and the latest interface timing sample. The usual 400 app lines follow. Timestamps use UTC.
+For a one-off report, use **Settings → About → Share logs**. The report keeps the latest catalogue, Sources and Best results separately for movies, shows and Live TV, plus the latest guide and episode order checks. It also keeps up to 48 playback events and the latest interface timing sample. The usual 400 app lines follow. Timestamps use UTC.
 
 - **Sound.** Look for `[sound]` before and after switching speakers. A new revision clears the previous Atmos result. If LG only reports `tv_speaker`, the log can’t tell which physical speakers were active. A missing immersive report means the TV hasn’t confirmed the format.
 - **Startup and seeking.** First picture time includes source selection. A seek is confirmed when the player’s clock reaches the requested place within tolerance. A ten-second timeout means the clock never confirmed in time. These numbers cannot tell you when sound reached a speaker.
