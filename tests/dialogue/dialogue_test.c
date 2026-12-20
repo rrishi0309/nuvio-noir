@@ -117,6 +117,15 @@ static void cuts(void) {
   }
   r = wait_for_job(subsync_follow(x, N, lines, nr, 100));
   assert(r.ncuts == 2 && r.d == 1 && r.cut[0].d == 13 && r.cut[1].d == 6);
+  /* A translation has no shared words, and one scene is absent. Check that
+     both timing changes survive without shifting the surrounding scenes. */
+  for (int i = 0; i < nr; i++)
+    lines[i].t = "Otra escena";
+  r = wait_for_job(subsync_follow(x, N, lines, nr, 100));
+  assert(r.st == SYNC_OK && r.ncuts == 2);
+  assert(fabs(subsync_shift(&r, x[10].s) - 1) < .001);
+  assert(fabs(subsync_shift(&r, x[32].s) - 13) < .001);
+  assert(fabs(subsync_shift(&r, x[58].s) - 6) < .001);
   assert(wait_for_job(subsync_start(x, 3, lines, 3, 100)).st == SYNC_NOSUB);
   subsync_drop(subsync_start(x, N, lines, N, 100));
 

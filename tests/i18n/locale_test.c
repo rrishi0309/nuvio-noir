@@ -14,6 +14,37 @@ static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static const char *answer, *fallback = "en";
 static int calls, reads;
 static Uint32 ticks;
+static int ime;
+int webos_ime_active(void) { return ime; }
+SDL_Window *SDL_GetKeyboardFocus(void) { return NULL; }
+Uint32 SDL_GetWindowFlags(SDL_Window *w) { (void)w; return 0; }
+static void keyboard_focus(void) {
+  SDL_KeyboardEvent key = {0};
+  key.keysym.scancode = SDL_SCANCODE_AC_SEARCH;
+  assert(plat_map_key(&key) == K_SEARCH);
+  key.keysym.scancode = SDL_SCANCODE_UNKNOWN;
+  key.keysym.sym = SDLK_FIND;
+  assert(plat_map_key(&key) == K_SEARCH);
+  SDL_Event event = { .type = SDL_WINDOWEVENT };
+  event.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+  foregroundSub = fgUs = ime = 1;
+  assert(plat_lifecycle(&event) == 0);
+  event.window.event = SDL_WINDOWEVENT_HIDDEN;
+  assert(plat_lifecycle(&event) == -1);
+  event.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+  assert(plat_lifecycle(&event) == 1);
+  event.type = SDL_APP_DIDENTERBACKGROUND;
+  assert(plat_lifecycle(&event) == -1);
+  event.type = SDL_APP_DIDENTERFOREGROUND;
+  assert(plat_lifecycle(&event) == 1);
+  ime = 0;
+  event.type = SDL_WINDOWEVENT;
+  event.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+  assert(plat_lifecycle(&event) == -1);
+  event.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+  assert(plat_lifecycle(&event) == 1);
+  puts("webOS keyboard and foreground handoff passed");
+}
 static cJSON *prefs;
 static void on_main(void) {
   assert(pthread_equal(pthread_self(), mainThread));
@@ -68,6 +99,10 @@ static void release_reply(void) {
 #define CASE(x) (!strcmp(argv[2], x))
 int main(int argc, char **argv) {
   assert(argc == 3);
+  if (CASE("keyboard")) {
+    keyboard_focus();
+    return 0;
+  }
   alarm(5); /* a synchronous settings request would deadlock on the test gate */
   mainThread = pthread_self();
   prefs = cJSON_CreateObject();

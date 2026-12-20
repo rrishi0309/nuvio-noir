@@ -57,6 +57,22 @@ If the connection drops, the watcher reconnects while the same TV link
 remains valid. If the TV's IP changes, reopen the TV menu for its current
 address. Press Control-C to end recording.
 
+## Search on LG
+
+If the keyboard fails to open, go to **Settings → About → Share logs**
+after trying Search. Look for `[ime]` lines. They record keyboard events
+without the words you typed or dictated.
+
+- `waiting for focus` means the TV has yet to give Noir keyboard focus.
+- `requested` means Noir asked LG to show the keyboard. `panel active`
+  confirms it appeared. A brief `panel hidden` can occur during dictation.
+- `ignored opening OK` means a second OK or Return arrived as the keyboard
+  opened. `retry after early hide` or `retry after early focus loss` means
+  Noir asked LG to restore the keyboard. Look for `panel active` afterward.
+- A timeout names the missing step, either focus or the panel. If the
+  system keyboard is unavailable, Noir shows its own keys. Press Yellow
+  to switch keyboards manually.
+
 ## Reading a playback report
 
 For a one-off report, use **Settings → About → Share logs**. The first section keeps up to 48 playback events from the current session and the latest interface timing sample. The usual 400 app lines follow. Timestamps use UTC.

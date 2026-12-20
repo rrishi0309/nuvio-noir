@@ -1211,6 +1211,11 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     free(txt);
   } else if (!r->cachedJson) {
     ItemList *l = calloc(1, sizeof *l);
+    if (!l) {
+      if (r->nocache)
+        r->cb(NULL, 0, r->ud);
+      goto done;
+    }
     l->items = calloc(1, sizeof(Item));
     l->total = metas ? 0 : -1;
     r->cb(l, 0, r->ud);
@@ -1276,6 +1281,10 @@ void sb_catalog_url_no_anime(const char *url, const char *type, int n, void (*cb
 unsigned sb_search_catalog(const char *url, const char *type, int n, int bg, void (*cb)(ItemList *, int, void *),
                            void *ud) {
   CatReq *r = calloc(1, sizeof *r);
+  if (!r) {
+    cb(NULL, 0, ud);
+    return 0;
+  }
   copy_str(r->url, sizeof r->url, url);
   copy_str(r->type, sizeof r->type, type);
   r->n = n;
@@ -4487,7 +4496,13 @@ static void on_sug(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *d = js_arr(j, "d"), *x;
   ItemList *l = calloc(1, sizeof *l);
-  l->items = calloc(16, sizeof(Item));
+  if (!l || !(l->items = calloc(16, sizeof(Item)))) {
+    free(l);
+    net_json_free(j);
+    r->cb(NULL, NULL, 0, r->ud);
+    free(r);
+    return;
+  }
   char names[6][128];
   int nn = 0;
   if (d)
@@ -4550,7 +4565,14 @@ unsigned sb_suggest(const char *q, void (*cb)(ItemList *, char[6][128], int, voi
   char url[600];
   snprintf(url, sizeof url, "https://v3.sg.media-imdb.com/suggestion/%c/%s.json", first, enc);
   SugReq *r = malloc(sizeof *r);
-  r->cb = cb;
-  r->ud = ud;
-  return net_get_timeout(url, 8000, on_sug, r);
+  if (r) {
+    r->cb = cb;
+    r->ud = ud;
+    unsigned id = net_get_timeout(url, 8000, on_sug, r);
+    if (id)
+      return id;
+    free(r);
+  }
+  cb(NULL, NULL, 0, ud);
+  return 0;
 }

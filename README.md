@@ -24,12 +24,12 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.6.4
+## What’s new in 0.6.5
 
-- **Atmos in your chosen language.** Auto prefers a playable Atmos track in the same language, even if LG lists tracks in a different order or reports the Atmos track just after playback starts.
-- **Dolby Vision 8.1 on LG.** If a verified Dolby Vision 8.1 file starts in HDR10, Auto can try one alternate route at the same position. Supported 8.1 files can also retain Dolby Vision during DTS-to-AC-3 conversion.
-- **Steadier converted streams.** Noir can recover when a redirected download is interrupted. **Stats for nerds** shows the download rate, estimated demand and converter read-ahead.
-- **Muted previews.** LG gets video-only MP4 clips when browsing with preview volume set to **Muted**. [Release notes](docs/releases/0.6.4.md)
+- **LG keyboard.** Select Search or press Green while browsing. If the keyboard flashes and disappears, Noir tries once more.
+- **Search results.** Submit a search to select the first poster as soon as it appears. Later replies keep that title selected.
+- **Pause.** The controls and dimming fade after eight idle seconds. Watched checkmarks refresh when you return to a series.
+- **Sources.** Keep your addons in order and still see the TV’s best pick at the top. [Release notes](docs/releases/0.6.5.md)
 
 ## Phone setup and playback
 
@@ -53,7 +53,7 @@ See the [0.5.0 guide](docs/releases/0.5.0.md) for watch parties and more shortcu
 
 - **Check upcoming episodes.** In My List, press Yellow or select **Release calendar** above the filters. Left and Right change the month. Up and Down select an episode. Press OK to open its details or Green to return to this month.
 - **Change the source.** Hold OK on a movie or a Continue Watching episode, then select **Choose source**. During playback, open **Sources** to change files at the current position. Different cuts may put the same scene at different times.
-- **Dictate a search.** Highlight the search field and press OK. If the LG keyboard offers a microphone, select it to speak. Press Yellow with the keyboard closed to switch to Noir’s keys. You can also scan the QR code from a phone on the same network and use the phone keyboard’s microphone.
+- **Dictate a search.** Select Search or press Green while browsing. If the LG keyboard offers a microphone, select it to speak. Back keeps your text. Press OK in the search field to reopen the keyboard or Yellow to use Noir’s keys. You can also scan the QR code from a phone on the same network and use the phone keyboard’s microphone.
 - **Adjust the pointer.** Go to **Settings → Appearance → Magic Remote pointer**. **Steady** ignores small movements and waits briefly before moving focus. **Click only** lets you point and click without changing focus as you pass over other titles. **Off** keeps the arrow keys, OK and the wheel. **Immediate** restores the original response.
 - **Browse an addon.** Press Blue on its shelf. Once you're in the catalogue or Discover, Blue opens Filters from any row. Back discards your edits and returns to the poster you were on. Use F4 in the Mac preview.
 - **Change seasons.** At the last episode, press Right again to go to the next season. At the first episode, press Left to go back a season. Holding the arrow stops at the end of the row. The directions reverse in right-to-left layouts.

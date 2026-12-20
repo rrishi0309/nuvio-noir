@@ -2,6 +2,10 @@
 #define SB_SEARCH_H
 #include "core/app.h"
 extern Screen searchScreen;
+#if SB_WEBOS
+void search_open_keyboard(void);
+int search_ime_key(int k, int repeat);
+#endif
 /* The Search keyboard: QWERTY, staggered as on a real keyboard (digits, Q row, A row half a key in, Z row a key in),
    then a row of Space, Backspace and Clear. Key i of SEARCH_KEYS, or SEARCH_NK + 0/1/2 for that last row. The tour's
    picture of Search draws the same keys. */

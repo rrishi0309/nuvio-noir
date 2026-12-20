@@ -25,7 +25,8 @@
 #include "core/gamepad.h"
 #if SB_WEBOS
 #include "platform/webos/search_ime.h"
-static int manualKeys;
+static int manualKeys, echoKey;
+static double echoUntil;
 #endif
 
 #define SKEYS SEARCH_KEYS
@@ -89,7 +90,8 @@ static struct {
   char qrUrl[300];
   int qrOk;
   double qrAt, typedAt;
-  int seq, seqKnown, phone; /* typing on the phone */
+  int seq; /* most recent phone query seen during this visit */
+  int focusResults; /* explicitly submitted while results were still loading */
   char pu[SMAX][512]; /* each result's poster address, resolved when the results change */
   unsigned reqSug,
       reqCat[NCAT]; /* the requests out for the query asked (dropped from their queues when a newer one is asked) */
@@ -362,11 +364,18 @@ static void copy_query(const char *query) {
   S.q[len] = 0;
 }
 static void set_q(const char *q) {
+  S.focusResults = 0;
   if (S.zone == HISTORY)
     S.zone = 0;
   copy_query(q);
   qAt = app_now();
   qLogged = 0;
+  if (!S.q[0]) {
+    /* Invalidate any replies still in flight before showing history. */
+    S.livePending = S.catPending = 0;
+    live();
+    return;
+  }
   if (from_memory())
     return;
   keep_fitting();
@@ -427,14 +436,22 @@ static int show_keys(void) {
 static int query_is_field(void) {
   return native_field() || !show_keys();
 }
-static void native_input(void) {
 #if SB_WEBOS
+/* Only explicit Search actions request the system keyboard. Returning from a
+   title or moving the pointer over the Search tab keeps the previous focus. */
+void search_open_keyboard(void) {
+  echoKey = S.focusResults = kbTyped = 0;
   S.zone = QUERY_FIELD;
   manualKeys = 0;
   if (!webos_ime_open(S.q, app_now())) {
     manualKeys = 1;
     S.zone = 0;
   }
+}
+#endif
+static void native_input(void) {
+#if SB_WEBOS
+  search_open_keyboard();
 #else
   SDL_Rect rect = { 0, 0, 10, 10 };
   SDL_SetTextInputRect(&rect);
@@ -442,19 +459,18 @@ static void native_input(void) {
   SDL_StartTextInput();
 #endif
 }
-static void cat_now(void);
-static void submit_query(void) {
-  history_add(S.q);
-  kbTyped = 0;
-  if (S.livePending) {
-    S.livePending = 0;
-    live();
-  }
-  cat_now();
+static void focus_results(void) {
+  S.focusResults = !S.items.n && S.loading;
   if (S.items.n) {
     S.zone = 2;
     S.ri = 0;
   }
+}
+static void submit_query(void) {
+  history_add(S.q);
+  kbTyped = 0;
+  search_now();
+  focus_results();
 }
 
 /* Select All picks the whole query (the arrows here move over the keys, so there is no caret): the next typed text or
@@ -559,6 +575,9 @@ static int edit(int cmd) {
   }
 }
 void search_start_typing(const char *s) {
+#if SB_WEBOS
+  webos_ime_close();
+#endif
   history_profile();
   S.q[0] = 0;
   qSel = 0;
@@ -605,6 +624,11 @@ static int notice_item(const Item *it) {
 }
 static void merge(void) {
   Item *out = calloc(SMAX, sizeof(Item));
+  if (!out) {
+    S.focusResults = S.loading = 0;
+    S.allFailed = !S.items.n;
+    return;
+  }
   int n = 0;
 #define ADD(it)                          \
   do {                                   \
@@ -633,6 +657,16 @@ static void merge(void) {
   for (int i = 0; !changed && i < n; i++)
     if (strcmp(out[i].id, S.items.items[i].id))
       changed = 1;
+  /* IMDb and catalogues can finish in either order. Keep the selected
+     poster under OK even if a new row arrives ahead of it. */
+  if (changed && S.zone == 2 && S.ri < S.items.n) {
+    const Item *selected = &S.items.items[S.ri];
+    for (int i = 0; i < n; ++i)
+      if (same_title(selected, &out[i])) {
+        S.ri = i;
+        break;
+      }
+  }
   itemlist_clear(&S.items);
   S.items.items = out;
   S.items.n = n;
@@ -666,12 +700,11 @@ static void merge(void) {
   for (int c = 0; c < S.ncat; c++)
     failed = failed && S.catFail[c];
   S.allFailed = failed && !n; /* every source failed: said in the hint line, never as a card */
-  if (S.phone && n && SCR == SCR_SEARCH) {
-    S.phone = 0;
-    S.zone = 2;
-    S.ri = 0;
-    topNav.active = 0;
-  } /* typed on the phone: the results take the focus */
+  if (mine && S.focusResults && (n || all)) {
+    S.focusResults = 0;
+    if (SCR == SCR_SEARCH && !topNav.active && !app_overlay)
+      focus_results();
+  }
   results_draw_state();
 }
 static void on_sug(ItemList *l, char names[6][128], int nn, void *ud) {
@@ -710,7 +743,7 @@ static void on_cat(ItemList *l, int cached, void *ud) {
     return;
   }
   itemlist_clear(&S.cat[c]);
-  S.catFail[c] = l->total < 0;
+  S.catFail[c] = !l || l->total < 0;
   if (!S.catFail[c]) {
     int k = 0;
     for (int i = 0; i < l->n; i++)
@@ -720,17 +753,18 @@ static void on_cat(ItemList *l, int cached, void *ud) {
         fprintf(stderr, "[search] catalog %d sent a notice\n", c);
     S.catFail[c] = l->n > 0 && !k;
   } /* only notices: failed too */
-  SSTAT("catalog %d %s, %d titles", c, S.catFail[c] ? "failed" : "answered", l->n);
+  SSTAT("catalog %d %s, %d titles", c, S.catFail[c] ? "failed" : "answered", l ? l->n : 0);
   {
     int t = (int)((app_now() - qAt) * 1000);
     if (t > S.tSlow) {
       S.tSlow = t;
       S.slowC = c;
     }
-    if (!l->n || S.catFail[c])
+    if (S.catFail[c] || !l->n)
       S.nEmpty++;
   }
-  S.cat[c] = *l;
+  if (l)
+    S.cat[c] = *l;
   free(l);
   S.catDone[c] = 1;
   merge();
@@ -761,6 +795,7 @@ static void live(void) {
   S.tImdb = S.tFirst = S.tCats = S.tSlow = S.nEmpty = 0;
   S.slowC = -1;
   S.tok++;
+  itemlist_clear(&S.top); /* No stale suggestions if the new catalogues answer first. */
   S.topDone = 0;
   S.topFail = 0;
   S.allFailed = 0;
@@ -839,6 +874,19 @@ static void phone_ask(void) {
   S.qrAt = app_now();
   S.qrOk = httpd_url("", S.qrUrl, sizeof S.qrUrl);
 }
+/* Whole queries replace the old grid. Only incremental typing should
+   keep matching posters from the last search while waiting for results. */
+static void replace_query(const char *q) {
+  copy_query(q); /* q can point into S.sug */
+  qSel = kbTyped = S.focusResults = 0;
+  S.zone = show_keys() ? 0 : QUERY_FIELD;
+  S.ri = S.si = S.nsug = 0;
+  itemlist_clear(&S.items);
+  qAt = app_now();
+  qLogged = 0;
+  S.catPending = 0;
+  S.livePending = !from_memory();
+}
 static void phone_tick(void) {
   double now = app_now();
   if (!SB_PHONE_TYPE)
@@ -849,28 +897,17 @@ static void phone_tick(void) {
     return;
   S.typedAt = now; /* (a lock and a number: cheap. Every 2 s, as it was, a phone's search started up to 2 s late) */
   char t[96];
-  int sq = httpd_typed(S.seqKnown ? S.seq : 0, t, sizeof t);
-  if (!S.seqKnown) {
-    S.seqKnown = 1;
-    S.seq = sq;
-    return;
-  } /* what was typed before this visit stays out */
+  int sq = httpd_typed(S.seq, t, sizeof t);
   if (sq > S.seq) {
     S.seq = sq;
-    S.phone = 1;
+    topnav_leave();
 #if SB_WEBOS
     webos_ime_close();
 #endif
     app_glow_kick();
-    S.zone = 0;
-    copy_query(t);
-    qAt = app_now();
-    qLogged = 0;
-    S.livePending = 0;
-    if (!from_memory()) {
-      live();
-      cat_now();
-    }
+    replace_query(t);
+    search_now();
+    focus_results();
   }
 }
 /* Search opened: one small request to IMDb and to each searching addon's host, so the lookup and the TLS handshake are
@@ -929,10 +966,13 @@ static void enter(const void *p) {
   S.zone = (S.zone == 2 && S.items.n) ? 2 : query_is_field() ? QUERY_FIELD : 0;
   timer_start(&S.in, 0.42f);
   results_draw_state();
+  if (SB_PHONE_TYPE)
+    S.seq = httpd_typed(0, NULL, 0); /* Ignore input sent before this visit. */
   S.typedAt = app_now() - 0.8;
   phone_ask();
 }
 static void leave(void) {
+  S.focusResults = 0;
 #if SB_WEBOS
   webos_ime_close();
 #else
@@ -957,11 +997,7 @@ static void history_choose(void) {
   } else if (recentDelete) {
     recent_remove(&recent, recentIdx);
   } else {
-    copy_query(recent.q[recentIdx]);
-    S.zone = 0;
-    qAt = app_now();
-    qLogged = 0;
-    S.livePending = !from_memory();
+    replace_query(recent.q[recentIdx]);
     submit_query();
     return;
   }
@@ -973,25 +1009,62 @@ static void history_choose(void) {
     recentIdx = recent.n ? recent.n - 1 : 0;
   recentDelete = 0;
 }
+#if SB_WEBOS
+static void ime_tick(void) {
+  if (!webos_ime_active())
+    return;
+  char text[41];
+  int event = webos_ime_poll(text, app_now());
+  if (event && strcmp(text, S.q)) {
+    qSel = 0;
+    set_q(text);
+    S.zone = QUERY_FIELD;
+  }
+  if (event == IME_SUBMIT || event == IME_DISMISSED) {
+    echoKey = event == IME_SUBMIT ? K_OK : K_BACK;
+    echoUntil = app_now() + 0.15;
+    if (event == IME_SUBMIT)
+      submit_query();
+  } else if (event == IME_UNAVAILABLE) {
+    manualKeys = 1;
+    S.zone = 0;
+  }
+}
+static void remote_keys(int a, int b) {
+  (void)a;
+  (void)b;
+  topnav_leave();
+  S.focusResults = kbTyped = 0;
+  manualKeys = !manualKeys;
+  S.zone = manualKeys ? 0 : QUERY_FIELD;
+}
+/* Intercept before app_back and the result card's long-press handling. */
+int search_ime_key(int k, int repeat) {
+  if ((k == K_BACK || k == K_YELLOW) && repeat)
+    return 1;
+  if (echoKey == k && app_now() < echoUntil)
+    return 1;
+  echoKey = 0; /* After another action even a quick Back is intentional. */
+  if (!webos_ime_active() || k == K_EXIT || k == K_GREEN || k == K_RED)
+    return 0;
+  if (k == K_BACK || k == K_OK || k == K_YELLOW) {
+    webos_ime_remote(k == K_OK, app_now());
+    ime_tick();
+    if (k == K_YELLOW) {
+      echoKey = 0;
+      remote_keys(0, 0);
+    }
+  }
+  return 1;
+}
+#endif
 static int key(int k) {
+  S.focusResults = 0;
   int rows = rows_of(), C = SGC;
   int z0 = S.zone, kr0 = S.kr, kc0 = S.kc, si0 = S.si, ri0 = S.ri;
 #if SB_WEBOS
-  if (webos_ime_active()) {
-    if (k == K_BACK || k == K_OK) {
-      char text[41];
-      int event = webos_ime_poll(text, app_now());
-      if (event && strcmp(text, S.q))
-        set_q(text);
-      webos_ime_close();
-      if (k == K_OK)
-        submit_query();
-    }
-    return 1;
-  }
   if (k == K_YELLOW) {
-    manualKeys = !manualKeys;
-    S.zone = manualKeys ? 0 : QUERY_FIELD;
+    remote_keys(0, 0);
     return 1;
   }
 #else
@@ -1042,7 +1115,7 @@ static int key(int k) {
     } else if (k == K_DOWN && show_keys()) {
       S.zone = 0;
       S.kr = S.kc = 0;
-    } else if (k == K_DOWN || k == (app_rtl() ? K_LEFT : K_RIGHT)) {
+    } else if (k == K_DOWN || k == K_RIGHT) {
       if (!S.q[0]) {
         S.zone = HISTORY;
         recentIdx = recentDelete = 0;
@@ -1115,7 +1188,7 @@ static int key(int k) {
       if (S.si > 0)
         S.si--;
       else
-        S.zone = 0;
+        S.zone = show_keys() ? 0 : QUERY_FIELD;
     } else if (k == K_RIGHT) {
       if (S.si < S.nsug - 1)
         S.si++;
@@ -1128,17 +1201,10 @@ static int key(int k) {
       topnav_focus();
       return 1;
     } else if (k == K_OK) {
-      copy_query(S.sug[S.si]);
-      history_add(S.q);
-      qAt = app_now();
-      qLogged = 0;
-      S.livePending = 0;
-      if (!from_memory()) {
-        live();
-        cat_now();
-      }
+      replace_query(S.sug[S.si]);
+      submit_query();
     } else if (k == K_BACK) {
-      S.zone = 0;
+      S.zone = show_keys() ? 0 : QUERY_FIELD;
       return 1;
     }
     if (k != K_OK && z0 == S.zone && si0 == S.si)
@@ -1149,7 +1215,7 @@ static int key(int k) {
       if (c > 0)
         S.ri--;
       else
-        S.zone = 0;
+        S.zone = show_keys() ? 0 : QUERY_FIELD;
     } else if (k == K_RIGHT) {
       if (c < C - 1 && S.ri < S.items.n - 1)
         S.ri++;
@@ -1171,7 +1237,7 @@ static int key(int k) {
       open_result(&S.items.items[S.ri]);
       return 1;
     } else if (k == K_BACK) {
-      S.zone = 0;
+      S.zone = show_keys() ? 0 : QUERY_FIELD;
       return 1;
     }
     if (z0 == S.zone && ri0 == S.ri)
@@ -1202,21 +1268,7 @@ static void logos_ahead(void) {
 }
 static void tick(float dt) {
 #if SB_WEBOS
-  if (webos_ime_active()) {
-    char text[41];
-    int event = webos_ime_poll(text, app_now());
-    if (event && strcmp(text, S.q)) {
-      qSel = 0;
-      set_q(text);
-      S.zone = QUERY_FIELD;
-    }
-    if (event == IME_SUBMIT)
-      submit_query();
-    else if (event == IME_UNAVAILABLE) {
-      manualKeys = 1;
-      S.zone = 0;
-    }
-  }
+  ime_tick();
 #endif
   {
     static unsigned seen;
@@ -1272,6 +1324,7 @@ static void tick(float dt) {
     ring_hide(&S.ring);
 }
 static void ptr_off(void) {
+  S.focusResults = 0;
   topnav_leave();
 }
 static void key_focus(int ki, int b) {
@@ -1434,6 +1487,8 @@ static void draw(void) {
     float start = rtl ? qx + 552 : qx;
     text_draw(T("Press OK for the LG keyboard"), start, qy + 98, 25, 600, WHITE_A(231), 0, 552,
               rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    hit_act(qx, qy + 90, 552, 44, query_activate, 0, 0);
+    hit_act(qx, qy + 134, 552, 50, remote_keys, 0, 0);
     gfx_circle(rtl ? start - 8 : start + 8, qy + 157, 7, RGB(255, 205, 72));
     text_draw(T("Remote keyboard"), rtl ? start - 30 : start + 30, qy + 157 - text_line_height(23) / 2, 23, 500,
               WHITE_A(188), 0, 520, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
@@ -1576,10 +1631,12 @@ static void draw(void) {
   gfx_offset_pop();
   gfx_opacity_pop();
 }
+#ifndef SB_SEARCH_TEST
 Screen searchScreen = {
   .enter = enter, .leave = leave, .key = key, .tick = tick, .draw = draw, .focused = focused,
   .open = open_result, .text = text_in, .edit = edit
 };
+#endif
 
 /* ---- phones (screens/phone_search.c): the same search, typed on the system's keyboard ---- */
 const char *search_query(void) {

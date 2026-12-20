@@ -1140,7 +1140,7 @@ int main(int argc, char **argv) {
       static int evLog = -1;
       if (evLog < 0)
         evLog = getenv("SB_EVLOG") != NULL;
-      if ((evLog || frame < 120) && !guide_key_input() && !setScreen.text) /* party code entry */
+      if ((evLog || frame < 120) && !guide_key_input() && !setScreen.text && SCR != SCR_SEARCH)
         if (e.type == SDL_QUIT || e.type == SDL_KEYDOWN || e.type == SDL_KEYUP || e.type == SDL_WINDOWEVENT)
           fprintf(stderr, "[ev] type=%d%s sc=%d sym=%d win=%d\n", e.type, e.type == SDL_QUIT ? " QUIT" : "",
                   e.type == SDL_KEYDOWN || e.type == SDL_KEYUP ? e.key.keysym.scancode : 0,

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.5](docs/releases/0.6.5.md)
+
+- On LG, select **Search** or press Green while browsing to open the TV keyboard in one step. Noir ignores a duplicate opening press and tries once more if the keyboard disappears immediately. Back keeps your text. Press OK in the search field to reopen the keyboard or Yellow to use Noir’s keys.
+- Search accepts dictated text even if the LG keyboard briefly disappears. When you submit a search, focus moves to the first result as soon as it arrives. Later replies keep the selected title in focus.
+- A search sent from your phone, a suggestion or a recent search clears the old posters immediately.
+- Paused playback clears the controls and dimming after eight idle seconds. Episode checkmarks refresh when you return to the series page.
+- **Best for this TV** stays above the unfiltered list with **Preserve addon order** enabled. On Home, the hold-OK outline follows the expanded card.
+
+See the [upstream review](docs/research/upstream-after-0.6.4.md) for sources and TV test notes.
+
 ## [0.6.4](docs/releases/0.6.4.md)
 
 - Auto audio prefers playable Atmos in the selected language. It matches audio tracks even when LG lists them out of order and can switch once when LG reports a better track shortly after playback starts. Manual choices take priority.
