@@ -3,5 +3,7 @@
   "Favourite channels": "Lieblingssender",
   "No live channels": "Keine Live-Sender",
   "On now: {name}": "Jetzt: {name}",
-  "Up next: {name}": "Danach: {name}"
+  "Up next: {name}": "Danach: {name}",
+  "TV guide": "TV-Programm",
+  "On now": "Jetzt läuft"
 }

@@ -46,7 +46,7 @@ See the [0.5.0 guide](docs/releases/0.5.0.md) for watch parties and more shortcu
 - During a movie or episode, **Red** replays ten seconds with captions, **Green** toggles subtitles, **Yellow** saves a scene and **Blue** opens the sleep timer. Change the buttons in **Settings → Playback**.
 - Open **More → Search dialogue** to find a line in the loaded subtitles. Open **More → Saved scenes** to revisit a bookmark.
 - Press **Blue** on a saved Nuvio title in My List to change its status. Above the list, you can filter by status or runtime.
-- Pin collections in **Settings → Appearance → Home rows**. On Live TV, **Yellow** picks an addon or category. The channel buttons move through the current row.
+- Pin collections in **Settings → Appearance → Home rows**.
 - **Watch Together** and Gemini recaps are optional. See [what each one shares](docs/privacy.md#watch-together) before turning them on.
 
 ## Remote shortcuts
@@ -58,6 +58,14 @@ See the [0.5.0 guide](docs/releases/0.5.0.md) for watch parties and more shortcu
 - **Browse an addon.** Press Blue on its shelf. Once you're in the catalogue or Discover, Blue opens Filters from any row. Back discards your edits and returns to the poster you were on. Use F4 in the Mac preview.
 - **Change seasons.** At the last episode, press Right again to go to the next season. At the first episode, press Left to go back a season. Holding the arrow stops at the end of the row. The directions reverse in right-to-left layouts.
 - **Read older release notes.** Go to Settings → About and press Up from the first option to reach What’s new. Scroll with Up, Down or the wheel. Channel Up and Channel Down move a page at a time.
+
+## Live TV
+
+The Live TV tab appears when an enabled addon offers channels. Press **Yellow** to pick an addon or category, then **Blue** on a channel shelf to open the list. If the addon supplies a programme guide, you’ll see what’s on now, how far along it is and what’s next. Times follow the TV’s local clock.
+
+- Use **Up** and **Down** to move one channel or **CH+** and **CH−** to move a page. **Blue** opens Filters, where **A–Z** sorts the channels you’ve loaded. You can also sort movie and series addon catalogues this way.
+- In the list, **OK** follows your automatic playback setting. **Play** picks a source straight away. Hold **OK** and select **Choose source** to pick one yourself.
+- During playback, **CH+** and **CH−** change channels in the list you opened. Save a favourite to find it again under **My List → Channels**.
 
 ## Choosing a source
 
@@ -72,7 +80,7 @@ The **Dolby Atmos** badge marks a file that could play in Atmos on your setup. *
 - **Red** filters for Dolby Vision, Dolby Atmos or both. If more files list Atmos, **Atmos in file** shows them alongside the playback candidates. You can combine Red with Blue. To clear a filter, cycle back to **All formats** or **All editions**.
 - **Green** asks your addons for a fresh list.
 
-You can also filter by resolution, cached sources or preferred audio. Open **Addon health** to check for errors and retry an individual addon. **Settings → Playback → Preserve addon order** changes how you browse while keeping your autoplay ranking.
+You can also filter by resolution, cached sources or preferred audio. **Clear filters** returns to all addons and removes the filters you applied to this list. It keeps the sort order and your language settings. Open **Addon health** to check for errors and retry an individual addon. **Settings → Playback → Preserve addon order** changes how you browse while keeping your autoplay ranking.
 
 With picture ranking, go to **Settings → Preferences → Preferred edition** to pick a favourite. **Auto** favours compatible IMAX and Encore files at the same resolution. Choose **No preference** to ignore edition labels when ranking. A newer upload can break a tie.
 

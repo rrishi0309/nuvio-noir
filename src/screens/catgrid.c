@@ -1,5 +1,10 @@
 /* One grid for addon catalogues and native TMDB Discover. Provider order stays in items; view is a local index. */
 #include "screens/catgrid.h"
+#include "screens/player.h"
+#include "screens/streams.h"
+#include "core/best.h"
+#include "core/tvguide.h"
+#include "core/reltime.h"
 #include "screens/art.h"
 #include "core/hit.h"
 #include "core/i18n.h"
@@ -26,6 +31,9 @@
 #define ROWH (POSTER_H + 72.0f)
 #define GRID_PAD 26 /* clear the zoomed poster and focus ring */
 #define GRID_TOP 224
+#define TV_TOP (GRID_TOP + 44)
+#define TV_ROWS 8
+#define TV_ROW_H 96
 #define MAX_PROVIDER_FIELDS 16
 #define SHEET_ROWS 8
 
@@ -59,7 +67,8 @@ static struct {
   int nprovider, editRow, editScroll, yearNow;
   unsigned orders, editOrders;
   int idx, header, loading, paging, more, failed, skipAt, duplicatePages;
-  unsigned gen, request, resolve, tmdbGen;
+  unsigned gen, request, resolve, tmdbGen, scope, profile;
+  int first, guideLoading;
   Item opening, restore;
   double loadT0;
   Tween gridY;
@@ -70,6 +79,32 @@ static struct {
 static Screen filterSheet;
 static void ask_page(void);
 static void load(void);
+
+int catgrid_is_channels(void) {
+  return !G.p.discover && !strcmp(G.p.def.type, "tv");
+}
+
+/* An account token refresh can increment the stream serial without changing
+   this catalogue. Only keep the list if the same profile still has its addon. */
+static int channel_scope_current(void) {
+  if (G.profile != store_scope_serial())
+    return 0;
+  if (G.scope != store_stream_scope()) {
+    if (!sb_catalog_manifest(&G.p.def))
+      return 0;
+    G.scope = store_stream_scope();
+  }
+  return 1;
+}
+
+static void show_channel(void) {
+  if (G.first > G.nview - TV_ROWS)
+    G.first = G.nview > TV_ROWS ? G.nview - TV_ROWS : 0;
+  if (G.idx < G.first)
+    G.first = G.idx;
+  if (G.idx >= G.first + TV_ROWS)
+    G.first = G.idx - TV_ROWS + 1;
+}
 
 static const Item *at(int i) {
   return i >= 0 && i < G.nview ? &G.items.items[G.view[i]] : NULL;
@@ -103,12 +138,14 @@ static void update_view(void) {
       G.restore.id[0] = 0;
       break;
     }
+  if (catgrid_is_channels())
+    show_channel();
   if (!G.nview || G.idx < COLS)
     tween_set(&G.gridY, 0);
 }
 
 static void on_page(ItemList *page, int lastPage, void *ud) {
-  if ((unsigned)(uintptr_t)ud != G.gen) {
+  if ((unsigned)(uintptr_t)ud != G.gen || (catgrid_is_channels() && !channel_scope_current())) {
     itemlist_free(page);
     return;
   }
@@ -139,7 +176,7 @@ static void on_page(ItemList *page, int lastPage, void *ud) {
   G.duplicatePages = added ? 0 : G.duplicatePages + 1;
   if (G.items.n >= CATALOG_GRID_LIMIT || G.duplicatePages >= 3)
     G.more = 0;
-  if (!G.more)
+  if (!G.more || (catgrid_is_channels() && G.skipAt > G.p.channelIndex))
     G.restore.id[0] = 0;
   if (!G.more && G.header == HEADER_MORE)
     G.header = G.nview ? -1 : HEADER_FILTERS;
@@ -180,7 +217,33 @@ static void ask_page(void) {
   }
 }
 
+int catgrid_channel_step(const char *id, int step, Item *out) {
+  if (!catgrid_is_channels() || !channel_scope_current() || !id || !*id || !out || (step != 1 && step != -1))
+    return 0;
+  int current = 0;
+  while (current < G.nview && strcmp(at(current)->id, id))
+    current++;
+  if (current == G.nview)
+    return 0;
+  for (int n = 1; n < G.nview; n++) {
+    int j = (current + n * step + G.nview) % G.nview;
+    const Item *it = at(j);
+    if (*it->id && !strcmp(it->type, "tv") && strcmp(it->id, id)) {
+      *out = *it;
+      G.idx = j;
+      G.restore.id[0] = 0;
+      show_channel();
+      if (step > 0 && G.nview - j <= TV_ROWS && !G.failed && G.active.order == CAT_ORDER_ORIGINAL)
+        ask_page();
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void cancel_requests(void) {
+  tvguide_reset();
+  G.first = G.guideLoading = 0;
   G.gen++;
   if (G.request)
     net_cancel(G.request);
@@ -240,7 +303,7 @@ static void provider_fields(void) {
     const char *name = js_str(e, "name", "");
     const cJSON *opts = NULL;
     int req = 0;
-    if (!*name || !strcmp(name, "skip") || !strcmp(name, "search") ||
+    if (!*name || !strcmp(name, "skip") || !strcmp(name, "search") || (G.p.def.epg && !strcmp(name, "date")) ||
         !addon_cat_extra(G.manifest, name, &req, &opts, NULL) || !opts)
       continue;
     int existing = 0;
@@ -277,13 +340,19 @@ static void enter(const void *pp) {
   bg_clear();
   if (pp) {
     G.p = *(const CatParams *)pp;
+    G.scope = store_stream_scope();
+    G.profile = store_scope_serial();
     provider_clear();
     G.manifest = G.p.discover ? NULL : cJSON_Duplicate(sb_catalog_manifest(&G.p.def), 1);
     provider_fields();
     G.active = defaults();
     if (G.p.discover)
       G.active.query = last_query(G.p.tv);
-    G.restore.id[0] = 0;
+    G.restore = (Item){ 0 };
+    if (catgrid_is_channels() && G.p.channel[0]) {
+      snprintf(G.restore.id, sizeof G.restore.id, "%s", G.p.channel);
+      strcpy(G.restore.type, "tv");
+    }
     G.header = G.p.discover ? HEADER_FILTERS : -1;
     G.tmdbGen = G.p.discover ? tmdb_generation() : 0;
     load();
@@ -333,6 +402,15 @@ static void on_external_ids(int status, const unsigned char *body, size_t len, v
 }
 
 static void open_it(const Item *it) {
+  if (catgrid_is_channels() && !strcmp(it->type, "tv")) {
+    if (!channel_scope_current())
+      return;
+    if (best_on())
+      player_choose_best("tv", it->id, it->id);
+    else
+      streams_show("tv", it->id, it->id, it->name, "");
+    return;
+  }
   if (!G.p.discover) {
     open_detail(it);
     return;
@@ -398,6 +476,8 @@ static const char *order_label(CatalogOrder order) {
     return T("Longest runtime (loaded titles)");
   case CAT_ORDER_IMDB:
     return T("IMDb score");
+  case CAT_ORDER_NAME:
+    return T("A–Z");
   default:
     return T("Original order");
   }
@@ -595,9 +675,10 @@ static void apply(void) {
       store_set_node(preset_key(G.active.query.tv), preset);
   }
   app_overlay = NULL;
-  if (refresh)
+  if (refresh) {
+    G.p.channelIndex = 0; /* A new category may not contain the channel we came from. */
     load();
-  else {
+  } else {
     update_view();
     G.restore.id[0] = 0;
   }
@@ -655,6 +736,8 @@ static int more_button(void) {
 static void open_filters(void) {
   G.draft = G.active;
   G.editOrders = G.orders;
+  if (!G.p.discover && G.items.n)
+    G.editOrders |= 1u << CAT_ORDER_NAME;
   if (!G.draft.floor && !has_order(CAT_ORDER_IMDB) && has_order(CAT_ORDER_TMDB))
     G.draft.score = CAT_ORDER_TMDB;
   else if (!G.draft.floor && !has_order(G.draft.score) && has_order(CAT_ORDER_IMDB))
@@ -707,6 +790,25 @@ static int key(int k) {
       header_act(G.header == HEADER_MORE && more_button() ? HEADER_MORE : HEADER_FILTERS, 0);
     return 1;
   }
+  if (catgrid_is_channels()) {
+    if (k == K_UP && !G.idx)
+      G.header = HEADER_FILTERS;
+    else if (k == K_DOWN && G.idx + 1 == G.nview && more_button())
+      G.header = HEADER_MORE;
+    else if (k == K_UP || k == K_DOWN || k == K_CH_UP || k == K_CH_DOWN) {
+      G.idx += k == K_UP ? -1 : k == K_DOWN ? 1 : k == K_CH_UP ? -TV_ROWS : TV_ROWS;
+      G.idx = G.idx < 0 ? 0 : G.idx >= G.nview ? G.nview - 1 : G.idx;
+      G.restore.id[0] = 0;
+      show_channel();
+    } else if (k == K_OK)
+      open_it(at(G.idx));
+    else if ((k == K_PLAY || k == K_PLAYPAUSE) && channel_scope_current()) {
+      const Item *it = at(G.idx);
+      if (!strcmp(it->type, "tv"))
+        player_choose_best("tv", it->id, it->id);
+    }
+    return 1;
+  }
   if (k == K_OK && G.p.discover) {
     open_it(at(G.idx));
     return 1;
@@ -756,17 +858,38 @@ static void logos_ahead(void) {
   }
 }
 static void tick(float dt) {
+  if (catgrid_is_channels() && !channel_scope_current()) {
+    if (app_overlay == &filterSheet)
+      app_overlay = NULL;
+    cancel_requests();
+    itemlist_clear(&G.items);
+    provider_clear();
+    G.nview = G.loading = G.paging = 0;
+    if (!app_overlay && !player_open())
+      app_back();
+    return;
+  }
   if (G.p.discover && G.tmdbGen != tmdb_generation()) {
     G.tmdbGen = tmdb_generation();
     load();
   }
-  if (!G.p.discover && G.nview && G.more && !G.paging && !G.failed && !G.active.floor &&
-      G.active.order == CAT_ORDER_ORIGINAL && G.header < 0 && !app_overlay && G.nview - G.idx <= COLS * 3)
-    ask_page();
-  logos_ahead();
-  tween_tick(&G.gridY, dt);
   timer_tick(&G.fade, dt);
   timer_tick(&G.slide, dt);
+  if (!G.p.discover && G.nview && G.more && !G.paging && !G.failed && !G.active.floor &&
+      G.active.order == CAT_ORDER_ORIGINAL && G.header < 0 && !app_overlay && !player_open() &&
+      (G.nview - G.idx <= COLS * 3 || (catgrid_is_channels() && G.restore.id[0])))
+    ask_page();
+  if (catgrid_is_channels()) {
+    if (!app_overlay && !player_open() && G.nview) {
+      int wanted = G.first + 2 * TV_ROWS;
+      if (G.active.order != CAT_ORDER_ORIGINAL)
+        wanted = G.items.n;
+      G.guideLoading = tvguide_tick(&G.p.def, G.active.extra, wanted < G.items.n ? wanted : G.items.n, time(NULL));
+    }
+    return;
+  }
+  logos_ahead();
+  tween_tick(&G.gridY, dt);
   nudge_tick(&G.nudge, dt);
   int row = G.idx / COLS;
   float offset = row > 1 ? (row - 1) * ROWH : 0;
@@ -776,6 +899,11 @@ static void tick(float dt) {
 static int origin(float *x, float *y) {
   if (!focused_card())
     return 0;
+  if (catgrid_is_channels()) {
+    *x = SB_W / 2;
+    *y = TV_TOP + (G.idx - G.first + .5f) * TV_ROW_H;
+    return 1;
+  }
   int row = G.idx / COLS;
   float cx = GRID_EDGE + (G.idx % COLS) * (POSTER_W + GRID_GAP);
   if (app_rtl())
@@ -792,10 +920,82 @@ static void cat_focus(int i, int b) {
     G.restore.id[0] = 0;
   G.idx = i;
 }
+static float mirrored(float x, float w);
+static void channel_text(const char *label, float x, float y, float width, int size, int weight, uint32_t color) {
+  text_draw(label, app_rtl() ? SB_W - x : x, y, size, weight, color, 0, width, app_rtl() ? ALIGN_RIGHT : ALIGN_LEFT);
+}
+
+static void programme(const TvShow *show, time_t now, float x, float y, float width, int active, int focus) {
+  if (!show->title[0]) {
+    channel_text("—", x, y + 28, width, 25, 500, WHITE_A(115));
+    return;
+  }
+  struct tm local;
+  char clock[24] = "";
+  if (localtime_r(&show->start, &local))
+    sb_fmt_clock(&local, !strcmp(i18n_lang(), "en"), clock, sizeof clock);
+  channel_text(show->title, x, y + 12, width, 27, focus ? 650 : 550, WHITE_A(active || focus ? 254 : 205));
+  channel_text(clock, x, y + 49, 139, 21, 500, WHITE_A(focus ? 224 : 170));
+  if (active) {
+    float bar = width - 160;
+    float elapsed = bar * (float)(now - show->start) / (float)(show->end - show->start);
+    gfx_rrect(mirrored(x + 155, bar), y + 60, bar, 5, 2.5f, WHITE_A(43));
+    if (elapsed > 1)
+      gfx_rrect(mirrored(x + 155, elapsed), y + 60, elapsed, 5, 2.5f, ACC);
+  }
+}
+
+static void draw_channels(void) {
+  time_t now = time(NULL);
+  int guide = G.p.def.epg;
+  float width = SB_W - GRID_EDGE * 2, mid = GRID_EDGE + 570, slot = (width - 570) / 2;
+  channel_text(T("Channels"), GRID_EDGE + 22, GRID_TOP, 520, 23, 600, WHITE_A(182));
+  if (guide) {
+    channel_text(T("On now"), mid, GRID_TOP, slot - 30, 23, 600, WHITE_A(182));
+    channel_text(T("Up next"), mid + slot, GRID_TOP, slot - 30, 23, 600, WHITE_A(182));
+  }
+  for (int i = G.first; i < G.nview && i < G.first + TV_ROWS; ++i) {
+    const Item *it = at(i);
+    int focus = i == G.idx && focused_card();
+    float y = TV_TOP + (i - G.first) * TV_ROW_H;
+    gfx_rrect(GRID_EDGE, y, width, TV_ROW_H - 8, 16, focus ? acc_a(.24f) : WHITE_A(13));
+    if (focus)
+      gfx_ring(GRID_EDGE, y, width, TV_ROW_H - 8, 16, 3, ACC);
+    char index[16];
+    snprintf(index, sizeof index, "%d", i + 1);
+    channel_text(index, GRID_EDGE + 21, y + 30, 64, 22, 550, WHITE_A(focus ? 234 : 145));
+    float aspect = 0;
+    const char *image = it->logo[0] ? it->logo : it->poster;
+    GLuint logo = *image ? img_get(image, 100, 64, &aspect) : 0;
+    if (logo && aspect > 0) {
+      float w = fminf(100, 64 * aspect), h = w / aspect;
+      gfx_image(logo, mirrored(GRID_EDGE + 138 - w / 2, w), y + 44 - h / 2, w, h, 5, WHITE_A(255), 0, 0, 1, 1);
+    }
+    float nameW = guide ? 328 : width - 255;
+    int description = !guide && it->description[0];
+    channel_text(*it->name ? it->name : T("Live TV"), GRID_EDGE + 210, y + (description ? 11 : 25),
+                 nameW, 29, focus ? 700 : 600, WHITE_A(247));
+    if (description)
+      channel_text(it->description, GRID_EDGE + 210, y + 50, nameW, 21, 500, WHITE_A(170));
+    if (guide) {
+      TvSchedule schedule = tvguide_get(it->id, now);
+      programme(&schedule.now, now, mid, y, slot - 46, 1, focus);
+      programme(&schedule.next, now, mid + slot, y, slot - 32, 0, focus);
+    }
+    if (focus && app_hold_progress() > 0)
+      hold_trace_draw(GRID_EDGE, y, width, TV_ROW_H - 8, 16, ease_apply(EASE_IN_OUT, app_hold_progress()));
+    hit_add(GRID_EDGE, y, width, TV_ROW_H - 8, cat_focus, NULL, i, 0);
+  }
+}
+
 static void draw_header(void);
 static void draw(void) {
   int rtl = app_rtl();
   draw_header();
+  if (catgrid_is_channels() && G.nview) {
+    draw_channels();
+    return;
+  }
   float top = GRID_TOP;
   gfx_clip_push(34, top, SB_W - 34, SB_H - top);
   float fa = G.fade.on ? 1 - powf(1 - timer_x(&G.fade), 2) : 1;
@@ -885,6 +1085,17 @@ static void draw_header(void) {
   const char *scope = G.resolve ? T("Opening title…")
                     : G.p.discover ? (G.active.query.tv ? T("TV Shows") : T("Movies"))
                                  : T2("{shown} of {loaded} loaded titles", "shown", shown, "loaded", loaded);
+  char channelCount[200];
+  if (catgrid_is_channels()) {
+    char clock[24] = "";
+    time_t now = time(NULL);
+    struct tm local;
+    if (localtime_r(&now, &local))
+      sb_fmt_clock(&local, !strcmp(i18n_lang(), "en"), clock, sizeof clock);
+    snprintf(channelCount, sizeof channelCount, "%d / %s%s   ·   %s%s%s", G.nview ? G.idx + 1 : 0, shown,
+             G.more ? "+" : "", clock, G.guideLoading ? "   ·   " : "", G.guideLoading ? T("Loading…") : "");
+    scope = channelCount;
+  }
   text_draw(scope, rtl ? SB_W - GRID_EDGE : GRID_EDGE, 175, 24, TEXT_READING, WHITE_A(185), 0, SB_W - 595,
             rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   const DiscoverQuery *q = &G.active.query;
@@ -987,6 +1198,11 @@ static void edit_draw(void) {
   const char *scope = G.p.discover ? T("TMDB catalog") :
                       G.nprovider ? T("Provider filters · Sort and score apply to loaded titles") :
                                     T1("Loaded titles ({count})", "count", loaded);
+  char channels[128];
+  if (catgrid_is_channels()) {
+    snprintf(channels, sizeof channels, "%s (%s)", T("Channels"), loaded);
+    scope = channels;
+  }
   text_draw(scope, edge, y + 79, 22, 450, WHITE_A(188), 0, w - inset * 2, align);
   int start = G.editScroll, end = start + SHEET_ROWS < n ? start + SHEET_ROWS : n;
   for (int i = start; i < end; i++) {
@@ -1017,6 +1233,6 @@ static void edit_draw(void) {
 
 static Screen filterSheet = { .key = edit_key, .draw = edit_draw, .instantClose = 1 };
 Screen catScreen = {
-  .enter = enter, .key = key, .tick = tick, .draw = draw, .focused = focused, .open = open_it, .origin = origin,
-  .menu = card_menu
+  .enter = enter, .leave = tvguide_pause, .key = key, .tick = tick, .draw = draw, .focused = focused,
+  .open = open_it, .origin = origin, .menu = card_menu
 };

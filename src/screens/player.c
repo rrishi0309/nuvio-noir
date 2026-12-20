@@ -737,6 +737,14 @@ static int paused(void) {
 int player_paused(void) {
   return P.open && !P.closing && P.live && paused();
 } /* (the app's screensaver may come over a paused film) */
+/* P.live means first picture, even for movies. Channel URLs can be extensionless
+   or point to a local header proxy, so the suffix alone cannot identify files. */
+static int live_channel(void) {
+  return !strcmp(P.type, "tv");
+}
+static int file_source(void) {
+  return !P.isTrailer && !P.isHls && !live_channel();
+}
 static double dur(void) {
   return video_duration();
 }
@@ -1029,8 +1037,10 @@ static int own_connection_retry(const char *why) {
    the wait is over and the stream is given up */
 static int native_load_watch(VidState vs) {
   /* (a resume load still watched for #81's 702 is watched here too: r81_tick returns before this while it holds one) */
-  if (P.failed || !P.started || P.pictured || P.dts.suspended || !native_remote_source() || P.dts.conv || P.dts.deferUntil ||
-      P.dts.nativeOrd || P.r81.on || P.isTrailer || P.isHls || P.resolving || paused() || video_pause_intent() ||
+  int channel = live_channel() && !P.isP2p && !strncmp(P.url, "http", 4);
+  if (P.failed || !P.started || P.pictured || P.dts.suspended || (!channel && (!native_remote_source() || P.isHls)) ||
+      P.dts.conv || P.dts.deferUntil || P.dts.nativeOrd || P.r81.on || P.isTrailer || P.resolving ||
+      paused() || video_pause_intent() ||
       video_live() || (vs != VID_LOADING && vs != VID_BUFFERING && vs != VID_PLAYING)) {
     /* (VID_PLAYING without a picture: the TV's "bufferingEnd" before its first "playing") */
     lw_reset(&P.nl);
@@ -1187,7 +1197,7 @@ static int resume_sane(double sec) {
 }
 static double resume_sec(int *fromLib) {
   *fromLib = 0;
-  if (P.isTrailer || P.startAt < 0)
+  if (live_channel() || P.isTrailer || P.startAt < 0)
     return 0;
   if (P.startAt != 0)
     return resume_sane(P.startAt) ? P.startAt : 0;
@@ -1263,7 +1273,7 @@ static void pl_load_resume(const char *u) {
   pl_buffer();
   if (!video_load_at(u, sec))
     return;
-  if (SB_WEBOS && !P.dts.fellBack && !P.isP2p && !P.isHls && !P.isTrailer && !strncmp(u, "http", 4) &&
+  if (SB_WEBOS && !P.dts.fellBack && !P.isP2p && file_source() && !strncmp(u, "http", 4) &&
       (!strcmp(u, P.url) || P.viaApp)) {
     P.r81.armed = 1;
     P.r81.holding = 0;
@@ -2160,7 +2170,7 @@ static void fill_sub_query(SubQuery *q) {
   subs_filename_from_url(P.st.url[0] ? P.st.url : P.url, q->filename, sizeof q->filename);
   snprintf(q->hash, sizeof q->hash, "%s", P.st.hash);
   q->size = P.st.size > 0 ? P.st.size : P.size;
-  q->hashable = hashable(P.url);
+  q->hashable = file_source() && hashable(P.url);
   q->skipOpenSubtitles = !builtin_subs_on();
 }
 static char artName[256], artPoster[512], artBg[512],
@@ -2181,6 +2191,8 @@ static void load_ext_subs(int n) {
     on_subs(l, k, 1, (void *)(uintptr_t)P.subReq);
     return;
   } /* cast: the phone's own list */
+  if (live_channel())
+    return; /* Keep the stream's own captions and TV tracks. Skip movie subtitle searches. */
   if (getenv("SB_PLAY_SUBS")) {
     SubEntry *l = calloc(16, sizeof *l);
     int k = 0;
@@ -3039,7 +3051,7 @@ static int series_audio_pick(const AudioTracks *a) {
     const char *codec = f ? f->codec : v->codec;
     int hidden = !v && a->nNative;
     int convert = hidden || aud_convert_needed(codec);
-    if (convert && (!f || !SB_HAS_DTS || SB_WINDOWED || P.isHls || !dts_allowed(aud_kind(codec)) ||
+    if (convert && (!f || !SB_HAS_DTS || SB_WINDOWED || !file_source() || !dts_allowed(aud_kind(codec)) ||
                     (hidden && sound_codec_passes(sound_codec(codec), pass))))
       continue;
     int quality = f ? audio_file_quality(a, i, pass) : audio_native_quality(v, pass);
@@ -3634,7 +3646,7 @@ static int keep_dv81(int route, int profile, int compat, int el, int display) {
          !P.dts.baseOnly && (route != DV_AUTO || (!best_dv_prefer() && dv_ts_allowed(8)));
 }
 static int audio_convert(int ord, int copy, int dv, const char *why) {
-  if (ord < 0 || P.dts.fellBack || P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
+  if (ord < 0 || P.dts.fellBack || !file_source() || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   char vc[32] = "";
   if (P.r81.on || P.dts.rescue)
@@ -3735,7 +3747,7 @@ static int native_shows_dv(void) {
   return strcasestr(h, "dolby") != NULL;
 }
 static int dv7_wanted(void) {
-  if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
+  if (!file_source() || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   int route = dv_route();
   if (route == DV_DIRECT)
@@ -3882,7 +3894,7 @@ static int dv81_ready(void) {
 /* A stream whose text says Dolby Vision from a Blu-ray (a remux, FEL / MEL) on a TV with Dolby Vision: the first load
    waits for the file's head (a moment), so a profile 7 picture starts converted instead of switching after a second */
 static int dv7_defer_wanted(void) {
-  if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
+  if (!file_source() || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   /* (the profile isn't known yet: waiting pays when either profile could start converted) */
   int route = dv_route();
@@ -4175,7 +4187,7 @@ static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char 
   if (converted)
     snprintf(detail, detailCap, "%s · %s", audio_converted_label(), T("No Atmos"));
 #if SB_WEBOS
-  else if (sound_codec(codec) == SOUND_TRUEHD && aud_convert_needed(codec) && !P.isHls && !P.dts.fellBack &&
+  else if (sound_codec(codec) == SOUND_TRUEHD && aud_convert_needed(codec) && file_source() && !P.dts.fellBack &&
            (named || (sound_codec(P.sourceFormat.audio) == SOUND_TRUEHD && strstr(P.sourceFormat.audio, "Atmos"))))
     snprintf(detail, detailCap, "TrueHD · %s", T("AC-3 conversion removes Atmos"));
 #endif
@@ -5171,7 +5183,7 @@ void player_warm_skips(const char *type, const char *id, const char *vid) {
       prefetch_get(warmSkip[i].url, 32 * 1024, on_warm_skip, (void *)(uintptr_t)((warmSkipGen << 2) | (unsigned)i));
 }
 static void load_skips(void) {
-  if (P.isTrailer || P.skipsAsked || !P.id[0])
+  if (live_channel() || P.isTrailer || P.skipsAsked || !P.id[0])
     return;
   P.skipsAsked = 1;
   const char *ts = getenv("SB_PLAY_SKIPS"); /* development: "intro:s-e,recap:s-e,outro:s-e" instead of the sources (the
@@ -8447,7 +8459,7 @@ static int status_from_reader(void) {
   return 1;
 }
 static void ask_status(void) {
-  if (P.sizeTok || P.isHls || P.isTrailer || P.isP2p || strncmp(P.url, "http", 4))
+  if (P.sizeTok || !file_source() || P.isP2p || strncmp(P.url, "http", 4))
     return;
   static unsigned szTok;
   P.sizeTok = ++szTok; /* (what fail_reason() reads as "an http stream whose answer was asked for") */
@@ -8470,7 +8482,7 @@ static void status_wait(void) {
 }
 /* Wait briefly for a likely unsupported soundtrack, so its first load can use the file's chosen track. */
 static int dts_defer_wanted(void) {
-  if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
+  if (!file_source() || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   return aud_convert_needed(P.sourceFormat.audio);
 }
@@ -8663,6 +8675,8 @@ static int r81_tick(VidState vs) {
 /* Only the original file's probe can authorize this retry. The status request can finish
    before the reader has identified the file, so share the existing four-second deadline. */
 static int startup_rescue(void) {
+  if (live_channel())
+    return 0;
 #if SB_WEBOS
   if (!mkv || !P.sizeAns || (P.httpSt != 200 && P.httpSt != 206) || !hls_conv_available())
     return 0;
@@ -8730,7 +8744,7 @@ static void start_video(void) {
   P.started = 1;
   P.isTrailer = !strcmp(P.type, "other");
   seriesprefs_load(&P.seriesPrefs, P.type, P.id, P.vid);
-  P.isHls = strstr(P.url, ".m3u8") != NULL;
+  P.isHls = strcasestr(P.url, ".m3u8") != NULL || strcasestr(P.st.url, ".m3u8") != NULL;
   best_caps_probe(NULL, NULL); /* (once: kept) */
   if (dts_defer_wanted() || dv7_defer_wanted())
     P.dts.deferUntil = now_() + 4;
@@ -8748,7 +8762,7 @@ static void start_video(void) {
     mkv_close(mkv);
     mkv = NULL;
   }
-  if (!P.isHls && !P.isTrailer && !strncmp(P.url, "http", 4)) {
+  if (file_source() && !strncmp(P.url, "http", 4)) {
     int fl, idx = SB_WEBOS && !P.isP2p && hls_conv_available() &&
                   (P.r81.armed || (P.dts.deferUntil && resume_sec(&fl) > 0)); /* (#81) */
     mkv = mkv_open_index(P.url, P.startAt > 0 ? P.startAt : 0, P.isP2p, idx); /* not Matroska: it gives up after one
@@ -10059,7 +10073,7 @@ static void on_age(const Rating *r, void *ud) {
   pg_decide();
 }
 static void pg_ask(void) {
-  if (P.pg.asked || P.isTrailer || strncmp(P.id, "tt", 2))
+  if (P.pg.asked || live_channel() || P.isTrailer || strncmp(P.id, "tt", 2))
     return;
   P.pg.asked = 1;
   P.pg.askAt = now_();
@@ -10447,7 +10461,7 @@ void player_tick(float dt) {
   if (P.started && !P.failed && !P.pictured && video_live()) {
     P.pictured = 1;
     autoFromStart = 0; /* (it began from the start: a later retry resumes from where it got to) */
-    if (!P.isTrailer && strcmp(P.type, "other"))
+    if (!P.isTrailer && !live_channel() && strcmp(P.type, "other"))
       sb_remember_stream(P.id, P.vid, &P.st); /* only a stream that played is Resume's (the P2P one itself, resolved
                                                  again next time) */
   }

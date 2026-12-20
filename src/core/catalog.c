@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static const DiscoverGenre movieGenres[] = {
   {28, "Action"}, {12, "Adventure"}, {16, "Animation"}, {35, "Comedy"}, {80, "Crime"},
@@ -271,6 +272,21 @@ int catalog_index(const Item *items, int n, int *out, CatalogOrder order, Catalo
       continue;
     /* Keep provider order on ties. For a bounded grid, an index avoids moving poster-sized items. */
     int at = count++;
+    if (order == CAT_ORDER_NAME && *items[i].name) {
+      /* Find the insertion point after equal names. Unnamed channels stay at the end. */
+      int lo = 0, hi = at;
+      while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        const char *name = items[out[mid]].name;
+        if (!*name || strcasecmp(name, items[i].name) > 0)
+          hi = mid;
+        else
+          lo = mid + 1;
+      }
+      memmove(out + lo + 1, out + lo, (size_t)(at - lo) * sizeof *out);
+      out[lo] = i;
+      continue;
+    }
     double val = metric(&items[i].catalog, order);
     while (at > 0 && metric(&items[out[at - 1]].catalog, order) < val) {
       out[at] = out[at - 1];

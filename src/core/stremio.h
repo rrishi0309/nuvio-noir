@@ -31,7 +31,7 @@ typedef struct ItemList {
    first page is asked with (a required property's first option, or none), skip: the catalog takes "skip" (pages) */
 typedef struct {
   char title[96], type[16], url[ADDON_URL_MAX + 256], key[48], path[ADDON_URL_MAX], extra[CATALOG_EXTRA_CAP];
-  int skip, noAnime;
+  int skip, noAnime, epg;
 } CatalogDef;
 
 int sb_init(void);

@@ -333,6 +333,10 @@ static void see_all_open(const Row *r) {
   CatParams p;
   memset(&p, 0, sizeof p);
   p.def = r->def;
+  if (channel_at(&r->items, r->col)) {
+    snprintf(p.channel, sizeof p.channel, "%s", r->items.items[r->col].id);
+    p.channelIndex = r->col;
+  }
   snprintf(p.title, sizeof p.title, "%s", T(r->title));
   app_go(SCR_CAT, &p, 0);
 }
@@ -575,7 +579,10 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
   r->items = *l;
   free(l);
   r->locAt = 0;
-  r->skipAt = r->items.total > r->items.n ? r->items.total : r->items.n;
+  /* The first TV reply is trimmed to the shelf budget. Resume at the last card
+     actually kept, even when the addon returned a hundred channels. */
+  int tv = r->hasDef && !strcmp(r->def.type, "tv");
+  r->skipAt = !tv && r->items.total > r->items.n ? r->items.total : r->items.n;
   r->more = r->hasDef && r->def.skip && r->items.n > 0;
   r->paging = 0;
   r->resolved = 1;
@@ -2710,6 +2717,8 @@ static int channel_move(Board *b, int ri, int at, int step, Item *out) {
 int board_channel_step(const char *id, int step, Item *out) {
   if (!id || !*id || !out || (step != 1 && step != -1))
     return 0;
+  if (app_in_catalog() && catgrid_is_channels())
+    return catgrid_channel_step(id, step, out);
   Board *origin = cur() ? cur() : lastBoard;
   Board *order[] = { origin, &boards[B_LIVE], &boards[0] };
   for (int i = 0; i < 3; i++) {
@@ -3026,6 +3035,11 @@ static int board_key(Board *b, int k) {
     return k != K_BACK;
   } /* (no rows: Back still leaves) */
   Row *r = &b->rows[b->rowIdx];
+  if ((k == K_PLAY || k == K_PLAYPAUSE) && channel_at(&r->items, r->col)) {
+    const char *id = r->items.items[r->col].id;
+    player_choose_best("tv", id, id);
+    return 1;
+  }
   if (k == K_BLUE && r->hasDef) {
     see_all_open(r);
     return 1;
@@ -4123,7 +4137,8 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, WHITE_A(active ? 255 : 222), -0.4f,
             SB_W - (filters ? 440 : 104) - (categories ? 320 : 0), rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   if (filters) {
-    const char *hint = T("Browse and filter");
+    const char *hint = !strcmp(r->def.type, "tv") ? (r->def.epg ? T("TV guide") : T("Channels"))
+                                                 : T("Browse and filter");
     float hw = fminf(298, text_width(hint, 23, 550, 0));
     float hx = rtl ? 52 : SB_W - 52 - hw;
     filterWidth = hw + 52;

@@ -379,7 +379,30 @@ static void edition_flow(void) {
     }
   }
 }
+static void live_channels(void) {
+  for (int i = 0; i < 6; i++) {
+    start("0");
+    snprintf(F.type, sizeof F.type, "%s", i == 1 ? "movie" : "tv");
+    F.durKnown = 0;
+    F.waitAll = i == 2;
+    F.noLangList = i == 3;
+    strcpy(F.langs.pri, "eng");
+    if (i == 4)
+      offer_p2p("News 720p English", 0);
+    else
+      offer_as(i == 5 ? "News 720p French" : "News 720p", 0);
+    now = BEST_EARLY_GRACE - .01;
+    tick();
+    assert(!calls);
+    now += .02;
+    tick();
+    assert(calls == (i == 0) && !listed);
+    flow_end();
+  }
+}
+
 int main(void) {
+  live_channels();
   edition_flow();
   dolby_lessons();
   dolby_addon_flow();

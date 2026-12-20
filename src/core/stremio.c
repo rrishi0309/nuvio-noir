@@ -386,6 +386,8 @@ static void ref_def(const CatRef *r, CatalogDef *d) {
   snprintf(t, sizeof t, "/catalog/%s/%s", te, ie);
   addon_join(path, sizeof path, base, t);
   def_set(d, title, ctype, path, ex, addon_cat_extra(r->cat, "skip", NULL, NULL, NULL), key);
+  d->epg = !strcmp(ctype, "tv") && js_bool(js_obj(js_obj(r->ad, "manifest"), "behaviorHints"), "epgProvider", 0) &&
+           addon_cat_extra(r->cat, "date", NULL, NULL, NULL);
 }
 #define HOME_ROWS 8
 #define HOME_MAX 64
@@ -1112,6 +1114,8 @@ static ItemList *list_from_metas(const cJSON *metas, const char *type, int max, 
   cJSON_ArrayForEach(m, metas) {
     if (l->n >= n)
       break;
+    if (!strcmp(type, "tv") && strlen(js_str(m, "id", js_str(m, "_id", ""))) >= sizeof l->items->id)
+      continue; /* Never tune a truncated channel ID. */
     sb_fill_item(&l->items[l->n], m, type);
     if (l->items[l->n].id[0] && (!noAnime || !l->items[l->n].anime))
       l->n++;
@@ -1142,6 +1146,8 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
   Uint32 tq0 = SDL_GetTicks();
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *metas = js_arr(j, "metas");
+  if (!metas && !strcmp(r->type, "tv"))
+    metas = js_arr(j, "metasDetailed");
   if (metas && cJSON_GetArraySize(metas) && r->nocache)
     r->cb(list_from_metas(metas, r->type, r->n, 0), 0, r->ud); /* a search: no disk copy */
   else if (metas && cJSON_GetArraySize(metas)) {
@@ -1184,7 +1190,9 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     int same = r->cachedJson && !strcmp(r->cachedJson, txt);
     char cp[1200];
     int fresh = r->cachedJson && cache_file(r->key, 43200, cp, sizeof cp);
-    if (!fresh)
+    /* A channel lineup can change within hours. Save it for the next visit
+       without moving the channel currently under the viewer's pointer. */
+    if (!fresh || (!same && !strcmp(r->type, "tv")))
       cache_write(r->key, (unsigned char *)txt, strlen(txt));
     {
       AddonCache h;
@@ -1311,6 +1319,8 @@ static void on_page(int st, const unsigned char *b, size_t len, void *ud) {
   PageReq *r = ud;
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *metas = js_arr(j, "metas");
+  if (!metas && !strcmp(r->type, "tv"))
+    metas = js_arr(j, "metasDetailed");
   const cJSON *hm = cJSON_GetObjectItemCaseSensitive(j, "hasMore");
   int more = cJSON_IsBool(hm) ? cJSON_IsTrue(hm) : -1;
   int grid = r->max == CATALOG_GRID_LIMIT;

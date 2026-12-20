@@ -815,6 +815,8 @@ static int chipOn(int i) {
 static Scr tab_scr(void) {
   if (SCR == SCR_CAT && catgrid_is_discover())
     return SCR_CAT;
+  if (SCR == SCR_CAT && catgrid_is_channels() && board_disc_type() == 5 && nback && backStack[nback - 1] == SCR_DISC)
+    return SCR_DISC;
   return SCR == SCR_DETAIL || SCR == SCR_SIM || SCR == SCR_CAT ? SCR_HOME : SCR;
 }
 static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
@@ -1632,6 +1634,9 @@ void app_touch(void) {
 /* the page Settings or Search was opened from: its colour key pressed again there goes back to it */
 static Scr colorFrom;
 static int colorFromSet;
+int app_in_catalog(void) {
+  return SCR == SCR_CAT || (SCR == SCR_DETAIL && nback && backStack[nback - 1] == SCR_CAT);
+}
 void app_go(Scr s, const void *params, int noStack) {
 #if SB_PRECISE_POINTER_NAV
   wheelPage++;
@@ -1860,7 +1865,7 @@ void app_open_external(const char *url, const char *name) {
   qrcard_show(&o);
 }
 void app_open_item(const Item *it) {
-  if (it->cw && !it->up) {
+  if (it->cw && !it->up && strcmp(it->type, "tv")) {
     const char *vid = it->videoId[0] ? it->videoId : it->id;
     Stream st;
     ResumeStream saved = sb_resume_lookup(it->id, vid, &st);
@@ -1868,7 +1873,7 @@ void app_open_item(const Item *it) {
       app_play_auto(&st, it->type, it->id, vid, 0);
       return;
     }
-    if (saved == RESUME_P2P_BLOCKED && best_on() && strcmp(it->type, "tv")) {
+    if (saved == RESUME_P2P_BLOCKED && best_on()) {
       player_choose_best(it->type, it->id, vid);
       return;
     }

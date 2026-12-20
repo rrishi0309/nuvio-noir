@@ -759,6 +759,15 @@ static void paused_controls(void) {
 }
 
 int main(void) {
+  memset(&P, 0, sizeof P);
+  strcpy(P.url, "https://example.invalid/live/42");
+  strcpy(P.type, "tv");
+  assert(live_channel() && !file_source() && !P.isHls);
+  strcpy(P.type, "movie");
+  assert(file_source());
+  P.isHls = 1;
+  assert(!file_source());
+  memset(&P, 0, sizeof P);
   paused_controls();
   remote_back();
   seek_feedback();

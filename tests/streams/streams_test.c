@@ -743,6 +743,20 @@ static void filters_and_health(void) {
   assert(S.n == 2 && S.idx == 0 && S.quick == (Q_4K | Q_CACHED | Q_LANG) && S.format && S.edition);
   key(K_BACK);
   assert(S.open && !S.health);
+  unsigned beforeReset = issued;
+  const Stream *selected = S.items[S.idx];
+  assert(S.options & (1u << QUICK_RESET));
+  quick_act(QUICK_RESET, S.rev - 1);
+  assert(S.quick && S.format && S.edition);
+  quick_focus(QUICK_RESET, S.rev);
+  key(K_OK);
+  assert(S.n > 2 && !S.quick && !S.format && !S.edition && S.filter == -1 && !S.zone);
+  assert(S.sort == SORT_ADDON && S.items[S.idx] == selected && issued == beforeReset && !S.showAll);
+  assert(!(S.options & (1u << QUICK_RESET)));
+  chip_go(1);
+  assert(S.filter >= 0 && (S.options & (1u << QUICK_RESET)));
+  quick_act(QUICK_RESET, S.rev);
+  assert(S.filter == -1 && !S.chipIdx && issued == beforeReset);
   streams_close(1);
   sb_streams_warm_clear();
 
@@ -1006,6 +1020,28 @@ static void clipped_playback_atmos(void) {
     cJSON_DeleteItemFromArray(fixtureAddons, 2);
 }
 
+static void channel_links(void) {
+  cJSON *manifest = cJSON_GetObjectItemCaseSensitive(fixtureAddons->child, "manifest");
+  assert(cJSON_AddItemToArray(cJSON_GetObjectItemCaseSensitive(manifest, "types"), cJSON_CreateString("tv")));
+  unsigned before = issued;
+  now += 1000;
+  streams_show("tv", "news", "news", "News", "");
+  assert(issued == before + 1);
+  finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/first.m3u8\"}]}");
+  assert(S.n == 1 && S.kind[0] != R_RESUME);
+  streams_close(1);
+  now += 5;
+  streams_show("tv", "news", "news", "News", "");
+  assert(issued == before + 1 && S.n == 1);
+  streams_close(1);
+  now += 26;
+  streams_show("tv", "news", "news", "News", "");
+  assert(issued == before + 2 && S.loading);
+  finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/next.m3u8\"}]}");
+  assert(S.n == 1 && strstr(S.items[0]->url, "next.m3u8"));
+  streams_close(1);
+}
+
 int main(void) {
   stream_inputs();
   fixtureAddons = cJSON_Parse("[{\"transportUrl\":\"https://fixture.invalid/manifest.json\","
@@ -1077,6 +1113,7 @@ int main(void) {
   picker_audio_language(0);
   picker_audio_language(1);
   clipped_playback_atmos();
+  channel_links();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
   puts("Stream joins, reuse, scope cancellation, filters, order, provider retries and addon health passed");

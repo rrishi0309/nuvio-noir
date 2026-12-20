@@ -3288,6 +3288,7 @@ static void decide(int force) {
       fprintf(stderr, "[best] first in addon %d's list\n", at + 1);
     }
   } else {
+    int channel = !strcmp(F.type, "tv");
     int early = !F.prefer && !F.done && !force && el < 12;
     double mbps = best_net_mbps();
     const TvCaps *c = best_caps();
@@ -3306,8 +3307,8 @@ static void decide(int force) {
         }
       }
     }
-    if (early &&
-        (!F.hasUse || now - F.useAt < BEST_EARLY_GRACE || !capsTrusted || !c || !isfinite(mbps) || mbps <= 0)) {
+    if (early && (!F.hasUse || now - F.useAt < BEST_EARLY_GRACE || !c ||
+                  (!channel && (!capsTrusted || !isfinite(mbps) || mbps <= 0)))) {
       curLangs = saved;
       curOrd = savedOrd;
       return;
@@ -3355,7 +3356,17 @@ static void decide(int force) {
     if (early) {
       if (b && F.ord.picture && F.ord.edition > 0 && !strcmp(F.type, "movie") && !(r.edition & F.ord.edition))
         return; /* give later addons a chance within the usual timeout */
-      if (!F.durKnown || !ideal_ord(&r, c, mbps, &F.langs, &F.ord) || !order_allows_early(&F.ord))
+      if (!order_allows_early(&F.ord))
+        return;
+      if (channel) {
+        /* Live channels have neither file size nor runtime. Require a playable HTTP
+           reply and still wait when a requested language or custom rule is missing. */
+        char label[2048];
+        if (!b || is_p2p(b) || (strncmp(b->url, "http://", 7) && strncmp(b->url, "https://", 8)) ||
+            r.mute || r.weak || !qok_of(&r, qmask_of(&F.ord)) ||
+            (r.tier > 0 && (r.tier != 2 || F.noLangList || audio_named(b, &F.langs, label, sizeof label, NULL))))
+          return;
+      } else if (!F.durKnown || !ideal_ord(&r, c, mbps, &F.langs, &F.ord))
         return;
       fprintf(stderr, "[best] early pick after %.1f s, %d streams so far\n", el, F.n);
     }

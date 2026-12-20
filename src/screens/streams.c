@@ -46,7 +46,7 @@ enum { R_PLAIN, R_RESUME, R_BEST };
 enum { SORT_QUALITY, SORT_LARGE, SORT_SMALL, SORT_NEW, SORT_ADDON, SORT_COUNT };
 static const char *const orderNames[] = { "Quality", "Largest first", "Smallest first", "Newest first", "Addon order" };
 enum { CTRL_SORT, CTRL_EDITION, CTRL_FORMAT, CTRL_REFRESH, CTRL_COUNT };
-enum { QUICK_4K, QUICK_HD, QUICK_CACHED, QUICK_LANG, QUICK_HEALTH, QUICK_COUNT };
+enum { QUICK_4K, QUICK_HD, QUICK_CACHED, QUICK_LANG, QUICK_HEALTH, QUICK_RESET, QUICK_COUNT };
 enum { Q_4K = 1, Q_HD = 2, Q_CACHED = 4, Q_LANG = 8 };
 /* 3 combines the two playback candidates. 4 searches the original file. */
 enum { FILTER_DV = 1, FILTER_ATMOS = 2, FILTER_FILE_ATMOS = 4, FORMAT_COUNT };
@@ -401,6 +401,8 @@ static void rebuild_rows(void) {
   if (S.format != FILTER_FILE_ATMOS && (!fileOnly || (S.edition && !(fileOnlyEditions & edition_bit(S.edition)))))
     S.formats &= ~(1u << FILTER_FILE_ATMOS);
   S.options = S.quick | (S.providers ? 1u << QUICK_HEALTH : 0);
+  if (S.quick || S.edition || S.format || S.filter >= 0)
+    S.options |= 1u << QUICK_RESET;
   if ((S.control == CTRL_EDITION && !S.editions) || (S.control == CTRL_FORMAT && !S.formats))
     S.control = CTRL_SORT;
   for (int g = 0; g < S.ng; g++) {
@@ -886,7 +888,7 @@ static void add(const Stream *arr, int n, int gIdx, const char *gName, int resum
 /* the Resume row: the saved stream, its specs laid out as the best fit's are; 0 when there is none */
 static int resume_load(Stream *r) {
   S.resumeVer = sb_resume_version();
-  if (!sb_resume_stream(S.id, S.vid, r))
+  if (!strcmp(S.type, "tv") || !sb_resume_stream(S.id, S.vid, r))
     return 0;
   snprintf(r->name, sizeof r->name, "%s", T("Resume last stream"));
   return 1;
@@ -995,7 +997,9 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.preferred = best_edition_mask(&order);
   /* minimised and reopened: keep the results (and the focus) instead of asking every addon again */
   unsigned scope = store_stream_scope();
-  if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < 600) {
+  /* Live endpoints can rotate between programmes. Only reuse a just-opened list. */
+  int live = !strcmp(type, "tv");
+  if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < (live ? 30 : 600)) {
     if (langs_refresh())
       count_redo();
     else
@@ -1069,7 +1073,7 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
     add(S.playing ? playing : &r, 1, 0, T("Last used"), 1);
   } else
     rebuild();
-  S.request = sb_streams_sources(type, vid, -1, 0, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+  S.request = sb_streams_sources(type, vid, -1, live, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
 }
 void streams_close(int instant) {
   if (!S.open && !instant)
@@ -1231,7 +1235,7 @@ static void info_close(void) {
 }
 /* an episode's list: its Watched pill by its name at the top (Up from the list or the providers) */
 static int is_ep_list(void) {
-  return S.ep[0] && strchr(S.vid, ':') != NULL;
+  return S.ep[0] && strcmp(S.type, "tv") && strchr(S.vid, ':') != NULL;
 }
 static Item ep_item(void) {
   Item it;
@@ -1530,6 +1534,17 @@ static void quick_focus(int which, int rev) {
 static void quick_act(int which, int rev) {
   if (rev != S.rev || !S.open || S.health || S.info || S.holding || !(S.options & (1u << which)))
     return;
+  if (which == QUICK_RESET) {
+    if (!S.closing && S.scope == store_stream_scope()) {
+      /* Keep the selected file and sort order. No new lookup or change to language exclusions. */
+      S.quick = S.edition = S.format = S.chipIdx = 0;
+      S.filter = -1;
+      S.zone = 0;
+      qt_set(&S.chipsX, 0);
+      rebuild();
+    }
+    return;
+  }
   if (which == QUICK_HEALTH) {
     H.scope = S.scope;
     H.n = S.providers;
@@ -2192,8 +2207,8 @@ static void controls(float x0, int rtl) {
   }
 }
 static void quick_controls(float x0, int rtl) {
-  const char *labels[] = { "4K", "1080p", T("Cached"), T("Preferred audio"), T("Addon health") };
-  const float widths[] = { 104, 144, 180, 245, LW - 721 };
+  const char *labels[] = { "4K", "1080p", T("Cached"), T("Preferred audio"), T("Addon health"), T("Clear filters") };
+  const float widths[] = { 83, 111, 139, 188, 194, LW - 775 };
   float pos = 0;
   for (int i = 0; i < QUICK_COUNT; i++) {
     float w = widths[i], x = rtl ? x0 + LW - pos - w : x0 + pos, y = 281;
@@ -2209,10 +2224,11 @@ static void quick_controls(float x0, int rtl) {
     if (active)
       gfx_circle(rtl ? x + w - 18 : x + 18, y + 25, 5, focused ? ACC_FG : ACC2);
     int px = 22;
-    while (px > 18 && text_width(labels[i], px, 600, 0) > w - 35)
+    float room = w - (active ? 34 : 16);
+    while (px > 17 && text_width(labels[i], px, 600, 0) > room)
       px--;
     text_draw(labels[i], x + w / 2 + (active ? (rtl ? -6 : 6) : 0), y + (50 - text_line_height(px)) / 2,
-              px, 600, focused ? ACC_FG : WHITE_A(enabled ? 242 : 117), 0, w - 35, ALIGN_CENTER);
+              px, 600, focused ? ACC_FG : WHITE_A(enabled ? 242 : 117), 0, room, ALIGN_CENTER);
     pos += w + 12;
   }
 }

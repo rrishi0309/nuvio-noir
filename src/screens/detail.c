@@ -38,6 +38,7 @@
 #include <time.h>
 #include "core/hit.h"
 #include "core/reltime.h"
+#include "core/tvguide.h"
 
 #define EP_W 617.0f /* episode card 589 + gap */
 #define MAXBTN 10
@@ -487,6 +488,10 @@ static float hold_w(void) {
   return w;
 }
 static void play_best(void) {
+  if (!strcmp(D.p.it.type, "tv")) {
+    play_best_vid(ID());
+    return;
+  }
   char vid[80];
   cJSON *lb = lib_get(ID());
   const cJSON *st = js_obj(lb, "state");
@@ -509,7 +514,7 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {
   case B_PLAY: {
     cJSON *lb = lib_get(ID());
-    int rs = js_num(js_obj(lb, "state"), "timeOffset", 0) > 60000;
+    int rs = strcmp(D.p.it.type, "tv") && js_num(js_obj(lb, "state"), "timeOffset", 0) > 60000;
     *icon = "play";
     snprintf(out, cap, "%s", T(rs ? "Resume" : "Play"));
     break;
@@ -598,22 +603,25 @@ static void make_btns(void) {
   rsW = SB_W;
   rsGen = i18n_gen();
   kinds[n++] = B_PLAY; /* always: the best stream on, it plays it (held: all of them); off, it opens the list */
-  if (restart_target(rv, sizeof rv, &rst))
+  int channel = !strcmp(D.p.it.type, "tv");
+  if (!channel && restart_target(rv, sizeof rv, &rst))
     kinds[n++] = B_RESTART;
   int episodes = is_series() ? cJSON_GetArraySize(js_arr(D.meta, "videos")) : 0;
   if (episodes > 1)
     kinds[n++] = B_SHUFFLE;
   if (episodes)
     kinds[n++] = B_GUIDE;
-  if (trailer_available(D.meta, ID()))
+  if (!channel && trailer_available(D.meta, ID()))
     kinds[n++] = B_TRAILER;
   if (desc_cut())
     kinds[n++] = B_SYNOPSIS; /* the page shows 3 lines of it: this one reads all of it (#31) */
-  kinds[n++] = B_SIMILAR;
+  if (!channel)
+    kinds[n++] = B_SIMILAR;
   kinds[n++] = B_LIB;
-  if (imdb_of(im, sizeof im)[0])
+  if (!channel && imdb_of(im, sizeof im)[0])
     kinds[n++] = B_REVIEWS;
-  kinds[n++] = B_EYE;
+  if (!channel)
+    kinds[n++] = B_EYE;
   int same = n == D.nbtn;
   for (int i = 0; same && i < n; i++)
     same = D.btn[i].kind == kinds[i];
@@ -699,7 +707,7 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
 }
 static void btn_act(int kind) {
   if (kind == B_PLAY) {
-    if (best_on() && strcmp(D.p.it.type, "tv"))
+    if (best_on())
       play_best();
     else {
       char vid[80];
@@ -892,23 +900,9 @@ static int num_after(const char *s, const char *pre, const char *post) { /* "won
   return -1;
 }
 static void programme_facts(void) {
-  time_t now = time(NULL), nextAt = 0, currentAt = 0;
-  const char *current = "", *next = "";
-  const cJSON *programme;
-  cJSON_ArrayForEach(programme, js_arr(D.meta, "videos")) {
-    const char *name = js_str(programme, "title", js_str(programme, "name", ""));
-    time_t start, end;
-    if (!*name || !sb_parse_release(js_str(programme, "startTime", ""), &start) ||
-        !sb_parse_release(js_str(programme, "endTime", ""), &end) || end <= start)
-      continue;
-    if (start <= now && now < end && (!currentAt || start > currentAt)) {
-      current = name;
-      currentAt = start;
-    } else if (start > now && (!nextAt || start < nextAt)) {
-      next = name;
-      nextAt = start;
-    }
-  }
+  time_t now = time(NULL);
+  TvSchedule schedule = tvguide_meta(D.meta, now);
+  const char *current = schedule.now.title, *next = schedule.next.title;
   if (*current)
     snprintf(D.facts[0], sizeof D.facts[0], "%s", T1("On now: {name}", "name", current));
   if (*next)

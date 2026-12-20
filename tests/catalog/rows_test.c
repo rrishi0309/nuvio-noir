@@ -82,9 +82,9 @@ static void test_home(void) {
 }
 static void test_live(void) {
   state = cJSON_Parse("{\"addons\":[{\"transportUrl\":\"https://a.invalid/manifest.json?test=fixture\","
-                      "\"manifest\":{\"id\":\"a\",\"name\":\"One\",\"catalogs\":[{\"type\":\"tv\",\"id\":\"live\",\"extra\":["
+                      "\"manifest\":{\"id\":\"a\",\"name\":\"One\",\"behaviorHints\":{\"epgProvider\":true},\"catalogs\":[{\"type\":\"tv\",\"id\":\"live\",\"extra\":["
                       "{\"name\":\"genre\",\"isRequired\":true,\"options\":[\"News\",\"A & B\"]},"
-                      "{\"name\":\"region\",\"isRequired\":true,\"options\":[\"us\"]},{\"name\":\"skip\"}]}]}},"
+                      "{\"name\":\"region\",\"isRequired\":true,\"options\":[\"us\"]},{\"name\":\"skip\"},{\"name\":\"date\"}]}]}},"
                       "{\"transportUrl\":\"https://b.invalid/manifest.json\",\"manifest\":{\"id\":\"b\",\"name\":\"Two\","
                       "\"catalogs\":[{\"type\":\"tv\",\"id\":\"two\",\"extra\":[{\"name\":\"genre\",\"options\":[\"News\",\"Sports\"]}]},"
                       "{\"type\":\"tv\",\"id\":\"search\",\"extra\":[{\"name\":\"search\",\"isRequired\":true}]}]}}]}");
@@ -93,6 +93,7 @@ static void test_live(void) {
   O.scope = scope;
   load();
   assert(sb_live_defs(NULL, 0) && sb_live_defs(defs, 8) == 2);
+  assert(defs[0].epg && !defs[1].epg && !strstr(defs[0].url, "date="));
   assert(O.n == 7 && O.split == 3 && O.rows[0].selected && O.rows[3].selected);
   focus(4, 0);
   key(K_OK);

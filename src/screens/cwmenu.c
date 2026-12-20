@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "screens/detail.h"
+#include "screens/player.h"
+#include "screens/streams.h"
 #include "screens/revpanel.h"
 #include "screens/sheet.h"
 #include "core/app.h"
@@ -435,7 +437,9 @@ static void act(int a) {
     break;
   case A_STREAMS:
     menu_close();
-    if (it.ep) {
+    if (!strcmp(it.type, "tv")) {
+      streams_show("tv", it.id, it.id, it.name, "");
+    } else if (it.ep) {
       detail_open_streams(it.videoId);
     } else {
       DetailParams p = { .it = it, .openStreams = 1, .reopenStreams = 1 };
@@ -447,7 +451,10 @@ static void act(int a) {
     break;
   case A_PLAY:
     menu_close();
-    app_open_item(&it);
+    if (!strcmp(it.type, "tv"))
+      player_choose_best("tv", it.id, it.id);
+    else
+      app_open_item(&it);
     break;
   case A_RESTART:
     menu_close();
@@ -705,7 +712,8 @@ void cwmenu_show(const Item *it) {
   M.idx = 0;
   M.n = 0;
   app_overlay = &menu;
-  snprintf(M.kind, sizeof M.kind, "%s", T(!strcmp(it->type, "series") ? "Series" : "Movie"));
+  int channel = !strcmp(it->type, "tv");
+  snprintf(M.kind, sizeof M.kind, "%s", channel ? T("Live TV") : T(!strcmp(it->type, "series") ? "Series" : "Movie"));
   M.sub[0] = 0;
   const char *c = strrchr(it->videoId, ':');
   int se = -1, ep = 0;
@@ -721,7 +729,7 @@ void cwmenu_show(const Item *it) {
       ep = atoi(c + 1);
     }
   }
-  if (se >= 0) {
+  if (!channel && se >= 0) {
     char s[8], e[8];
     snprintf(s, sizeof s, "%d", se);
     snprintf(e, sizeof e, "%d", ep);
@@ -732,27 +740,27 @@ void cwmenu_show(const Item *it) {
     }
   }
   if (!it->ep && !it->up)
-    add(A_PLAY, "play", T(it->cw ? "Resume" : "Play"));
-  if (it->ep || !strcmp(it->type, "movie") || (it->cw && !it->up && it->videoId[0]))
+    add(A_PLAY, "play", T(it->cw && !channel ? "Resume" : "Play"));
+  if (channel || it->ep || !strcmp(it->type, "movie") || (it->cw && !it->up && it->videoId[0]))
     add(A_STREAMS, "p_src", T("Choose source"));
   Uint32 tm0 = SDL_GetTicks();
   CwInfo ci;
-  if (lib_cw_info(it, &ci) && (!it->ep || !strcmp(ci.vid, it->videoId)))
+  if (!channel && lib_cw_info(it, &ci) && (!it->ep || !strcmp(ci.vid, it->videoId)))
     add(A_RESTART, "restart", T("Watch from the beginning"));
   if (it->cw)
     add(A_REMOVE_CW, "minus", T("Remove from Continue Watching"));
   if (!it->ep)
     add(A_DETAILS, "info", T("Details"));
   int canMark = strcmp(it->type, "series") || strchr(it->videoId, ':');
-  if (canMark) {
+  if (!channel && canMark) {
     int w = lib_is_marked_watched(it);
     add(A_WATCHED, w ? "eyeOff" : "eye", T(w ? "Mark as unwatched" : "Mark as watched"));
   }
-  if (trailer_available(sb_meta_cached(it->type, it->id), it->id))
+  if (!channel && trailer_available(sb_meta_cached(it->type, it->id), it->id))
     add(A_TRAILER, "trailer", T("Trailer"));
-  if (!it->ep)
+  if (!channel && !it->ep)
     add(A_SIMILAR, "similar", T("Watch something similar"));
-  if (!it->ep && sb_is_imdb(it->id))
+  if (!channel && !it->ep && sb_is_imdb(it->id))
     add(A_REVIEWS, "reviews", T("Reviews"));
   int inL = lib_has(it->id);
   if (inL && !it->ep && acct_is_nuvio() &&

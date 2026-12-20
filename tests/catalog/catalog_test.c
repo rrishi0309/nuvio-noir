@@ -160,6 +160,13 @@ static void test_local(void) {
   assert(index[0] == 3 && index[1] == 0 && index[2] == 1);
   assert(catalog_index(items, 4, index, CAT_ORDER_IMDB, CAT_ORDER_IMDB, 8, 1) == 4 && index[3] == 2);
   assert(catalog_index(items, 4, index, CAT_ORDER_ORIGINAL, CAT_ORDER_TMDB, 8, 0) == 1 && index[0] == 2);
+  strcpy(items[0].name, "Studio");
+  strcpy(items[2].name, "alpine");
+  strcpy(items[3].name, "ALPINE");
+  assert(catalog_index(items, 4, index, CAT_ORDER_NAME, CAT_ORDER_IMDB, 0, 0) == 4);
+  assert(index[0] == 2 && index[1] == 3 && index[2] == 0 && index[3] == 1);
+  assert(catalog_index(items, 4, index, CAT_ORDER_NAME, CAT_ORDER_IMDB, 8, 0) == 3);
+  assert(index[0] == 3 && index[1] == 0 && index[2] == 1);
   cJSON_Delete(meta);
 }
 
@@ -201,6 +208,12 @@ static void test_addon_page(void) {
   reply = (const unsigned char *)"{\"error\":\"synthetic error\"}";
   sb_catalog_grid_page(&d, 350, on_page, NULL);
   assert(!page);
+  strcpy(d.type, "tv");
+  reply = (const unsigned char *)"{\"metasDetailed\":[{\"id\":\"channel-a\",\"name\":\"A\"},"
+                                 "{\"id\":\"1234567890123456789012345678901234567890123456789012345678901234\"}]}";
+  sb_catalog_grid_page(&d, 0, on_page, NULL);
+  assert(page && page->n == 1 && page->total == 2 && !strcmp(page->items[0].id, "channel-a"));
+  itemlist_free(page);
 }
 
 int main(void) {
