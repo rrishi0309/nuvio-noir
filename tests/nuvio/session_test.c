@@ -55,14 +55,17 @@ const char *sb_auth_key(void) { return store_get("authKey", NULL); }
 cJSON *sb_addons_account(void) { return store_node("addons"); }
 void sync_home_changed(void) { assert(0); }
 int nv_home_items_ok(const cJSON *items) { (void)items; return 0; }
-int http_origin(const char *url, HttpOrigin *out) { (void)url; (void)out; assert(0); return 0; }
+int http_origin(const char *url, HttpOrigin *out) {
+  (void)out;
+  assert(!strcmp(url, "https://missing.invalid/manifest.json"));
+  return 0;
+}
 void sb_manifest_health(const char *url, int st, int ok, double elapsed) {
   (void)url; (void)st; (void)ok; (void)elapsed;
 }
 unsigned net_get_bg(const char *url, int ms, NetCb cb, void *ud) {
-  (void)url; (void)ms; (void)cb; (void)ud;
-  assert(0);
-  return 0;
+  assert(!strcmp(url, "https://fixture.invalid/manifest.json") || !strcmp(url, "https://missing.invalid/manifest.json"));
+  return net_account(url, "", NULL, ms, cb, ud);
 }
 /* The transport suite drives the real key validator. Here observe what each Nuvio session offers it. */
 static int imported;
@@ -480,6 +483,36 @@ static void qr_random_failure(void) {
   assert(ok == 0 && count == before && !*nv_qr_code() && !*nv_qr_link());
 }
 
+/* A retry for one offline addon must leave active stream requests for the other addons alone. */
+static void addon_refresh(void) {
+  const char *rows = "[{\"url\":\"https://fixture.invalid\"},{\"url\":\"https://missing.invalid\"}]";
+  assert(store_set_node("addons", cJSON_Parse("[{\"transportUrl\":\"https://fixture.invalid/manifest.json\","
+                                             "\"manifest\":{\"id\":\"test\"},\"nvAt\":4102444800}]")));
+  unsigned scope = store_stream_scope();
+  for (int i = 0; i < 3; i++) {
+    unsigned req = count;
+    if (i)
+      nv_addons_force_next();
+    nv_sync_addons(NULL, NULL);
+    if (strstr(requests[req].url, "sync_pull_provider_credentials"))
+      reply(req++, 200, "[]");
+    assert(strstr(requests[req].url, "sync_pull_home_catalog_settings"));
+    reply(req++, 200, "[]");
+    reply(req++, 200, rows);
+    unsigned serial = store_serial();
+    if (i)
+      reply(req++, 200, i == 1 ? "{\"id\":\"test\"}" : "{\"id\":\"new\"}");
+    reply(req++, 0, "");
+    assert(req == count && !nv_addons_pending());
+    assert((store_stream_scope() != scope) == (i == 2));
+    assert((store_serial() != serial) == (i != 0));
+    if (i == 1) {
+      double at = js_num(store_node("addons")->child, "nvAt", 0);
+      assert(at > 0 && at != 4102444800.0);
+    }
+  }
+}
+
 static void full_progress_snapshot(void) {
   store_set("nvAccess", "tv-session");
   store_set("nvRefresh", "tv-refresh");
@@ -491,6 +524,7 @@ static void full_progress_snapshot(void) {
   reply(req, 200, "[]");
   reply(req + 1, 200, "[{\"profile_index\":1}]");
   assert(nv_profile_can_open(1));
+  addon_refresh();
   store_set_node("nvSyncState", cJSON_Parse("{\"cursor\":[0,0,0]}"));
   cJSON *full = cJSON_CreateArray();
   for (int i = 0; i < NM_PROGRESS_PULL_LIMIT; i++) {

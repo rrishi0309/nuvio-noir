@@ -41,6 +41,9 @@ void sglass_tick(SGlass *g, float dt) {}
 void audiolang_prefetch(const char *type, const char *id) {}
 static BestLangs wanted;
 static int originalOrder;
+static const char *skippedUrl;
+int best_was_skipped(const Stream *s) { return skippedUrl && !strcmp(skippedUrl, s->url); }
+int best_first_on(void) { return 0; }
 static unsigned passthrough;
 static int noAtmos;
 static double measuredMbps;
@@ -119,7 +122,14 @@ unsigned net_get_bg_max(const char *u, int t, size_t m, NetCb cb, void *ud) {
 unsigned net_get_bg(const char *u, int t, NetCb cb, void *ud) { return net_get_bg_max(u, t, 0, cb, ud); }
 unsigned net_get_timeout(const char *u, int t, NetCb cb, void *ud) { return net_addon_get(u, t, 0, 0, cb, ud); }
 unsigned net_file(const char *u, NetCb cb, void *ud) { return net_get_timeout(u, 0, cb, ud); }
-void net_promote_queued(unsigned id) { assert(wire[id].bg); promoted++; }
+static unsigned foregroundListings;
+void net_promote_queued(unsigned id) {
+  assert(wire[id].cb);
+  if (wire[id].bg)
+    promoted++;
+  else
+    foregroundListings++;
+}
 void net_cancel(unsigned id) { assert(wire[id].cb); wire[id].cancelled = 1; }
 int net_addon_timed_out(void) { return timedOut; }
 cJSON *net_json(const unsigned char *body) { return cJSON_Parse((const char *)body); }
@@ -831,6 +841,42 @@ static void late_movie_sources(void) {
   wanted = (BestLangs){0};
   measuredMbps = 0;
 }
+static void stuck_sources(void) {
+  now += 100;
+  unsigned listings = foregroundListings;
+  streams_show("tv", "stall", "stall", "Live", "");
+  unsigned old = issued;
+  assert(S.loading && S.providers == 1 && foregroundListings == listings + 1);
+  now += 51;
+  tick(.016f);
+  assert(can_retry() && S.replies[0].state == ADDON_TIMEOUT);
+  key(K_OK);
+  assert(S.loading && issued == old + 1);
+  finish(old, 200, fixture);
+  assert(S.loading && !S.n);
+  finish(issued, 200, fixture);
+  assert(!S.loading && S.n == 1);
+  streams_close(1);
+
+  streams_show("movie", "partial", "partial", "Film", "");
+  finish(issued - 1, 200, fixture);
+  assert(S.loading && S.n == 1);
+  now += 51;
+  tick(.016f);
+  assert(!S.loading && S.n == 1 && S.replies[0].state == ADDON_OK && S.replies[1].state == ADDON_TIMEOUT);
+  finish(issued, 200, fixture);
+  assert(S.n == 1);
+  streams_close(1);
+
+  streams_show("movie", "switch", "switch", "Film", "");
+  finish(issued - 1, 200, fixture);
+  assert(S.loading && S.n == 1);
+  ++scope;
+  finish(issued, 200, fixture);
+  assert(!*streams_title_badges("movie", "switch"));
+  tick(.016f);
+  assert(!S.open && !S.loading && !S.n && !S.ng);
+}
 static void late_focus(void) {
   streams_show("series", "test", "test:1:11", "Title", "Episode 11");
   finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/shared\",\"title\":\"720p\"}]}");
@@ -1117,6 +1163,30 @@ static void channel_links(void) {
   finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/next.m3u8\"}]}");
   assert(S.n == 1 && strstr(S.items[0]->url, "next.m3u8"));
   streams_close(1);
+  streams_show("tv", "race", "race", "Sports", "");
+  finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/one.m3u8\"},"
+                     "{\"url\":\"https://fixture.invalid/two.m3u8\","
+                     "\"behaviorHints\":{\"proxyHeaders\":{\"request\":{\"X-Route\":\"second\"}}}},"
+                     "{\"url\":\"https://fixture.invalid/three.m3u8\"}]}");
+  streams_close(1);
+  unsigned lookups = issued;
+  now += 22; /* original listing and native startup each took about ten seconds */
+  const char *failed = "https://fixture.invalid/one.m3u8";
+  Stream alt;
+  assert(!streams_live_alternative("other", "race", failed, &alt));
+  assert(!streams_live_alternative("race", "other", failed, &alt));
+  assert(!streams_live_alternative("race", "race", "https://fixture.invalid/unrelated", &alt));
+  assert(streams_live_alternative("race", "race", failed, &alt));
+  assert(strstr(alt.url, "/two.m3u8") && !strcmp(alt.hdrs, "X-Route: second\n"));
+  skippedUrl = failed;
+  assert(streams_live_alternative("race", "race", "https://fixture.invalid/two.m3u8", &alt));
+  assert(strstr(alt.url, "/three.m3u8") && issued == lookups);
+  skippedUrl = NULL;
+  scope++;
+  assert(!streams_live_alternative("race", "race", failed, &alt));
+  scope--;
+  now += 8;
+  assert(!streams_live_alternative("race", "race", failed, &alt));
 }
 
 static void picker_release_groups(int livePicker) {
@@ -1254,6 +1324,7 @@ int main(void) {
   picker_release_groups(0);
   picker_release_groups(1);
   late_movie_sources();
+  stuck_sources();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
   puts("Stream joins, reuse, scope cancellation, filters, order, provider retries and addon health passed");

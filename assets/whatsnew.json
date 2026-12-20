@@ -1,43 +1,63 @@
 {
-  "version": "0.7.0",
+  "version": "0.7.1",
   "items": [
     {
-      "icon": "nav_search",
-      "title": "See more of each title",
-      "text": "Long names in Search now wrap onto two lines. Look for the brighter highlight as you move between posters, menus and playback controls."
-    },
-    {
-      "icon": "g_spark",
-      "title": "Find a movie that fits your evening",
-      "text": "Open Pick for tonight in My List. Choose a finish time and genre, then pick an unwatched movie. Select Pick another for a different suggestion."
-    },
-    {
-      "icon": "wn_people",
-      "title": "Choose a film together",
-      "text": "Turn on Share my genres in each profile that wants to join. In Pick for tonight, use Watch with to find a movie that suits everyone."
-    },
-    {
-      "icon": "g_stack",
-      "title": "Build a TV Mix",
-      "text": "Combine saved shows and anime in My List. Play unwatched episodes in order for one show and shuffle familiar episodes from another."
-    },
-    {
-      "icon": "lib_calendar",
-      "title": "Change the episode order",
-      "text": "Open Episode order on a series page. Choose air date or another available order, such as DVD. Next episode follows your choice."
+      "icon": "p_src",
+      "title": "Open Sources more reliably",
+      "text": "Sources gets priority over background requests. If an addon stops responding, you can still choose a link from the others or retry."
     },
     {
       "icon": "wn_av",
-      "title": "See what’s on now and next",
-      "text": "Press Yellow on a Live TV row to jump to a sport or channel list. Blue opens the current row. Programme times follow your TV clock."
+      "title": "Try another live link sooner",
+      "text": "If a channel fails to start, Noir can try another link from the list you just opened without waiting for the addon again."
     },
     {
-      "icon": "p_src",
-      "title": "Remember release groups",
-      "text": "Set a group to Preferred or Avoided to break ties between similar files. Best no longer favours a particular cut by default. Blue still finds editions."
+      "icon": "g_stack",
+      "title": "Recover from a broken redirect",
+      "text": "When a video server redirects Noir to an unreachable address, the player can ask for a fresh link and retry the same part of the file."
     }
   ],
   "releases": [
+    {
+      "version": "0.7.0",
+      "items": [
+        {
+          "icon": "nav_search",
+          "title": "See more of each title",
+          "text": "Long names in Search now wrap onto two lines. Look for the brighter highlight as you move between posters, menus and playback controls."
+        },
+        {
+          "icon": "g_spark",
+          "title": "Find a movie that fits your evening",
+          "text": "Open Pick for tonight in My List. Choose a finish time and genre, then pick an unwatched movie. Select Pick another for a different suggestion."
+        },
+        {
+          "icon": "wn_people",
+          "title": "Choose a film together",
+          "text": "Turn on Share my genres in each profile that wants to join. In Pick for tonight, use Watch with to find a movie that suits everyone."
+        },
+        {
+          "icon": "g_stack",
+          "title": "Build a TV Mix",
+          "text": "Combine saved shows and anime in My List. Play unwatched episodes in order for one show and shuffle familiar episodes from another."
+        },
+        {
+          "icon": "lib_calendar",
+          "title": "Change the episode order",
+          "text": "Open Episode order on a series page. Choose air date or another available order, such as DVD. Next episode follows your choice."
+        },
+        {
+          "icon": "wn_av",
+          "title": "See what’s on now and next",
+          "text": "Press Yellow on a Live TV row to jump to a sport or channel list. Blue opens the current row. Programme times follow your TV clock."
+        },
+        {
+          "icon": "p_src",
+          "title": "Remember release groups",
+          "text": "Set a group to Preferred or Avoided to break ties between similar files. Best no longer favours a particular cut by default. Blue still finds editions."
+        }
+      ]
+    },
     {
       "version": "0.6.5",
       "items": [

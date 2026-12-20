@@ -11,10 +11,11 @@ credential fields in logs and text reports. The logs and reports can
 still reveal what you were watching and technical details about the app
 and TV.
 
-The watcher connects directly to the TV over local HTTP. No data goes to
-a relay or cloud service. While sharing is on, any device with the link
-can read the feed from an allowed private or link-local network address.
-Keep the link and the watcher's saved files private.
+The watcher connects directly to the app over local HTTP. No data goes to
+a relay or cloud service. While sharing is on, any device with the TV's
+link can read the feed from an allowed private or link-local network
+address. The Mac preview serves its link only on the same Mac. Keep the
+link and the watcher's saved files private.
 
 ## On the TV
 
@@ -31,31 +32,61 @@ if you reboot the TV or set the clock back far enough to extend the timer.
 
 ## On the Mac
 
-Connect the Mac to the same home network. From the checkout, run the watcher
-with the TV's full address in place of the example.
+For a TV test, connect the Mac to the same home network as the TV. For a
+Mac preview test, open **Settings › About › Remote diagnostics** in the
+preview and choose **On for 2 hours** or **On for 8 hours**. Use the
+loopback address shown in the preview.
+
+From the checkout, create a private file for the link. When the second
+command waits for input, paste the full link and press Return. The terminal
+keeps the pasted link hidden.
 
 ```bash
-python3 tools/diag/watch.py 'http://TV:PORT/d/TOKEN/'
+diag_url_file="$(mktemp "$HOME/.nuvio-noir-diag-url.XXXXXX")"
+bash -c 'IFS= read -rs diag_url && printf "%s\n" "$diag_url" > "$1"' bash "$diag_url_file"
+python3 tools/diag/watch.py --live --url-file "$diag_url_file"
 ```
 
-To keep the link out of shell history and Git, use a private file outside
-the checkout instead. Run the first command, paste the link on the first
-line and press Return, then Control-D. Run the second command to start
-the watcher.
-
-```bash
-(umask 077; cat > "$HOME/.nuvio-noir-diag-url")
-python3 tools/diag/watch.py --url-file "$HOME/.nuvio-noir-diag-url"
-```
-
-Add `--once` for a single snapshot. The watcher writes `app.log`,
-`status.jsonl`, `summary.md` and `tvreport.txt` under
+`--live` displays every scrubbed line the app serves, including the
+retained backlog. Leave it off to see only connection and playback changes
+in the terminal. Playback changes include the selected audio codec and
+the last HTTP status on a failed converter read when available. Add `--once` to read
+the available backlog and exit. The watcher saves `app.log`,
+`status.jsonl`, `summary.md` and `tvreport.txt` as data becomes available under
 `~/nuvio-noir-diag/YYYY-MM-DD_HHMM/`. A second run in the same minute uses
 a numbered folder. The watcher rejects a symlinked output root.
 
-If the connection drops, the watcher reconnects while the same TV link
-remains valid. If the TV's IP changes, reopen the TV menu for its current
-address. Press Control-C to end recording.
+If the app restarts, leave the watcher running. It resumes from the
+last saved log sequence while the same link is active. The app can
+restore the link after a relaunch within the original sharing window on the
+same boot and with the same app data directory. If the feed returns a
+lower log sequence after a restart, the watcher reports the reset and
+reads from the new sequence.
+The app rotates older log lines, so start the watcher before testing.
+The watcher can collect logs while the app prepares its first status.
+
+If the link expires or the TV's address changes, check **Remote
+diagnostics** for the current link and restart the watcher with it. When
+you finish, press Control-C, choose **Turn off** in the app and delete
+the temporary link file with `rm "$diag_url_file"`.
+
+## Reading playback failures
+
+Look for `[streams] reply` to see how long each addon took and how many
+results it returned. A successful listing means the addon supplied links.
+The player still has to open one of them.
+
+A 302 redirects the request. If `[hproxy] redirect` or `[dts] range`
+shows 302 alongside curl 7 or 28, the next connection failed or timed
+out. A later 206 means the server answered a range request. A proxy
+retry keeps the original range and starts only before the final response.
+The app omits redirect destinations from these logs.
+
+For Live TV, look for `[video] error` and `[player] failure`. The former
+shows the media error code and a category when available. If the latter
+shows `probe=skipped`, Noir did not make a separate HTTP request to
+diagnose the failure. In that case `probeHTTP=0` says nothing about
+the server’s response.
 
 ## Search on LG
 

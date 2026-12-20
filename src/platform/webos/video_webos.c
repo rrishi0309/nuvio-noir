@@ -166,6 +166,27 @@ static struct {
 } resume;
 static double loadStart; /* video_load_at: where the next load is asked to begin */
 
+/* A media event can wrap the error fields in an object. Keep code and
+   message together and never copy firmware error text into diagnostics. */
+static const cJSON *media_error_fields(const cJSON *json) {
+  const cJSON *err = js_obj(json, "error");
+  return err && cJSON_GetObjectItemCaseSensitive(err, "errorText") ? err : json;
+}
+static int media_error_code(const cJSON *err, int fallback) {
+  const cJSON *v = cJSON_GetObjectItemCaseSensitive(err, "errorCode");
+  if (cJSON_IsNumber(v)) {
+    double d = v->valuedouble;
+    return d >= INT_MIN && d <= INT_MAX && (int)d == d ? (int)d : fallback;
+  }
+  const char *s = cJSON_GetStringValue(v);
+  if (!s || !*s || strlen(s) > 11)
+    return fallback;
+  const char *digits = s + (*s == '-');
+  if (!*digits || digits[strspn(digits, "0123456789")])
+    return fallback;
+  long long n = strtoll(s, NULL, 10);
+  return n >= INT_MIN && n <= INT_MAX ? (int)n : fallback;
+}
 static void log_payload(const char *what, const char *p) {
   if (!p)
     return;
@@ -875,7 +896,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     return true;
   /* Avoid reparsing the clock and repeating empty acknowledgements.
      Only fixed labels and numeric statuses belong in the shared log. */
-  if (strstr(p, "\"errorCode\"") || strstr(p, "\"errorText\""))
+  if (strstr(p, "\"errorCode\"") && !strstr(p, "\"errorText\""))
     log_payload("event", p);
   pthread_mutex_lock(&mu);
   if ((unsigned)(uintptr_t)ctx != session) { /* (a new load began since the check above: S is that one's now) */
@@ -954,11 +975,19 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     seekRetryAt = 0;
     seekWait = 0;
   }
-  if (strstr(p, "errorText") && !strstr(p, "\"No Error\"")) {
+  if (strstr(p, "\"errorText\"") && !strstr(p, "\"No Error\"")) {
     cJSON *json = cJSON_Parse(p);
-    double value = js_num(json, "errorCode", -1);
-    int code = value >= INT_MIN && value <= INT_MAX ? (int)value : -1;
-    const char *txt = js_str(json, "errorText", "");
+    const cJSON *err = media_error_fields(json);
+    int code = media_error_code(err, -1);
+    const char *txt = js_str(err, "errorText", "");
+    if (code)
+      fprintf(stderr, "[video] error action=event code=%d fields=%s category=%s\n", code,
+              !err ? "invalid" : err == json ? "root" : "nested",
+              code == 200 ? "audio" : strcasestr(txt, "is not running") ? "pipeline" :
+              strcasestr(txt, "seek") ? "seek" : strcasestr(txt, "codec") ? "codec" :
+              strcasestr(txt, "timeout") || strcasestr(txt, "timed out") ? "timeout" :
+              strcasestr(txt, "network") ? "network" : strcasestr(txt, "manifest") ? "manifest" :
+              strcasestr(txt, "format") ? "format" : "unknown");
     if (code == 200)
       S.audioUnsup = 1; /* the picture goes on without this audio */
     else if (strstr(txt, "is not running"))
@@ -974,7 +1003,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
                                  strcasestr(txt, "unsupported video codec") ||
                                  strcasestr(txt, "video codec not supported")
                              ? "unsupported video codec"
-                         : strstr(txt, "Network")   ? "Network"
+                         : strcasestr(txt, "Network") ? "Network"
                          : strcasestr(txt, "codec") ? "Codec"
                                                     : "";
       if (l < sizeof S.err - 8)

@@ -108,6 +108,22 @@ static void loads(void) {
 static void event(const char *data) {
   on_event(NULL, (LSMessage *)data, (void *)(uintptr_t)session);
 }
+static void media_errors(void) {
+  video_load("https://host/live.m3u8");
+  check_load("https://host/live.m3u8", 0, 0);
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"live\"}", (void *)(uintptr_t)session);
+  event("{\"error\":{\"errorCode\":200,\"errorText\":\"audio\"}}");
+  assert(video_audio_unsupported() && video_state() != VID_ERROR);
+  event("{\"error\":{\"errorCode\":\"301\",\"errorText\":\"network timeout https://host/private\"}}");
+  assert(video_state() == VID_ERROR && video_error_code() == 301);
+  assert(!strcmp(video_error(), "301 Network"));
+  video_unload();
+  video_load("https://host/live.m3u8");
+  check_load("https://host/live.m3u8", 0, 0);
+  event("{\"errorCode\":\"200bad\",\"errorText\":\"unexpected private detail\"}");
+  assert(video_state() == VID_ERROR && video_error_code() == -1 && !strstr(video_error(), "private"));
+  video_unload();
+}
 static void preview_gate(void) {
   int before = plays;
   video_silent_start();
@@ -239,6 +255,7 @@ int main(void) {
   loads();
   preview_gate();
   callbacks();
+  media_errors();
   concurrent_reads();
   puts("webOS video loads and callbacks passed");
   return 0;

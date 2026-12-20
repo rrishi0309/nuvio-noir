@@ -33,6 +33,7 @@
 
 #define MAXG (ADDONS_MAX + 1) /* "Last used", then one group per addon */
 #define MAXITEMS 151
+#define LIVE_LIST_SECONDS 30
 #define SW 1032.0f /* the sheet */
 #define PADX 42.0f
 #define LW (SW - 2 * PADX) /* its content */
@@ -100,7 +101,8 @@ static struct {
   char groupRows[STREAMS_MAX_KEPT + BEST_GROUP_MAX + 1][BEST_GROUP_LEN];
   StreamAddon provider[ADDONS_MAX];
   AddonReply replies[ADDONS_MAX];
-  double t;
+  double t, started;
+  int received;
   char key[160];
   char type[16], id[64], vid[80], title[256], ep[400];
   int requestTruncated;
@@ -948,6 +950,7 @@ static int resume_load(Stream *r) {
 }
 static void on_part(StreamGroup *g, int gi, void *ud) {
   if ((unsigned)(uintptr_t)ud == S.tok) {
+    S.received += g->n;
     /* core refreshed the saved stream (a file that was still downloading when chosen) before this part: read it again */
     if (!S.playing && sb_resume_version() != S.resumeVer)
       for (int k = 0; k < S.ng; k++)
@@ -961,8 +964,13 @@ static void on_part(StreamGroup *g, int gi, void *ud) {
   free(g->items);
 } /* the part is ours: add() keeps copies */
 static void on_reply(int idx, AddonReply reply, void *ud) {
-  if ((unsigned)(uintptr_t)ud == S.tok && idx >= 0 && idx < S.providers)
-    S.replies[idx] = reply;
+  if ((unsigned)(uintptr_t)ud != S.tok || idx < 0 || idx >= S.providers)
+    return;
+  S.replies[idx] = reply;
+  static const char *const states[] = { "waiting", "ok", "empty", "invalid", "timeout", "failed" };
+  const char *state = (unsigned)reply.state < sizeof states / sizeof *states ? states[reply.state] : "unknown";
+  fprintf(stderr, "[streams] reply slot=%d state=%s http=%d results=%d provider=%.0fms elapsed=%.0fms\n",
+          idx + 1, state, reply.status, reply.results, reply.seconds * 1000, (app_now() - S.started) * 1000);
 }
 static void on_done(int total, void *ud) {
   if ((unsigned)(uintptr_t)ud != S.tok)
@@ -996,9 +1004,20 @@ static void on_done(int total, void *ud) {
     fprintf(stderr, "[streams] kind=%s inPlayer=%d elapsed=%.0fms providers=%d empty=%d failed=%d "
                     "timeouts=%d received=%d retained=%d displayed=%d predictedDV=%d predictedAtmos=%d fileAtmos=%d\n",
             !strcmp(S.type, "movie") ? "movie" : !strcmp(S.type, "tv") ? "live" :
-            !strcmp(S.type, "series") ? "series" : "other", !!S.pick, (app_now() - S.t) * 1000,
+            !strcmp(S.type, "series") ? "series" : "other", !!S.pick, (app_now() - S.started) * 1000,
             S.providers, empty, failed, late, total, kept, S.n, dv, atmos, fileAtmos);
   }
+}
+static void request_sources(const char *type, const char *vid, int only, int refresh) {
+  S.started = app_now();
+  S.received = 0;
+  fprintf(stderr, "[streams] start kind=%s inPlayer=%d providers=%d refresh=%d single=%d\n",
+          !strcmp(type, "movie") ? "movie" : !strcmp(type, "tv") ? "live" :
+          !strcmp(type, "series") ? "series" : "other", !!S.pick, S.providers, refresh, only >= 0);
+  unsigned token = S.tok;
+  unsigned request = sb_streams_sources(type, vid, only, refresh, on_part, on_done, on_reply, (void *)(uintptr_t)token);
+  if (S.loading && S.tok == token)
+    S.request = request; /* a cache hit may already have called on_done */
 }
 static int key(int k);
 static void tick(float dt);
@@ -1076,7 +1095,8 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   unsigned scope = store_stream_scope();
   /* Live endpoints can rotate between programmes. Only reuse a just-opened list. */
   int live = !strcmp(type, "tv");
-  if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) && app_now() - S.t < (live ? 30 : 600)) {
+  if (k[0] && S.scope == scope && !strcmp(k, S.key) && (S.loading || S.ng) &&
+      app_now() - S.t < (live ? LIVE_LIST_SECONDS : 600)) {
     if (langs_refresh())
       count_redo();
     else
@@ -1151,7 +1171,44 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
     add(S.playing ? playing : &r, 1, 0, T("Last used"), 1);
   } else
     rebuild();
-  S.request = sb_streams_sources(type, vid, -1, live, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+  request_sources(type, vid, -1, live);
+}
+int streams_live_alternative(const char *id, const char *vid, const char *failed, Stream *out) {
+  if (!S.key[0] || S.requestTruncated || S.scope != store_stream_scope() || S.loading ||
+      strcmp(S.type, "tv") || strcmp(id, S.id) || strcmp(vid, S.vid) || app_now() - S.t >= LIVE_LIST_SECONDS ||
+      !strcmp(store_get("autoBestNoLang", "play"), "list"))
+    return 0;
+  /* A completed picker already owns the active channel's alternatives. Use
+     their original provider order and headers, never the Now playing row. */
+  const Stream *list[STREAMS_MAX_KEPT];
+  int n = 0, found = 0;
+  for (int g = 1; g < S.ng; g++) {
+    const Group *group = &S.groups[g];
+    for (int i = 0; i < group->nsrc; i++) {
+      const Stream *s = &group->src[i];
+      if (!strcmp(failed, s->url)) {
+        found = 1;
+        continue;
+      }
+      if ((strncmp(s->url, "https://", 8) && strncmp(s->url, "http://", 7)) || sb_playback_p2p(s) ||
+          best_was_skipped(s) || sb_stream_is_limit(s) || best_stream_hidden(s))
+        continue;
+      if (n == STREAMS_MAX_KEPT)
+        return 0;
+      list[n++] = s;
+    }
+  }
+  if (!found || !n)
+    return 0;
+  BestLangs langs;
+  audiolang_langs(S.type, S.vid, &langs);
+  FmtFactsInput in = fmtfacts_setup(best_dur(sb_meta_cached(S.type, S.id), S.type), langs.pri);
+  const Stream *pick = best_first_on() ? list[0] : best_pick_for_setup(list, n, &in, &langs);
+  if (!pick)
+    return 0;
+  *out = *pick;
+  fprintf(stderr, "[streams] live retry from recent list candidates=%d age=%.1fs\n", n, app_now() - S.t);
+  return 1;
 }
 void streams_close(int instant) {
   if (!S.open && !instant)
@@ -1186,6 +1243,8 @@ void streams_close(int instant) {
   tween_to(&S.x, 32, 0.2f, EASE_CSS_EASEOUT);
 }
 static void play(int i) {
+  if (S.scope != store_stream_scope())
+    return;
   const Stream *s = S.items[i];
   fpill_press(&S.pill);
   if (S.pick) {
@@ -1375,7 +1434,7 @@ static void retry_act(int a, int rev) {
   tween_set(&S.msgA, 0);
   tween_set(&S.spA, 1);
   memset(S.replies, 0, sizeof S.replies);
-  S.request = sb_streams_sources(S.type, S.vid, -1, 1, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+  request_sources(S.type, S.vid, -1, 1);
 }
 static void show_all_act(int a, int b) {
   (void)a;
@@ -1429,7 +1488,7 @@ static void control_act(int which, int rev) {
   rebuild();
   if (which == CTRL_REFRESH) {
     memset(S.replies, 0, sizeof S.replies);
-    S.request = sb_streams_sources(S.type, S.vid, -1, 1, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+    request_sources(S.type, S.vid, -1, 1);
   }
 }
 static void control_focus(int which, int rev) {
@@ -1487,7 +1546,7 @@ static void health_act(int i, int rev) {
   S.loading = 1;
   S.tok++;
   S.rev++;
-  S.request = sb_streams_sources(S.type, S.vid, i, 1, on_part, on_done, on_reply, (void *)(uintptr_t)S.tok);
+  request_sources(S.type, S.vid, i, 1);
 }
 static int health_key(int k) {
   if (k == K_BACK || k == K_LEFT || H.scope != store_stream_scope())
@@ -2056,7 +2115,7 @@ static void layout(void) {
   }
 }
 const char *streams_title_badges(const char *type, const char *vid) {
-  if (!S.key[0] || strcmp(type, S.type) || strcmp(vid, S.vid))
+  if (S.scope != store_stream_scope() || !S.key[0] || strcmp(type, S.type) || strcmp(vid, S.vid))
     return "";
   layout();
   for (int i = 0; i < S.n; i++)
@@ -2065,6 +2124,24 @@ const char *streams_title_badges(const char *type, const char *vid) {
   return S.n == 1 ? S.rows[0].badges : "";
 }
 static void tick(float dt) {
+  if ((S.open || S.loading || S.closing) && S.scope != store_stream_scope()) {
+    streams_close(1);
+    S.tok++;
+    S.rev++;
+    S.n = S.nseen = S.nchips = S.loading = 0;
+    S.key[0] = 0;
+    groups_clear();
+    return;
+  }
+  /* Include queue time. Retain usable rows if a provider outlives the network deadline. */
+  if (S.loading && app_now() - S.started >= 50) {
+    sb_streams_cancel(S.request);
+    for (int i = 0; i < S.providers; i++)
+      if (!S.replies[i].state)
+        on_reply(i, (AddonReply){.state = ADDON_TIMEOUT, .seconds = app_now() - S.started}, (void *)(uintptr_t)S.tok);
+    on_done(S.received, (void *)(uintptr_t)S.tok);
+    S.tok++;
+  }
   tween_tick(&S.x, dt > 0.034f ? 0.034f : dt);
   tween_tick(&S.op, dt > 0.034f ? 0.034f : dt);
   tween_tick(&S.out, dt);

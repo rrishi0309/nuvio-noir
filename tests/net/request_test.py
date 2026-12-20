@@ -20,6 +20,8 @@ kept = set()
 lock = threading.Lock()
 validating = threading.Event()
 release = threading.Event()
+busy_catalogues = threading.Event()
+release_catalogues = threading.Event()
 
 class FixtureServer(ThreadingHTTPServer):
     def shutdown_request(self, request):
@@ -103,6 +105,17 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, b'{"looks":true}garbage')
         elif path == "/large":
             self.reply(200, b'{"large":"' + b'x' * (512 * 1024) + b'"}')
+        elif path == "/catalog/hold":
+            if count == 5:
+                busy_catalogues.set()
+            self.reply(200 if release_catalogues.wait(6) else 503, b"{}")
+        elif path == "/catalog/busy":
+            self.reply(200 if busy_catalogues.wait(2) else 503, b"{}")
+        elif path == "/catalog/release":
+            release_catalogues.set()
+            self.reply(200, b"{}")
+        elif path == "/listing":
+            self.reply(200, whole)
         elif path == "/wait-for-validation":
             self.reply(200 if validating.wait(2) else 503, b"{}")
         elif path == "/release-validation":
@@ -156,6 +169,10 @@ assert seen == {
     ("/malformed", "", first_key): 2,
     ("/large", "", first_key): 2,
     ("/configuration", "", next_key): 1,
+    ("/catalog/hold", "", ""): 5,
+    ("/catalog/busy", "", ""): 1,
+    ("/catalog/release", "", ""): 1,
+    ("/listing", "", ""): 1,
     ("/wait-for-validation", "", ""): 1,
     ("/release-validation", "", ""): 1,
     ("/configuration", "", "fixture_late_key_12345"): 1,

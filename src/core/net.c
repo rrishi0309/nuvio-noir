@@ -210,6 +210,7 @@ typedef struct Req {
   int size;
   double total; /* net_size: only the headers are read (2: net_resolve, the final address kept) */
   int bg; /* the previews' lane */
+  int listing; /* a stream lookup with a foreground reader */
   size_t maxBody; /* 0 selects NET_BODY_MAX */
   int addon, retryTimedOut, addonTimedOut;
   unsigned long long retryAt; /* first attempt: reserve time to recover when no body starts */
@@ -1204,10 +1205,13 @@ unsigned net_file(const char *path, NetCb cb, void *ud) {
 static void *worker(void *arg) {
   plat_thread_background(5);
   int slot = (int)(size_t)arg;
+  /* Let two preview workers help Sources when catalogue calls occupy the
+     foreground pool. They never take ordinary queued work. */
+  int help = slot >= BG0 && slot < BG0 + 2;
   for (;;) {
     pthread_mutex_lock(&mu);
     if (slot >= BG0)
-      while (!bgQ)
+      while (!bgQ && !(help && queue && queue->listing))
         pthread_cond_wait(&bgCv, &mu);
     else if (slot >= SLOW0)
       while (!slowQ)
@@ -1216,7 +1220,9 @@ static void *worker(void *arg) {
       while (!queue)
         pthread_cond_wait(&cv, &mu);
     Req *r;
-    if (slot >= BG0)
+    if (help && queue && queue->listing)
+      r = pop_req(&queue, &queueTail);
+    else if (slot >= BG0)
       r = pop_req(&bgQ, &bgTail);
     else if (slot >= SLOW0)
       r = pop_req(&slowQ, &slowTail);
@@ -1676,8 +1682,8 @@ unsigned net_account(const char *url, const char *headers, const char *json, int
   return enqueue(url, headers, json, "application/json",
                  (ReqOpts){ .timeoutMs = timeoutMs, .noRedirect = 1 }, cb, ud);
 }
-/* Unlink under mu so a cancelled request can finish even when all workers are busy. */
-static int cancel_queued(unsigned id, Req **head, Req **tail) {
+/* Unlink under mu. Once a worker owns the request, leave it on that worker. */
+static Req *take_queued(unsigned id, Req **head, Req **tail) {
   Req *prev = NULL;
   for (Req *r = *head; r; prev = r, r = r->next) {
     if (r->id != id)
@@ -1688,33 +1694,37 @@ static int cancel_queued(unsigned id, Req **head, Req **tail) {
       *head = r->next;
     if (*tail == r)
       *tail = prev;
-    r->cancelled = 1;
-    finish_req(r);
-    return 1;
+    r->next = NULL;
+    return r;
   }
-  return 0;
+  return NULL;
 }
-/* A foreground reader can take a queued warm listing out of the preview lane.
-   Once a worker has picked it up the same transfer continues on that worker. */
+static int cancel_queued(unsigned id, Req **head, Req **tail) {
+  Req *r = take_queued(id, head, tail);
+  if (!r)
+    return 0;
+  r->cancelled = 1;
+  finish_req(r);
+  return 1;
+}
+/* Put both new and prefetched listings ahead of catalogues in request order. */
 void net_promote_queued(unsigned id) {
   pthread_mutex_lock(&mu);
-  Req *prev = NULL;
-  for (Req *r = bgQ; r; prev = r, r = r->next) {
-    if (r->id != id)
-      continue;
-    if (prev)
-      prev->next = r->next;
-    else
-      bgQ = r->next;
-    if (bgTail == r)
-      bgTail = prev;
+  Req *r = take_queued(id, &bgQ, &bgTail);
+  if (!r)
+    r = take_queued(id, &queue, &queueTail);
+  if (r) {
     r->bg = 0;
-    r->next = queue;
-    queue = r;
-    if (!queueTail)
+    r->listing = 1;
+    Req **at = &queue;
+    while (*at && (*at)->listing)
+      at = &(*at)->next;
+    r->next = *at;
+    *at = r;
+    if (!r->next)
       queueTail = r;
     pthread_cond_signal(&cv);
-    break;
+    pthread_cond_broadcast(&bgCv);
   }
   pthread_mutex_unlock(&mu);
 }
@@ -2177,6 +2187,7 @@ typedef struct {
   NetSink sink;
   void *ud;
   int stopped, status;
+  unsigned long long retryDeadline;
 } PipeCtx;
 static size_t pipe_hdr(char *p, size_t s, size_t n, void *ud) {
   PipeCtx *x = ud;
@@ -2185,7 +2196,9 @@ static size_t pipe_hdr(char *p, size_t s, size_t n, void *ud) {
   size_t k = l < sizeof line - 1 ? l : sizeof line - 1;
   memcpy(line, p, k);
   line[k] = 0;
-  sscanf(line, "HTTP/%*s %d", &x->status);
+  if (sscanf(line, "HTTP/%*s %d", &x->status) == 1 && x->status >= 200 &&
+      (x->status < 300 || x->status >= 400))
+    x->retryDeadline = 0; /* the response body can run for the entire film */
   x->hs(line, x->ud);
   return l;
 }
@@ -2209,7 +2222,7 @@ static int pipe_poll(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, curl_of
     x->stopped = 1;
     return 1;
   }
-  return 0;
+  return x->retryDeadline && ms_now() >= x->retryDeadline;
 }
 int net_pipe_sync(const char *url, const char *headers, const char *byteRange, int head, NetHdrSink hs, NetSink sink,
                   void *ud, int stallSec) {
@@ -2254,13 +2267,38 @@ int net_pipe_sync(const char *url, const char *headers, const char *byteRange, i
   if (caPath[0])
     f_easy_setopt(c, CURLOPT_CAINFO, caPath);
   CURLcode rc;
-  Redirects chain = { 0 };
-  do {
-    x.status = 0;
-    rc = f_easy_perform(c);
-  } while (headers && *headers && follow_get(c, url, &chain, &rc));
   long code = 0;
-  f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+  for (int attempt = 0;; attempt++) {
+    Redirects chain = { 0 };
+    do {
+      rc = f_easy_perform(c);
+    } while (headers && *headers && follow_get(c, url, &chain, &rc));
+    f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    long hops = 0;
+    f_easy_getinfo(c, CURLINFO_REDIRECT_COUNT, &hops);
+    hops += chain.count;
+    /* Revalidate the original URL once if a redirect target never answered.
+       Never join two response bodies, replay a rejection, or retry a redirect loop.
+       x.status keeps the last header even when a later manual hop has no response. */
+    int retry = !attempt && !x.stopped && hops && x.status >= 300 && x.status < 400 &&
+                (rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_COULDNT_CONNECT || rc == CURLE_OPERATION_TIMEDOUT);
+    if (attempt || (hops && rc != CURLE_OK))
+      fprintf(stderr, "[hproxy] redirect attempt=%d hops=%ld lastHTTP=%d curl=%d retry=%d\n",
+              attempt + 1, hops, x.status, (int)rc, retry);
+    if (!retry)
+      break;
+    struct curl_slist *fresh = f_slist_append(sl, "Cache-Control: no-cache");
+    if (!fresh)
+      break;
+    sl = fresh;
+    x.status = 0;
+    x.retryDeadline = ms_now() + 5000;
+    if (f_easy_setopt(c, CURLOPT_URL, url) != CURLE_OK)
+      break;
+    f_easy_setopt(c, CURLOPT_FRESH_CONNECT, 1L);
+    f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 4000L);
+    f_easy_setopt(c, CURLOPT_HTTPHEADER, sl); /* follow_get strips addon headers again on origin change */
+  }
   f_easy_cleanup(c);
   if (sl)
     f_slist_free_all(sl);

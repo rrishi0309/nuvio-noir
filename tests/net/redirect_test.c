@@ -78,6 +78,11 @@ static void conversion_redirects(const char *host) {
     assert(r.inputError == NR_CHANGED && r.inputHttp == 206);
     assert(rd_fetch(&r, r.start, 64, 1, 0, &got, &weak) == -1 && !got && r.changed);
   }
+  r.changed = r.havePrefix = 0;
+  r.start = r.size = 0;
+  snprintf(r.url, sizeof r.url, "%s/converter-down", host);
+  assert(rd_fetch(&r, 0, 64, 1, 0, &got, &weak) == -1);
+  assert(!got && !r.len && r.inputError == NR_NET && r.inputHttp == 302);
   unsigned char *b;
   snprintf(r.url, sizeof r.url, "%s/missing?private", host);
   assert(net_range_get(r.net, r.url, 0, 64, &b, &got, NULL, NULL, 3000) == NR_NET);
@@ -90,6 +95,30 @@ static void conversion_redirects(const char *host) {
   net_range_free(r.net);
   pthread_mutex_destroy(&r.lk);
   pthread_cond_destroy(&r.cv);
+}
+
+static void redirected_playback(const char *host, const char *custom) {
+  NetRange *net = net_range_new();
+  assert(net);
+  net_range_strict(net, 1);
+  const char *cases[] = { "range", "headers", "down", "denied", "short" };
+  for (int i = 0; i < 5; i++) {
+    char origin[256], local[128];
+    snprintf(origin, sizeof origin, "%s/retry-%s", host, cases[i]);
+    assert(hproxy_url(origin, i == 1 ? custom : NULL, NULL, local, sizeof local));
+    unsigned char *b = NULL;
+    long got;
+    int status;
+    int result = net_range_get(net, local, 73, 4, &b, &got, NULL, &status, 3000);
+    if (i < 2)
+      assert(result == NR_OK && status == 206 && got == 4 && !memcmp(b, "film", 4));
+    else if (i == 4)
+      assert(status == 206 && got < 4);
+    else
+      assert(result != NR_OK && status == (i == 2 ? 502 : 403));
+    free(b);
+  }
+  net_range_free(net);
 }
 
 static void muted_preview(const char *host) {
@@ -143,5 +172,6 @@ int main(int argc, char **argv) {
   wait_status(&status, 200);
   assert(net_pipe_sync(url, custom, "0-1", 0, headers, data, NULL, 2) == 200);
   conversion_redirects(argv[1]);
+  redirected_playback(argv[1], custom);
   muted_preview(argv[1]);
 }

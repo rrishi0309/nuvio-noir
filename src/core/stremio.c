@@ -4131,8 +4131,10 @@ static void on_lookup(int status, const unsigned char *body, size_t len, void *u
   if (q->backgroundAttempt && status == 0 && net_addon_timed_out() && lookup_wanted(q)) {
     q->backgroundAttempt = 0;
     q->id = net_addon_get(q->url, 12000, 0, 2 * 1024 * 1024, on_lookup, q);
-    if (q->id)
+    if (q->id) {
+      net_promote_queued(q->id);
       return;
+    }
   }
   cJSON *root = current && status == 200 && (q->warm || lookup_wanted(q)) ? net_json(body) : NULL;
   const cJSON *arr = js_arr(root, "streams");
@@ -4462,7 +4464,7 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
           if (!q || !q->id)
             q = lookup_start(type, vid, url, p->name, p->addonKey, 0);
           if (q) {
-            if (q->backgroundAttempt && !q->waiters)
+            if (!q->waiters)
               net_promote_queued(q->id);
             p->next = q->waiters;
             q->waiters = p;
@@ -4470,9 +4472,11 @@ static unsigned streams_req(const char *type, const char *vid, int only, StreamP
             continue;
           }
         }
-      } else if (lookup)
+      } else if (lookup) {
         id = net_addon_get(url, bg ? 5000 : 45000, bg, 0, on_streams, p);
-      else
+        if (id && !bg)
+          net_promote_queued(id);
+      } else
         id = bg ? net_get_bg(url, 5000, on_streams, p) : net_get_timeout(url, 45000, on_streams, p);
       if (!id) {
         cJSON_Delete(p->warm);

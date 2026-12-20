@@ -1,5 +1,6 @@
 """Two loopback origins with routes for same-origin, cross-origin and return redirects."""
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -8,6 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 seen = []
 servers = []
 reads = []
+replays = []
+converter_attempts = []
+
 
 def box(kind, data):
     return (len(data) + 8).to_bytes(4, "big") + kind + data
@@ -38,6 +42,31 @@ class Handler(BaseHTTPRequestHandler):
         origin = servers.index(self.server)
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         present = tuple(self.headers.get(k) is not None for k in ("Authorization", "Cookie", "X-Addon"))
+        if self.path == "/converter-down":
+            converter_attempts.append((self.headers.get("Range"), self.headers.get("Cache-Control")))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{offline_port}/expired")
+            self.end_headers()
+            return
+        if self.path.startswith("/retry-"):
+            fresh = "no-cache" in self.headers.get("Cache-Control", "")
+            replays.append((self.path, origin, self.headers.get("Range"), present, fresh))
+            if origin == 0:
+                up = self.path in ("/retry-denied", "/retry-short") or (fresh and self.path != "/retry-down")
+                port = servers[1].server_port if up else offline_port
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{port}{self.path}")
+                self.end_headers()
+            elif self.path == "/retry-denied":
+                self.send_response(403)
+                self.end_headers()
+            else:
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes 73-76/100")
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                self.wfile.write(b"fi" if self.path == "/retry-short" else b"film")
+            return
         if self.path in previews:
             data = previews[self.path]
             span = self.headers["Range"]
@@ -94,6 +123,10 @@ class Handler(BaseHTTPRequestHandler):
 
 for _ in range(2):
     servers.append(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+# Allocate the unreachable destination after binding both real servers.
+with socket.socket() as offline:
+    offline.bind(("127.0.0.1", 0))
+    offline_port = offline.getsockname()[1]
 for server in servers:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -113,7 +146,17 @@ for offset, byte_range in ((2, None), (6, "bytes=0-1")):
         (0, "/return", "GET", stripped, byte_range, False),
     ], seen
 assert len(seen) == 10, seen
+for path, hops in (("/retry-range", [0, 0, 1]), ("/retry-headers", [0, 0, 1]), ("/retry-down", [0, 0]),
+                   ("/retry-denied", [0, 1]), ("/retry-short", [0, 1])):
+    calls = [entry for entry in replays if entry[0] == path]
+    assert [a[1] for a in calls] == hops, calls
+    for _, origin, span, sent, fresh in calls:
+        assert span == "bytes=73-76" and sent == (custom if path == "/retry-headers" and not origin else stripped), calls
+    if hops[1] == 0:
+        assert not calls[0][4] and calls[1][4], calls
+print("Proxy renewed failed redirects once, preserving the range and stopping on denial or partial data")
 opening, late = "bytes=0-63", "bytes=74368048960-74368049023"
+assert converter_attempts == [(opening, None)] + [(opening, "no-cache")] * 3, converter_attempts
 assert reads[:7] == [("/range", opening, False), ("/old", opening, False), ("/old", late, False),
                      ("/range", late, True), ("/range", opening, True), ("/new", opening, True),
                      ("/new", late, False)], reads
