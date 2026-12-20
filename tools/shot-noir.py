@@ -53,6 +53,7 @@ SCENES = {  # remote input, screenshot frame
     "whats-new-end": ("215:down,227:wheel -1,239:down,251:down,263:down,275:down,287:down", 345),
     "streams": ("170:ok", 365),
     "streams-info": ("170:ok,335:hold", 448),
+    "streams-info-back": ("170:ok,335:hold,421:back", 479),
     "streams-rtl": ("170:ok,335:down", 420),
     "streams-encore": ("170:ok,335:blue,370:blue", 440),
     "streams-dolby": ("170:ok,325:red,350:red,375:red", 450),

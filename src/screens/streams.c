@@ -2456,6 +2456,7 @@ static void quick_controls(float x0, int rtl) {
     pos += w + 12;
   }
 }
+static void draw_picker(float sx, int rtl);
 static void draw(void) {
   if (S.groupEditor && S.open) {
     group_draw();
@@ -2486,6 +2487,20 @@ static void draw(void) {
     hit_act(0, 0, SB_W, SB_H, outside_act, 0, 0);
     hit_shield(sx, 44, SW, SB_H - 88);
   }
+  /* The details card replaces the picker. Keep its header and other rows
+     from peeking out above and below the expanded card. */
+  float detail = S.infoS ? clampf(S.infoK.v, 0, 1) : 0;
+  if (detail < 0.999f) {
+    gfx_opacity_push(1 - detail);
+    draw_picker(sx, rtl);
+    gfx_opacity_pop();
+  }
+  if (detail > 0.001f)
+    draw_info(sx + PADX, rtl);
+  gfx_offset_pop();
+  gfx_opacity_pop();
+}
+static void draw_picker(float sx, int rtl) {
   gfx_shadow(sx, 58, SW, SB_H - 88, 42, 64, BLACK_A(155));
   gfx_rrect_v(sx, 44, SW, SB_H - 88, 42, RGBA(22, 28, 42, 240), RGBA(10, 13, 21, 248));
   gfx_ring(sx, 44, SW, SB_H - 88, 42, 1.5f, WHITE_A(46));
@@ -2598,7 +2613,7 @@ a name line and two lines of words in the waiting look), fading down the list */
   }
   if (S.zone == 0 && S.n) {
     float pdy, pa = row_in(S.idx, S.idx - vis0, now, &pdy); /* the highlight comes in with its row */
-    gfx_opacity_push(pa * (1 - S.infoK.v));
+    gfx_opacity_push(pa);
     gfx_offset_push(x0 + nudge_x(&S.nudge), nudge_y(&S.nudge) + pdy);
     const FPill *p = &S.pill;
     float scale = fpill_scale(p, .97f);
@@ -2676,9 +2691,5 @@ a name line and two lines of words in the waiting look), fading down the list */
   }
   gfx_offset_pop();
   gfx_clip_pop();
-  if (S.infoK.v > 0.001f && S.infoS)
-    draw_info(x0, rtl);
-  gfx_offset_pop();
-  gfx_opacity_pop();
 }
 /* movie streams minimised (opened, then closed with Left/Back): hint how to bring them back */
