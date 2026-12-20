@@ -964,13 +964,20 @@ static int tv_code(const char *tv, int lo, int hi) {
   }
   return 0;
 }
+static int redirect_status(int status) {
+  return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
 static const char *fail_reason(void) {
   const char *tv = video_error();
   const TvCaps *c = best_caps();
   int http = !P.isP2p && !strncmp(P.url, "http", 4) && P.sizeTok;
-  fprintf(stderr, "[player] failure: native %d, probeHTTP=%d, P2P %d\n", atoi(tv), P.httpSt, P.isP2p);
+  fprintf(stderr, "[player] failure: native %d, probeHTTP=%d, P2P %d probe=%s live=%d hls=%d pictured=%d\n",
+          atoi(tv), P.httpSt, P.isP2p, !P.sizeTok ? "skipped" : P.sizeAns ? "answered" : "pending",
+          live_channel(), P.isHls, P.pictured);
   if (http && P.httpSt == 0)
     return T("The stream’s server didn’t answer");
+  if (http && redirect_status(P.httpSt) && !P.pictured)
+    return T("The connection to the stream dropped");
   if (http && P.httpSt == 400)
     return T("The server rejected this request (HTTP 400). Try another source");
   if (http && (P.httpSt == 401 || P.httpSt == 403))
@@ -4297,10 +4304,17 @@ static void rescue_failed(void) {
   P.dts.fellBack = 1;
   fail(T("This TV couldn’t play this video. Try another source"));
 }
-/* A retried network read failed again. Preserve the last report after closing
-   the converter and do not reopen the same broken URL as a silent native load. */
+/* The range reader already renewed the redirect and retried the request. Changing
+   audio or picture formats cannot fix an unreachable destination. */
+static int conversion_input_exhausted(HlsConvStats s) {
+  return (P.dts.inputRetried && s.inputError) ||
+         ((s.inputError == NR_NET || s.inputError == NR_TIMEOUT) && redirect_status(s.inputHttp));
+}
 static void conversion_disconnected(void) {
   P.dts.priorProxy = dv_proxy_stats();
+  fprintf(stderr, "[dts] input unavailable source=%u result=%d http=%d played=%d\n", loadGen,
+          P.dts.priorProxy.inputError, P.dts.priorProxy.inputHttp, P.dts.played);
+  streams_invalidate_cache();
   hls_conv_stop();
   P.dts.conv = 0;
   fail(T("The connection to the stream dropped"));
@@ -4314,7 +4328,7 @@ static void dts_conv_tick(void) {
      */
     if (now_() - P.dts.convT0 > (P.isP2p ? 60 : 30) / (P.dts.forced ? 2 : 1)) {
       const char *whyTimeout = "the converter took too long to open the file";
-      if (P.dts.inputRetried && hls_conv_stats().inputError) {
+      if (!P.r81.on && conversion_input_exhausted(hls_conv_stats())) {
         conversion_disconnected();
         return;
       }
@@ -4346,15 +4360,15 @@ static void dts_conv_tick(void) {
       return;
     }
     if (st < 0) {
+      if (conversion_input_exhausted(hls_conv_stats())) {
+        conversion_disconnected();
+        return;
+      }
 #if SB_WEBOS || SB_PREVIEW
       P.diagError = DIAG_ERROR_CONVERSION;
 #endif
       if (P.dts.rescue) {
         rescue_failed();
-        return;
-      }
-      if (P.dts.inputRetried && hls_conv_stats().inputError) {
-        conversion_disconnected();
         return;
       }
       fprintf(stderr, "[dts] converter failed to open audio track %d\n", P.dts.convOrd);
@@ -4528,6 +4542,10 @@ static void dts_conv_failed(const char *why, int videoErr) {
   }
   double at = audio_position();
   HlsConvStats proxy = hls_conv_stats();
+  if (!P.dts.played && conversion_input_exhausted(proxy)) {
+    conversion_disconnected();
+    return;
+  }
   if (P.dts.dv == 8 && !P.dts.played && proxy.inputError) {
     audio_restore_native(P.dts.convOrd, P.dts.convAt);
     return;
@@ -9528,11 +9546,18 @@ static void try_next(void) {
   if (autoPick)
     autoTries++; /* (OK during the wait counts as the try the wait was for) */
   double requested = P.playRequested;
+  Stream alt;
+  int cached = live_channel() && !P.pictured && P.st.url[0] &&
+               streams_live_alternative(P.id, P.vid, P.st.url, &alt);
   prepare(P.vid, 0, 0);
   if (requested)
     P.playRequested = requested;
   set_status(T("Trying the next stream…"));
   bestSess++;
+  if (cached) {
+    on_best_done(&alt, NULL, (void *)(uintptr_t)bestSess);
+    return;
+  }
   bestTok = best_choose(P.type, P.vid, best_runtime(P.meta), on_best_status, on_best_done, (void *)(uintptr_t)bestSess);
 }
 static void choose_prepared(const char *vid, int fromStart) {

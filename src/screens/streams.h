@@ -13,4 +13,6 @@ int streams_open(void);
 void streams_addon_health(void); /* Settings overlay, current session only */
 const char *streams_title_badges(const char *type, const char *vid);
 void streams_invalidate_cache(void); /* the next streams_show asks the addons again */
+/* Retry a failed Live TV source from the same fresh, completed listing. */
+int streams_live_alternative(const char *id, const char *vid, const char *failed, Stream *out);
 #endif

@@ -3366,7 +3366,7 @@ void best_skip(const char *url) {
   if (url && *url)
     skipped[nSkipped++ % 24] = url_hash(url);
 }
-static int was_skipped(const Stream *s) {
+int best_was_skipped(const Stream *s) {
   unsigned long long h = url_hash(s->url);
   for (int i = 0; i < nSkipped && i < 24; i++)
     if (skipped[i] == h)
@@ -3431,7 +3431,7 @@ static void say(void) {
    best_first_offer); ranked mode checks the same */
 _Static_assert(ADDONS_MAX <= BEST_FIRST_ADDONS, "BestFirst must have a place for every addon");
 static int first_usable_and_fresh(const Stream *s) {
-  if (sb_stream_is_limit(s) || was_skipped(s))
+  if (sb_stream_is_limit(s) || best_was_skipped(s))
     return 0;
   if (is_p2p(s))
     return F.ord.stype != 1 && !sb_debrid_only() && p2p_available();

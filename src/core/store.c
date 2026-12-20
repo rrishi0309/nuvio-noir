@@ -252,6 +252,9 @@ static void touch(void) {
   ixStale = 1;
   serial++;
 }
+void store_touch_addon_times(void) {
+  touch();
+}
 const char *store_get(const char *k, const char *def) {
   cJSON *v = find(k);
   return cJSON_IsString(v) && v->valuestring ? v->valuestring : def;

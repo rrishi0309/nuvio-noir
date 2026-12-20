@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](docs/releases/0.7.1.md)
+
+- Sources gets priority over queued catalogue requests. A background addon check no longer interrupts a lookup when the provider list stays the same. If a request stalls, the picker keeps the results that arrived and offers a retry.
+- When a Live TV link fails to start, Noir can try another recent link for the same channel before asking the addon again.
+- The playback proxy retries an unreachable redirect destination once through the original link. When the converter exhausts its network retries, the player avoids repeating the same request with different audio or picture settings.
+- Remote diagnostics now shows provider response times, redirect retries and error codes from nested LG messages. The Mac watcher can follow the log live.
+
 ## [0.7.0](docs/releases/0.7.0.md)
 
 - Set a finish time in **My List → Pick for tonight** to find an unwatched film. Other unlocked profiles can share their favourite genres on this TV and join the pick.

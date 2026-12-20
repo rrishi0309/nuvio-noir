@@ -24,14 +24,13 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.7.0
+## What’s new in 0.7.1
 
-- **Pick for tonight** finds an unwatched movie in My List that fits your evening. Set a finish time and genre or invite other profiles on this TV to [share their favourite genres](docs/privacy.md#shared-movie-picks).
-- **TV Mix** alternates between saved shows. Watch new episodes in order and shuffle reruns without losing your place.
-- **Episode order** on a series page lets you switch to air date or a DVD order when available.
-- **Live TV** shows the current and next programme when an addon supplies a schedule. **Sources** remembers your preferred release groups.
+- **Sources** gets priority when the app is busy. If an addon stalls, you can still use the results that arrived.
+- **Live TV** can try another link from the same channel’s recent list without waiting for the addon again.
+- **Playback** can recover when a provider redirects a video request to an unreachable server and supplies a working address on retry.
 
-[Read the release notes](docs/releases/0.7.0.md)
+[Read the release notes](docs/releases/0.7.1.md) · [TV Mix, Pick for tonight and other 0.7.0 features](docs/releases/0.7.0.md)
 
 ## Phone setup and playback
 

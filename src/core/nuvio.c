@@ -1235,13 +1235,17 @@ static void add_done(AddReq *r) {
     }
   }
   if (!changed) {
+    /* A missing manifest retries in the background. Do not invalidate in-flight
+       stream and metadata requests for the same set of providers. */
+    int refreshed = 0;
     for (int i = 0; i < r->n; i++)
       if (r->fetched[i] && r->man[i] && o[i]) {
         cJSON_DeleteItemFromObjectCaseSensitive(o[i], "nvAt");
         cJSON_AddNumberToObject(o[i], "nvAt", now);
+        refreshed = 1;
       }
-    if (old)
-      store_set_node("addons", old);
+    if (refreshed)
+      store_touch_addon_times();
   } else {
     cJSON *out = cJSON_CreateArray(); /* the kept ones moved across, not copied */
     for (int i = 0; i < r->n; i++) {

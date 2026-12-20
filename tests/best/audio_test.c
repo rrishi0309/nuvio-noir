@@ -331,8 +331,33 @@ static void atmos_source_evidence(void) {
   assert(audio_file_atmos(tracks, 1, 0) == VID_ATMOS_UNPROVEN);
 }
 
+const char *video_error(void) { return "-1"; }
+int form_touch(void) { return 0; }
+
 static void conversion_recovery(void) {
   memset(&P, 0, sizeof P);
+  strcpy(P.url, "https://fixture.invalid/video");
+  read_source_format();
+  P.sizeTok = P.viaApp = 1;
+  P.httpSt = 302;
+  assert(!strcmp(fail_reason(), "The connection to the stream dropped"));
+  P.httpSt = 206;
+  assert(!strcmp(fail_reason(), "Playback error"));
+  P.httpSt = 403;
+  assert(!strcmp(fail_reason(), "The stream’s server refused it: check your debrid account"));
+  memset(&P, 0, sizeof P);
+  HlsConvStats outage = { .inputHttp = 302, .inputError = NR_NET };
+  assert(conversion_input_exhausted(outage));
+  outage.inputError = NR_TIMEOUT;
+  assert(conversion_input_exhausted(outage));
+  outage.inputError = NR_OK;
+  assert(!conversion_input_exhausted(outage));
+  outage.inputError = NR_NET;
+  outage.inputHttp = 206;
+  assert(!conversion_input_exhausted(outage));
+  P.dts.inputRetried = 1;
+  assert(conversion_input_exhausted(outage));
+  P.dts.inputRetried = 0;
   assert(keep_dv81(DV_AUTO, 8, 1, 0, 1));
   assert(!keep_dv81(DV_AUTO, 8, 1, 0, 0));
   assert(!keep_dv81(DV_AUTO, 8, 4, 0, 1));

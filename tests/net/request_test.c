@@ -122,6 +122,28 @@ static void barrier(const char *base, const char *path) {
   free(net_fetch_sync(url, &len, &status, 3000));
   assert(status == 200);
 }
+static void busy_catalogues(const char *base) {
+  char url[256];
+  Answer catalog[5] = { 0 }, listing = { 0 };
+  snprintf(url, sizeof url, "%s/catalog/hold", base);
+  for (int i = 0; i < 5; i++)
+    assert(net_addon_get(url, 8000, 0, 0, answer, &catalog[i]));
+  barrier(base, "/catalog/busy");
+  snprintf(url, sizeof url, "%s/listing", base);
+  unsigned id = net_addon_get(url, 5000, 0, 0, answer, &listing);
+  assert(id);
+  net_promote_queued(id);
+  double until = app_now() + 2;
+  while (!listing.calls && app_now() < until)
+    tick();
+  assert(listing.calls == 1 && listing.status == 200);
+  cJSON_Delete(listing.json);
+  barrier(base, "/catalog/release");
+  for (int i = 0; i < 5; i++) {
+    wait_answer(&catalog[i], 200);
+    cJSON_Delete(catalog[i].json);
+  }
+}
 static void nuvio_keys(const char *base) {
   const char *legacy = "fixture_legacy_key_12345", *fresh = "fixture_nuvio_key_12345";
   char path[1024];
@@ -184,6 +206,7 @@ int main(int argc, char **argv) {
     nuvio_keys(argv[1]);
     return 0;
   }
+  busy_catalogues(argv[1]);
   check_addon(argv[1], "/addon/reset", 3000, 0, 0, 200);
   check_addon(argv[1], "/addon/stall", 6000, 0, 0, 200);
   check_addon(argv[1], "/addon/short", 3000, 1, 0, 200);

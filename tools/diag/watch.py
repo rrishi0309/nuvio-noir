@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record a Nuvio Noir Remote diagnostics session on the same network."""
+"""Record a Nuvio Noir Remote diagnostics session from the TV or Mac preview."""
 
 import argparse
 from contextlib import contextmanager
@@ -26,11 +26,18 @@ LAN = (
 )
 MAX_BODY = 4 * 1024 * 1024
 MAX_LOG_LINES = 500
+BACKLOG_INTERVAL = 0.25  # Stay below the server's request limit while catching up.
 MAX_LINE = 4096
 MAX_SUMMARIES = 64
 MAX_SEQ = (1 << 53) - 1
 DIRECTORY_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError, RecursionError)
+
+
+class FeedStatus(OSError):
+    def __init__(self, status):
+        super().__init__(f"Diagnostics returned HTTP {status}")
+        self.status = status
 
 
 class Feed:
@@ -43,6 +50,9 @@ class Feed:
         self.host = url.hostname
         self.port = url.port if url.port is not None else 80
         self.path = url.path.rstrip("/") + "/"
+        # The app scrubs its feed. Also discard this session's link or token if it is echoed.
+        token = self.path.split("/")[2]
+        self.link_or_token = re.compile(r'(?:http://[^/\s"]+/d/)?' + token + r"/?")
 
     def read(self, route):
         # Connect to the checked address directly. This also bypasses proxies and redirects.
@@ -52,17 +62,17 @@ class Feed:
             if any(value >> (32 - bits) == net >> (32 - bits) for net, bits in LAN):
                 break
         else:
-            raise OSError("TV address is outside the LAN")
+            raise OSError("Diagnostics address is outside the LAN")
         conn = http.client.HTTPConnection(ip, self.port, timeout=0.85)
         try:
             conn.request("GET", self.path + route)
             response = conn.getresponse()
             if response.status != 200:
-                raise OSError(f"TV returned HTTP {response.status}")
+                raise FeedStatus(response.status)
             data = response.read(MAX_BODY + 1)
             if len(data) > MAX_BODY:
                 raise ValueError("diagnostics response is too large")
-            return data.decode("utf-8")
+            return self.link_or_token.sub("[redacted]", data.decode("utf-8"))
         finally:
             conn.close()
 
@@ -125,6 +135,7 @@ def shown(value):
 
 
 WATCH_FIELDS = {
+    "audioCodec": "Audio codec", "proxyInputHttp": "Last input HTTP status",
     "route": "Route",
     "soundOutput": "TV sound output",
     "rebufferCount": "Rebuffers",
@@ -155,6 +166,7 @@ MEASUREMENTS = {
     "proxyReadWaits": "Converter input waits", "proxyNetworkMbps": "Measured input (Mb/s)",
     "proxyDemandMbps": "Estimated demand (Mb/s)", "proxyInputAheadSeconds": "Converter input ahead (s)",
     "proxyTargetSeconds": "Converter input target (s)",
+    "proxyInputHttp": "Last input HTTP status", "proxyInputError": "Converter input error",
 }
 STATUS_OBJECTS = {"nowPlaying", "soundPath", "caps", "settings", "dolbyVisionLessons"}
 PLAYBACK_NUMBERS = {"fps", "audioChannels", "audioTrackIndex", "positionSeconds", "durationSeconds",
@@ -221,12 +233,12 @@ def validate_log(page, since):
     return lines, next_seq
 
 
-
 class Session:
-    def __init__(self, directory_fd, feed):
+    def __init__(self, directory_fd, feed, live=False):
+        self.live = live
         self.directory_fd = directory_fd
         self.feed = feed
-        self.status = {}
+        self.status = None
         self.since = 0
         self.report_saved = False
         self.summaries = {}
@@ -248,7 +260,7 @@ class Session:
     def record_status(self):
         status = self.feed.json("status.json")
         validate_status(status)
-        previous = self.status
+        previous = self.status or {}
         now = status.get("nowPlaying")
         before = previous.get("nowPlaying")
         if bool(now) != bool(before):
@@ -258,7 +270,7 @@ class Session:
                 value = now.get(key)
                 if value != (before or {}).get(key):
                     print(f"{label} — {shown(value)}", flush=True)
-        # An idle TV's clock is expected to change every poll. Save it on real changes and restarts.
+        # Save uptime on playback or settings changes and restarts.
         stable = {k: v for k, v in status.items() if k != "uptimeSeconds"}
         old_stable = {k: v for k, v in previous.items() if k != "uptimeSeconds"}
         restarted = (status.get("uptimeSeconds") or 0) < (previous.get("uptimeSeconds") or 0)
@@ -270,12 +282,17 @@ class Session:
     def record_log(self):
         page = self.feed.json(f"log?since={self.since}")
         lines, next_seq = validate_log(page, self.since)
+        if next_seq < self.since:
+            print("App log sequence restarted.", flush=True)
         with self.open("app.log", "a") as file:
             for item in lines:
                 line = clean(item["text"])
                 file.write(f"{item['seq']} {line}\n")
+                if self.live:
+                    print(f"{item['seq']} {line}", flush=True)
                 self.retain_summary(line)
         self.since = next_seq
+        return len(lines) == MAX_LOG_LINES
 
     def record_report(self):
         if not self.report_saved:
@@ -289,7 +306,7 @@ class Session:
             self.retain_summary(line)
 
     def write_summary(self):
-        status = self.status
+        status = self.status or {}
         now = status.get("nowPlaying")
         lines = [
             "# Nuvio Noir diagnostics", "",
@@ -307,7 +324,7 @@ class Session:
             lines.append("")
         lines += ["## Now playing", ""]
         lines += ([f"- {label} — {shown(now.get(key))}" for key, label in PLAYBACK_FIELDS.items()]
-                  if now else ["Playback is idle."])
+                  if now else ["Playback status unavailable." if self.status is None else "Playback is idle."])
         if now:
             lines += [f"- {label} — {shown(now[key])}" for key, label in MEASUREMENTS.items()
                       if now.get(key) is not None]
@@ -318,40 +335,52 @@ class Session:
         os.replace("summary.tmp", "summary.md", src_dir_fd=self.directory_fd, dst_dir_fd=self.directory_fd)
 
     def once(self):
-        self.record_status()
-        self.record_log()
-        self.record_summaries()
+        if not available(self.record_status):
+            print("Playback status is unavailable.", flush=True)
+        while self.record_log():
+            time.sleep(BACKLOG_INTERVAL)
+        available(self.record_summaries)
         self.write_summary()
-        self.record_report()
+        if not available(self.record_report):
+            print("Device report is unavailable.", flush=True)
 
     def watch(self):
         log_at = status_at = 0.0
-        up = None
+        log_available = None
+        status_unavailable = False
         need_summaries = True
         while True:
             now = time.monotonic()
-            reported = []
             if now >= log_at:
-                log_at = now + 1
-                reported.append(attempt(self.record_log))
+                try:
+                    backlog = self.record_log()
+                except NETWORK_ERRORS:
+                    backlog, connected = False, False
+                else:
+                    connected = True
+                if connected != log_available:
+                    if not connected:
+                        print("Diagnostics feed is unavailable. Retrying…", flush=True)
+                        need_summaries = True
+                    elif log_available is False:
+                        print("Diagnostics feed is reachable again.", flush=True)
+                    log_available = connected
+                log_at = time.monotonic() + (BACKLOG_INTERVAL if backlog else 1)
             if now >= status_at:
                 status_at = now + 2
-                if attempt(self.record_status):
+                status_ready = attempt(self.record_status)
+                if status_ready:
+                    if status_unavailable:
+                        print("Playback status is available again.", flush=True)
+                        status_unavailable = False
                     attempt(self.record_report)
                     if need_summaries:
                         need_summaries = not attempt(self.record_summaries)
+                elif log_available and not status_unavailable:
+                    print("Playback status is unavailable. Retrying…", flush=True)
+                    status_unavailable = True
+                if status_ready or log_available:
                     self.write_summary()
-                    reported.append(True)
-                else:
-                    reported.append(False)
-            if reported:
-                connected = any(reported)
-                if connected != up:
-                    if up is not None or not connected:
-                        print("TV is reachable again" if connected else "TV is unavailable. Retrying…", flush=True)
-                    if not connected:
-                        need_summaries = True
-                    up = connected
             time.sleep(max(0, min(log_at, status_at) - time.monotonic()))
 
 
@@ -363,11 +392,29 @@ def attempt(action):
         return False
 
 
+def available(action):
+    try:
+        action()
+        return True
+    except FeedStatus as exc:
+        # The app can serve logs before the status or device report has been published.
+        if exc.status == 503:
+            return False
+        raise
+
+
+class Arguments(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse can echo an address or token passed as an extra argument.
+        super().error(re.sub(r'https?://[^\s\'"]+|[0-9a-f]{32}', "[redacted]", message, flags=re.IGNORECASE))
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url", nargs="?", help="Remote diagnostics URL shown on the TV")
+    parser = Arguments(description=__doc__)
+    parser.add_argument("url", nargs="?", help="Remote diagnostics URL shown in the app")
     parser.add_argument("--url-file", type=Path, help="read the URL from this private file")
     parser.add_argument("--once", action="store_true", help="write one snapshot and exit")
+    parser.add_argument("--live", action="store_true", help="print the sanitized app log as it arrives")
     args = parser.parse_args()
     if bool(args.url) == bool(args.url_file):
         parser.error("provide either the URL or --url-file")
@@ -380,7 +427,7 @@ def main():
     try:
         with output_directory() as (directory, directory_fd):
             print(f"Saving diagnostics to {clean(str(directory))}", flush=True)
-            session = Session(directory_fd, feed)
+            session = Session(directory_fd, feed, live=args.live)
             if args.once:
                 session.once()
             else:
@@ -388,7 +435,8 @@ def main():
     except KeyboardInterrupt:
         return 0
     except NETWORK_ERRORS:
-        print("Could not complete the diagnostics snapshot. Check the TV and the output directory.", file=sys.stderr)
+        print("Could not complete diagnostics recording. Check Remote diagnostics in the app and the output directory.",
+              file=sys.stderr)
         return 1
     return 0
 

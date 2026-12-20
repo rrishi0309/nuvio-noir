@@ -43,7 +43,7 @@ unsigned net_account(const char *url, const char *headers, const char *json, int
 /* a GET allowed to take longer (or shorter) than the usual 20 s, e.g. stream addons that resolve debrid links */
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud);
 void net_cancel(unsigned id);
-void net_promote_queued(unsigned id); /* take a queued background listing into the foreground lane */
+void net_promote_queued(unsigned id); /* prioritize a stream listing once it has a foreground reader */
 void net_cancel_queued(unsigned id); /* only if it has not started: a running one finishes (its connection stays) */
 void net_pump(void); /* delivers finished requests; call once per frame */
 /* inside a callback: the JSON body, already parsed on the network worker (else parsed now); the caller owns the tree */
