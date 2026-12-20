@@ -1,4 +1,5 @@
 /* The live grid restores a shelf's selected channel across delayed pages. */
+#define SB_CHANNEL_NAV_TEST 1
 #include "../../src/screens/catgrid.c"
 #include <assert.h>
 

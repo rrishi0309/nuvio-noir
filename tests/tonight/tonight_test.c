@@ -408,7 +408,8 @@ static void consent_and_scope(void) {
   tap(340, 611);
   assert(!C.result[0]); /* no silent switch to a solo recommendation */
   tap(340, 420);
-  tap(700, 790);
+  tap(700, 827); /* centre of Done below the guest list */
+  assert(!C.group);
   tap(340, 611);
   assert(!strcmp(C.result, "a"));
   scope++;

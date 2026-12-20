@@ -1254,8 +1254,10 @@ static void edit_draw(void) {
   gfx_offset_pop();
 }
 
+#ifndef SB_CHANNEL_NAV_TEST /* Keep the headless paging fixture independent of GL and network callbacks. */
 static Screen filterSheet = { .key = edit_key, .draw = edit_draw, .instantClose = 1 };
 Screen catScreen = {
   .enter = enter, .leave = tvguide_pause, .key = key, .tick = tick, .draw = draw, .focused = focused,
   .open = open_it, .origin = origin, .menu = card_menu
 };
+#endif
