@@ -1,28 +1,53 @@
 {
-  "version": "0.6.4",
+  "version": "0.6.5",
   "items": [
     {
-      "icon": "p_aud",
-      "title": "Atmos in your chosen language",
-      "text": "Auto audio can pick DD+ Atmos over 5.1 in the same language, even if LG reports the Atmos track just after playback starts. Your manual choice takes priority."
+      "icon": "nav_search",
+      "title": "Open the LG keyboard in one step",
+      "text": "Choose Search or press Green while browsing. If the keyboard closes as it opens, Noir tries once more. Back keeps your text and Yellow switches to Noir’s keys."
+    },
+    {
+      "icon": "g_dpad",
+      "title": "Keep your place in Search",
+      "text": "Submit a search to select the first result when it arrives. Your selection stays on that title as more addons reply."
     },
     {
       "icon": "wn_av",
-      "title": "One more chance for Dolby Vision",
-      "text": "If an eligible Dolby Vision 8.1 file opens in HDR10, Auto checks the video and can try another route at the same spot. Compatible 8.1 video can also keep Dolby Vision during DTS audio conversion."
+      "title": "See the whole paused picture",
+      "text": "After eight seconds, the controls and dimming fade away. The video stays paused. Episode checkmarks update when you return to the series."
     },
     {
-      "icon": "g_bolt",
-      "title": "Recover interrupted downloads",
-      "text": "Converted streams can recover if a redirected download is interrupted. Stats for nerds shows download speed, estimated demand and how much the converter has read ahead."
-    },
-    {
-      "icon": "p_aud",
-      "title": "Keep browsing previews quiet",
-      "text": "With preview volume set to Muted, LG plays video-only MP4 clips. If a clip can’t be prepared, the artwork stays on screen."
+      "icon": "p_src",
+      "title": "Keep the best pick in view",
+      "text": "With Preserve addon order on, Best for this TV appears above the original list in All. Your addons keep their order."
     }
   ],
   "releases": [
+    {
+      "version": "0.6.4",
+      "items": [
+        {
+          "icon": "p_aud",
+          "title": "Atmos in your chosen language",
+          "text": "Auto audio can pick DD+ Atmos over 5.1 in the same language, even if LG reports the Atmos track just after playback starts. Your manual choice takes priority."
+        },
+        {
+          "icon": "wn_av",
+          "title": "One more chance for Dolby Vision",
+          "text": "If an eligible Dolby Vision 8.1 file opens in HDR10, Auto checks the video and can try another route at the same spot. Compatible 8.1 video can also keep Dolby Vision during DTS audio conversion."
+        },
+        {
+          "icon": "g_bolt",
+          "title": "Recover interrupted downloads",
+          "text": "Converted streams can recover if a redirected download is interrupted. Stats for nerds shows download speed, estimated demand and how much the converter has read ahead."
+        },
+        {
+          "icon": "p_aud",
+          "title": "Keep browsing previews quiet",
+          "text": "With preview volume set to Muted, LG plays video-only MP4 clips. If a clip can’t be prepared, the artwork stays on screen."
+        }
+      ]
+    },
     {
       "version": "0.6.3",
       "items": [

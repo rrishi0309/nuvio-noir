@@ -737,7 +737,29 @@ static void remote_back(void) {
   memset(&P, 0, sizeof P);
   playback = 0;
 }
+static void paused_controls(void) {
+  P.mode = P.osd = P.pausedShown = 1;
+  P.hideAt = 5;
+  P.seekT = -1;
+  assert(controls_expired(5, 0) && !controls_expired(7.99, 1) && controls_expired(8, 1));
+  P.scrub = 1;
+  assert(!controls_expired(12, 1));
+  P.scrub = 0;
+  P.mode = 2;
+  assert(!controls_expired(12, 1));
+  P.mode = 1;
+  P.menu = 1;
+  assert(!controls_expired(12, 1));
+  P.menu = 0;
+  P.seekT = 3;
+  assert(!controls_expired(12, 1));
+  hide_osd();
+  assert(!P.osd && P.pausedShown && !controls_expired(15, 1));
+  memset(&P, 0, sizeof P);
+}
+
 int main(void) {
+  paused_controls();
   remote_back();
   seek_feedback();
   next_episode_release();

@@ -11,6 +11,7 @@
 #endif
 #include "screens/player.h"
 #include "screens/board.h"
+#include "screens/detail.h"
 #include "screens/btrailer.h"
 #include "screens/streams.h"
 #include "screens/source_label.h"
@@ -5378,6 +5379,11 @@ static int btn_index(const char *id) {
 static void arm_hide(void) {
   P.hideAt = now_() + 5;
 }
+/* Leave the paused frame clear after eight idle seconds. Keep pausedShown
+   latched so the pause transition cannot reopen the controls every frame. */
+static int controls_expired(double now, int pausedFrame) {
+  return P.mode == 1 && now >= P.hideAt + (pausedFrame ? 3 : 0) && P.seekT < 0 && !P.menu && !P.scrub;
+}
 static void chips_in(void);
 static void show_osd(int keepFocus) {
   if (P.locked)
@@ -9647,8 +9653,11 @@ static void finish_close(int refresh) {
   cols_clear();
   memset(&P, 0, sizeof P);
   sub_reset();
-  if (refresh)
+  if (refresh) {
     app_refresh_boards();
+    if (SCR == SCR_DETAIL)
+      detail_refresh_watched();
+  }
 }
 void player_profile_locked(void) {
   bestSess++;
@@ -10060,7 +10069,8 @@ static void pg_ask(void) {
 /* the page's classes, as targets: each motion goes there with the duration, curve and delay the page gives that state
  */
 static void css(void) {
-  int tr = P.mode == 2 && P.tray.kind > 0, ss = P.ssOn, osd = P.osd && !ss, pz = P.pausedShown, skm = P.skm && !osd;
+  int tr = P.mode == 2 && P.tray.kind > 0, ss = P.ssOn, osd = P.osd && !ss, pz = P.pausedShown && osd,
+      skm = P.skm && !osd;
   if (osd && !tr) {
     mo_to(&P.ttlA, 1, .42f, C_OUT, 0);
     mo_to(&P.ttlX, 0, .42f, C_OUT, 0);
@@ -10744,7 +10754,7 @@ void player_tick(float dt) {
       P.skOn = 0;
       P.skm = 0;
     }
-    if (P.mode == 1 && now_() >= P.hideAt && !paused() && P.seekT < 0 && !P.menu && !P.scrub) {
+    if (controls_expired(now_(), pz)) {
       hide_osd();
       if (SB_WEBOS)
         app_pointer_rest();

@@ -44,6 +44,7 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 - **[0.6.2](releases/0.6.2.md)** accounts for audio conversion and HDR fallback in Sources, improves bitrate ranking and flags files that may buffer.
 - **[0.6.3](releases/0.6.3.md)** adds the Atmos in file filter, updates subtitle libraries, checks Dolby Vision 8.1 fallback, shortens Next Episode estimates, expands original-language lookup and updates converted and torrent playback.
 - **[0.6.4](releases/0.6.4.md)** automatically selects playable Atmos in your language, adds a Dolby Vision 8.1 retry and improves recovery on converted streams. Muted previews use video-only clips on LG, and playback diagnostics show converter throughput.
+- **[0.6.5](releases/0.6.5.md)** opens the LG keyboard directly from Search, keeps the selected poster in place as results arrive and clears the controls from a paused picture.
 
 ## Next C6 playback test
 

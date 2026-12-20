@@ -4295,7 +4295,7 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
     if (sd > 0)
       gfx_opacity_pop();
     if (hp > 0)
-      hold_trace_draw(x, cy, cw, ch, CARD_R, ease_apply(EASE_IN_OUT, hp));
+      hold_trace_draw(ox, cy, ow, ch, CARD_R, ease_apply(EASE_IN_OUT, hp));
     lift_end(lk, ox, cy, ow, ch, CARD_R);
     if (b->cine && ek > 0.001f)
       cine_card_art(&r->items.items[r->col], ox, cy, ow, ch, ek * (1 - sd), rtl);

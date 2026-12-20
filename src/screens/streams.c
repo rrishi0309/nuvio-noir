@@ -510,7 +510,10 @@ static void rebuild_rows(void) {
       n++;
     }
   } /* rows new to the list fade in (never pop) */
-  if (S.filter < 0 && n && !S.edition && !S.format && !S.quick && !S.sort) {
+  /* Keep the TV recommendation above the original provider sequence. Explicit
+     size, date and filtered views still show only the requested results. */
+  int original = S.original && S.sort == SORT_ADDON;
+  if (S.filter < 0 && n && !S.edition && !S.format && !S.quick && (!S.sort || original)) {
     /* every stream that came, not only the rows shown: each addon's own best, then the best of those (the same
        pick: the overall best is also the best of its addon, and the order stays the addons' order) */
     const Stream *list[MAXG];
@@ -575,10 +578,13 @@ static void rebuild_rows(void) {
     for (int i = 0; i < n; i++) {
       int pinned = 0;
       if (S.kind[i] == R_PLAIN)
-        for (int j = 0; j < n && S.kind[j] != R_PLAIN; j++)
-          if (S.items[i] == S.items[j] || (S.playing && S.kind[j] == R_RESUME &&
-              same_route(S.items[i], S.items[j])))
+        for (int j = 0; j < n && S.kind[j] != R_PLAIN; j++) {
+          if (original && S.kind[j] == R_BEST)
+            continue; /* Leave its original slot intact. */
+          if (S.items[i] == S.items[j] ||
+              (S.playing && S.kind[j] == R_RESUME && same_route(S.items[i], S.items[j])))
             pinned = 1;
+        }
       if (!pinned) {
         S.items[written] = S.items[i];
         S.itemGroup[written] = S.itemGroup[i];
@@ -608,8 +614,11 @@ static void rebuild_rows(void) {
   int k = -1;
   if (sel)
     for (int i = 0; i < S.n; i++)
-      if (S.items[i] == sel) /* Follow the file even when another recommendation takes its place. */
-        k = i;
+      if (S.items[i] == sel) {
+        k = i; /* Follow the file if the recommendation changes. */
+        if (S.kind[i] == selKind)
+          break;
+      }
   S.idx = k >= 0 ? k : (S.idx < S.n ? S.idx : (S.n ? S.n - 1 : 0));
   /* The recommendation can change between OK down and OK up. Follow the pressed
      file even when it moves out of the pinned row. Never accept a replacement. */

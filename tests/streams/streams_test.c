@@ -688,8 +688,14 @@ static void filters_and_health(void) {
   assert(issued == first + 3);
   finish(first + 2, 0, NULL);
   finish(first + 3, 0, NULL);
-  assert(S.n == 4 && S.sort == SORT_ADDON && S.kind[0] == R_PLAIN);
-  assert(strstr(S.items[0]->url, "/low") && strstr(S.items[1]->url, "/hd") && strstr(S.items[2]->url, "/uhd"));
+  assert(S.n == 5 && S.sort == SORT_ADDON && S.kind[0] == R_BEST && S.items[0] == S.items[3]);
+  assert(strstr(S.items[1]->url, "/low") && strstr(S.items[2]->url, "/hd") && strstr(S.items[3]->url, "/uhd"));
+  S.idx = 3;
+  rebuild();
+  assert(S.idx == 3 && S.kind[S.idx] == R_PLAIN);
+  S.idx = 0;
+  rebuild();
+  assert(S.idx == 0 && S.kind[S.idx] == R_BEST);
   assert(S.replies[1].state == ADDON_EMPTY && S.replies[1].seconds == 1);
   a = sb_addon_stats(late);
   assert(a.streams.requests == 1 && a.streams.succeeded == 1 && a.streams.empty == 1);

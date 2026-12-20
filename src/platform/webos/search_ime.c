@@ -15,9 +15,11 @@
 #include <wayland-text-client-protocol.h>
 #endif
 
+/* The SDL lifecycle watcher may run outside the main thread. Only share the ownership flag. */
+static int active;
 static struct {
-  int active, visible, changed, result;
-  double opened;
+  int pending, visible, hidden, changed, result, edited, lost, retried;
+  double opened, shownAt, hiddenAt, retryAt;
   char text[41];
 } input;
 
@@ -31,7 +33,7 @@ static void insert_text(const char *s) {
   if (len) {
     memcpy(input.text + n, s, len);
     input.text[n + len] = 0;
-    input.changed = 1;
+    input.changed = input.edited = 1;
   }
 }
 /* text_model reports UTF-8 byte offsets relative to the cursor at the end of our search box. */
@@ -46,13 +48,50 @@ static void erase_text(int32_t index, uint32_t length) {
   while (end < n && ((unsigned char)input.text[end] & 0xc0) == 0x80)
     end++;
   memmove(input.text + start, input.text + end, n - end + 1);
-  input.changed = 1;
+  input.changed = input.edited = 1;
 }
-static void ime_key(uint32_t sym) {
+/* A panel that vanishes on the opening press can recover once. Let a real
+   Back, a text commit or the panel reappearing cancel the pending retry. */
+static int opening(double now) {
+  return !input.edited && !input.retried && now - (input.visible ? input.shownAt : input.opened) < .5;
+}
+static void panel_state(int shown, double now) {
+  if (shown) {
+    if (!input.visible || input.hidden) {
+      fprintf(stderr, "[ime] panel active\n");
+      input.shownAt = now;
+    }
+    input.visible = 1;
+    input.hidden = 0;
+    input.retryAt = 0;
+  } else if (input.visible && !input.hidden) {
+    fprintf(stderr, "[ime] panel hidden\n");
+    input.hidden = 1;
+    input.hiddenAt = now;
+    if (opening(now))
+      input.retryAt = now + .2;
+  }
+}
+static void panel_leave(double now) {
+  input.lost = 1;
+  if (opening(now))
+    input.retryAt = now + .2;
+  else
+    input.result = IME_DISMISSED;
+}
+static void submit_key(double now) {
+  /* Measure from actual presentation. A cold keyboard can take longer than
+     the debounce interval to appear. Committed text can submit immediately. */
+  if (input.edited || (input.visible && !input.hidden && now - input.shownAt >= .25))
+    input.result = IME_SUBMIT;
+  else
+    fprintf(stderr, "[ime] ignored opening OK\n");
+}
+static void ime_key(uint32_t sym, double now) {
   if (sym == 0xff08) /* Backspace */
     erase_text(-1, 1);
   else if (sym == 0xff0d || sym == 0xff8d)
-    input.result = IME_SUBMIT;
+    submit_key(now);
   else if (sym == 0xff1b || sym == 0x1008ff26)
     input.result = IME_DISMISSED;
 }
@@ -86,8 +125,8 @@ static int load_protocol(void) {
   wl.seatType = dlsym(client, "wl_seat_interface");
   wl.factoryType = dlsym(webos, "text_model_factory_interface");
   wl.modelType = dlsym(webos, "text_model_interface");
-  if (!wl.create || !wl.send || !wl.dispatch || !wl.destroy || !wl.registryType || !wl.seatType ||
-      !wl.factoryType || !wl.modelType || wl.modelType->method_count <= TEXT_MODEL_HIDE_INPUT_PANEL)
+  if (!wl.create || !wl.send || !wl.dispatch || !wl.destroy || !wl.registryType || !wl.seatType || !wl.factoryType ||
+      !wl.modelType || wl.modelType->method_count <= TEXT_MODEL_HIDE_INPUT_PANEL)
     return 0;
   wl.loaded = 1;
   return 1;
@@ -99,7 +138,7 @@ static void surrounding(void) {
 }
 static int event(const void *data, void *target, uint32_t op, const struct wl_message *msg, union wl_argument *args);
 static void activate(void) {
-  if (!input.active || input.result || wl.model || !wl.seat || !wl.factory)
+  if (!webos_ime_active() || input.pending || input.result || wl.model || !wl.seat || !wl.factory)
     return;
   wl.model = wl.create(wl.factory, TEXT_MODEL_FACTORY_CREATE_TEXT_MODEL, wl.modelType, NULL);
   if (!wl.model || wl.dispatch(wl.model, event, NULL, NULL)) {
@@ -128,6 +167,11 @@ static void close_panel(void) {
     wl.activated = 0;
   }
 }
+static void reshow_panel(void) {
+  /* A hidden panel can still be collecting dictation. Keep its text model. */
+  if (wl.model && wl.activated)
+    wl.send(wl.model, TEXT_MODEL_SHOW_INPUT_PANEL);
+}
 static int event(const void *data, void *target, uint32_t op, const struct wl_message *msg, union wl_argument *args) {
   (void)data;
   if (target == wl.registry) {
@@ -143,13 +187,14 @@ static int event(const void *data, void *target, uint32_t op, const struct wl_me
       if (*lost)
         wl.destroy(*lost);
       *lost = NULL;
-      if (input.active)
+      if (webos_ime_active())
         input.result = IME_UNAVAILABLE;
     }
     return 0;
   }
-  if (target != wl.model || !input.active || input.result)
+  if (target != wl.model || !webos_ime_active() || input.result || input.lost)
     return 0;
+  double now = SDL_GetTicks() / 1000.0;
   if (!strcmp(msg->name, "enter")) {
     wl.send(wl.model, TEXT_MODEL_SET_CONTENT_TYPE, TEXT_MODEL_CONTENT_HINT_DEFAULT, TEXT_MODEL_CONTENT_PURPOSE_NORMAL);
     if (wl.modelType->method_count > TEXT_MODEL_SET_ENTER_KEY_TYPE &&
@@ -158,22 +203,24 @@ static int event(const void *data, void *target, uint32_t op, const struct wl_me
     surrounding();
     wl.send(wl.model, TEXT_MODEL_SHOW_INPUT_PANEL);
   } else if (!strcmp(msg->name, "input_panel_state")) {
-    if (args[0].u)
-      input.visible = 1;
-    else if (input.visible)
-      input.result = IME_DISMISSED;
+    panel_state(args[0].u != 0, now);
   } else if (!strcmp(msg->name, "leave")) {
     wl.activated = 0;
-    input.result = IME_DISMISSED;
+    panel_leave(now);
+  } else if (!strcmp(msg->name, "preedit_string") && args[1].s && *args[1].s) {
+    input.edited = 1;
   } else if (!strcmp(msg->name, "commit_string") && args[1].s) {
-    input.visible = 1;
+    if (!input.visible)
+      panel_state(1, now);
+    if (input.hidden)
+      input.hiddenAt = now;
     insert_text(args[1].s);
     surrounding();
   } else if (!strcmp(msg->name, "delete_surrounding_text")) {
     erase_text(args[1].i, args[2].u);
     surrounding();
   } else if (!strcmp(msg->name, "keysym") && args[3].u) {
-    ime_key(args[2].u);
+    ime_key(args[2].u, now);
     if (input.changed)
       surrounding();
   }
@@ -181,13 +228,23 @@ static int event(const void *data, void *target, uint32_t op, const struct wl_me
 }
 static int show_panel(void) {
   SDL_Window *window = SDL_GetKeyboardFocus();
-  SDL_SysWMinfo info = {0};
+  SDL_SysWMinfo info = { 0 };
   SDL_VERSION(&info.version);
-  if (!window || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WAYLAND ||
-      !info.info.wl.display || !info.info.wl.surface || !load_protocol())
+  if (!window)
+    return -1; /* A pointer click or a return from another app can precede focus. */
+  if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WAYLAND || !info.info.wl.display ||
+      !info.info.wl.surface) {
+    fprintf(stderr, "[ime] no Wayland surface\n");
     return 0;
-  if (wl.display && wl.display != (struct wl_proxy *)info.info.wl.display)
+  }
+  if (!load_protocol()) {
+    fprintf(stderr, "[ime] text protocol unavailable\n");
     return 0;
+  }
+  if (wl.display && wl.display != (struct wl_proxy *)info.info.wl.display) {
+    fprintf(stderr, "[ime] display changed\n");
+    return 0;
+  }
   wl.display = (struct wl_proxy *)info.info.wl.display;
   wl.surface = (struct wl_proxy *)info.info.wl.surface;
   if (!wl.registry) {
@@ -205,33 +262,86 @@ static int show_panel(void) {
 #endif
 
 int webos_ime_active(void) {
-  return input.active;
+  return __atomic_load_n(&active, __ATOMIC_RELAXED);
 }
 void webos_ime_close(void) {
   close_panel();
+  __atomic_store_n(&active, 0, __ATOMIC_RELAXED);
   memset(&input, 0, sizeof input);
 }
 int webos_ime_open(const char *query, double now) {
-  webos_ime_close();
-  input.active = 1;
+  if (webos_ime_active())
+    return 1;
+  __atomic_store_n(&active, 1, __ATOMIC_RELAXED);
   input.opened = now;
   insert_text(query);
-  input.changed = 0;
-  if (show_panel())
+  input.changed = input.edited = 0;
+  int state = show_panel();
+  input.pending = state < 0;
+  fprintf(stderr, "[ime] %s\n", state > 0 ? "requested" : state < 0 ? "waiting for focus" : "unavailable");
+  if (state)
     return 1;
   webos_ime_close();
   return 0;
 }
+void webos_ime_remote(int ok, double now) {
+  if (!webos_ime_active() || input.result)
+    return;
+  if (!ok)
+    input.result = IME_DISMISSED;
+  else if (input.hidden && !input.lost) {
+    /* The panel might stay hidden without a leave. A fresh remote OK
+       should reopen it without submitting a stale query or losing speech. */
+    if (now - input.hiddenAt >= .25) {
+      input.retryAt = 0;
+      input.hiddenAt = now;
+      reshow_panel();
+    }
+  } else if (!input.lost)
+    submit_key(now);
+}
 int webos_ime_poll(char out[41], double now) {
-  if (!input.active)
+  if (!webos_ime_active())
     return IME_WAIT;
-  if (!input.result && !input.visible && now - input.opened > 1.8)
+  if (!input.result && input.retryAt && now >= input.retryAt) {
+    input.retryAt = 0;
+    if (!input.edited) {
+      input.retried = 1;
+      if (input.lost) {
+        fprintf(stderr, "[ime] retry after early focus loss\n");
+        close_panel();
+        input.lost = input.hidden = input.visible = 0;
+        input.opened = now;
+        input.pending = 1;
+      } else {
+        fprintf(stderr, "[ime] retry after early hide\n");
+        reshow_panel();
+      }
+    }
+  }
+  if (!input.result && !input.visible && now - input.opened >= 2.5) {
+    fprintf(stderr, "[ime] timeout waiting for %s\n", input.pending ? "focus" : "panel");
     input.result = IME_UNAVAILABLE;
+  }
+  if (!input.result && input.pending) {
+    input.pending = 0;
+    int state = show_panel();
+    if (state > 0)
+      input.opened = now;
+    else if (state < 0)
+      input.pending = 1;
+    else
+      input.result = IME_UNAVAILABLE;
+  }
+  if (input.hidden && !input.result && now - input.hiddenAt >= 8)
+    input.result = IME_DISMISSED;
   int result = input.result ? input.result : input.changed ? IME_CHANGED : IME_WAIT;
   if (result)
     memcpy(out, input.text, sizeof input.text);
   input.changed = 0;
-  if (input.result)
+  if (input.result) {
+    fprintf(stderr, "[ime] %s\n", result == IME_SUBMIT ? "submit" : result == IME_DISMISSED ? "dismiss" : "fallback");
     webos_ime_close();
+  }
   return result;
 }

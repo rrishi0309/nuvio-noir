@@ -1,6 +1,7 @@
 /* LG webOS: the compositor needs the app's identity in the environment before SDL starts, the
    Wayland driver, and the hint that hands the Back key to the app (otherwise the system takes
    it). Remote keys arrive as scancodes defined by the TV's SDL. */
+#include "platform/webos/search_ime.h"
 #include "platform/plat.h"
 #include "core/keys.h"
 #include "core/applog.h"
@@ -327,6 +328,9 @@ int plat_map_key(const SDL_KeyboardEvent *e) {
     return K_BACK;
   case SDL_WEBOS_SCANCODE_RED:
     return K_RED;
+  case SDL_SCANCODE_AC_SEARCH:
+  case SDL_SCANCODE_FIND:
+    return K_SEARCH;
   case SDL_WEBOS_SCANCODE_GREEN:
     return K_GREEN;
   case SDL_WEBOS_SCANCODE_YELLOW:
@@ -369,6 +373,9 @@ int plat_map_key(const SDL_KeyboardEvent *e) {
     return K_UP;
   case SDLK_DOWN:
     return K_DOWN;
+  case SDLK_AC_SEARCH:
+  case SDLK_FIND:
+    return K_SEARCH;
   case SDLK_RETURN:
   case SDLK_KP_ENTER:
   case SDLK_SELECT:
@@ -448,7 +455,11 @@ int plat_lifecycle(const SDL_Event *e) {
     in = !foregroundSub || fgUs != 0;
   else if (e->type == SDL_WINDOWEVENT)
     switch (e->window.event) {
-    case SDL_WINDOWEVENT_FOCUS_LOST: /* anything taking the focus pauses Origin (user's call), SAM or not */
+    case SDL_WINDOWEVENT_FOCUS_LOST:
+      /* The TV keyboard can take input focus without sending Noir to the background.
+         Hidden, minimized and SAM background events still suspend the app. */
+      out = !(fgUs == 1 && webos_ime_active());
+      break;
     case SDL_WINDOWEVENT_HIDDEN:
     case SDL_WINDOWEVENT_MINIMIZED:
       out = 1;

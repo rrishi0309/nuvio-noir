@@ -25,6 +25,7 @@
 #include "screens/streams.h"
 #if SB_WEBOS
 #include "platform/webos/search_ime.h"
+#include "screens/search.h"
 #endif
 #include "screens/saver.h"
 #include "core/hit.h"
@@ -1037,6 +1038,9 @@ static int topnav_key(int k) {
         navf.y = BAR_Y;
         app_go(SCR_SEARCH, NULL, 1);
         topnav_enter_content();
+#if SB_WEBOS
+        search_open_keyboard();
+#endif
         return 1;
       }
       int c = tab_of(tab_scr()); /* Down from Search: into the page you are on */
@@ -1044,6 +1048,10 @@ static int topnav_key(int k) {
         topNav.idx = c;
     }
     topnav_enter_content();
+#if SB_WEBOS
+    if (k == K_OK && topNav.idx == NAV_SEARCH && SCR == SCR_SEARCH)
+      search_open_keyboard();
+#endif
   } else if (k == K_UP)
     topnav_nudge();
   return 1;
@@ -2066,6 +2074,10 @@ static void ptr_frame(void) {
   if (!PTR.on || !PTR.dirty)
     return;
   PTR.dirty = 0;
+#if SB_WEBOS
+  if (webos_ime_active() && !app_overlay)
+    return; /* The Magic Remote is pointing at system keys, not the posters behind them. */
+#endif
 #if SB_WEBOS || SB_PREVIEW
   if (PTR.mode == MAGIC_CLICK || PTR.mode == MAGIC_OFF)
     return;
@@ -2198,6 +2210,14 @@ void app_pointer_button(int down, float x, float y) {
 #endif
     return; /* waking the screensaver mustn't press anything underneath it */
   }
+#if SB_WEBOS
+  if (down && webos_ime_active() && !app_overlay) {
+    PTR.clickAt = now; /* Some remotes echo this click as an SDL OK. */
+    PTR.eatUp = 1;
+    idle_touch();
+    return;
+  }
+#endif
   if (down) {
 #if SB_WEBOS || SB_PREVIEW
     PTR.dirty = PTR.motion.waiting = 0;
@@ -2632,6 +2652,10 @@ void app_color_key(int k) {
   }
   topNav.idx = t;
   topnav_enter_content();
+#if SB_WEBOS
+  if (t == NAV_SEARCH && SCR == SCR_SEARCH)
+    search_open_keyboard();
+#endif
   return;
 }
 /* Settings, from the profile panel (it has no item in the bar): out of the picture, Back returns to this page */
@@ -2678,6 +2702,24 @@ static void key_dispatch(int k, int repeat) {
     app_overlay->key(k);
     return;
   }
+#if SB_WEBOS
+  if (k == K_SEARCH) {
+    if (!repeat && SCR != SCR_LOGIN) {
+      if (SCR != SCR_SEARCH)
+        app_color_key(K_GREEN);
+      else {
+        topnav_flush(1);
+        topnav_leave();
+        search_open_keyboard();
+      }
+    }
+    return;
+  }
+  if (k == K_GREEN && repeat)
+    return;
+  if (SCR == SCR_SEARCH && search_ime_key(k, repeat))
+    return;
+#endif
   if (k == K_BACK) {
     app_back();
     return;
