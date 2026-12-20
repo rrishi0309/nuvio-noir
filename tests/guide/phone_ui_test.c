@@ -1,6 +1,7 @@
 /* Drive the webOS overlay through Screen callbacks. Include the screen to
    check that it wipes both the QR link and draft after dismissal. */
 #include "../../src/screens/guide.c"
+#include "../glass_stubs.h"
 #include "core/json.h"
 #include "core/stprof.h"
 #include <assert.h>
@@ -283,7 +284,6 @@ int tedit_insert(TEdit *e, char *buf, int max, const char *s) {
 int tedit_cmd(TEdit *e, char *buf, int max, int cmd, int secret) { abort(); }
 
 /* Exercise QR presentation and masking without a renderer. */
-uint32_t ACC, ACC2, ACC_FG;
 int app_rtl(void) { return 0; }
 void osk_draw(Osk *o, float x, float y, float w) {}
 void hit_shield(float x, float y, float w, float h) {}
@@ -294,7 +294,6 @@ void gfx_scale_push(float sx, float sy, float x, float y) {}
 void gfx_scale_pop(void) {}
 void gfx_rect(float x, float y, float w, float h, uint32_t c) {}
 void gfx_rrect(float x, float y, float w, float h, float r, uint32_t c) {}
-void gfx_ring(float x, float y, float w, float h, float r, float t, uint32_t c) {}
 void icon_draw(const char *s, float x, float y, float size, uint32_t c) {}
 float key_hint(float x, float y, int k, const char *s, uint32_t c, int align) { return 0; }
 static void check_text(const char *s) {

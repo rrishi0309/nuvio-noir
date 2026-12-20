@@ -10,24 +10,36 @@
 #include "core/store.h"
 #include "core/tonight.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/icon.h"
 #include "ui/text.h"
+#include "ui/img.h"
+#include "ui/widgets.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { SLOTS = 16, DEFAULT_SLOT = 3, VISIBLE_GUESTS = 6, LOOKUPS = 12 };
 enum { FINISH, GENRE, GROUP, SHARE, PICK, OPEN, CLOSE, ROWS };
-enum { NONE, NO_MATCH, NO_OTHER, GROUP_CHANGED };
+enum { NONE, NO_MATCH, NO_OTHER, GROUP_CHANGED, GROUP_UNAVAILABLE };
+enum { GUEST_IDLE, GUEST_LIST, GUEST_PICK, GUEST_OPEN, GUEST_PLAY };
 enum { DONE = -1 };
 
 static Screen sheet;
 static unsigned visit;
+static uintptr_t guestRequest;
 static struct {
-  unsigned scope, library, visit;
+  unsigned scope;
+  int profile, next;
+} lookup;
+static struct {
+  unsigned scope, library, metadata, visit;
   int profile, focus, slot, genre, notice;
   int group, guestFocus, guestTop, groupBlocked;
-  int n, scan, asked, waiting, share, canShare;
+  int guestAction, guestsConfirmed;
+  uintptr_t guestRequest;
+  int n, scan, scanCount, asked, waiting, share, canShare;
   int ng, ns, guestCap, *selected;
   MovieGuest *guests;
   TonightGenres *guestMasks;
@@ -84,7 +96,6 @@ static void collect(void) {
   int count = cJSON_GetArraySize(library);
   TonightMovie *movies = count ? calloc((size_t)count, sizeof *movies) : NULL;
   char (*ids)[64] = count ? malloc((size_t)count * sizeof *ids) : NULL;
-  C.library = lib_version();
   if (count && (!movies || !ids)) {
     free(movies);
     free(ids);
@@ -99,12 +110,41 @@ static void collect(void) {
     tonight_read(movies + n, row, sb_meta_cached("movie", id));
     n++;
   }
+  /* Append movies that can inform sharing but cannot be picked. */
+  int scanCount = n;
+  cJSON_ArrayForEach(row, library)
+    if (tonight_taste_source(row) && !tonight_saved(row) && !tonight_genres(row))
+      strcpy(ids[scanCount++], js_str(row, "_id", ""));
   free(C.movies);
   free(C.ids);
   C.movies = movies;
   C.ids = ids;
   C.n = n;
+  C.library = lib_version();
+  C.metadata = sb_meta_version();
+  C.scanCount = scanCount;
   C.scan = 0;
+}
+
+static void refresh_movies(void) {
+  if (C.library != lib_version())
+    collect();
+  if (C.library != lib_version() || C.metadata == sb_meta_version())
+    return;
+  /* A disk reply can complete the callback before the addon replaces it. */
+  C.metadata = sb_meta_version();
+  int i = 0;
+  const cJSON *row;
+  cJSON_ArrayForEach(row, lib_all()) {
+    if (i >= C.n)
+      break;
+    if (!row->string || strcmp(row->string, C.ids[i]))
+      continue;
+    const cJSON *meta = sb_meta_cached("movie", C.ids[i]);
+    if (meta)
+      tonight_read(C.movies + i, row, meta);
+    i++;
+  }
 }
 
 static int guest_index(int id) {
@@ -154,7 +194,7 @@ static void reserve_guests(int cap) {
 static void refresh_guests(void) {
   C.nextGuests = app_now() + 1;
   reserve_guests(prof_count());
-  C.ng = movie_guests(C.guests, C.guestCap);
+  C.ng = C.guestsConfirmed ? movie_guests(C.guests, C.guestCap) : 0;
   if (C.ng < 0)
     C.ng = 0;
   if (C.ng > C.guestCap)
@@ -198,13 +238,11 @@ static TonightGenres genre(void) {
 static int current_fits(time_t now) {
   if (!C.result[0] || C.groupBlocked)
     return 0;
+  refresh_movies();
   int i = index_of(C.result);
   const cJSON *row = lib_get(C.result);
   if (i < 0 || !tonight_saved(row) || !guest_genres())
     return 0;
-  const cJSON *meta = sb_meta_cached("movie", C.result);
-  if (meta)
-    tonight_read(C.movies + i, row, meta);
   return tonight_fits(C.movies + i, now, finish(), genre(), C.guestMasks, C.ns);
 }
 
@@ -221,20 +259,20 @@ static void received(cJSON *meta, void *ud) {
     tonight_read(C.movies + i, row, meta);
 }
 static int loading(void) {
-  return app_now() - C.opened < 16 && (C.waiting || (C.asked < LOOKUPS && C.scan < C.n));
+  return app_now() - C.opened < 16 &&
+         (C.waiting || (C.asked < LOOKUPS && C.scan < C.scanCount && (C.n || (C.canShare && !C.share))));
 }
 static void tick(float dt) {
   (void)dt;
   if (!active())
     return;
-  if (C.library != lib_version())
-    collect();
-  if (app_now() >= C.nextGuests) {
+  refresh_movies();
+  if (!C.guestAction && app_now() >= C.nextGuests) {
     refresh_guests();
     if (C.result[0] && !current_fits(time(NULL)))
       clear_result();
   }
-  if (!loading() || C.asked >= LOOKUPS || C.scan >= C.n)
+  if (!loading() || C.asked >= LOOKUPS || C.scan >= C.scanCount)
     return;
   Pending *request = NULL;
   for (size_t i = 0; i < sizeof pending / sizeof *pending; i++)
@@ -244,13 +282,14 @@ static void tick(float dt) {
     }
   if (!request)
     return;
-  while (C.scan < C.n) {
-    int i = C.scan++;
-    const cJSON *meta = sb_meta_cached("movie", C.ids[i]);
-    if (meta) {
-      tonight_read(C.movies + i, lib_get(C.ids[i]), meta);
+  while (C.scan < C.scanCount) {
+    int i = lookup.next % C.scanCount;
+    lookup.next = (i + 1) % C.scanCount;
+    C.scan++;
+    if (i >= C.n && (!C.canShare || C.share))
       continue;
-    }
+    if (sb_meta_cached("movie", C.ids[i]))
+      continue;
     request->visit = C.visit;
     strcpy(request->id, C.ids[i]);
     C.asked++;
@@ -261,11 +300,9 @@ static void tick(float dt) {
 }
 
 static void pick(void) {
-  refresh_guests();
   if (C.groupBlocked)
     return;
-  if (C.library != lib_version())
-    collect();
+  refresh_movies();
   if (!guest_genres())
     return;
   time_t now = time(NULL);
@@ -279,23 +316,17 @@ static void pick(void) {
       return;
     }
     const cJSON *row = lib_get(C.ids[i]);
-    const cJSON *meta = sb_meta_cached("movie", C.ids[i]);
-    if (meta)
-      tonight_read(C.movies + i, row, meta);
     if (!tonight_saved(row)) {
       C.movies[i].minutes = 0;
       continue;
     }
-    if (tonight_fits(C.movies + i, now, finish(), genre(), C.guestMasks, C.ns)) {
-      strcpy(C.result, C.ids[i]);
-      C.notice = NONE;
-      return;
-    }
+    strcpy(C.result, C.ids[i]);
+    C.notice = NONE;
+    return;
   }
 }
 
 static void open_pick(int play) {
-  refresh_guests();
   if (!C.result[0])
     return;
   if (!current_fits(time(NULL))) {
@@ -311,6 +342,34 @@ static void open_pick(int play) {
     app_play_from_start(&item);
   else
     app_open_item(&item);
+}
+
+static void guests_confirmed(int ok, const char *error, void *ud) {
+  (void)error;
+  if (!active() || (uintptr_t)ud != C.guestRequest || !C.guestAction)
+    return;
+  int action = C.guestAction;
+  C.guestAction = GUEST_IDLE;
+  C.guestsConfirmed = ok;
+  refresh_guests();
+  if (!ok) {
+    C.notice = GROUP_UNAVAILABLE;
+    return;
+  }
+  if (action == GUEST_LIST) {
+    focus_guest(C.ng ? C.guests[0].id : DONE);
+  } else if (!C.groupBlocked) {
+    if (action == GUEST_PICK)
+      pick();
+    else
+      open_pick(action == GUEST_PLAY);
+  }
+}
+
+static void confirm_guests(int action) {
+  C.guestAction = action;
+  C.guestRequest = ++guestRequest;
+  movie_confirm_guests(guests_confirmed, (void *)C.guestRequest);
 }
 
 static int enabled(int row) {
@@ -352,11 +411,13 @@ static void change(int row, int dir, int wrap) {
 }
 
 static void toggle_guest(int id) {
+  if (C.guestAction)
+    return;
   refresh_guests();
   if (id == DONE) {
     C.group = C.groupBlocked = 0;
     C.focus = GROUP;
-    if (C.notice == GROUP_CHANGED)
+    if (C.notice == GROUP_CHANGED || C.notice == GROUP_UNAVAILABLE)
       C.notice = NONE;
     return;
   }
@@ -372,7 +433,7 @@ static void toggle_guest(int id) {
   clear_result();
 }
 static void activate(int row) {
-  if (!enabled(row))
+  if ((C.guestAction && row != CLOSE) || !enabled(row))
     return;
   switch (row) {
   case FINISH:
@@ -380,10 +441,12 @@ static void activate(int row) {
     change(row, 1, 1);
     break;
   case GROUP:
-    refresh_guests();
     C.group = 1;
     C.guestTop = 0;
-    focus_guest(C.ng ? C.guests[0].id : DONE);
+    C.guestFocus = DONE;
+    if (C.notice == GROUP_UNAVAILABLE)
+      C.notice = NONE;
+    confirm_guests(GUEST_LIST);
     break;
   case SHARE:
     if (!movie_share(!movie_sharing()))
@@ -391,10 +454,16 @@ static void activate(int row) {
     refresh_guests();
     break;
   case PICK:
-    pick();
+    if (C.ns && !C.groupBlocked)
+      confirm_guests(GUEST_PICK);
+    else
+      pick();
     break;
   case OPEN:
-    open_pick(0);
+    if (C.ns)
+      confirm_guests(GUEST_OPEN);
+    else
+      open_pick(0);
     break;
   case CLOSE:
     dismiss();
@@ -410,6 +479,9 @@ static int key(int k) {
   } else if (C.group) {
     if (k == K_BACK) {
       C.group = 0;
+      C.guestAction = GUEST_IDLE;
+    } else if (C.guestAction) {
+      return 1;
     } else if (k == K_OK) {
       toggle_guest(C.guestFocus);
     } else if (k == K_UP || k == K_DOWN) {
@@ -420,6 +492,8 @@ static int key(int k) {
     }
   } else if (k == K_BACK) {
     dismiss();
+  } else if (C.guestAction) {
+    return 1;
   } else if (k == K_UP || k == K_DOWN) {
     int step = k == K_UP ? -1 : 1;
     int row = C.focus + step;
@@ -430,7 +504,10 @@ static int key(int k) {
   } else if (k == K_OK) {
     activate(C.focus);
   } else if (k == K_PLAY && C.result[0]) {
-    open_pick(1);
+    if (C.ns)
+      confirm_guests(GUEST_PLAY);
+    else
+      open_pick(1);
   } else if ((k == K_LEFT || k == K_RIGHT) && (C.focus == FINISH || C.focus == GENRE)) {
     change(C.focus, k == K_LEFT ? -1 : 1, 0);
   }
@@ -439,11 +516,11 @@ static int key(int k) {
 
 static void hover(int row, int step) {
   (void)step;
-  if (active() && !C.group && enabled(row))
+  if (active() && !C.group && !C.guestAction && enabled(row))
     C.focus = row;
 }
 static void click(int row, int step) {
-  if (!active() || C.group || !enabled(row))
+  if (!active() || C.group || (C.guestAction && row != CLOSE) || !enabled(row))
     return;
   C.focus = row;
   if (step)
@@ -453,7 +530,7 @@ static void click(int row, int step) {
 }
 static void guest_hover(int id, int unused) {
   (void)unused;
-  if (active() && C.group && (id == DONE || guest_index(id) >= 0))
+  if (active() && C.group && !C.guestAction && (id == DONE || guest_index(id) >= 0))
     focus_guest(id);
 }
 static void guest_click(int id, int unused) {
@@ -468,7 +545,7 @@ static void back_click(int unused, int unused2) {
 }
 static void guest_page(int step, int unused) {
   (void)unused;
-  if (!active() || !C.group || C.ng <= VISIBLE_GUESTS)
+  if (!active() || !C.group || C.guestAction || C.ng <= VISIBLE_GUESTS)
     return;
   int top = C.guestTop + step * VISIBLE_GUESTS;
   if (top < 0)
@@ -498,27 +575,33 @@ static const char *clock_label(time_t now, time_t at, char buf[48]) {
   return buf;
 }
 
-static void box(float x, float y, float w, int sel) {
-  gfx_rrect(x_at(x, w), y, w, 62, 15, sel ? acc_a(0.24f) : WHITE_A(15));
-  if (sel)
-    gfx_ring(x_at(x, w), y, w, 62, 15, 3, WHITE_A(240));
-}
-static void arrow(int row, int dir, float x, float y) {
+static void arrow(int row, int dir, float x, float y, int sel) {
   float hx = x_at(x, 48);
   int k = app_mirror_key(dir < 0 ? K_LEFT : K_RIGHT);
-  icon_draw(k == K_LEFT ? "k_left" : "k_right", hx + 9, y + 16, 30, WHITE_A(220));
+  icon_draw(k == K_LEFT ? "k_left" : "k_right", hx + 9, y + 16, 30, sel ? NOIR_INK : WHITE_A(216));
   hit_add(hx, y, 48, 62, hover, click, row, dir);
 }
 static void row_draw(int row, const char *label, const char *value, float y) {
   float x = 266, w = 580;
+  int sel = C.focus == row;
+  int cta = row == PICK || row == OPEN;
   int selector = row == FINISH || row == GENRE;
   float labelWidth = !value ? w - 40 : selector ? 230 : 340;
   int labelPx = 26;
   while (labelPx > 20 && text_width(label, labelPx, 600, 0) > labelWidth)
     labelPx--;
-  box(x, y, w, C.focus == row);
+  if (cta)
+    noir_cta(x_at(x, w), y, w, 62, 16, sel, 1);
+  else
+    noir_pill(x_at(x, w), y, w, 62, 16, sel, 0);
   hit_add(x_at(x, w), y, w, 62, hover, click, row, 0);
-  text(label, x + 20, y + 31 - text_line_height(labelPx) / 2.0f, labelWidth, labelPx, 600, WHITE_A(245));
+  uint32_t labelInk;
+  if (cta) {
+    labelInk = sel ? ACC_FG : WHITE_A(250);
+  } else {
+    labelInk = sel ? NOIR_INK : WHITE_A(246);
+  }
+  text(label, x + 20, y + 31 - text_line_height(labelPx) / 2.0f, labelWidth, labelPx, cta ? 700 : 600, labelInk);
   if (value) {
     float right = x + w - (selector ? 57 : 20);
     float valueWidth = selector ? 213 : 176;
@@ -526,26 +609,36 @@ static void row_draw(int row, const char *label, const char *value, float y) {
     while (px > 18 && text_width(value, px, 550, 0) > valueWidth)
       px--;
     text_draw(value, x_at(right, 0), y + 31 - text_line_height(px) / 2.0f,
-              px, 550, WHITE_A(222), 0, valueWidth, ALIGN_END);
+              px, 550, sel ? NOIR_INK_SUB : WHITE_A(214), 0, valueWidth, ALIGN_END);
   }
   if (selector) {
-    arrow(row, -1, x + 259, y);
-    arrow(row, 1, x + w - 50, y);
+    arrow(row, -1, x + 259, y, sel);
+    arrow(row, 1, x + w - 50, y, sel);
   }
 }
 
 static void draw_guests(void) {
   float x = 486, w = 948, y = 256;
-  text(T("Watch with"), x, y - 52, w, 31, 700, WHITE_A(250));
-  if (!C.ng)
+  text(T("Watch with"), x, y - 52, w, 31, TEXT_DISPLAY, WHITE_A(252));
+  if (C.guestAction) {
+    wrap(T("Checking profile locks…"), x, y + 16, w, 3, 27, WHITE_A(216));
+    return;
+  }
+  if (C.notice == GROUP_UNAVAILABLE)
+    wrap(T("Couldn’t check profile locks. Try again."), x, y + 16, w, 3, 27, WHITE_A(216));
+  else if (!C.ng)
     wrap(T("No other profiles are available for a joint pick."), x, y + 16, w, 3, 27, WHITE_A(216));
   for (int i = C.guestTop; i < C.ng && i < C.guestTop + VISIBLE_GUESTS; i++) {
     int id = C.guests[i].id;
+    int sel = C.guestFocus == id;
+    int chosen = selected_index(id) >= 0;
     float ry = y + (i - C.guestTop) * 71;
-    box(x, ry, w, C.guestFocus == id);
-    text(C.guests[i].name, x + 22, ry + 15, w - 100, 28, 550, WHITE_A(244));
-    if (selected_index(id) >= 0)
-      icon_draw("check", x_at(x + w - 64, 32), ry + 15, 32, WHITE_A(245));
+    noir_pill(x_at(x, w), ry, w, 62, 16, sel, chosen && !sel);
+    text(C.guests[i].name, x + 22, ry + 15, w - 100, 28, sel ? 650 : 550, sel ? NOIR_INK : WHITE_A(246));
+    if (chosen) {
+      uint32_t chk = sel ? NOIR_INK : ACC2;
+      icon_draw("check", x_at(x + w - 64, 32), ry + 15, 32, chk);
+    }
     hit_add(x_at(x, w), ry, w, 62, guest_hover, guest_click, id, 0);
   }
   if (C.ng > VISIBLE_GUESTS) {
@@ -561,8 +654,10 @@ static void draw_guests(void) {
         hit_act(bx, 694, 52, 49, guest_page, step, 0);
     }
   }
-  box(x, 756, w, C.guestFocus == DONE);
-  text(T("Done"), x + 22, 771, w - 44, 26, 650, WHITE_A(245));
+  int doneSel = C.guestFocus == DONE;
+  noir_cta(x_at(x, w), 756, w, 62, 16, doneSel, 1);
+  uint32_t doneInk = doneSel ? ACC_FG : WHITE_A(250);
+  text(T("Done"), x + 22, 771, w - 44, 26, 700, doneInk);
   hit_add(x_at(x, w), 756, w, 62, guest_hover, guest_click, DONE, 0);
 }
 
@@ -570,11 +665,11 @@ static void draw(void) {
   if (!active())
     return;
   hit_act(0, 0, SB_W, SB_H, back_click, 0, 0);
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(168));
-  gfx_rrect(220, 120, 1480, 840, 32, RGB(25, 25, 29));
-  gfx_ring(220, 120, 1480, 840, 32, 1, WHITE_A(32));
+  noir_scrim(0.78f);
+  noir_card_frame(NULL, 220, 120, 1480, 840, 34);
   hit_shield(220, 120, 1480, 840);
-  text(T("Pick for tonight"), 266, 158, 1388, 43, 700, WHITE_A(255));
+  text_draw(T("Pick for tonight"), x_at(266, 0), 154, 44, TEXT_DISPLAY, WHITE_A(255), -0.8f, 1388, ALIGN_START);
+  noir_divider(266, 218, 1388, 0.9f);
   if (C.group) {
     draw_guests();
     return;
@@ -593,26 +688,50 @@ static void draw(void) {
   row_draw(CLOSE, T("Close"), NULL, 734);
 
   float x = 904, w = 740;
-  gfx_rrect(x_at(x, w), 246, w, 476, 24, WHITE_A(9));
+  float sx = x_at(x, w);
+  gfx_rrect_v(sx, 246, w, 476, 24, RGBA(255, 255, 255, 18), RGBA(255, 255, 255, 7));
+  gfx_ring(sx, 246, w, 476, 24, 1.2f, WHITE_A(34));
   x += 32;
   w -= 64;
-  const cJSON *result = C.result[0] ? lib_get(C.result) : NULL;
+  const cJSON *result = C.result[0] && !C.guestAction ? lib_get(C.result) : NULL;
   if (result && tonight_saved(result)) {
     int i = index_of(C.result);
     int minutes = i >= 0 ? C.movies[i].minutes : 0;
     char duration[64];
     sb_fmt_runtime(minutes, duration, sizeof duration);
-    wrap(js_str(result, "name", ""), x, 284, w, 2, 40, WHITE_A(252));
-    text(duration, x, 410, w, 28, 650, WHITE_A(235));
+    float textW = w;
+    const char *pu = js_str(result, "poster", "");
+    if (pu[0]) {
+      float pw = 184, ph = 276, py = 280;
+      float pbox = x_at(x + w - pw, pw);
+      GLuint ptex = img_get_shaped(pu, (int)pw, (int)ph, 14, 0);
+      gfx_shadow(pbox, py + 12, pw, ph, 14, 28, BLACK_A(150));
+      if (!img_shaped_failed(pu, (int)pw, (int)ph, 14, 0))
+        ph_picture(ptex, pbox, py, pw, ph, 14, WHITE_A(255));
+      else
+        ph_surface(pbox, py, pw, ph, 14);
+      gfx_ring(pbox, py, pw, ph, 14, 1.2f, WHITE_A(48));
+      textW = w - pw - 28;
+    }
+    gfx_rrect(x_at(x, 42), 274, 42, 4, 2, ACC2);
+    wrap(js_str(result, "name", ""), x, 290, textW, 2, 38, WHITE_A(254));
+    float dw = fminf(textW, text_width(duration, 24, 650, 0) + 32);
+    float dbox = x_at(x, dw);
+    gfx_rrect(dbox, 398, dw, 40, 20, col_alpha(ACC2 | 0xff000000u, 0.22f));
+    gfx_ring(dbox, 398, dw, 40, 20, 1.0f, col_alpha(ACC2 | 0xff000000u, 0.56f));
+    text(duration, x + 16, 418 - text_line_height(24) / 2.0f, dw - 32, 24, 650, WHITE_A(248));
     const char *ends = clock_label(now, now + 60 * minutes, time);
-    text(T1("Ends at {t}", "t", ends), x, 457, w, 28, 650, WHITE_A(235));
+    text(T1("Ends at {t}", "t", ends), x, 456, textW, 26, 650, WHITE_A(238));
+    noir_divider(x_at(x, textW), 498, textW, 0.65f);
     const char *why = C.ns ? T("Matches a shared genre from each selected profile and fits your finish time.")
                           : C.genre ? T1("Matches {genre} and fits your finish time.", "genre",
                                         T(tonight_genre_name(C.genre)))
                                     : T("Unwatched and fits your finish time.");
-    wrap(why, x, 518, w, 3, 26, WHITE_A(212));
+    wrap(why, x, 516, textW, 3, 25, WHITE_A(212));
   }
-  const char *status = C.groupBlocked ? T("Your group changed. Choose who’s watching again.")
+  const char *status = C.guestAction ? T("Checking profile locks…")
+                       : C.notice == GROUP_UNAVAILABLE ? T("Couldn’t check profile locks. Try again.")
+                       : C.groupBlocked ? T("Your group changed. Choose who’s watching again.")
                        : loading() ? T("Checking saved movies…")
                        : C.notice == NO_OTHER ? T("No other saved movie fits these choices.")
                        : !C.n ? T("Save an unwatched movie to get a pick.")
@@ -636,6 +755,11 @@ void tonight_show(void) {
   C.visit = visit;
   C.scope = store_scope_serial();
   C.profile = prof_current();
+  if (lookup.scope != C.scope || lookup.profile != C.profile) {
+    lookup.scope = C.scope;
+    lookup.profile = C.profile;
+    lookup.next = 0;
+  }
   C.firstFinish = tonight_first_finish(time(NULL));
   C.slot = DEFAULT_SLOT;
   C.guestFocus = DONE;

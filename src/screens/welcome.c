@@ -1993,7 +1993,9 @@ static void words(int i, float a, float dx) {
         y += 8 + LE_LH + 28;
       }
       float cx = rtl ? x - CHIP : x, tx = x + s * (CHIP + 24);
-      icon_draw(nw->ic, cx + (CHIP - 40) / 2, y + 4 + NT_LH / 2 - 20, 40, WHITE_A(228));
+      gfx_rrect_v(cx, y + 4 + NT_LH / 2 - CHIP / 2, CHIP, CHIP, 16, RGBA(255, 255, 255, 24), RGBA(255, 255, 255, 11));
+      gfx_ring(cx, y + 4 + NT_LH / 2 - CHIP / 2, CHIP, CHIP, 16, 1.0f, WHITE_A(34));
+      icon_draw(nw->ic, cx + (CHIP - 34) / 2, y + 4 + NT_LH / 2 - 17, 34, ACC2);
       text_draw_wrapped(T(nw->t), tx, y + 4, COLW - CHIP - 24, NEWS_LINES, NT_PX, 800, WHITE_A(255), -0.5f, al, NT_LH);
       if (nw->nx)
         text_draw_wrapped(T(nw->x), tx, y + 4 + nw->nt * NT_LH + 6, COLW - CHIP - 24, NEWS_LINES, NX_PX, 500,
@@ -2467,19 +2469,19 @@ static void draw(void) {
   gfx_opacity_push(base);
   if (W.fromSignIn)
     login_backdrop_draw(); /* straight from signing in: its very background, carrying on */
-  else
-    gfx_rect(0, 0, SB_W, SB_H, PAGE | 0xff000000u); /* Home's flat page colour (no frosted Home under it: one
-                                                     full-screen blur less) */
-  gfx_opacity_pop(); /* the sign-in's glows, on their one clock: the same from signing in through every page here, never
-                        placed again */
+  else {
+    gfx_rrect_v(0, 0, SB_W, SB_H, 0, NOIR_OBS_TOP, NOIR_OBS_BASE);
+    app_ambient_draw();
+  }
+  gfx_opacity_pop();
   float a = ck * co;
   if (a <= 0.004f)
     return;
   gfx_opacity_push(a);
   gfx_offset_push(nudge_x(&W.nudge), rise + nudge_y(&W.nudge));
   float fx = frameX();
-  gfx_shadow(fx, FY + 24, FW, FH, FR, 60, BLACK_A(130));
-  gfx_rrect(fx, FY, FW, FH, FR, PAGE | 0xff000000u);
+  gfx_shadow(fx, FY + 28, FW, FH, FR, 68, BLACK_A(165));
+  gfx_rrect_v(fx, FY, FW, FH, FR, NOIR_OBS_MID, NOIR_OBS_BASE);
   float s = app_rtl() ? -1 : 1;
   if (sw) {
     float x = timer_x(&W.sw), e = ease_apply(EASE_SNAP, x), ao = 1 - ease_apply(EASE_OUT, x / 0.55f),
@@ -2503,7 +2505,8 @@ static void draw(void) {
     frame_draw(0, 1, 0);
     words(W.cur, 1, 0);
   }
-  gfx_ring(fx, FY, FW, FH, FR, 1.5f, WHITE_A(34));
+  gfx_ring(fx, FY, FW, FH, FR, 1.5f, WHITE_A(48));
+  lglass_rim(fx, FY, FW, FH, FR, 0, 0.28f, 1);
   gfx_offset_pop();
   page_dots(SB_W / 2, BOTY);
   hints(1);

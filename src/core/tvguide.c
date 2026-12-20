@@ -109,7 +109,6 @@ void tvguide_reset(void) {
 }
 
 static void received(int status, const unsigned char *body, size_t len, void *ud) {
-  (void)len;
   if ((unsigned)(uintptr_t)ud != serial)
     return;
   guide.request = 0;
@@ -117,12 +116,12 @@ static void received(int status, const unsigned char *body, size_t len, void *ud
     tvguide_reset();
     return;
   }
-  cJSON *json = status == 200 ? net_json(body) : NULL;
+  cJSON *json = status == 200 && len && body ? net_json(body) : NULL;
   const cJSON *rows = js_arr(json, "metasDetailed"), *m;
   if (!rows)
     rows = js_arr(json, "metas");
   Day *day = &guide.days[guide.active];
-  int added = 0;
+  int added = 0, scheduled = 0, start = day->skip;
   cJSON_ArrayForEach(m, rows) {
     if (day->skip >= CATALOG_GRID_LIMIT)
       break;
@@ -141,10 +140,13 @@ static void received(int status, const unsigned char *body, size_t len, void *ud
     added += !(c->days & flag);
     c->days |= flag;
     collect(c->shows, m, guide.now);
+    scheduled += !!c->shows[0].end;
   }
   /* A short page is legal. Stop when an addon ignores skip or returns no more channels. */
   if (!added || day->skip >= CATALOG_GRID_LIMIT)
     day->done = 1;
+  fprintf(stderr, "[guide] day=+%d skip=%d http=%d bytes=%zu rows=%d added=%d withShows=%d done=%d\n",
+          guide.active, start, status, len, day->skip - start, added, scheduled, day->done);
   net_json_free(json);
 }
 
@@ -184,6 +186,8 @@ int tvguide_tick(const CatalogDef *def, const char *extra, int wanted, time_t no
     guide.request = net_addon_get(url, 15000, 1, 4u * 1024 * 1024, received, (void *)(uintptr_t)++serial);
     if (!guide.request || !def->skip)
       day->done = 1;
+    if (!guide.request)
+      fprintf(stderr, "[guide] day=+%d skip=%d request unavailable\n", d, day->skip);
     return guide.request != 0;
   }
   return 0;

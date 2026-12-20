@@ -9,6 +9,7 @@
 #include "core/store.h"
 #include "platform/plat.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/text.h"
 #include <math.h>
 #include <stdint.h>
@@ -253,9 +254,15 @@ static int key(int k) {
 
 static void button(float x, float y, float w, float h, const char *label, int field) {
   int focused = M.focus == field;
-  gfx_rrect(x, y, w, h, 14, focused ? ACC : WHITE_A(20));
-  text_draw(label, x + w / 2, y + (h - text_line_height(26)) / 2, 26, 700, focused ? ACC_FG : WHITE_A(245),
-            0, w - 24, ALIGN_CENTER);
+  uint32_t ink;
+  if (field == PLAY) {
+    noir_cta(x, y, w, h, 15, focused, 1);
+    ink = focused ? ACC_FG : WHITE_A(250);
+  } else {
+    noir_pill(x, y, w, h, 15, focused, 0);
+    ink = focused ? NOIR_INK : WHITE_A(242);
+  }
+  text_draw(label, x + w / 2, y + (h - text_line_height(26)) / 2, 26, 700, ink, 0, w - 24, ALIGN_CENTER);
   hit_add(x, y, w, h, focus, activate, field, 0);
 }
 
@@ -268,11 +275,10 @@ static void draw(void) {
   int max_scroll = M.count > M.visible ? M.count - M.visible : 0;
   if (M.scroll > max_scroll)
     M.scroll = max_scroll;
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(150));
+  noir_scrim(0.76f);
   hit_shield(0, 0, SB_W, SB_H);
-  gfx_rrect(x, y, w, h, 28, RGBA(22, 20, 31, 255));
-  gfx_ring(x, y, w, h, 28, 1, WHITE_A(30));
-  text_draw(T("TV Mix"), leading, y + 25, 40, 800, WHITE_A(255), 0, body, align);
+  noir_card_frame(NULL, x, y, w, h, 30);
+  text_draw(T("TV Mix"), leading, y + 25, 42, TEXT_DISPLAY, WHITE_A(255), -0.8f, body, align);
   text_draw(T(M.count ? "Choose how each saved series or anime plays." : "Save a series or anime to My List to add it here."),
             leading, y + 79, 25, 400, WHITE_A(205), 0, body, align);
   float play_w = fminf(290, body * 0.6f), close_w = (body - play_w - 12) * 0.5f;
@@ -280,25 +286,26 @@ static void draw(void) {
   float close_x = rtl ? play_x - 12 - close_w : play_x + play_w + 12;
   button(play_x, y + 117, play_w, 48, T("Play TV Mix"), PLAY);
   button(close_x, y + 117, close_w, 48, T("Close"), CLOSE);
+  noir_divider(x + pad, y + 170, body, 0.85f);
   static const char *const modes[] = { "Off", "Sequential · Unwatched", "Shuffle · Rewatch" };
   for (int i = M.scroll; i < M.count && i < M.scroll + M.visible; i++) {
     float ry = header + (i - M.scroll) * row_h, mode_w = body * 0.43f;
     float mode_x = rtl ? x + pad + 10 : x + w - pad - 10 - mode_w;
     int field = i + FIRST_TITLE, on = M.focus == field, s = selected(&M.rows[i].title);
-    gfx_rrect(x + pad, ry, body, row_h - gap, 12, on ? ACC : WHITE_A(13));
-    text_draw(M.rows[i].name, leading + (rtl ? -16 : 16), ry + 13, 28, 700, on ? ACC_FG : WHITE_A(248),
+    noir_pill(x + pad, ry, body, row_h - gap, 14, on, s >= 0 && !on);
+    text_draw(M.rows[i].name, leading + (rtl ? -16 : 16), ry + 13, 28, 700, on ? NOIR_INK : WHITE_A(248),
               0, body - mode_w - 36, align);
-    if (!on)
-      gfx_rrect(mode_x, ry + 8, mode_w, row_h - gap - 16, 8, s >= 0 ? WHITE_A(25) : WHITE_A(9));
+    gfx_rrect(mode_x, ry + 8, mode_w, row_h - gap - 16, 10,
+              on ? RGBA(10, 14, 23, 34) : s >= 0 ? RGBA(255, 255, 255, 26) : RGBA(255, 255, 255, 10));
     text_draw(T(modes[s < 0 ? TVMIX_OFF : M.selected[s].mode]), mode_x + mode_w / 2, ry + 15, 24, 650,
-              on ? ACC_FG : WHITE_A(s >= 0 ? 242 : 185), 0, mode_w - 14, ALIGN_CENTER);
+              on ? NOIR_INK : WHITE_A(s >= 0 ? 246 : 185), 0, mode_w - 14, ALIGN_CENTER);
     hit_add(x + pad, ry, body, row_h - gap, focus, activate, field, 0);
   }
   if (max_scroll) {
     float full = M.visible * row_h - gap, knob = full * M.visible / M.count;
     float bx = rtl ? x + pad - 12 : x + w - pad + 8;
     gfx_rrect(bx, header, 4, full, 2, WHITE_A(24));
-    gfx_rrect(bx, header + (full - knob) * M.scroll / max_scroll, 4, knob, 2, WHITE_A(140));
+    gfx_rrect(bx, header + (full - knob) * M.scroll / max_scroll, 4, knob, 2, ACC2);
   }
   if (M.message) {
     char count[16];

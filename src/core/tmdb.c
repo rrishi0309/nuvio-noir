@@ -1250,7 +1250,7 @@ static void on_episode_groups(int st, const unsigned char *body, size_t n, void 
   EpisodeGroups *slot = episode_groups_answer(ud);
   if (!slot)
     return;
-  cJSON *root = st == 200 ? net_json(body) : NULL;
+  cJSON *root = st == 200 && n ? net_json(body) : NULL;
   int catalog = slot == &EOG.catalog;
   const cJSON *list = js_arr(root, catalog ? "results" : "groups");
   int valid = catalog || !strcmp(js_str(root, "id", ""), slot->id);
@@ -1269,7 +1269,7 @@ static void on_episode_find(int st, const unsigned char *body, size_t n, void *u
   EpisodeGroups *slot = episode_groups_answer(ud);
   if (!slot)
     return;
-  cJSON *root = st == 200 ? net_json(body) : NULL;
+  cJSON *root = st == 200 && n ? net_json(body) : NULL;
   const cJSON *results = js_arr(root, "tv_results");
   const cJSON *show = cJSON_GetArraySize(results) == 1 ? cJSON_GetArrayItem(results, 0) : NULL;
   double id = js_num(show, "id", 0);

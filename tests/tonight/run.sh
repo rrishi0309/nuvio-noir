@@ -13,5 +13,5 @@ esac
 "${CC:-cc}" -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -Wno-unused-parameter -O1 -g \
   ${SB_ASAN:+-fsanitize=address,undefined -fno-sanitize-recover=all} "$gl_es" -Isrc -Ithird_party/cjson \
   tests/tonight/tonight_test.c src/core/tonight.c src/core/catalog.c src/core/reltime.c src/core/upnext.c \
-  src/core/hit.c third_party/cjson/cJSON.c -lz -lm -o "$OUT/tonight_test"
+  src/core/hit.c src/core/nuvio_merge.c third_party/cjson/cJSON.c -lz -lm -o "$OUT/tonight_test"
 TZ=America/Denver "$OUT/tonight_test"

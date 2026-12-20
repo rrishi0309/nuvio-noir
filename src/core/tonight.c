@@ -1,5 +1,6 @@
 #include "core/tonight.h"
 #include "core/json.h"
+#include "core/nuvio_merge.h"
 #include "core/reltime.h"
 #include "core/stremio.h"
 #include "core/upnext.h"
@@ -30,14 +31,26 @@ TonightGenres tonight_genre(const char *name) {
   return 0;
 }
 
-int tonight_saved(const cJSON *row) {
+static NmStatus saved_status(const cJSON *row) {
   const char *id = js_str(row, "_id", "");
-  return *id && strlen(id) < sizeof(((Item *)0)->id) && row->string && !strcmp(row->string, id) &&
-         !strcmp(js_str(row, "type", ""), "movie") && *js_str(row, "name", "") &&
-         !js_bool(row, "removed", 1) && !js_bool(row, "temp", 0) && !lib_movie_watched(row);
+  if (!*id || strlen(id) >= sizeof(((Item *)0)->id) || !row->string || strcmp(row->string, id) ||
+      strcmp(js_str(row, "type", ""), "movie") || js_bool(row, "removed", 1) || js_bool(row, "temp", 0))
+    return NM_UNSET;
+  return nm_status(row);
 }
 
-static TonightGenres read_genres(const cJSON *row) {
+int tonight_saved(const cJSON *row) {
+  NmStatus status = saved_status(row);
+  return status != NM_UNSET && status != NM_COMPLETED && status != NM_DROPPED &&
+         *js_str(row, "name", "") && !lib_movie_watched(row);
+}
+
+int tonight_taste_source(const cJSON *row) {
+  NmStatus status = saved_status(row);
+  return status != NM_UNSET && status != NM_DROPPED;
+}
+
+TonightGenres tonight_genres(const cJSON *row) {
   const cJSON *node;
   TonightGenres out = 0;
   cJSON_ArrayForEach(node, js_arr(row, "genres"))
@@ -86,9 +99,9 @@ void tonight_read(TonightMovie *out, const cJSON *row, const cJSON *meta) {
   catalog_metrics_read(&saved, row);
   catalog_metrics_read(&fresh, meta);
   out->minutes = fresh.runtime ? fresh.runtime : saved.runtime;
-  out->genres = read_genres(meta);
+  out->genres = tonight_genres(meta);
   if (!out->genres)
-    out->genres = read_genres(row);
+    out->genres = tonight_genres(row);
   read_release(out, row);
   read_release(out, meta);
   /* A release year is useful when the source omitted an actual date. */

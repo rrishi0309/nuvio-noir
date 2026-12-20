@@ -23,6 +23,7 @@
 #include "core/trailer.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/text.h"
 #include "ui/img.h"
 #include "ui/icon.h"
@@ -1601,19 +1602,21 @@ static void order_picker_draw(void) {
     status = T("Loading episode orders…");
   else if (OP.catalogState == TMDB_NONE || (!D.orderVideos && *eporder_saved(ID())))
     status = T("Episode orders unavailable");
-  float w = 750, h = 104 + visible * 78 + (*status ? 46 : 0), x = (SB_W - w) / 2, y = (SB_H - h) / 2;
+  float w = 750, h = 114 + visible * 78 + (*status ? 46 : 0), x = (SB_W - w) / 2, y = (SB_H - h) / 2;
   float tx = rtl ? x + w - 52 : x + 52;
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(168));
+  noir_scrim(0.75f);
   hit_act(0, 0, SB_W, SB_H, order_close, 0, 0);
-  gfx_rrect(x, y, w, h, 36, RGB(28, 28, 30));
+  noir_card_frame(NULL, x, y, w, h, 34);
   hit_shield(x, y, w, h);
-  text_draw(T("Episode order"), tx, y + 26, 36, 600, WHITE_A(255), 0, w - 104, ALIGN_START);
+  text_draw(T("Episode order"), tx, y + 24, 36, TEXT_DISPLAY, WHITE_A(255), -0.5f, w - 104, ALIGN_START);
+  noir_divider(x + 32, y + 76, w - 64, 0.85f);
   if (OP.n > ORDER_VISIBLE) {
     float px = rtl ? x + 36 : x + w - 140;
     for (int i = 0; i < 2; i++) {
       int dir = i ? 1 : -1, enabled = i ? OP.top + visible < OP.n : OP.top > 0;
       float bx = px + i * 52;
-      gfx_rrect(bx, y + 23, 48, 42, 21, WHITE_A(enabled ? 35 : 12));
+      gfx_rrect(bx, y + 23, 48, 42, 21, WHITE_A(enabled ? 24 : 10));
+      gfx_ring(bx, y + 23, 48, 42, 21, 1.0f, WHITE_A(enabled ? 48 : 16));
       text_draw(i ? "▾" : "▴", bx + 24, y + 28, 27, 500, WHITE_A(enabled ? 245 : 80), 0, 0, ALIGN_CENTER);
       if (enabled)
         hit_act(bx, y + 23, 48, 42, order_page, dir, 0);
@@ -1621,18 +1624,20 @@ static void order_picker_draw(void) {
   }
   const char *saved = eporder_saved(ID());
   for (int i = OP.top; i < OP.n && i < OP.top + visible; i++) {
-    float top = y + 82 + (i - OP.top) * 78;
-    int focus = i == OP.pos;
-    uint32_t ink = focus ? RGB(20, 20, 20) : WHITE_A(240);
-    if (focus)
-      gfx_rrect(x + 24, top, w - 48, 70, 35, WHITE_A(245));
-    text_draw(OP.labels[i], tx, top + 35 - text_line_height(28) / 2, 28, 500, ink, 0, w - 170, ALIGN_START);
-    if (!strcmp(OP.choices[i], saved))
-      icon_draw("check", rtl ? x + 52 : x + w - 84, top + 19, 32, ink);
+    float top = y + 90 + (i - OP.top) * 78;
+    int focus = i == OP.pos, savedRow = !strcmp(OP.choices[i], saved);
+    uint32_t ink = focus ? NOIR_INK : WHITE_A(245);
+    noir_pill(x + 24, top, w - 48, 70, 20, focus, savedRow);
+    text_draw(OP.labels[i], tx, top + 35 - text_line_height(28) / 2, 28, focus ? 650 : 550, ink, 0, w - 170,
+              ALIGN_START);
+    if (savedRow)
+      icon_draw("check", rtl ? x + 52 : x + w - 84, top + 19, 32, focus ? NOIR_INK : ACC2);
     hit_add(x + 24, top, w - 48, 70, order_hover, order_choose, i, 0);
   }
-  if (*status)
-    text_draw(status, tx, y + h - 50, 24, 400, WHITE_A(185), 0, w - 104, ALIGN_START);
+  if (*status) {
+    noir_divider(x + 32, y + h - 58, w - 64, 0.7f);
+    text_draw(status, tx, y + h - 46, 23, 500, WHITE_A(185), 0, w - 104, ALIGN_START);
+  }
 }
 #ifndef SB_DETAIL_NAV_TEST
 static Screen orderPicker = {
@@ -2483,12 +2488,24 @@ static void draw_btns(float lx, int rtl) {
       if (b->kind == B_EYE && revpanel_page_episode(&ep))
         eyeOn = lib_is_marked_watched(&ep);
     }
-    uint32_t base = b->kind == B_PLAY ? acc_a(0.55f) : (b->kind == B_EYE && eyeOn) ? acc_a(0.4f) : WHITE_A(46);
-    if (b->fb.v < 0.999f)
-      gfx_circle(x + BD / 2 + fo, BD / 2 + fy, BD / 2,
-                 col_alpha(base, 1 - b->fb.v)); /* its own glass; the pill shows through once focused */
-    if (b->fb.v < 0.999f)
-      gfx_ring(x + fo, fy, BD, BD, BD / 2, 1.5f, WHITE_A((int)(62 * (1 - b->fb.v))));
+    if (b->fb.v < 0.999f) {
+      float rk = 1 - b->fb.v;
+      if (b->kind == B_PLAY) {
+        gfx_rrect_v(x + fo, fy, BD, BD, BD / 2, col_alpha(ACC2 | 0xff000000u, 0.52f * rk),
+                    col_alpha(ACC | 0xff000000u, 0.38f * rk));
+        gfx_rrect_v(x + fo, fy, BD, BD, BD / 2, WHITE_A((int)(42 * rk)), WHITE_A(0));
+        gfx_ring(x + fo, fy, BD, BD, BD / 2, 1.5f, WHITE_A((int)(92 * rk)));
+      } else if (b->kind == B_EYE && eyeOn) {
+        gfx_rrect_v(x + fo, fy, BD, BD, BD / 2, col_alpha(ACC2 | 0xff000000u, 0.40f * rk),
+                    col_alpha(ACC | 0xff000000u, 0.28f * rk));
+        gfx_rrect_v(x + fo, fy, BD, BD, BD / 2, WHITE_A((int)(32 * rk)), WHITE_A(0));
+        gfx_ring(x + fo, fy, BD, BD, BD / 2, 1.5f, WHITE_A((int)(82 * rk)));
+      } else {
+        gfx_rrect_v(x + fo, fy, BD, BD, BD / 2, RGBA(24, 30, 46, (int)(178 * rk)), RGBA(14, 18, 30, (int)(192 * rk)));
+        gfx_rrect_v(x + fo, fy, BD, BD, BD / 2, WHITE_A((int)(28 * rk)), WHITE_A(0));
+        gfx_ring(x + fo, fy, BD, BD, BD / 2, 1.5f, WHITE_A((int)(68 * rk)));
+      }
+    }
     uint32_t fg = b->f ? ACC_FG : WHITE_A(255);
     icon_draw(icon, rtl ? x + BD - 21 - 34 + fo : x + 21 + fo, 21 + fy, 34, fg);
     if (b->la.v > 0.001f) {
@@ -2586,7 +2603,7 @@ static void draw_ep(int i, float x, float y) {
       gfx_image(bt, x, y, TW, TH, 0, WHITE_A(107), 0, 0, 1, 1);
   } /* the show's backdrop, dimmed */
   if (shade > 0.001f)
-    gfx_rrect_v(x, y + TH * 0.55f, TW, TH * 0.45f, 0, BLACK_A(0), BLACK_A((int)(128 * shade)));
+    gfx_rrect_v(x, y + TH * 0.45f, TW, TH * 0.55f, 18, RGBA(6, 8, 14, 0), RGBA(6, 8, 14, (int)(185 * shade)));
   if (unrel) {
     const char *tag = r->tag;
     /* the same dark glass as the episode hint: a small accent dot, then the words, readable on any still */
@@ -2600,13 +2617,18 @@ static void draw_ep(int i, float x, float y) {
   }
   if (w) {
     float bx = app_rtl() ? x + 12 : x + TW - 12 - 42;
-    gfx_shadow(bx, y + 14, 42, 42, 21, 10, BLACK_A(140));
-    gfx_circle(bx + 21, y + 12 + 21, 21, acc_a(0.96f));
-    icon_draw("check", bx + 8, y + 12 + 8, 26, WHITE_A(255));
+    gfx_shadow(bx, y + 14, 42, 42, 21, 14, BLACK_A(155));
+    gfx_rrect_v(bx, y + 12, 42, 42, 21, ACC2 | 0xff000000u, ACC | 0xff000000u);
+    gfx_rrect_v(bx, y + 12, 42, 42, 21, WHITE_A(46), WHITE_A(0));
+    gfx_ring(bx, y + 12, 42, 42, 21, 1.2f, WHITE_A(125));
+    icon_draw("check", bx + 8, y + 12 + 8, 26, ACC_FG);
   } else if (r->res && D.resPct > 0.01f && D.resPct < 0.97f) {
     float bw = TW - 28, pw = bw * D.resPct;
-    gfx_rrect(x + 14, y + TH - 13 - 6, bw, 6, 3, WHITE_A(61));
-    gfx_rrect(app_rtl() ? x + 14 + bw - pw : x + 14, y + TH - 13 - 6, pw, 6, 3, ACC3);
+    float px = app_rtl() ? x + 14 + bw - pw : x + 14, py = y + TH - 14 - 6;
+    gfx_rrect(x + 14, py, bw, 6, 3, RGBA(8, 11, 18, 165));
+    gfx_ring(x + 14, py, bw, 6, 3, 1.0f, WHITE_A(36));
+    gfx_rrect_h(px, py, pw, 6, 3, ACC | 0xff000000u, ACC2 | 0xff000000u);
+    gfx_ring_out(px, py, pw, 6, 3, 2.0f, col_alpha(ACC2 | 0xff000000u, 0.36f));
   } /* inset and rounded */
   const char *title = r->title;
   float ty = y + TH + 18;
@@ -2835,10 +2857,11 @@ static void draw(void) {
       if (!*badges[i] || room <= 80)
         continue;
       float fw = fminf(text_width(badges[i], 24, 600, 0), room - 34);
-      float fx = rtl ? x - fw - 34 : x;
-      gfx_rrect(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, RGBA(10, 16, 28, 185));
-      gfx_ring(fx, y - 6, fw + 34, text_line_height(24) + 12, 12, 1.5f, col_alpha(ACC2, .55f));
-      text_draw(badges[i], rtl ? x - 17 : x + 17, y, 24, 600, i ? WHITE_A(245) : ACC2, 0, fw, al);
+      float fx = rtl ? x - fw - 34 : x, bw = fw + 34, bh = text_line_height(24) + 12, br = bh / 2;
+      gfx_rrect(fx, y - 6, bw, bh, br, RGBA(12, 16, 28, 210));
+      gfx_rrect_v(fx, y - 6, bw, bh, br, WHITE_A(20), WHITE_A(0));
+      gfx_ring(fx, y - 6, bw, bh, br, 1.5f, col_alpha(ACC2 | 0xff000000u, 0.62f));
+      text_draw(badges[i], rtl ? x - 17 : x + 17, y, 24, 600, i ? WHITE_A(248) : ACC2, 0, fw, al);
       x += (rtl ? -1 : 1) * (fw + 48);
       room -= fw + 48;
     }
@@ -2999,17 +3022,17 @@ static void draw(void) {
       hit_add(x, sy, ws[i], h, season_focus, season_act, i, 0);
       if (ea < 1)
         gfx_opacity_push(ea);
-      gfx_rrect(x, sy, ws[i], h, 30, cur && D.zone != 1 ? acc_a(0.38f) : WHITE_A(26));
-      gfx_ring(x, sy, ws[i], h, 30, 1, WHITE_A(23));
+      noir_pill(x, sy, ws[i], h, h / 2, 0, cur && D.zone != 1);
       if (ea < 1)
         gfx_opacity_pop();
     }
     if (D.sPill.a.v > 0.001f) {
       float pw = D.sPill.w.v, px = rtl ? X1 - (D.sPill.x.v - D.seasonsX.v) - pw : X0 + D.sPill.x.v - D.seasonsX.v;
       gfx_opacity_push(D.sPill.a.v);
-      gfx_rrect(px, sy, pw, h, 30, ACC);
-      gfx_rrect_h(px, sy, pw, h, 30, WHITE_A(0), WHITE_A(56));
-      gfx_ring_out(px, sy, pw, h, 30, 4, acc_a(0.34f));
+      gfx_rrect_v(px, sy, pw, h, h / 2, col_mix(ACC2 | 0xff000000u, 0xffffffffu, 0.10f), ACC | 0xff000000u);
+      gfx_rrect_v(px, sy, pw, h, h / 2, WHITE_A(36), WHITE_A(0));
+      gfx_ring(px, sy, pw, h, h / 2, 1.2f, WHITE_A(82));
+      gfx_ring_out(px, sy, pw, h, h / 2, 4, col_alpha(ACC2 | 0xff000000u, 0.34f));
       gfx_opacity_pop();
     }
     for (int i = 0; i < D.nseasons; i++) {

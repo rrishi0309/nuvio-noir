@@ -90,6 +90,14 @@ int main(void) {
   scope++;
   answer(today);
   assert(!tvguide_get("news", now).now.title[0]);
+  /* A late service failure or empty body leaves the channel list usable.
+     Opening a different catalogue must discard the failed page. */
+  for (int i = 0; i < 2; i++) {
+    assert(tvguide_tick(&def, "", 7, now - 36000));
+    reply(i ? 200 : 503, NULL, 0, pending);
+    assert(!tvguide_tick(&def, "", 7, now - 35999) && !tvguide_get("news", now).now.title[0]);
+    tvguide_reset();
+  }
   offline = 1;
   unsigned before = calls;
   assert(!tvguide_tick(&def, "", 7, now - 36000));

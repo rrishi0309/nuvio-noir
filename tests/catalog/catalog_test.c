@@ -158,9 +158,16 @@ static void test_local(void) {
   int index[4];
   assert(catalog_index(items, 4, index, CAT_ORDER_IMDB, CAT_ORDER_IMDB, 8, 0) == 3);
   assert(index[0] == 3 && index[1] == 0 && index[2] == 1);
+  strcpy(items[0].name, "Channel 10");
+  strcpy(items[1].name, "Channel 100");
+  strcpy(items[2].name, "Channel 2");
+  strcpy(items[3].name, "CHANNEL 02");
+  assert(catalog_index(items, 4, index, CAT_ORDER_NAME, CAT_ORDER_IMDB, 0, 0) == 4);
+  assert(index[0] == 2 && index[1] == 3 && index[2] == 0 && index[3] == 1);
   assert(catalog_index(items, 4, index, CAT_ORDER_IMDB, CAT_ORDER_IMDB, 8, 1) == 4 && index[3] == 2);
   assert(catalog_index(items, 4, index, CAT_ORDER_ORIGINAL, CAT_ORDER_TMDB, 8, 0) == 1 && index[0] == 2);
   strcpy(items[0].name, "Studio");
+  items[1].name[0] = 0;
   strcpy(items[2].name, "alpine");
   strcpy(items[3].name, "ALPINE");
   assert(catalog_index(items, 4, index, CAT_ORDER_NAME, CAT_ORDER_IMDB, 0, 0) == 4);

@@ -9,6 +9,8 @@ typedef struct {
   char genres[6][64];
   int n;
 } MovieGuest;
+/* Nuvio rechecks both locks and the roster. Local profiles answer immediately. */
+void movie_confirm_guests(void (*cb)(int ok, const char *err, void *ud), void *ud);
 int movie_guests(MovieGuest *out, int cap);
 int movie_can_share(void);
 int movie_share(int on);

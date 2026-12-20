@@ -141,14 +141,14 @@ static float meta_draw_at(const MetaParts *p, float x, float y, int px, uint32_t
   float cx = x;
   int first = 1;
   float lh = text_line_height(px);
-#define SEP()                                                     \
-  do {                                                            \
-    if (!first) {                                                 \
-      if (draw)                                                   \
-        gfx_circle(cx + 16 + 3, y + lh / 2 - 2, 3, WHITE_A(107)); \
-      cx += MDOT;                                                 \
-    }                                                             \
-    first = 0;                                                    \
+#define SEP()                                                      \
+  do {                                                             \
+    if (!first) {                                                  \
+      if (draw)                                                    \
+        gfx_circle(cx + 16 + 3, y + lh / 2 - 1.5f, 2.6f, WHITE_A(122)); \
+      cx += MDOT;                                                  \
+    }                                                              \
+    first = 0;                                                     \
   } while (0)
   if (p->name[0]) {
     SEP();
@@ -158,12 +158,18 @@ static float meta_draw_at(const MetaParts *p, float x, float y, int px, uint32_t
   }
   if (p->imdb[0]) {
     SEP();
-    float bw = text_width("IMDb", px, 500, 0);
-    if (draw)
-      text_draw("IMDb", cx, y, px, 500, WHITE_A(150), 0, 0, ALIGN_LEFT);
+    int bpx = px > 20 ? px - 5 : px - 3;
+    float tw = text_width("IMDb", bpx, 800, 0.3f), bw = tw + 16, bh = text_line_height(bpx) + 6;
+    if (draw) {
+      float by = y + (lh - bh) / 2;
+      gfx_rrect(cx, by, bw, bh, 6, RGB(245, 197, 24));
+      gfx_rrect_v(cx, by, bw, bh * 0.5f, 6, WHITE_A(44), WHITE_A(0));
+      text_draw("IMDb", cx + bw / 2, by + (bh - text_line_height(bpx)) / 2, bpx, 800, RGB(12, 14, 18), 0.3f, 0,
+                ALIGN_CENTER);
+    }
     cx += bw + 10;
     float w =
-        draw ? text_draw(p->imdb, cx, y, px, 600, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->imdb, px, 600, 0);
+        draw ? text_draw(p->imdb, cx, y, px, 700, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->imdb, px, 700, 0);
     cx += w;
   }
   if (p->year[0]) {
@@ -247,7 +253,7 @@ float meta_draw_p(const MetaParts *p, float x, float y, uint32_t color, int alig
 #define PH_SPEED 760.0f /* units a second: a light crosses a poster in about a third of a second, one every 1.8 s */
 #define PH_PEAK 0.085f /* the light's strength at its middle: low, a gleam on frosted glass, never a white band */
 #define PH_HALF 440.0f /* half the light's width */
-#define PH_TINT RGB(0xe4, 0xe4, 0xe6) /* a neutral white: the light takes the surface's hue */
+#define PH_TINT RGB(0xd8, 0xe4, 0xf8) /* cool studio ice gleam over obsidian slate */
 void gfx_xform_point(float *x, float *y); /* layout -> screen with the current transform (gfx.c) */
 static float ph_profile(float d) {
   float x = 1 - fabsf(d) / PH_HALF;
@@ -439,11 +445,11 @@ static float ph_at(float ph, int rtl, float x, float y) {
     X += PH_P;
   return ph_tile(X, clampf(y - PH_Y0, 0, PH_VH));
 }
-#define PH_SURF RGB(0x1f, 0x1f, 0x22)
+#define PH_SURF RGB(0x13, 0x17, 0x23)
 void ph_surface(float x, float y, float w, float h, float r) {
-  gfx_rrect_v(x, y, w, h, r, col_mix(PH_SURF, 0xffffffffu, 0.062f), col_mix(PH_SURF, 0xffffffffu, 0.014f));
+  gfx_rrect_v(x, y, w, h, r, col_mix(PH_SURF, 0xffffffffu, 0.068f), col_mix(PH_SURF, 0xffffffffu, 0.012f));
   if (w > 8 && h > 8)
-    gfx_ring(x, y, w, h, r, 1, WHITE_A(12));
+    gfx_ring(x, y, w, h, r, 1, WHITE_A(18));
 }
 void ph_box(float x, float y, float w, float h, float r) {
   if (w <= 0 || h <= 0)
@@ -702,18 +708,20 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
   if (!wide && shown > 0 && cp->ratingW && w >= cp->ratingW + 32 + (watched + inLib) * 50 &&
       strcmp(store_get("posterRatings", "true"), "false")) {
     float sw = cp->ratingW, sx = rtl ? x + w - sw - 12 : x + 12;
-    gfx_rrect(sx, by, sw, 38, 12, RGBA(8, 11, 17, 218));
-    text_draw(cp->rating, sx + sw / 2, by + (38 - text_line_height(21)) / 2, 21, 650, WHITE_A(247), 0,
-              sw - 14, ALIGN_CENTER);
+    gfx_shadow(sx, by + 3, sw, 38, 12, 10, BLACK_A(115));
+    gfx_rrect_v(sx, by, sw, 38, 12, RGBA(14, 18, 29, 224), RGBA(8, 10, 17, 232));
+    gfx_ring(sx, by, sw, 38, 12, 1.0f, WHITE_A(44));
+    text_draw(cp->rating, sx + sw / 2, by + (38 - text_line_height(21)) / 2, 21, 700, WHITE_A(250), 0,
+              sw - 12, ALIGN_CENTER);
   }
   if (inLib) {
     float sx =
         watched ? (rtl ? bx + 42 + 8 : bx - 8 - 42)
                 : bx; /* saved: a disc of the same make, a bookmark in it, beside the check (or in the corner alone) */
-    gfx_shadow(sx, by + 3, 42, 42, 21, 12, BLACK_A(120));
-    gfx_circle(sx + 21, by + 21, 21, ACC | 0xff000000u);
-    gfx_rrect_v(sx, by, 42, 42, 21, WHITE_A(70), WHITE_A(0));
-    gfx_ring(sx, by, 42, 42, 21, 1.5f, WHITE_A(70));
+    gfx_shadow(sx, by + 4, 42, 42, 21, 14, BLACK_A(140));
+    gfx_rrect_v(sx, by, 42, 42, 21, ACC2 | 0xff000000u, ACC | 0xff000000u);
+    gfx_rrect_v(sx, by, 42, 21, 21, WHITE_A(64), WHITE_A(0));
+    gfx_ring(sx, by, 42, 42, 21, 1.5f, WHITE_A(96));
     icon_draw("saved", sx + 10, by + 10, 22, ACC_FG);
   }
   if (watched) {
@@ -726,31 +734,34 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
       gfx_ring(bx - 14 * u, by - 14 * u, 42 + 28 * u, 42 + 28 * u, 21 + 14 * u, 2, col_alpha(ACC2, 0.5f * ra));
     }
     gfx_scale_push(pk, pk, bx + 21, by + 21);
-    gfx_shadow(bx, by + 3, 42, 42, 21, 12, BLACK_A(120));
-    gfx_circle(bx + 21, by + 21, 21, ACC | 0xff000000u);
-    gfx_rrect_v(bx, by, 42, 42, 21, WHITE_A(70), WHITE_A(0));
-    gfx_ring(bx, by, 42, 42, 21, 1.5f, WHITE_A(70));
+    gfx_shadow(bx, by + 4, 42, 42, 21, 14, BLACK_A(140));
+    gfx_rrect_v(bx, by, 42, 42, 21, ACC2 | 0xff000000u, ACC | 0xff000000u);
+    gfx_rrect_v(bx, by, 42, 21, 21, WHITE_A(64), WHITE_A(0));
+    gfx_ring(bx, by, 42, 42, 21, 1.5f, WHITE_A(96));
     icon_draw("check", bx + 9, by + 9, 24, ACC_FG);
     gfx_scale_pop();
   }
   if (wide) {
-    /* the name over a fade (12 15 26 padding: the inset progress line sits under it), the time left in a chip */
-    float lh = text_line_height(26), gh = 12 + lh + 26, lw = cp->left[0] ? cp->leftW : 0;
-    gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), BLACK_A(224));
-    text_draw(cp->lbl, app_rtl() ? x + w - 15 : x + 15, y + h - 26 - lh, 26, 600, WHITE_A(255), 0, w - 30 - lw,
+    /* the name over a deep cinema fade, time-left pill chip, and luminous progress bar */
+    float lh = text_line_height(26), gh = 26 + lh + 28, lw = cp->left[0] ? cp->leftW + 10 : 0;
+    gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), RGBA(4, 6, 12, 236));
+    text_draw(cp->lbl, app_rtl() ? x + w - 16 : x + 16, y + h - 27 - lh, 26, 650, WHITE_A(255), -0.15f, w - 32 - lw,
               ALIGN_START);
-    if (lw > 0)
-      text_draw(cp->left, app_rtl() ? x + 15 : x + w - 15, y + h - 26 - lh + (lh - text_line_height(22)) / 2, 22, 500,
-                WHITE_A(178), 0, 0, app_rtl() ? ALIGN_LEFT : ALIGN_RIGHT); /* the time left beside the name, quiet */
+    if (lw > 0) {
+      float ch = text_line_height(21) + 10, cw2 = cp->leftW + 6,
+            cx2 = app_rtl() ? x + 14 : x + w - 14 - cw2, cy2 = y + h - 27 - lh + (lh - ch) / 2;
+      gfx_rrect(cx2, cy2, cw2, ch, ch / 2, RGBA(12, 16, 26, 188));
+      gfx_ring(cx2, cy2, cw2, ch, ch / 2, 1.0f, WHITE_A(36));
+      text_draw(cp->left, cx2 + cw2 / 2, cy2 + (ch - text_line_height(21)) / 2, 21, 600, WHITE_A(222), 0, cw2 - 12,
+                ALIGN_CENTER);
+    }
     if (it->progress > 0) {
-      float bw = w - 28,
-            pw = bw *
-                 (it->progress > 1
-                      ? 1
-                      : it->progress); /* inset and rounded, never edge to edge; white: the posters carry the colour */
-      gfx_rrect(x + 14, y + h - 13 - 6, bw, 6, 3, WHITE_A(61));
-      if (pw >= 1)
-        gfx_rrect(app_rtl() ? x + 14 + bw - pw : x + 14, y + h - 13 - 6, pw, 6, 3, WHITE_A(235));
+      float bw = w - 32, pw = bw * (it->progress > 1 ? 1 : it->progress);
+      gfx_rrect(x + 16, y + h - 13 - 6, bw, 6, 3, WHITE_A(56));
+      if (pw >= 1) {
+        float px = app_rtl() ? x + 16 + bw - pw : x + 16;
+        gfx_rrect_h(px, y + h - 13 - 6, pw, 6, 3, WHITE_A(248), col_mix(WHITE_A(255), ACC2 | 0xff000000u, 0.32f));
+      }
     }
   }
   gfx_clip_pop();
@@ -855,29 +866,26 @@ float lift_begin_z(unsigned long long key, int focused, float hold, float x, flo
         s = (1 + zoom * k) * (1 - 0.04f * hk); /* held: it sinks a little while the line runs */
   gfx_scale_push(s, s, x + w / 2, y + h / 2);
   if (k > 0.002f)
-    gfx_shadow(x, y + 14, w, h, r, 34, BLACK_A((int)(160 * k)));
+    gfx_shadow(x, y + 18 * k, w, h, r, 42, BLACK_A((int)(185 * k)));
   return k;
 }
 void lift_end(unsigned long long key, float x, float y, float w, float h, float r) {
   LiftE *e = lift_find(key, 0);
-  /* The bright edge tracks the lift, including when shine is disabled. */
+  /* The bright pearl bezel and subtle dynamic-accent halo track the lift. */
   if (e && e->k.v > 0.002f) {
-    gfx_ring_out(x, y, w, h, r, 4, WHITE_A((int)(245 * e->k.v)));
-    gfx_ring_out(x - 5, y - 5, w + 10, h + 10, r + 5, 2, col_alpha(ACC2, .44f * e->k.v));
+    gfx_ring_out(x, y, w, h, r, 3.5f, WHITE_A((int)(250 * e->k.v)));
+    gfx_ring_out(x - 4.5f, y - 4.5f, w + 9, h + 9, r + 4.5f, 2.5f, col_alpha(ACC2, .48f * e->k.v));
   }
   if (e && e->k.v > 0.002f && strcmp(store_get("posterShine", "true"), "false")) {
     float k = e->k.v;
-    gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(24 * k)),
-                WHITE_A(0)); /* the glass: light from above, faint, in the shape itself */
+    gfx_rrect_v(x, y, w, h * 0.48f, r, WHITE_A((int)(28 * k)), WHITE_A(0));
     float p = (float)((app_now() - e->t0) / GLARE_DUR);
-    /* the glare's one pass, then it rests, faint, near the far edge for as long as the focus stays: the focused card is
-       plain to see */
     if (e->on) {
       float q = ease_apply(EASE_IN_OUT, p < 0   ? 0
                                         : p > 1 ? 1
                                                 : p),
             pos = -0.2f + 1.0f * q,
-            al = 18 * q + 74 * sinf(3.14159f * q); /* bright as it crosses, settling to its faint rest */
+            al = 20 * q + 78 * sinf(3.14159f * q);
       gfx_glare(x, y, w, h, r, pos, WHITE_A((int)(al * k)));
     }
   }
@@ -886,19 +894,25 @@ void lift_end(unsigned long long key, float x, float y, float w, float h, float 
 /* a remote key drawn as on the remote, then what it does: OK, Back and Down round, the colour keys a small rounded
    block with two dots; y is the line's middle. Returns the width taken. */
 float key_hint(float x, float y, int key, const char *label, uint32_t col, int alignRight) {
-  float kw = key == K_RED || key == K_GREEN ? 42 : 38, kh = key == K_RED || key == K_GREEN ? 24 : 38,
-        lw = label && *label ? 10 + text_width(label, 22, 600, 0) : 0, tot = kw + lw;
+  int isColor = key == K_RED || key == K_GREEN || key == K_YELLOW || key == K_BLUE;
+  float kw = isColor ? 42 : 38, kh = isColor ? 24 : 38,
+        lw = label && *label ? 12 + text_width(label, 22, 600, 0) : 0, tot = kw + lw;
   float kx = alignRight ? x - tot : x, ky = y - kh / 2, a = ((col >> 24) & 255) / 255.0f;
-  if (key == K_RED || key == K_GREEN) {
-    uint32_t c = key == K_RED ? RGB(0xef, 0x3b, 0x3b) : RGB(0x2f, 0xd6, 0x6b);
-    gfx_rrect(kx, ky, kw, kh, 7, col_alpha(c | 0xff000000u, a));
-    gfx_rrect_v(kx, ky, kw, kh, 7, WHITE_A((int)(50 * a)), WHITE_A(0));
-    gfx_circle(kx + kw / 2 - 7, y, 2.4f, RGBA(60, 0, 0, (int)(150 * a)));
-    gfx_circle(kx + kw / 2 + 7, y, 2.4f, RGBA(60, 0, 0, (int)(150 * a)));
+  if (isColor) {
+    uint32_t c = key == K_RED      ? RGB(0xf0, 0x44, 0x4c)
+                 : key == K_GREEN  ? RGB(0x2e, 0xd8, 0x76)
+                 : key == K_YELLOW ? RGB(0xf6, 0xc4, 0x38)
+                                   : RGB(0x46, 0x94, 0xff);
+    gfx_shadow(kx, ky + 3, kw, kh, 8, 8, BLACK_A((int)(95 * a)));
+    gfx_rrect(kx, ky, kw, kh, 8, col_alpha(c | 0xff000000u, a));
+    gfx_rrect_v(kx, ky, kw, kh * 0.55f, 8, WHITE_A((int)(68 * a)), WHITE_A(0));
+    gfx_ring(kx, ky, kw, kh, 8, 1.0f, WHITE_A((int)(72 * a)));
+    gfx_circle(kx + kw / 2 - 7, y, 2.2f, RGBA(10, 12, 18, (int)(135 * a)));
+    gfx_circle(kx + kw / 2 + 7, y, 2.2f, RGBA(10, 12, 18, (int)(135 * a)));
   } else {
-    gfx_circle(kx + kw / 2, y, kw / 2, WHITE_A((int)(30 * a)));
-    gfx_ring(kx, ky, kw, kh, kw / 2, 1.5f, WHITE_A((int)(90 * a)));
-    /* the key's mark: drawn as a shape (not a font's glyph), so it sits exactly in the middle at any size */
+    gfx_shadow(kx, ky + 3, kw, kh, kw / 2, 10, BLACK_A((int)(90 * a)));
+    gfx_rrect_v(kx, ky, kw, kh, kw / 2, WHITE_A((int)(38 * a)), WHITE_A((int)(18 * a)));
+    gfx_ring(kx, ky, kw, kh, kw / 2, 1.5f, WHITE_A((int)(108 * a)));
     const char *ic = key == K_OK      ? "k_ok"
                      : key == K_DOWN  ? "k_down"
                      : key == K_UP    ? "k_up"
@@ -909,7 +923,7 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col, int a
     icon_draw(ic, kx + kw / 2 - is / 2, y - is / 2, is, col);
   }
   if (lw > 0)
-    text_draw(label, kx + kw + 10, y - text_line_height(22) / 2.0f, 22, 600, col, 0, 0, ALIGN_LEFT);
+    text_draw(label, kx + kw + 12, y - text_line_height(22) / 2.0f, 22, 600, col, 0, 0, ALIGN_LEFT);
   return tot;
 }
 int focus_pops(double *last) {

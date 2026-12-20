@@ -1128,19 +1128,15 @@ const BestEdition best_editions[EDITION_COUNT] = {
   { EDITION_ANNIVERSARY, "anniversary", "Anniversary edition" },
 };
 int best_edition_preference(const char *id) {
-  if (!strcmp(id, "none"))
-    return -1;
+  /* Legacy "auto" and "encore" both mean no preference now. Encore is
+     still a searchable file label, never a ranking rule. */
   for (int i = 0; i < EDITION_COUNT; i++)
-    if (!strcmp(id, best_editions[i].id))
+    if (best_editions[i].bit != EDITION_ENCORE && !strcmp(id, best_editions[i].id))
       return (int)best_editions[i].bit;
   return 0;
 }
 unsigned best_edition_mask(const BestOrder *o) {
-  if (!o)
-    return EDITION_IMAX | EDITION_ENCORE;
-  if (!o->picture || o->edition < 0)
-    return 0;
-  return o->edition ? (unsigned)o->edition : EDITION_IMAX | EDITION_ENCORE;
+  return o && o->picture && o->edition > 0 ? (unsigned)o->edition & ~EDITION_ENCORE : 0;
 }
 
 static int edition_token(const char *p, const char *token) {
@@ -2688,7 +2684,7 @@ int best_dts_mode(void) {
 /* the preferences from the store into o (best_order_for cleared them) */
 static void best_prefs_read(BestOrder *o) {
   best_groups_parse(&o->groups, store_get(BEST_GROUP_KEY, ""));
-  o->edition = best_edition_preference(store_get("prefEdition", "auto"));
+  o->edition = best_edition_preference(store_get("prefEdition", "none"));
   const char *pr = store_get("prefRes", "auto");
   o->res = !strcmp(pr, "2160") ? 2160 : !strcmp(pr, "1080") ? 1080 : !strcmp(pr, "720") ? 720 : 0;
   const char *pt = store_get("prefStreamType", "both");
@@ -3615,7 +3611,12 @@ static void decide(int force) {
     }
   }
   F.fin = 1;
-  fprintf(stderr, "[best] selected stream (resolution %d, P2P %d)\n", r.res, b->p2p);
+  fprintf(stderr, "[best] kind=%s mode=%s waitAll=%d wait=%.0fms complete=%d seen=%d res=%d p2p=%d audioTier=%d "
+                  "weak=%d groupPref=%d need=%.1fMbps knownSize=%d\n",
+          !strcmp(F.type, "tv") ? "live" : !strcmp(F.type, "movie") ? "movie" :
+          !strcmp(F.type, "series") ? "series" : "other",
+          F.first ? "first" : "ranked", F.waitAll, el * 1000, F.done, F.n, r.res, b->p2p,
+          F.first ? -1 : r.tier, r.weak, r.groupPref, r.need, r.sized);
   sb_streams_warm_clear();
   Stream pick = *b;
   if (!F.first)

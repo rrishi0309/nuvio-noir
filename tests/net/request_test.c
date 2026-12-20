@@ -20,6 +20,7 @@ const char *update_current(void) { return "0.0.0"; }
 void plat_thread_background(int nice) { (void)nice; }
 int plat_mem_total_mb(void) { return 1024; }
 const char *i18n_lang(void) { return "fr"; }
+unsigned store_scope_serial(void) { return 1; }
 const char *store_data_dir(void) { return dataDir; }
 const char *store_get(const char *key, const char *def) {
   if (!strcmp(key, "acctKind"))

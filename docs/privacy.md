@@ -12,6 +12,14 @@ Seek previews are off by default. If you turn them on, seeking or pointing at th
 
 Starting in 0.5.0, Noir saves up to 100 scene bookmarks per profile, with a limit of 12 per film or episode. Each bookmark contains a timestamp and a hash of the title and episode identifiers. Dialogue search runs on the subtitles already loaded on the TV. Addon health uses the requests you make while browsing and resets when you change profiles or quit.
 
+## Shared movie picks
+
+**Share my genres** is off by default. When you turn it on under **My List → Pick for tonight**, Noir saves up to six of the most common genres in your saved movies. Other unlocked profiles on this account and TV can include you in a pick. They can see your profile name. The picker uses your genres without opening your list or viewing history.
+
+Turn off sharing in the same menu to remove the saved genres. To refresh them after changing your library, turn sharing off and back on. A PIN-protected profile can't participate.
+
+Movie picks and TV Mix can ask your configured metadata providers for missing movie details and episode lists. Live TV can request dated programme listings from the channel addon. Episode orders can send a series identifier and episode group ID to TMDB when you use a TMDB key. Your mix, episode order and release group preferences stay with your profile on this device.
+
 ## Watch Together
 
 Watch Together is off by default. Each Nuvio profile can turn it on under **Settings → Account**. When you start or join a room, Noir sends Nuvio your profile name, colour, profile number and a random identifier it keeps on this device for that profile. Nuvio handles room membership and playback updates.

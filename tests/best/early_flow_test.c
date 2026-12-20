@@ -85,7 +85,8 @@ void audiolang_langs(const char *type, const char *id, BestLangs *out) {
 unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans,
                        void *ud) {
   (void)ans;
-  assert((!strcmp(type, "movie") && !strcmp(vid, "title")) || (!strcmp(type, "tv") && !strcmp(vid, "channel")));
+  assert((!strcmp(type, "movie") && !strcmp(vid, "title")) || (!strcmp(type, "tv") && !strcmp(vid, "channel")) ||
+         (!strcmp(type, "series") && !strcmp(vid, "show:2:5")));
   lookup.part = part;
   lookup.done = done;
   lookup.ud = ud;
@@ -280,13 +281,24 @@ static void wait_for_all_addons(void) {
   firstMode = 0;
 
   start("100");
-  unsigned tok = best_choose_preferred("movie", "title", 100, NULL, picked, NULL, prefer_episode);
+  unsigned tok = best_choose_preferred("series", "show:2:5", 42, NULL, picked, NULL, prefer_episode);
   assert(tok);
   offer_as("Season pack 1080p WEB-DL 4 GB", 0);
   assert(!calls);
   best_choose_cancel(tok);
   lookup.done(1, lookup.ud);
   assert(!calls && !nothing);
+  start("100");
+  assert(best_choose_preferred("series", "show:2:5", 42, NULL, picked, NULL, prefer_episode));
+  want_lang("eng", 0);
+  offer_as("Season pack French 1080p WEB-DL 4 GB", 0);
+  now = 14;
+  tick();
+  assert(!calls);
+  offer_as("Same release English 1080p WEB-DL 2 GB", 1);
+  assert(!calls);
+  lookup.done(2, lookup.ud);
+  assert(calls == 1 && strstr(lastTitle, "English"));
   waitAll = 0;
 }
 

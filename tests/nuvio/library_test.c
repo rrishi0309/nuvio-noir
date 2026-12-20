@@ -1,5 +1,6 @@
 /* The real library filters and status chooser against a replaceable local profile. */
 #include "screens/lib.c"
+#include "../glass_stubs.h"
 #include <assert.h>
 
 Scr SCR = SCR_LIB;

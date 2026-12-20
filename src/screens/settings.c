@@ -58,8 +58,8 @@
 #include "screens/welcome.h"
 #include "ui/qr.h"
 #define SET_FOCUS RGB(0xf2, 0xf6, 0xff)
-#define SET_FOCUS_TEXT RGB(0x0b, 0x12, 0x1d)
-#define SET_GROUP WHITE_A(172)
+#define SET_FOCUS_TEXT NOIR_INK
+#define SET_GROUP WHITE_A(155)
 #define SET_CATEGORY WHITE_A(217)
 #define SET_CURRENT WHITE_A(255)
 #define SET_ICON WHITE_A(179)
@@ -1438,11 +1438,13 @@ static void build(void) {
   set_act(&prefBase[PB_FORGET], "__forgetSeriesTracks", "Clear saved tracks",
           "Forget audio and subtitle choices for all series in this profile.");
   set_s(&prefBase[PB_RES], "prefRes", "Resolution", "The highest picture autoplay picks", RESO, 4, "auto");
-  static Opt editions[EDITION_COUNT + 2] = { { "auto", "Auto (IMAX or Encore)" }, { "none", "No preference" } };
+  static Opt editions[EDITION_COUNT + 1] = { { "none", "No preference" } };
+  int editionCount = 1;
   for (int i = 0; i < EDITION_COUNT; i++)
-    editions[i + 2] = (Opt){ best_editions[i].id, best_editions[i].label };
+    if (best_editions[i].bit != EDITION_ENCORE)
+      editions[editionCount++] = (Opt){ best_editions[i].id, best_editions[i].label };
   set_s(&prefBase[PB_EDITION], "prefEdition", "Preferred edition",
-        "At the same resolution, prefer this edition when it plays smoothly.", editions, EDITION_COUNT + 2, "auto");
+        "At the same resolution, prefer this edition when it plays smoothly.", editions, editionCount, "none");
   set_s(&prefBase[PB_QUAL], "prefQuality", "Source quality",
         "Unticked types are only played when nothing else is found", QUALO, 4, QUAL_ALL);
   set_s(&prefBase[PB_TYPE], "prefStreamType", "Stream type",
@@ -1558,6 +1560,8 @@ static const char *cur_val(const Setting *o) {
   if (!strcmp(o->k, "__bestLang"))
     return rank_by_lang() ? "true" : "false";
   const char *v = store_get(o->k, o->d);
+  if (!strcmp(o->k, "prefEdition") && !best_edition_preference(v))
+    return "none";
   return o == &lookS[0] && !strcmp(v, "duo") ? "adaptive" : v;
 }
 static int is_switch(const Setting *o) {
@@ -2026,7 +2030,7 @@ static float right_w(const Setting *o,
   if (ab_busy(o))
     return 24 + 300; /* the live speed and its ring */
   if (is_switch(o) && !o->action && !o->info)
-    return 24 + 64;
+    return 24 + 68;
   if (o->action || o->info)
     return 0;
   char vb[128];
@@ -2239,9 +2243,24 @@ static void hl_draw(const Hl *p, float x, float w, float oy) {
                   : 0.97f + 0.03f * ease_apply(EASE_SNAP, (t - 0.09f) / 0.16f);
   }
   float y = oy + p->y.v, h = p->h.v;
+  uint32_t col = hl_col(p);
   if (s != 1)
     gfx_scale_push(s, s, x + w / 2, y + h / 2);
-  gfx_rrect(x, y, w, h, 16, col_alpha(hl_col(p), p->a.v));
+  if (col == SET_FOCUS) {
+    gfx_shadow(x, y + 6, w, h, 16, 22, BLACK_A((int)(112 * p->a.v)));
+    gfx_rrect_v(x, y, w, h, 16, col_alpha(NOIR_PEARL_TOP, p->a.v), col_alpha(NOIR_PEARL_BOT, p->a.v));
+    gfx_ring(x, y, w, h, 16, 1.5f, WHITE_A((int)(250 * p->a.v)));
+  } else if (col == SET_LOGOUT_FOCUS) {
+    gfx_shadow(x, y + 6, w, h, 16, 22, BLACK_A((int)(112 * p->a.v)));
+    gfx_rrect_v(x, y, w, h, 16, col_alpha(RGB(0xa6, 0x34, 0x2e), p->a.v), col_alpha(SET_LOGOUT_FOCUS, p->a.v));
+    gfx_ring(x, y, w, h, 16, 1.5f, RGBA(255, 168, 160, (int)(130 * p->a.v)));
+  } else if (col == WHITE_A(46)) {
+    gfx_rrect(x, y, w, h, 16, WHITE_A((int)(36 * p->a.v)));
+    gfx_ring(x, y, w, h, 16, 1.0f, WHITE_A((int)(52 * p->a.v)));
+  } else {
+    gfx_rrect_v(x, y, w, h, 16, col_alpha(col, p->a.v), col_alpha(col_mix(col, BLACK_A(255), 0.08f), p->a.v));
+    gfx_ring(x, y, w, h, 16, 1.2f, WHITE_A((int)(96 * p->a.v)));
+  }
   if (s != 1)
     gfx_scale_pop();
 }
@@ -2816,7 +2835,8 @@ static void tick(float dt) {
   if (!(pointerScroll & SCROLL_CATEGORIES))
 #endif
     tween_to(&S.catsY, -cy, 0.22f, EASE_CSS_EASE);
-  hl_to(&S.hc, S.catY[S.cat], 64, 1, S.zone == 0 ? SET_FOCUS : WHITE_A(46));
+  hl_to(&S.hc, S.catY[S.cat], 64, 1,
+        S.zone == 0 ? (cats[S.cat].out ? SET_LOGOUT_FOCUS : SET_FOCUS) : WHITE_A(46));
   tween_to(&S.loA, S.zone == 0 && cats[S.cat].out ? 0.25f : 1, 0.22f, EASE_CSS_EASE);
   int oz = S.zone != 0 && S.cat == S.shown && S.idx < S.optN;
   float oy = 0;
@@ -2840,7 +2860,9 @@ static void tick(float dt) {
     wnBtn = 0;
   hlIn = oz && S.idx < cats[S.cat].n && cats[S.cat].opts[S.idx].sub ? SUBIN : 0;
   hl_to(&S.ho, oz ? S.optY[S.idx] : 0, oz ? S.optH[S.idx] : 68, oz && !wnBtn,
-        oz && S.idx < cats[S.cat].n && cats[S.cat].opts[S.idx].off ? WHITE_A(46) : SET_FOCUS);
+        oz && S.idx < cats[S.cat].n && cats[S.cat].opts[S.idx].off ? WHITE_A(46)
+        : oz && S.idx < cats[S.cat].n && !strcmp(cats[S.cat].opts[S.idx].k, "__logout") ? SET_LOGOUT_FOCUS
+                                                                                         : SET_FOCUS);
   if (S.zone == 2) {
     const Setting *o = pick_setting();
     float height = PKH - (o == &lookS[0] ? LOOK_PICK_H : ordMode ? ORD_HINT_H : 0);
@@ -2911,9 +2933,9 @@ static void prev_frame(float x, float y, float w, float h,
   if (t)
     gfx_image(t, x, y, w, h, 18, WHITE_A(255), u0, v0, u1, v1);
   else
-    gfx_rrect(x, y, w, h, 18, RGB(0x1c, 0x1a, 0x24));
+    gfx_rrect_v(x, y, w, h, 18, NOIR_OBS_TOP, NOIR_OBS_BASE);
   if (dim > 0)
-    gfx_rrect(x, y, w, h, 18, col_alpha(PAGE, dim));
+    gfx_rrect(x, y, w, h, 18, col_alpha(NOIR_OBS_BASE, dim));
 }
 /* Subtitles: the demo still, with the line drawn as the player draws it, in the chosen size, colour, edge and
    background. A change settles the line into its new look. */
@@ -2991,7 +3013,7 @@ static void preview_subs(float x, float y, float w, float h) {
   gfx_offset_pop();
   gfx_opacity_pop();
   gfx_clip_pop();
-  gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(40));
+  gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(42));
 }
 /* Language: what a TMDB key brings, at a glance. One film as the app shows it without a key (English) and with
    one (the app's language; French shows the idea when the app is in English); every few seconds the right card's
@@ -3000,8 +3022,9 @@ static void tmdb_card(float x, float y, float w, float h, const char *tag, const
                       float a) {
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float pw = 104, ph = 156, px = rtl ? x + w - 16 - pw : x + 16, tx = rtl ? px - 18 : px + pw + 18, tw = w - pw - 50;
-  gfx_rrect(x, y, w, h, 16, lit ? RGBA(16, 14, 24, 214) : RGBA(16, 14, 24, 170));
-  gfx_ring(x, y, w, h, 16, lit ? 2 : 1, lit ? col_alpha(ACC, 0.85f) : WHITE_A(36));
+  gfx_rrect_v(x, y, w, h, 16, col_alpha(NOIR_OBS_TOP, lit ? 0.88f : 0.72f),
+              col_alpha(NOIR_OBS_BASE, lit ? 0.92f : 0.76f));
+  gfx_ring(x, y, w, h, 16, lit ? 2 : 1, lit ? col_alpha(ACC2 | 0xff000000u, 0.85f) : WHITE_A(42));
   const char *pu = demo_art("demo3.poster.webp");
   GLuint pt = img_get_shaped(pu, (int)pw, (int)ph, 10, 0);
   if (!ph_picture(pt, px, y + (h - ph) / 2, pw, ph, 10, WHITE_A(lit ? 255 : 150)))
@@ -3031,8 +3054,8 @@ static void preview_keys(float x, float y, float w, float h) {
       img_cover_uv(asp, w / h, 0, &u0, &v0, &u1, &v1);
       gfx_image(bt, x, y, w, h, 18, WHITE_A(255), u0, v0, u1, v1);
     } else
-      gfx_rrect(x, y, w, h, 18, RGB(0x1c, 0x1a, 0x24));
-    gfx_rrect(x, y, w, h, 18, col_alpha(PAGE, 0.78f));
+      gfx_rrect_v(x, y, w, h, 18, NOIR_OBS_TOP, NOIR_OBS_BASE);
+    gfx_rrect(x, y, w, h, 18, col_alpha(NOIR_OBS_BASE, 0.78f));
   }
   const char *EN_T = "Spirited Away",
              *EN_D = "A girl wanders into a world of spirits and must work in a bathhouse to save her parents.";
@@ -3094,7 +3117,7 @@ static void preview_keys(float x, float y, float w, float h) {
     gfx_ring(tx2, y + 8, tw2, 26, 13, 1, WHITE_A(50));
     text_draw(pv, tx2 + tw2 / 2, y + 21 - text_line_height(16) / 2.0f, 16, 700, WHITE_A(220), 1.2f, 0, ALIGN_CENTER);
   }
-  gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(40));
+  gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(42));
 }
 /* A still example of the title-page Play button and the player's progress bar. */
 static void preview_look(float x, float y, float w, const char *mode) {
@@ -3103,7 +3126,7 @@ static void preview_look(float x, float y, float w, const char *mode) {
   uint32_t ink = accent_preview(mode, demo_art("demo1.poster.webp"), logo, colors);
   float half = w / 2, details = rtl ? x + half : x, playback = rtl ? x : x + half;
   prev_frame(x, y, w, LOOK_H, 0.74f);
-  gfx_ring(x, y, w, LOOK_H, 18, 1.5f, WHITE_A(40));
+  gfx_ring(x, y, w, LOOK_H, 18, 1.5f, WHITE_A(42));
   gfx_rect(x + half, y + 18, 1, LOOK_H - 36, WHITE_A(36));
   text_draw(T("Details"), details + half / 2, y + 14, 22, 600, WHITE_A(230), 0, half - 48, ALIGN_CENTER);
   text_draw(T("Playback"), playback + half / 2, y + 14, 22, 600, WHITE_A(230), 0, half - 48, ALIGN_CENTER);
@@ -3173,7 +3196,9 @@ static void preview_about(float x, float y, float w) {
   float h = about_h();
   const char *av = update_avail();
   int st = update_state();
-  gfx_rrect(x, y, w, h, 18, RGB(0x1c, 0x1a, 0x24));
+  gfx_rrect_v(x, y, w, h, 18, NOIR_OBS_TOP, NOIR_OBS_BASE);
+  gfx_rrect_v(x, y, w, h * 0.35f, 18, WHITE_A(12), WHITE_A(0));
+  gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(42));
   static char icon[1100];
   if (!icon[0])
     snprintf(icon, sizeof icon, "file://%s/icon.png", plat_asset_dir());
@@ -3202,15 +3227,9 @@ static void preview_about(float x, float y, float w) {
     const char *wl = T("What\xe2\x80\x99s new");
     float ww = 40 + 26 + 10 + text_width(wl, 26, 700, 0), wx = rtl ? sx - 14 - ww : sx + sw + 14;
     int f = wnBtn; /* the version's page again */
-    if (f) {
-      gfx_rrect(wx, ty, ww, sh, sh / 2, ACC);
-      gfx_ring_out(wx, ty, ww, sh, sh / 2, 3, acc_a(0.35f));
-    } else {
-      gfx_rrect(wx, ty, ww, sh, sh / 2, WHITE_A(14));
-      gfx_ring(wx, ty, ww, sh, sh / 2, 1, WHITE_A(46));
-    }
-    icon_draw("g_spark", wx + 18, ty + sh / 2 - 13, 26, f ? ACC_FG : ACC2);
-    text_draw(wl, wx + 18 + 26 + 10, ty + sh / 2 - text_line_height(26) / 2.0f, 26, 700, f ? ACC_FG : WHITE_A(240), 0,
+    noir_pill(wx, ty, ww, sh, sh / 2, f, 0);
+    icon_draw("g_spark", wx + 18, ty + sh / 2 - 13, 26, f ? NOIR_INK : ACC2);
+    text_draw(wl, wx + 18 + 26 + 10, ty + sh / 2 - text_line_height(26) / 2.0f, 26, 700, f ? NOIR_INK : WHITE_A(240), 0,
               0, ALIGN_LEFT);
     hit_add(wx, ty, ww, sh, wn_focus, wn_act, 0, 0);
   }
@@ -3221,7 +3240,7 @@ static void preview_about(float x, float y, float w) {
   if (!n)
     return;
   ny += 30 * text_wrap_count(TMDB_ACK, w - 60, 3, 22, TEXT_READING, 0) + 22;
-  gfx_rect(x + 30, ny, w - 60, 1, WHITE_A(20));
+  noir_divider(x + 30, ny, w - 60, 0.85f);
   ny += 20;
   text_draw(T1("What’s new in {v}", "v", av), rtl ? x + w - 30 : x + 30, ny, 26, 600, WHITE_A(230), 0, w - 60, al);
   ny += text_line_height(26) + 12;
@@ -3397,9 +3416,9 @@ static void line(const char *s, float x, float y, float L, int px, int wt, uint3
 /* the edges of a scrolled list fade where there is more to see: the panel's own colour laid over them */
 static void edge_fades(float x, float y, float w, float h, int top, int bottom) {
   if (top)
-    gfx_rrect_v(x, y, w, 40, 0, RGBA(21, 19, 28, 170), RGBA(21, 19, 28, 0));
+    gfx_rrect_v(x, y, w, 40, 0, col_alpha(NOIR_OBS_BASE, 0.72f), col_alpha(NOIR_OBS_BASE, 0));
   if (bottom)
-    gfx_rrect_v(x, y + h - 72, w, 72, 0, RGBA(21, 19, 28, 0), RGBA(21, 19, 28, 170));
+    gfx_rrect_v(x, y + h - 72, w, 72, 0, col_alpha(NOIR_OBS_BASE, 0), col_alpha(NOIR_OBS_BASE, 0.72f));
 }
 static void draw_row(const Setting *o, int i, float x, float y, float h, int f, float nx, float ny) {
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, ar = rtl ? ALIGN_LEFT : ALIGN_RIGHT;
@@ -3417,8 +3436,8 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
   int light = f && !o->off;
   if (o->off)
     gfx_opacity_push(0.4f);
-  uint32_t lc = logout ? (f ? SET_LOGOUT_FOCUS : SET_LOGOUT) : light ? SET_FOCUS_TEXT : SET_LABEL;
-  uint32_t dc = light ? col_alpha(SET_FOCUS_TEXT, 0.7f) : SET_DESC;
+  uint32_t lc = logout ? (f ? WHITE_A(255) : SET_LOGOUT) : light ? SET_FOCUS_TEXT : SET_LABEL;
+  uint32_t dc = logout && f ? WHITE_A(210) : light ? col_alpha(SET_FOCUS_TEXT, 0.7f) : SET_DESC;
   /* the words: changed ones fade in where they stand */
   float tk = since(r->txAt) < 0.3f ? ease_apply(EASE_SNAP, since(r->txAt) / 0.3f) : 1;
   if (tk < 1) {
@@ -3454,7 +3473,7 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
       shown = 0;
     else
       shown += (live - shown) * fminf(1, app_dt() * 5);
-    uint32_t ac = f ? ACC_FG : ACC3, dim = f ? col_alpha(ACC_FG, 0.25f) : WHITE_A(36);
+    uint32_t ac = light ? NOIR_INK : ACC3, dim = light ? col_alpha(NOIR_INK, 0.25f) : WHITE_A(36);
     float r = 22, cx = rtl ? R + r : R - r, cy = y + h / 2;
     for (int d = 0; d < 48; d++) {
       float an = -1.5708f + d * 6.2832f / 48;
@@ -3473,7 +3492,7 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     float ux = rtl ? cx + r + 18 : cx - r - 18;
     const char *un = T("Mbps");
     float uw = text_width(un, 22, 600, 0);
-    text_draw(un, ux, cy + 4, 22, 600, f ? col_alpha(ACC_FG, 0.75f) : WHITE_A(160), 0, 0,
+    text_draw(un, ux, cy + 4, 22, 600, light ? NOIR_INK_SUB : WHITE_A(160), 0, 0,
               rtl ? ALIGN_LEFT : ALIGN_RIGHT);
     char nb[16];
     if (shown > 0)
@@ -3484,16 +3503,14 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
                : (int)(app_now() * 3) % 3 == 1 ? "\xc2\xb7\xc2\xb7"
                                                : "\xc2\xb7\xc2\xb7\xc2\xb7");
     float nx2 = rtl ? ux + uw + 8 : ux - uw - 8;
-    text_draw(nb, nx2, cy - text_line_height(44) / 2 - 2, 44, 800, f ? ACC_FG : WHITE_A(255), -0.5f, 0,
+    text_draw(nb, nx2, cy - text_line_height(44) / 2 - 2, 44, 800, light ? NOIR_INK : WHITE_A(255), -0.5f, 0,
               rtl ? ALIGN_LEFT : ALIGN_RIGHT);
   } else if (sw) {
-    float sx = rtl ? R : R - 64, sy = y + h / 2 - 18, kk = r->swK.v,
+    float sx = rtl ? R : R - 68, sy = y + h / 2 - 19, kk = r->swK.v,
           kc = r->swC.v;
-    uint32_t trackOff = light ? BLACK_A(46) : WHITE_A(46), trackOn = light ? SET_FOCUS_TEXT : SET_CURRENT;
-    uint32_t knobOff = light ? SET_CURRENT : SET_ICON, knobOn = light ? SET_CURRENT : SET_FOCUS_TEXT;
-    uint32_t track = col_mix(trackOff, trackOn, kc), knob = col_mix(knobOff, knobOn, kc);
-    gfx_rrect(sx, sy, 64, 36, 18, track);
-    gfx_circle(sx + 18 + 28 * kk, sy + 18, 14, knob);
+    if (light && kc < 0.99f)
+      gfx_rrect(sx, sy, 68, 38, 19, col_alpha(NOIR_INK, 0.24f * (1 - kc)));
+    lglass_switch(sx, sy, 68, 38, kk, kc, 0);
   } else if (!o->action && !o->info) { /* the value; one changed with Left / Right slides in from that side */
     const char *vt = rc->vt;
     float vy = y + h / 2 - 17, ve = since(r->vAt);
@@ -3756,8 +3773,18 @@ static void draw_language_search(void) {
   float x = (SB_W - width) / 2;
   float y = phone ? phone_content_top() + 16 : (SB_H - osk_height() - 180) / 2;
   gfx_rect(0, 0, SB_W, SB_H, PAGE);
+  if (!phone) {
+    noir_scrim(0.55f);
+    float pad = 48.0f, cardW = width + 2 * pad, cardH = 142.0f + osk_height() + 2 * pad;
+    noir_card_frame(NULL, x - pad, y - pad, cardW, cardH, 32);
+  }
   line(enteringParty ? T("Join party") : T(searchLanguages), x, y, 56, phone ? 22 : 38, 700, SET_CURRENT, 0, width, ALIGN_LEFT);
-  gfx_rrect(x, y + 62, width, 56, 12, WHITE_A(26));
+  if (!phone) {
+    gfx_rrect_v(x, y + 62, width, 56, 14, RGBA(22, 28, 44, 210), RGBA(12, 16, 26, 225));
+    gfx_ring(x, y + 62, width, 56, 14, 1.8f, col_alpha(ACC2 | 0xff000000u, 0.85f));
+  } else {
+    gfx_rrect(x, y + 62, width, 56, 12, WHITE_A(26));
+  }
   line(languageDraft[0] ? languageDraft : enteringParty ? T("Party code or invite link") : T("Language name or code"), x + 16, y + 62, 56, phone ? 17 : 26,
        500, languageDraft[0] ? SET_CURRENT : SET_VALUE, 0, width - 32, ALIGN_LEFT);
   if (phone) {
@@ -3785,8 +3812,11 @@ static void draw(void) {
   float cx = MX(WX, CATW);
   gfx_offset_push(0, fy);
   gfx_opacity_push(fa);
-  gfx_rrect_v(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, RGB(30, 37, 52), RGB(17, 21, 31));
-  gfx_ring(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, 1.5f, WHITE_A(23));
+  gfx_shadow(cx - 22, WY - 20 + 22, CATW + 44, COLH + 40, 32, 64, BLACK_A(148));
+  gfx_rrect_v(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, NOIR_OBS_TOP, NOIR_OBS_BASE);
+  gfx_rrect_v(cx - 22, WY - 20, CATW + 44, (COLH + 40) * 0.28f, 32, WHITE_A(12), WHITE_A(0));
+  lglass_rim(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, 0, 0.28f, 1);
+  gfx_ring(cx - 22, WY - 20, CATW + 44, COLH + 40, 32, 1.5f, WHITE_A(38));
   gfx_opacity_pop();
   gfx_clip_push(cx, WY, CATW, COLH);
   gfx_opacity_push(fa);
@@ -3799,9 +3829,9 @@ static void draw(void) {
       if (e > 0.001f) {
         gfx_opacity_push(e);
         if (S.gap[i])
-          gfx_rect(cx + 20, S.grpY[i] + 10 * (1 - e), CATW - 40, 1, WHITE_A(26));
+          noir_divider(cx + 20, S.grpY[i] + 10 * (1 - e), CATW - 40, 0.85f);
         else
-          line(T(c->g), rtl ? cx + CATW - 20 : cx + 20, S.grpY[i] + 10 * (1 - e), 28, 22, 600, SET_GROUP, 0,
+          line(T(c->g), rtl ? cx + CATW - 20 : cx + 20, S.grpY[i] + 10 * (1 - e), 28, 21, 700, SET_GROUP, 0.6f,
                CATW - 40, al);
         gfx_opacity_pop();
       }
@@ -3821,7 +3851,7 @@ static void draw(void) {
     if (S.zone != 2 && i != S.cat && app_ptr_hovers(settings_hover, i))
       gfx_rrect(cx, S.catY[i], CATW, 64, 18, WHITE_A(16)); /* under the pointer: a faint glass, the click opens it */
 #endif
-    uint32_t tc = c->out ? (f ? SET_LOGOUT_FOCUS : SET_LOGOUT) : f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_CATEGORY;
+    uint32_t tc = c->out ? (f ? WHITE_A(255) : SET_LOGOUT) : f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_CATEGORY;
     uint32_t ic = c->out ? tc : f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_ICON;
     gfx_opacity_push(e);
     icon_draw(c->ic, (rtl ? cx + CATW - 20 - 30 : cx + 20) + nx, y + 17 + ny, 30, ic);
@@ -3833,9 +3863,9 @@ static void draw(void) {
   }
   gfx_offset_pop();
   if (S.catsY.v < -.5f)
-    gfx_rrect_v(cx, WY, CATW, 30, 0, RGB(30, 37, 52), RGBA(30, 37, 52, 0));
+    gfx_rrect_v(cx, WY, CATW, 30, 0, NOIR_OBS_TOP, col_alpha(NOIR_OBS_TOP, 0));
   if (S.catY[ncat - 1] + S.catsY.v + 64 > COLH + 2)
-    gfx_rrect_v(cx, WY + COLH - 44, CATW, 44, 0, RGBA(17, 21, 31, 0), RGB(17, 21, 31));
+    gfx_rrect_v(cx, WY + COLH - 44, CATW, 44, 0, col_alpha(NOIR_OBS_BASE, 0), NOIR_OBS_BASE);
   gfx_clip_pop();
 #if SB_PRECISE_POINTER_NAV
   if (S.zone != 2)
@@ -3945,7 +3975,7 @@ static void draw(void) {
       char ob[160];
       const char *lb = ordMode ? ord_label(j, ob, sizeof ob) : !strcmp(o->k, "uiLang") ? o->opts[j].lb : T(o->opts[j].lb);
       line(lb, (rtl ? clx + CLW - 24 : clx + 24) + nx + ex, y + ny, 68, 30, on ? 600 : 500,
-           f    ? col_alpha(SET_FOCUS_TEXT, 0.7f)
+           f    ? SET_FOCUS_TEXT
            : on ? SET_CURRENT
                 : SET_VALUE,
            0, CLW - 48 - (ordMode && on ? 120 : 40), al);

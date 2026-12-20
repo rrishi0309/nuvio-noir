@@ -346,6 +346,41 @@ static void browse_filter_click(int index, int unused) {
   if (b && index >= 0 && index < b->n && b->rows[index].hasDef)
     see_all_open(&b->rows[index]);
 }
+/* An addon can publish a sport as its own catalogue without declaring a genre.
+   Resolve the shortcut again on OK so a rebuilt row can never open a different feed. */
+static int live_shortcuts(BoardChoice *out, int cap, const char *openKey) {
+  Board *b = cur();
+  if (b != &boards[B_LIVE] || !b->built || b->rowScope != store_scope_serial())
+    return 0;
+  int n = 0;
+  for (int i = 0; i < b->n && (openKey || n < cap); i++) {
+    const Row *r = &b->rows[i];
+    /* Only the first six shelves have been requested on entry. Include later
+       catalogues immediately, without loading every sport in the background. */
+    if (!r->hasDef || !r->title[0] || (!openKey && r->hidden && r->resolved) || r->closing)
+      continue;
+    char key[20];
+    snprintf(key, sizeof key, "%x:%x", b->gen, (unsigned)i);
+    if (openKey) {
+      if (!strcmp(openKey, key)) {
+        see_all_open(r);
+        return 1;
+      }
+    } else {
+      BoardChoice *c = &out[n++];
+      *c = (BoardChoice){0};
+      snprintf(c->key, sizeof c->key, "%s", key);
+      snprintf(c->title, sizeof c->title, "%s", T(r->title));
+    }
+  }
+  return n;
+}
+int board_live_shortcuts(BoardChoice *out, int cap) {
+  return live_shortcuts(out, cap, NULL);
+}
+void board_live_open(const char *key) {
+  live_shortcuts(NULL, 0, key);
+}
 static const Item *focused_of(Board *b) {
   if (spotOn(b) && b->nfeat)
     return &b->feat[b->featIdx % b->nfeat];
@@ -2090,15 +2125,20 @@ static void dots_draw(Board *b) {
     tot += b->dotW[i].v + 10;
   float x = SB_W / 2 - tot / 2 + 5, y = 214 + 392;
   uint32_t al = acc_light();
+  float pw = tot + 18, ph = 26, px = SB_W / 2 - pw / 2, py = y - 8;
   gfx_opacity_push(da);
+  gfx_rrect_v(px, py, pw, ph, ph / 2, RGBA(14, 18, 30, 178), RGBA(9, 12, 20, 208));
+  gfx_ring(px, py, pw, ph, ph / 2, 1.0f, WHITE_A(38));
   for (int i = 0; i < n; i++) {
     int c = i == ci;
-    float w = b->dotW[i].v;
-    uint32_t col = c ? (f ? al : WHITE_A(179)) : (f ? WHITE_A(107) : WHITE_A(71));
-    if (app_rtl())
-      gfx_rrect(SB_W - x - w, y, w, 10, 5, col);
-    else
-      gfx_rrect(x, y, w, 10, 5, col);
+    float w = b->dotW[i].v, dx = app_rtl() ? SB_W - x - w : x;
+    if (c && f) {
+      gfx_ring_out(dx, y, w, 10, 5, 2.5f, col_alpha(al, 0.45f));
+      gfx_rrect_h(dx, y, w, 10, 5, NOIR_PEARL_TOP, col_mix(NOIR_PEARL_TOP, ACC2 | 0xff000000u, 0.30f));
+    } else {
+      uint32_t col = c ? WHITE_A(196) : (f ? WHITE_A(118) : WHITE_A(76));
+      gfx_rrect(dx, y, w, 10, 5, col);
+    }
     x += w + 10;
   }
   gfx_opacity_pop();
@@ -2139,18 +2179,25 @@ static GLuint grad_tex(int vertical) {
   return t[vertical];
 }
 static void bill_btn(float x, float y, float w, int play, int on, float a) {
-  float h = 66; /* as the bar: the focused one light with dark words, the other grey (no ring) */
-  if (on)
-    gfx_shadow(x, y + 8, w, h, h / 2, 26, BLACK_A((int)(148 * a)));
-  gfx_rrect(x, y, w, h, h / 2, on ? WHITE_A((int)(250 * a)) : RGBA(34, 40, 52, (int)(200 * a)));
-  gfx_ring(x, y, w, h, h / 2, 1.5f, WHITE_A((int)((on ? 210 : 65) * a)));
-  uint32_t ink = on ? RGBA(0x14, 0x14, 0x14, (int)(255 * a)) : WHITE_A((int)(255 * a));
+  float h = 66;
+  if (on) {
+    gfx_shadow(x, y + 8, w, h, h / 2, 26, BLACK_A((int)(160 * a)));
+    gfx_rrect_v(x, y, w, h, h / 2, col_alpha(NOIR_PEARL_TOP, a), col_alpha(NOIR_PEARL_BOT, a));
+    gfx_ring(x, y, w, h, h / 2, 1.5f, WHITE_A((int)(250 * a)));
+  } else if (play) {
+    gfx_rrect_v(x, y, w, h, h / 2, RGBA(26, 34, 52, (int)(214 * a)), RGBA(16, 21, 34, (int)(224 * a)));
+    gfx_rrect_v(x, y, w, h, h / 2, WHITE_A((int)(26 * a)), WHITE_A(0));
+    gfx_ring(x, y, w, h, h / 2, 1.5f, WHITE_A((int)(82 * a)));
+  } else {
+    gfx_rrect_v(x, y, w, h, h / 2, RGBA(16, 20, 32, (int)(198 * a)), RGBA(11, 14, 24, (int)(210 * a)));
+    gfx_rrect_v(x, y, w, h, h / 2, WHITE_A((int)(16 * a)), WHITE_A(0));
+    gfx_ring(x, y, w, h, h / 2, 1.5f, WHITE_A((int)(58 * a)));
+  }
+  uint32_t ink = on ? col_alpha(NOIR_INK, a) : WHITE_A((int)(255 * a));
   if (play)
     icon_draw("play", x + 34, y + h / 2 - 13, 26, ink);
-  else {
-    gfx_ring(x + 30, y + h / 2 - 14, 28, 28, 14, 2.5f, ink);
-    text_draw("i", x + 44, y + h / 2 - 15, 20, 800, ink, 0, 0, ALIGN_CENTER);
-  }
+  else
+    icon_draw("info", x + 31, y + h / 2 - 14, 28, ink);
   text_draw(T(play ? "Play" : "More info"), x + 72, y + (h - text_line_height(28)) / 2, 28, 600, ink, 0, 0, ALIGN_LEFT);
 }
 static float bill_btn_w(int play) {
@@ -2208,6 +2255,7 @@ static void bill_draw(Board *b) {
     b->billSwitch = app_now();
   }
   gfx_opacity_push(a);
+  gfx_shadow(X, Y + 18, W, H, 28, 52, BLACK_A(145));
   /* the picture at the size it is drawn, from the largest there is (a TV short of memory: 1280 wide, scaled up); the
    * last one under it while the new fades in */
   float k = clampf((float)((app_now() - b->billSwitch) / 0.45), 0, 1);
@@ -2247,12 +2295,15 @@ static void bill_draw(Board *b) {
     if (va > 0.001f)
       gfx_hole(X, Y, W, H, 28, va);
   }
-  gfx_ring(X, Y, W, H, 28, 1, WHITE_A(46));
   if (rtl)
-    gfx_alpha_tex_uv(grad_tex(0), X + W * 0.35f, Y, W * 0.65f, H, RGB(10, 10, 11), 1, 0, 0, 1);
+    gfx_alpha_tex_uv(grad_tex(0), X + W * 0.35f, Y, W * 0.65f, H, RGB(8, 10, 16), 1, 0, 0, 1);
   else
-    gfx_alpha_tex(grad_tex(0), X, Y, W * 0.65f, H, RGB(10, 10, 11));
-  gfx_alpha_tex(grad_tex(1), X, Y, W, H, RGB(10, 10, 11));
+    gfx_alpha_tex(grad_tex(0), X, Y, W * 0.65f, H, RGB(8, 10, 16));
+  gfx_alpha_tex(grad_tex(1), X, Y, W, H, RGB(8, 10, 16));
+  gfx_ring(X, Y, W, H, 28, 1.0f, WHITE_A(28));
+  gfx_clip_push(X, Y, W, 30);
+  gfx_ring(X, Y, W, H, 28, 1.5f, WHITE_A(58));
+  gfx_clip_pop();
   /* the words: logo (or name), facts, Play / More info; they fade between titles with the hero */
   float ha = b->heroA.v, x = rtl ? X + W - 60 : X + 60, by = Y + H - 56 - 66;
   int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
@@ -2389,25 +2440,30 @@ static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch
     if (!on)
       continue;
     const char *t = T(k == 0 ? "We think you'll love this" : "Recently added");
-    float tw = text_width(t, 21, 600, 0), w = tw + 62;
+    float tw = text_width(t, 21, 600, 0), w = tw + 54;
     float px = rtl ? bx : bx - w;
-    gfx_rrect(px, byy, w, 42, 10, RGBA(18, 18, 20, (int)(220 * ek)));
-    gfx_rrect(px + 12, byy + 10, 22, 22, 5,
-              k == 0 ? RGBA(0xe8, 0xb0, 0x4a, (int)(255 * ek)) : RGBA(0xe5, 0x48, 0x4d, (int)(255 * ek)));
-    text_draw(t, px + 44, byy + (42 - text_line_height(21)) / 2, 21, 600, WHITE_A((int)(255 * ek)), 0, 0, ALIGN_LEFT);
+    uint32_t dot = k == 0 ? NOIR_GOLD : RGB(0xf0, 0x52, 0x58);
+    gfx_rrect(px, byy, w, 42, 21, RGBA(10, 13, 22, (int)(224 * ek)));
+    gfx_rrect_v(px, byy, w, 42, 21, WHITE_A((int)(18 * ek)), WHITE_A(0));
+    gfx_ring(px, byy, w, 42, 21, 1.0f, WHITE_A((int)(44 * ek)));
+    gfx_circle(px + 22, byy + 21, 10, col_alpha(dot, 0.28f * ek));
+    gfx_circle(px + 22, byy + 21, 5.5f, col_alpha(dot, ek));
+    text_draw(t, px + 38, byy + (42 - text_line_height(21)) / 2, 21, 600, WHITE_A((int)(248 * ek)), 0, 0, ALIGN_LEFT);
     byy -= 50;
   }
 }
-/* a Top 10 numeral: an outline (the number in light ink at eight offsets, then in the page colour on top) */
+/* a Top 10 numeral: sculpted obsidian fill with soft shadow and bright silver-blue bevel rim */
 static void rank_draw(int n, float x, float y, float h) {
   char s[4];
   snprintf(s, sizeof s, "%d", n);
   int px = (int)(h * 0.92f);
   float lh = text_line_height(px), ty = y + h - lh * 0.86f;
-  static const float o[8][2] = { { -4, 0 }, { 4, 0 }, { 0, -4 }, { 0, 4 }, { -3, -3 }, { 3, -3 }, { -3, 3 }, { 3, 3 } };
+  text_draw(s, x + 4, ty + 7, px, 800, BLACK_A(135), -8, 0, ALIGN_RIGHT);
+  static const float o[8][2] = { { -3.5f, 0 }, { 3.5f, 0 }, { 0, -3.5f }, { 0, 3.5f },
+                                 { -2.5f, -2.5f }, { 2.5f, -2.5f }, { -2.5f, 2.5f }, { 2.5f, 2.5f } };
   for (int i = 0; i < 8; i++)
-    text_draw(s, x + o[i][0], ty + o[i][1], px, 800, WHITE_A(150), -8, 0, ALIGN_RIGHT);
-  text_draw(s, x, ty, px, 800, RGB(0x12, 0x12, 0x14), -8, 0, ALIGN_RIGHT);
+    text_draw(s, x + o[i][0], ty + o[i][1], px, 800, RGBA(214, 228, 252, 175), -8, 0, ALIGN_RIGHT);
+  text_draw(s, x, ty, px, 800, NOIR_OBS_MID, -8, 0, ALIGN_RIGHT);
 }
 #if SB_WINDOWED
 static void spot_focus(int a, int c) {
@@ -2889,8 +2945,8 @@ static void offline_draw(Board *b, float y) {
   const char *lbl = retrying ? T("Trying again…") : T("Try again");
   float bw = text_width(lbl, 30, 600, 0) + 96, bh = 72, bx = (SB_W - bw) / 2, by = cy + 196;
   hit_add(bx, by, bw, bh, offline_focus, offline_click, 0, 0);
-  gfx_rrect(bx, by, bw, bh, bh / 2, b->errOn ? WHITE_A(240) : WHITE_A(36));
-  text_draw(lbl, SB_W / 2, by + (bh - text_line_height(30)) / 2, 30, 600, b->errOn ? BLACK_A(230) : WHITE_A(210), 0, bw,
+  noir_pill(bx, by, bw, bh, bh / 2, b->errOn, 0);
+  text_draw(lbl, SB_W / 2, by + (bh - text_line_height(30)) / 2, 30, 600, b->errOn ? NOIR_INK : WHITE_A(225), 0, bw,
             ALIGN_CENTER);
 }
 static int board_key(Board *b, int k) {
@@ -3942,9 +3998,10 @@ static void row_arrows(Board *b, Row *r, int ri, float cy, float ch) {
     int lit = app_ptr_over(x, sy + (y - cy), D, D);
     hit_act(x, y, D, D, row_page, ri, fwd ? 1 : -1);
     gfx_opacity_push(opacity);
-    gfx_rrect(x, y, D, D, D / 2, RGBA(14, 12, 22, lit ? 235 : 190));
-    gfx_ring(x, y, D, D, D / 2, 1.5f, WHITE_A(lit ? 120 : 50));
-    icon_draw(fwd != rtl ? "k_right" : "k_left", x + 18, y + 18, 36, WHITE_A(lit ? 255 : 210));
+    gfx_shadow(x, y + 6, D, D, D / 2, 22, BLACK_A(135));
+    gfx_rrect_v(x, y, D, D, D / 2, lit ? NOIR_PEARL_TOP : NOIR_OBS_TOP, lit ? NOIR_PEARL_BOT : NOIR_OBS_BASE);
+    gfx_ring(x, y, D, D, D / 2, 1.5f, WHITE_A(lit ? 245 : 72));
+    icon_draw(fwd != rtl ? "k_right" : "k_left", x + 18, y + 18, 36, lit ? NOIR_INK : WHITE_A(230));
     gfx_opacity_pop();
   }
 }
@@ -4134,24 +4191,36 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
     gfx_opacity_push(ta);
   int filters = active && r->hasDef, categories = active && b->dtype == 5;
   float filterWidth = 0;
-  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 700, WHITE_A(active ? 255 : 222), -0.4f,
-            SB_W - (filters ? 440 : 104) - (categories ? 320 : 0), rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, active ? TEXT_DISPLAY : 700, WHITE_A(active ? 255 : 212),
+            -0.4f, SB_W - (filters ? 440 : 104) - (categories ? 320 : 0), rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   if (filters) {
     const char *hint = !strcmp(r->def.type, "tv") ? (r->def.epg ? T("TV guide") : T("Channels"))
                                                  : T("Browse and filter");
     float hw = fminf(298, text_width(hint, 23, 550, 0));
-    float hx = rtl ? 52 : SB_W - 52 - hw;
     filterWidth = hw + 52;
-    gfx_circle(rtl ? hx + hw + 22 : hx - 22, y + 18 + lh / 2, 8, RGB(68, 145, 255));
-    text_draw(hint, hx, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(211), 0, hw, ALIGN_LEFT);
+    float px = rtl ? 42 : SB_W - 42 - filterWidth, py = y + 12, ph = lh + 12;
+    float dx = rtl ? px + filterWidth - 20 : px + 20;
+    gfx_rrect(px, py, filterWidth, ph, ph / 2, RGBA(16, 20, 32, 175));
+    gfx_ring(px, py, filterWidth, ph, ph / 2, 1.0f, WHITE_A(36));
+    gfx_circle(dx, y + 18 + lh / 2, 10, RGBA(68, 145, 255, 65));
+    gfx_circle(dx, y + 18 + lh / 2, 6.5f, RGB(68, 145, 255));
+    text_draw(hint, rtl ? px + 16 : px + 36, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(228), 0, hw,
+              ALIGN_LEFT);
   }
   if (categories) {
     const char *label = T("Category");
     float w = fminf(248, text_width(label, 23, 550, 0));
-    float x = rtl ? 52 + filterWidth : SB_W - 52 - filterWidth - w;
-    gfx_circle(rtl ? x + w + 22 : x - 22, y + 18 + lh / 2, 8, RGB(255, 207, 51));
-    text_draw(label, x, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(211), 0, w, ALIGN_LEFT);
-    hit_act(rtl ? x - 4 : x - 36, y + 6, w + 40, lh + 24, live_options_click, 0, 0);
+    float cw2 = w + 52, ph = lh + 12, py = y + 12;
+    float cx2 = rtl ? (filters ? 42 + filterWidth + 14 : 42)
+                    : (filters ? SB_W - 42 - filterWidth - 14 : SB_W - 42) - cw2;
+    float dx = rtl ? cx2 + cw2 - 20 : cx2 + 20;
+    gfx_rrect(cx2, py, cw2, ph, ph / 2, RGBA(16, 20, 32, 175));
+    gfx_ring(cx2, py, cw2, ph, ph / 2, 1.0f, WHITE_A(36));
+    gfx_circle(dx, y + 18 + lh / 2, 10, col_alpha(NOIR_GOLD, 0.24f));
+    gfx_circle(dx, y + 18 + lh / 2, 6.5f, NOIR_GOLD);
+    text_draw(label, rtl ? cx2 + 16 : cx2 + 36, y + 18 + (lh - text_line_height(23)) / 2, 23, 550, WHITE_A(228), 0, w,
+              ALIGN_LEFT);
+    hit_act(cx2, y + 6, cw2, lh + 24, live_options_click, 0, 0);
   }
   if (ta < 1)
     gfx_opacity_pop();
@@ -4375,8 +4444,19 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
       if (ca < 1)
         gfx_opacity_push(ca);
       lift_begin(lk, on, 0, x, cy, cw, ch, CARD_R);
-      gfx_rrect(x, cy, cw, ch, CARD_R, WHITE_A(on ? 40 : 18));
-      text_draw(T("See All"), x + cw / 2, cy + (ch - lh) / 2, 31, 600, WHITE_A(on ? 255 : 191), 0, cw - 32,
+      gfx_rrect_v(x, cy, cw, ch, CARD_R, NOIR_OBS_TOP, NOIR_OBS_BASE);
+      gfx_rrect_v(x, cy, cw, ch, CARD_R, WHITE_A(on ? 28 : 10), WHITE_A(0));
+      gfx_ring(x, cy, cw, ch, CARD_R, on ? 2.0f : 1.2f, on ? col_alpha(NOIR_PEARL_TOP, 0.88f) : WHITE_A(34));
+      float icd = 64, icx = x + cw / 2 - icd / 2, icy = cy + ch / 2 - icd - 6;
+      if (on)
+        gfx_rrect_v(icx, icy, icd, icd, icd / 2, NOIR_PEARL_TOP, NOIR_PEARL_BOT);
+      else {
+        gfx_rrect(icx, icy, icd, icd, icd / 2, WHITE_A(20));
+        gfx_ring(icx, icy, icd, icd, icd / 2, 1.2f, WHITE_A(44));
+      }
+      icon_draw(rtl ? "k_left" : "k_right", icx + (icd - 30) / 2, icy + (icd - 30) / 2, 30,
+                on ? NOIR_INK : WHITE_A(225));
+      text_draw(T("See All"), x + cw / 2, cy + ch / 2 + 12, 28, on ? 700 : 600, WHITE_A(on ? 255 : 204), 0, cw - 32,
                 ALIGN_CENTER);
       lift_end(lk, x, cy, cw, ch, CARD_R);
       if (ca < 1)

@@ -148,20 +148,17 @@ static void draw(void) {
         tx = rtl ? x + CW - P : x + P, ty = y + P;
   if (C.open)
     hit_act(0, 0, SB_W, SB_H, on_click, 0, 0); /* a click outside: no */
+  noir_scrim(0.72f * op);
   gfx_opacity_push(op);
   gfx_offset_push(0, dy);
   gfx_scale_push(sc, sc, SB_W / 2, y + CH / 2);
-  if (glass.ok && glass.a.v >= 0.999f)
-    gfx_shadow_under(x, y + 30, CW, CH, 32, 80, BLACK_A(150), x, y, CW, CH, 32);
-  else
-    gfx_shadow(x, y + 30, CW, CH, 32, 80, BLACK_A(150));
-  sglass_draw(&glass, x, y, CW, CH, 32);
-  gfx_ring(x, y, CW, CH, 32, 1, WHITE_A(22));
+  noir_card_frame(&glass, x, y, CW, CH, 32);
   text_draw(C.title, tx, ty, 40, 700, WHITE_A(255), -0.5f, tw, al);
   ty += text_line_height(40) + 18;
   text_draw_wrapped(C.info ? C.page : C.body, tx, ty, tw, C.info ? INFO_LINES : 5, 28, 400, WHITE_A(215), 0, al,
                     28 * 1.42f);
   float hy = y + CH - P + 6;
+  noir_divider(x + P, hy - 34, tw, 0.8f);
   if (C.info) { /* Back closes (OK too); with several pages, the page number says which one and Down turns it */
     char pg[24];
     if (C.total)

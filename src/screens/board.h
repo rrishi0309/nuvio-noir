@@ -7,6 +7,8 @@ extern Screen homeScreen, discScreen, libScreen, colScreen;
 void board_home_options(void); /* Settings: local overrides for this profile */
 void board_live_options(void);
 void board_live_changed(void);
+int board_live_shortcuts(BoardChoice *out, int cap);
+void board_live_open(const char *key);
 int board_channel_step(const char *id, int step, Item *out);
 int board_home_ready(void);
 int board_home_still(void); /* no pending spotlight slide, hero swap or billboard fade */

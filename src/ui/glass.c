@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-#define SHEET RGB(0x16, 0x14, 0x1d)
+#define SHEET RGB(0x0c, 0x0f, 0x17)
 /* a texture drawn over the whole of a target (layout units cover its width; its height follows its aspect) */
 static int into(GfxTarget *dst, uint32_t clear, GLuint tex, float u0, float v0, float u1, float v1, uint32_t tint) {
   int ok = gfx_target_begin(dst, clear);
@@ -102,17 +102,14 @@ void sglass_bake(SGlass *g, float x, float y, float w, float h) {
   }
   if (ns == 3)
     gfx_image(s[1].tex, 0, 0, SB_W, LH, 0, WHITE_A((int)(255 * alpha)), 0, 1, 1, 0);
-  /* a dark neutral tint, the accent faint at the edges, a light sheen at the top */
-  gfx_rect(0, 0, SB_W, LH,
-           RGBA(18, 16, 24,
-                112)); /* (a little lighter than before: more of the page's colour comes through the finer glass) */
-  /* the page's radial accent (0 in the middle, .03 at 60%, .11 at its rim beyond the corners) as four edge bands */
-  float ex = SB_W * 0.3f, ey = LH * 0.3f;
-  gfx_rrect_h(0, 0, ex, LH, 0, acc_a(0.05f), acc_a(0));
-  gfx_rrect_h(SB_W - ex, 0, ex, LH, 0, acc_a(0), acc_a(0.05f));
-  gfx_rrect_v(0, 0, SB_W, ey, 0, acc_a(0.045f), acc_a(0));
+  /* calibrated obsidian-sapphire tint, subtle dynamic accent bloom at the edges, crisp studio sheen at the top */
+  gfx_rrect_v(0, 0, SB_W, LH, 0, RGBA(14, 18, 29, 122), RGBA(9, 12, 20, 146));
+  float ex = SB_W * 0.32f, ey = LH * 0.32f;
+  gfx_rrect_h(0, 0, ex, LH, 0, acc_a(0.06f), acc_a(0));
+  gfx_rrect_h(SB_W - ex, 0, ex, LH, 0, acc_a(0), acc_a(0.06f));
+  gfx_rrect_v(0, 0, SB_W, ey, 0, acc_a(0.055f), acc_a(0));
   gfx_rrect_v(0, LH - ey, SB_W, ey, 0, acc_a(0), acc_a(0.045f));
-  gfx_rrect_v(0, 0, SB_W, LH * 0.35f, 0, WHITE_A(15), WHITE_A(0));
+  gfx_rrect_v(0, 0, SB_W, LH * 0.34f, 0, WHITE_A(20), WHITE_A(0));
   /* a fine grain over it all (as frosted glass has): it also breaks the bands a smooth dark gradient shows on a TV
    * panel */
   {
@@ -137,15 +134,15 @@ void sglass_tick(SGlass *g, float dt) {
   tween_tick(&g->a, dt);
 }
 void sglass_draw(const SGlass *g, float x, float y, float w, float h, float r) {
-  if (!(g->ok && g->a.v >= 0.999f && gfx_opacity_now() >= 0.999f))
-    gfx_rrect(x, y, w, h, r, SHEET); /* (under the glass once it is fully in: hidden) */
-  if (g->ok && g->a.v > 0.001f)
+  if (!(g && g->ok && g->a.v >= 0.999f && gfx_opacity_now() >= 0.999f))
+    gfx_rrect_v(x, y, w, h, r, RGB(20, 26, 39), SHEET);
+  if (g && g->ok && g->a.v > 0.001f)
     gfx_image(g->t.tex, x, y, w, h, r, WHITE_A((int)(255 * g->a.v + 0.5f)), 0, 1, 1, 0);
   if (r > 0) {
-    gfx_clip_push(x, y, w, r + 6);
-    gfx_ring(x, y, w, h, r, 1.2f, WHITE_A(38));
+    gfx_clip_push(x, y, w, r + 8);
+    gfx_ring(x, y, w, h, r, 1.5f, WHITE_A(52));
     gfx_clip_pop();
-  } /* light catching its top edge */
+  }
 }
 
 /* ---- liquid glass, drawn: the shell that every pill and button of the bar and the player share (the picture behind
@@ -167,29 +164,28 @@ void lglass_light(float at) {
 void lglass_shell(float x, float y, float w, float h, float r, uint32_t body, float k) {
   if (k <= 0.004f)
     return;
-  gfx_shadow(x, y + h * 0.18f, w, h, r, fminf(h * 0.6f, 40), BLACK_A((int)(70 * fminf(k, 1))));
+  gfx_shadow(x, y + h * 0.18f, w, h, r, fminf(h * 0.65f, 44), BLACK_A((int)(84 * fminf(k, 1))));
   if (body >> 24)
     gfx_rrect(x, y, w, h, r, col_alpha(body, fminf(k, 1)));
-  gfx_rrect(x, y, w, h, r, acc_a(0.07f * fminf(k, 1.4f))); /* the accent's tint */
-  gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(fminf(30 * k, 70))), WHITE_A(0)); /* the sheen from the top */
-  gfx_ring(x, y, w, h, r, fminf(h * 0.12f, 5),
-           RGBA(176, 128, 255,
-                (int)(fminf(16 * k, 28)))); /* the edge bending the light violet, as the liquid glass's does */
-  gfx_ring(x, y, w, h, r, 1, WHITE_A((int)(fminf(36 * k, 90))));
-  lglass_rim(x, y, w, h, r, 0.10f * k, 0.55f * fminf(k, 1.4f), 1);
+  gfx_rrect(x, y, w, h, r, acc_a(0.075f * fminf(k, 1.4f)));
+  gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(fminf(34 * k, 76))), WHITE_A(0));
+  gfx_ring(x, y, w, h, r, fminf(h * 0.11f, 4.5f),
+           RGBA(182, 212, 255, (int)(fminf(15 * k, 26))));
+  gfx_ring(x, y, w, h, r, 1.2f, WHITE_A((int)(fminf(42 * k, 96))));
+  lglass_rim(x, y, w, h, r, 0.10f * k, 0.58f * fminf(k, 1.4f), 1);
   lglass_rim(x, y, w, h, r, 0.05f * k, 0.30f * fminf(k, 1.4f), 0);
 }
 void lglass_accent(float x, float y, float w, float h, float r,
                    float a) { /* the lit one: accent glass, a glow from the top, a fine bright edge */
   if (a <= 0.004f)
     return;
-  gfx_shadow(x, y + h * 0.18f, w, h, r, fminf(h * 0.6f, 40), col_alpha(ACC | 0xff000000u, 0.35f * a));
-  gfx_rrect_v(x, y, w, h, r, col_alpha(ACC2 | 0xff000000u, 0.92f * a), col_alpha(ACC | 0xff000000u, 0.92f * a));
-  gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(48 * a)), WHITE_A(0));
+  gfx_shadow(x, y + h * 0.18f, w, h, r, fminf(h * 0.65f, 44), col_alpha(ACC | 0xff000000u, 0.42f * a));
+  gfx_rrect_v(x, y, w, h, r, col_alpha(ACC2 | 0xff000000u, 0.95f * a), col_alpha(ACC | 0xff000000u, 0.94f * a));
+  gfx_rrect_v(x, y, w, h, r, WHITE_A((int)(56 * a)), WHITE_A(0));
   gfx_clip_push(x, y, w, h);
-  gfx_alpha_tex(gfx_radial_tex(), x + w * 0.15f, y - h * 0.6f, w * 0.7f, h, WHITE_A((int)(50 * a)));
+  gfx_alpha_tex(gfx_radial_tex(), x + w * 0.14f, y - h * 0.6f, w * 0.72f, h, WHITE_A((int)(56 * a)));
   gfx_clip_pop();
-  gfx_ring(x, y, w, h, r, 1.2f, WHITE_A((int)(70 * a))); /* a fine bright edge: no glint on the lit one, it moves */
+  gfx_ring(x, y, w, h, r, 1.4f, WHITE_A((int)(88 * a)));
 }
 /* a moving pill's stretch from its speed (units a second): 0..1, smoothed in s */
 float lglass_stretch(float *s, float *last, float x, float dt) {

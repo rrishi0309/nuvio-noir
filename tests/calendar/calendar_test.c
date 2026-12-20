@@ -1,10 +1,11 @@
 /* Drive the modal with the real hit registry and synthetic metadata. */
 #include "screens/calendar.c"
+#include "../glass_stubs.h"
 #include <assert.h>
 
 Scr SCR = SCR_LIB;
 Screen *app_overlay;
-uint32_t ACC, ACC2, ACC3, ACC_FG;
+uint32_t ACC3;
 static cJSON *library, *marks, *cache;
 static unsigned scope, revision;
 static int profile, rtl, calls, pending, entered, synchronous, signed_in = 1;
@@ -96,9 +97,6 @@ void gfx_offset_pop(void) {}
 void gfx_scale_pop(void) {}
 void gfx_rect(float x, float y, float w, float h, uint32_t c) {}
 void gfx_rrect(float x, float y, float w, float h, float r, uint32_t c) {}
-void gfx_rrect_v(float x, float y, float w, float h, float r, uint32_t c, uint32_t d) {}
-void gfx_shadow(float x, float y, float w, float h, float r, float s, uint32_t c) {}
-void gfx_ring(float x, float y, float w, float h, float r, float s, uint32_t c) {}
 void gfx_circle(float x, float y, float r, uint32_t c) {}
 void icon_draw(const char *s, float x, float y, float size, uint32_t c) {}
 int app_ptr_over(float x, float y, float w, float h) {

@@ -690,13 +690,16 @@ static unsigned hex_color(const char *h) {
   return (unsigned)strtoul(h, NULL, 16) & 0xffffff;
 }
 typedef struct {
-  NvDoneCb cb;
-  void *ud;
+  NvDoneCb cb, guestCb;
+  void *ud, *guestUd;
   cJSON *profiles, *locks;
   unsigned generation;
-  int pending;
+  int pending, gate;
 } ProfilePull;
-static ProfilePull *profilePull;
+static ProfilePull *profilePull, *queuedGuestPull;
+static int guestProfilesFresh;
+static const char profileLockError[] = "Couldn’t check profile locks";
+static void start_profile_pull(ProfilePull *x);
 static void avatars_pull(void);
 
 int nv_profiles_loading(void) {
@@ -705,20 +708,29 @@ int nv_profiles_loading(void) {
 int nv_profile_locks_fresh(void) {
   return locksGeneration == authGen;
 }
+int nv_guest_profiles_fresh(void) {
+  return guestProfilesFresh && nv_profile_locks_fresh() && !nv_profiles_loading();
+}
+
+static int lock_index(const cJSON *row) {
+  const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
+  return cJSON_IsNumber(index) && index->valueint > 0 && index->valueint == index->valuedouble &&
+                 cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(row, "pin_enabled"))
+             ? index->valueint
+             : 0;
+}
 
 static int apply_locks(cJSON *profiles, const cJSON *locks) {
   if (!profiles || !cJSON_IsArray(locks))
     return 0;
   const cJSON *row;
   cJSON_ArrayForEach(row, locks) {
-    const cJSON *index = cJSON_GetObjectItemCaseSensitive(row, "profile_index");
-    const cJSON *enabled = cJSON_GetObjectItemCaseSensitive(row, "pin_enabled");
-    if (!cJSON_IsNumber(index) || index->valueint < 1 || index->valueint != index->valuedouble ||
-        !cJSON_IsBool(enabled))
+    int index = lock_index(row);
+    if (!index)
       return 0;
     cJSON *p;
     cJSON_ArrayForEach(p, profiles)
-      if ((int)js_num(p, "i", 0) == index->valueint && cJSON_IsTrue(enabled))
+      if (js_num(p, "i", 0) == index && js_bool(row, "pin_enabled", 0))
         cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(p, "pin"), 1);
   }
   /* Nuvio's lock snapshot is sparse: an omitted profile has no PIN after a successful read. */
@@ -755,10 +767,11 @@ static void profiles_done(ProfilePull *x) {
   int current = x == profilePull && x->generation == authGen;
   if (x == profilePull)
     profilePull = NULL;
+  int fresh = 0;
   if (current) {
     int index = nv_profile_current();
     int wasOpen = nv_profile_can_open(index);
-    int fresh = apply_locks(x->profiles, x->locks);
+    fresh = apply_locks(x->profiles, x->locks);
     if (fresh)
       keep_movie_genres(x->profiles);
     if (fresh || (!nv_profile_count() && x->profiles)) {
@@ -768,36 +781,75 @@ static void profiles_done(ProfilePull *x) {
       if (published)
         store_flush();
     }
-    locksGeneration = fresh ? authGen : 0;
+    guestProfilesFresh = fresh;
+    /* An incomplete guest check blocks joint picks. Keep the existing active
+       profile decision unless the lock reply explicitly closed it. */
+    if (fresh || x->gate)
+      locksGeneration = fresh ? authGen : 0;
     if (wasOpen && !nv_profile_can_open(index))
       invalidate_profile(); /* invalidate in-flight profile data and writes before returning to the chooser */
     if (fresh)
       avatars_pull();
     if (x->cb)
-      x->cb(fresh, fresh ? NULL : "Couldn\xe2\x80\x99t check profile locks", x->ud);
+      x->cb(fresh, fresh ? NULL : profileLockError, x->ud);
   }
+  if (x->guestCb)
+    x->guestCb(fresh, fresh ? NULL : profileLockError, x->guestUd);
   cJSON_Delete(x->profiles);
   cJSON_Delete(x->locks);
   free(x);
+  if (!nv_profiles_loading() && queuedGuestPull) {
+    ProfilePull *next = queuedGuestPull;
+    queuedGuestPull = NULL;
+    if (next->generation == authGen)
+      start_profile_pull(next);
+    else {
+      next->guestCb(0, profileLockError, next->guestUd);
+      free(next);
+    }
+  }
 }
 
 static void on_locks(int st, const cJSON *rows, void *ud) {
   ProfilePull *x = ud;
   if (st == 200 && cJSON_IsArray(rows)) {
     x->locks = cJSON_Duplicate(rows, 1);
-    int index = nv_profile_current();
-    if (x == profilePull && x->generation == authGen && nv_profile_can_open(index)) {
-      char key[16];
-      snprintf(key, sizeof key, "%d", index);
+    if (x == profilePull && x->generation == authGen) {
+      int index = nv_profile_current(), wasOpen = nv_profile_can_open(index);
+      int changed = 0, revoked = 0, currentLocked = 0;
+      cJSON *profiles = store_node("nvProfiles");
       const cJSON *row;
-      cJSON_ArrayForEach(row, rows)
-        if (js_num(row, "profile_index", 0) == index && js_bool(row, "pin_enabled", 0) &&
-            !js_bool(verifiedPins, key, 0)) {
-          locksGeneration = 0;
-          invalidate_profile();
-          break;
+      cJSON_ArrayForEach(row, rows) {
+        int locked = lock_index(row);
+        if (!locked || !js_bool(row, "pin_enabled", 0))
+          continue;
+        currentLocked |= locked == index;
+        cJSON *p;
+        cJSON_ArrayForEach(p, profiles) {
+          if (js_num(p, "i", 0) != locked)
+            continue;
+          if (cJSON_GetObjectItemCaseSensitive(p, "movieGenres")) {
+            cJSON_DeleteItemFromObjectCaseSensitive(p, "movieGenres");
+            revoked = changed = 1;
+          }
+          cJSON *pin = cJSON_GetObjectItemCaseSensitive(p, "pin");
+          if (cJSON_IsFalse(pin)) {
+            cJSON_SetBoolValue(pin, 1);
+            changed = 1;
+          }
         }
-    } /* a positive lock result closes access even if the roster is still on its way */
+      }
+      if (currentLocked && wasOpen && !nv_profile_can_open(index)) {
+        locksGeneration = 0;
+        invalidate_profile();
+      }
+      if (changed) {
+        store_set_node("nvProfiles", profiles);
+        store_flush();
+        if (revoked)
+          store_forget_copies();
+      }
+    } /* A positive lock result closes access and revokes consent before the roster arrives. */
   }
   profiles_done(x);
 }
@@ -901,8 +953,18 @@ static void on_owner(int st, const cJSON *j,
   }
   profiles_done(x);
 }
+static void start_profile_pull(ProfilePull *x) {
+  profilePull = x;
+  if (store_get("nvOwner", NULL))
+    pull_profile_pair(x);
+  else {
+    x->pending = 1;
+    rpc("get_sync_owner", NULL, on_owner, x);
+  }
+}
 void nv_pull_profiles(NvDoneCb cb, void *ud) {
   if (nv_profiles_loading()) {
+    profilePull->gate = 1;
     if (cb && !profilePull->cb) {
       profilePull->cb = cb;
       profilePull->ud = ud;
@@ -918,13 +980,29 @@ void nv_pull_profiles(NvDoneCb cb, void *ud) {
   x->cb = cb;
   x->ud = ud;
   x->generation = authGen;
-  profilePull = x;
-  if (store_get("nvOwner", NULL))
-    pull_profile_pair(x);
-  else {
-    x->pending = 1;
-    rpc("get_sync_owner", NULL, on_owner, x);
+  x->gate = 1;
+  start_profile_pull(x);
+}
+void nv_confirm_guest_profiles(NvDoneCb cb, void *ud) {
+  ProfilePull *x = queuedGuestPull ? queuedGuestPull : calloc(1, sizeof *x);
+  if (!x) {
+    cb(0, profileLockError, ud);
+    return;
   }
+  /* A newer visit to the same sheet can replace an action that never started. */
+  NvDoneCb superseded = x->guestCb;
+  void *supersededUd = x->guestUd;
+  x->guestCb = cb;
+  x->guestUd = ud;
+  x->generation = authGen;
+  if (nv_profiles_loading())
+    queuedGuestPull = x;
+  else {
+    queuedGuestPull = NULL;
+    start_profile_pull(x);
+  }
+  if (superseded)
+    superseded(0, profileLockError, supersededUd);
 }
 int nv_profile_count(void) {
   const cJSON *a = store_node("nvProfiles");

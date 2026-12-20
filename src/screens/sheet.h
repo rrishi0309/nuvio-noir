@@ -82,10 +82,13 @@ static inline void fpill_draw(const FPill *p, float radius, float k) {
   if (p->a.v <= 0.001f)
     return;
   float s = fpill_scale(p, k), cx = p->x.v + p->w.v / 2, cy = p->y.v + p->h.v / 2;
+  float r = radius < 0 ? p->h.v / 2 : radius;
   gfx_opacity_push(p->a.v);
   if (s != 1)
     gfx_scale_push(s, s, cx, cy);
-  gfx_rrect(p->x.v, p->y.v, p->w.v, p->h.v, radius < 0 ? p->h.v / 2 : radius, ACC);
+  gfx_rrect_v(p->x.v, p->y.v, p->w.v, p->h.v, r, col_mix(ACC2 | 0xff000000u, 0xffffffffu, 0.10f), ACC | 0xff000000u);
+  gfx_rrect_v(p->x.v, p->y.v, p->w.v, p->h.v * 0.5f, r, WHITE_A(42), WHITE_A(0));
+  gfx_ring(p->x.v, p->y.v, p->w.v, p->h.v, r, 1.2f, WHITE_A(82));
   if (s != 1)
     gfx_scale_pop();
   gfx_opacity_pop();

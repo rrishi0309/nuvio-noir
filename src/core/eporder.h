@@ -21,8 +21,8 @@ typedef struct {
 EpisodeOrder eporder_arrange(const cJSON *videos, const cJSON *groups);
 EpisodeOrder eporder_resolve(const char *series, const cJSON *videos, const char *key, int *pending);
 
-/* When a saved alternate order applies and current is in it, update *next (NULL at the
-   end) and return 1. Otherwise leave *next alone and return 0. The caller checks release
-   and gives queue modes precedence. */
+/* Return 1 and update *next when an order applies. NULL ends the current
+   rail or suspends Next until a pending group resolves. Return 0 to keep the
+   original order on failure. The caller checks release and queue precedence. */
 int eporder_next(const char *series, const cJSON *videos, const char *current, const cJSON **next);
 #endif

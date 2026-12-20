@@ -109,7 +109,11 @@ static void editions(void) {
   Stream split = mk("Cut", "Film Final", 12, 0);
   want("tags cannot span separate fields", best_edition(&split), 0);
   for (int i = 0; i < EDITION_COUNT; i++)
-    want(best_editions[i].label, best_edition_preference(best_editions[i].id), best_editions[i].bit);
+    want(best_editions[i].label, best_edition_preference(best_editions[i].id),
+         best_editions[i].bit == EDITION_ENCORE ? 0 : best_editions[i].bit);
+  want("no implicit edition", best_edition_mask(NULL), 0);
+  want("old automatic setting", best_edition_preference("auto"), 0);
+  want("old Encore setting", best_edition_preference("encore"), 0);
   Stream files[] = { mk("A", "Film 2160p IMAX WEB-DL English", 18, 0),
                      mk("B", "Film 2160p Special Edition WEB-DL English", 18, 0) };
   const Stream *list[] = { files, files + 1 };
@@ -134,7 +138,9 @@ static void editions(void) {
   o.edition = best_edition_preference("none");
   want("preference off", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[1], 1);
   o.edition = best_edition_preference("unknown");
-  want("unknown preference defaults to auto", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[0], 1);
+  want("unknown preference is neutral", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[1], 1);
+  o.edition = best_edition_preference("imax");
+  want("explicit IMAX still works", best_pick_o(list, 2, 100, &TV4K, 500, &rate, &langs, &o) == list[0], 1);
 }
 static void bitrate(void) {
   Stream pair[] = { mk("A", "Film 2160p HEVC BluRay REMUX HDR10 DD+ 5.1", 42, 0),
@@ -225,14 +231,14 @@ int main(void) {
   {
     Stream movie[] = { mk("A", "Movie 2160p WEB-DL Dolby Vision EAC3 Atmos English", 18, 0),
                        mk("B", "Movie.IMAX.Enhanced.2160p.WEB-DL.English", 15, 0) };
-    want("IMAX at the same resolution", pick("picture", "", "eng", movie, 2), 1);
+    want("IMAX alone does not outrank Dolby", pick("picture", "", "eng", movie, 2), 0);
     want("custom size order remains explicit", pick("custom", "size,res", "eng", movie, 2), 0);
     movie[1].cache = STREAM_CACHE_PENDING;
     want("pending IMAX is skipped", pick("picture", "", "eng", movie, 2), 0);
     movie[1] = mk("B", "Movie 2160p Encore WEB-DL Portuguese", 16, 0);
     want("keep the requested language", pick("picture", "", "eng", movie, 2), 0);
     movie[1] = mk("B", "Movie 2160p Encore WEB-DL English", 16, 0);
-    want("compatible Encore takes priority", pick("picture", "", "eng", movie, 2), 1);
+    want("Encore alone does not outrank Dolby", pick("picture", "", "eng", movie, 2), 0);
     movie[1].size = 300e9;
     want("a file that exceeds the connection cannot win", pick("picture", "", "eng", movie, 2), 0);
     movie[1] = mk("B", "Movie.Non-IMAX.2160p.English", 18, 0);

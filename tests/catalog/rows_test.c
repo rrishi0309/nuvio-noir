@@ -28,6 +28,17 @@ int anime_addon_is_local(const cJSON *ad) { return 0; }
 const ColSet *colstore(void) { return &imported; }
 void board_invalidate(void) {}
 void board_live_changed(void) {}
+static int withChannels, opened;
+int board_live_shortcuts(BoardChoice *out, int cap) {
+  if (!withChannels || cap < 1)
+    return 0;
+  *out = (BoardChoice){ .key = "2:7", .title = "Formula 1" };
+  return 1;
+}
+void board_live_open(const char *id) {
+  assert(!strcmp(id, "2:7") && !app_overlay);
+  opened++;
+}
 void board_kinds_stale(void) {}
 void toast(const char *msg, int ms, const char *key) { assert(0); }
 
@@ -95,6 +106,20 @@ static void test_live(void) {
   assert(sb_live_defs(NULL, 0) && sb_live_defs(defs, 8) == 2);
   assert(defs[0].epg && !defs[1].epg && !strstr(defs[0].url, "date="));
   assert(O.n == 7 && O.split == 3 && O.rows[0].selected && O.rows[3].selected);
+  withChannels = 1;
+  load();
+  assert(O.n == 8 && O.shortcuts == 7);
+  app_overlay = &(Screen){0};
+  key(K_CH_DOWN);
+  assert(O.index == 7);
+  key(K_OK);
+  assert(opened == 1 && !store_node("liveRows"));
+  scope++;
+  key(K_OK);
+  assert(opened == 1);
+  O.scope = scope;
+  withChannels = 0;
+  load();
   focus(4, 0);
   key(K_OK);
   assert(sb_live_defs(defs, 8) == 2 && strstr(defs[1].url, "genre=News"));

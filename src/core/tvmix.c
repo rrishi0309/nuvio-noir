@@ -1,6 +1,7 @@
 #include "core/tvmix.h"
 #include "core/json.h"
 #include "core/upnext.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,12 +92,13 @@ int tvmix_still_eligible(const TvMixTitle *title, const cJSON *item, const cJSON
   if (!watched)
     return 0;
   sb_watched_map(item, videos, watched);
+  const cJSON *state = js_obj(item, "state");
   const char *finished = finished_video(item);
   int i = 0, eligible = 0;
   const cJSON *video;
   cJSON_ArrayForEach(video, videos) {
     if (!strcmp(js_str(video, "id", ""), id) && playable(video, title->id, now)) {
-      int seen = watched[i] || !strcmp(finished, id);
+      int seen = watched[i] || nv_local_watched_entry(state, id) || !strcmp(finished, id);
       eligible = seen == (title->mode == TVMIX_SHUFFLE);
       break;
     }
@@ -104,6 +106,21 @@ int tvmix_still_eligible(const TvMixTitle *title, const cJSON *item, const cJSON
   }
   free(watched);
   return eligible;
+}
+
+typedef struct {
+  const char *id;
+  double season, episode;
+  int index;
+} OrderedVideo;
+
+static int sequential_order(const void *a, const void *b) {
+  const OrderedVideo *x = a, *y = b;
+  if (x->season != y->season)
+    return x->season < y->season ? -1 : 1;
+  if (x->episode != y->episode)
+    return x->episode < y->episode ? -1 : 1;
+  return x->index - y->index;
 }
 
 void tvmix_collect(TvMixPool *pool, const TvMixTitle *title, const cJSON *item, const cJSON *videos, time_t now,
@@ -115,30 +132,52 @@ void tvmix_collect(TvMixPool *pool, const TvMixTitle *title, const cJSON *item, 
   int *watched = n > 0 ? calloc((size_t)n, sizeof *watched) : NULL;
   if (!watched)
     return;
+  int sequential = title->mode == TVMIX_SEQUENTIAL;
+  OrderedVideo *ordered = sequential ? calloc((size_t)n, sizeof *ordered) : NULL;
+  if (sequential && !ordered) {
+    free(watched);
+    return;
+  }
   sb_watched_map(item, videos, watched);
+  const cJSON *state = js_obj(item, "state");
   const char *finished = finished_video(item);
   int i = 0;
   unsigned eligible = 0;
   const cJSON *video;
   cJSON_ArrayForEach(video, videos) {
     const char *id = js_str(video, "id", "");
-    int seen = watched[i++] || !strcmp(finished, id);
+    int index = i++;
+    int seen = watched[index] || nv_local_watched_entry(state, id) || !strcmp(finished, id);
     if (seen != (title->mode == TVMIX_SHUFFLE) || !playable(video, title->id, now) ||
         contains(pool->videos, pool->count, id))
       continue;
+    if (sequential) {
+      double season = js_num(video, "season", -1), episode = js_num(video, "episode", -1);
+      /* Unnumbered entries follow numbered episodes in their original catalogue order. */
+      if (!isfinite(season) || !isfinite(episode) || season < 1 || episode < 0)
+        season = episode = INFINITY;
+      ordered[eligible++] = (OrderedVideo){ .id = id, .season = season, .episode = episode, .index = index };
+      continue;
+    }
     eligible++;
     unsigned slot = (unsigned)pool->count;
     if (pool->count < TVMIX_EPISODES)
       pool->count++;
-    else if (title->mode == TVMIX_SHUFFLE)
-      slot = random_value() % eligible; /* sample across the entire catalogue */
     else
-      break;
+      slot = random_value() % eligible; /* sample across the entire catalogue */
     if (slot < TVMIX_EPISODES)
       snprintf(pool->videos[slot].vid, sizeof pool->videos[slot].vid, "%s", id);
   }
   free(watched);
-  if (title->mode == TVMIX_SHUFFLE)
+  if (sequential) {
+    qsort(ordered, eligible, sizeof *ordered, sequential_order);
+    for (unsigned i = 0; i < eligible && pool->count < TVMIX_EPISODES; i++) {
+      const char *id = ordered[i].id;
+      if (!contains(pool->videos, pool->count, id))
+        snprintf(pool->videos[pool->count++].vid, sizeof pool->videos[0].vid, "%s", id);
+    }
+    free(ordered);
+  } else
     for (int a = pool->count - 1; a > 0; a--) {
       unsigned b = random_value() % (unsigned)(a + 1);
       TvMixVideo tmp = pool->videos[a];

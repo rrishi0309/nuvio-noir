@@ -6,6 +6,7 @@
 #include "core/keys.h"
 #include "core/tvprobe.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/qr.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
@@ -114,14 +115,14 @@ static void control(float x, int k, const char *label) {
   hit_act(x, 958, 235, 60, click, k, 0);
 }
 static void draw(void) {
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(200));
+  noir_scrim(0.84f);
   hit_shield(0, 0, SB_W, SB_H);
   float scale = fminf(SB_W / 1920.0f, SB_H / 1080.0f);
   gfx_offset_push((SB_W - 1920 * scale) / 2, (SB_H - 1080 * scale) / 2);
   gfx_scale_push(scale, scale, 0, 0);
-  gfx_rrect(78, 58, 1764, 976, 32, RGB(16, 15, 24));
+  noir_card_frame(NULL, 78, 58, 1764, 976, 32);
   text_draw(T("This TV"), 132, 92, 47, 800, WHITE_A(255), 0, 0, ALIGN_LEFT);
-  gfx_rect(132, 160, 1656, 1, WHITE_A(38));
+  noir_divider(132, 160, 1656, 0.9f);
   if (R.report) {
     for (int i = R.top; i < R.count && i < R.top + ROWS; i++) {
       Line l = R.lines[i];
@@ -154,7 +155,7 @@ static void draw(void) {
     text_draw_wrapped(T("The phone page is unavailable. Check the TV’s network connection and try again."), 1622, 202,
                       280, 5, 24, 500, WHITE_A(225), 0, ALIGN_CENTER, 31);
   }
-  gfx_rect(132, 941, 1656, 1, WHITE_A(38));
+  noir_divider(132, 941, 1656, 0.9f);
   key_hint(132, 988, K_UP, "", WHITE_A(220), 0);
   key_hint(184, 988, K_DOWN, T("Scroll"), WHITE_A(220), 0);
   hit_act(132, 958, 48, 60, click, K_UP, 0);

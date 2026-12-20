@@ -630,6 +630,20 @@ static struct {
 } GS;
 static MkvSession *mkv; /* the subtitle reader of the stream playing (outside P: P starts over per source) */
 static unsigned p2pTok;
+static struct {
+  TvMixQueue queue;
+  unsigned scope;
+  int at, party;
+} mix;
+
+static int mix_start_pending(void) {
+  return mix.queue.count && (!P.started || P.resolving || P.dts.deferUntil || P.autoNextAt);
+}
+
+static int mix_blocks_start(void) {
+  return mix.queue.count && (app_away() || mix.scope != store_scope_serial());
+}
+
 static void close_player(int goNext, int goSim);
 static void save_progress(int push);
 static int r81_place_sure(void);
@@ -700,7 +714,7 @@ int player_away(void) {
 #if SB_WEBOS
   dv81_cancel();
 #endif
-  if (partyapp_active() && (!P.started || P.resolving || P.dts.deferUntil)) {
+  if (mix_start_pending() || (partyapp_active() && (!P.started || P.resolving || P.dts.deferUntil))) {
     /* A source callback can run while webOS pumps network events in the background. */
     player_profile_locked();
     return 0;
@@ -1068,12 +1082,6 @@ static inline int own_connection_retry(const char *why) {
   return 0;
 }
 #endif
-
-static struct {
-  TvMixQueue queue;
-  unsigned scope;
-  int at, party;
-} mix;
 
 static const TvMixEntry *mix_current(void) {
   if (!mix.queue.count)
@@ -7395,14 +7403,15 @@ static void dialogue_back(int unused, int unused2) {
 static void dialogue_draw(void) {
   float scale = fminf(1, fminf(SB_W / 960.f, SB_H / 640.f));
   float x = SB_W / 2 - 416, y = SB_H / 2 - 254;
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(125));
+  noir_scrim(0.72f);
   hit_shield(0, 0, SB_W, SB_H);
   gfx_scale_push(scale, scale, SB_W / 2, SB_H / 2);
-  gfx_rrect(x - 40, y - 32, 912, 576, 30, RGBA(20, 19, 27, 250));
-  text_draw(T("Search dialogue"), x, y, 32, 700, WHITE_A(255), 0, 596, ALIGN_LEFT);
+  noir_card_frame(NULL, x - 40, y - 32, 912, 576, 30);
+  text_draw(T("Search dialogue"), x, y, 32, TEXT_DISPLAY, WHITE_A(255), -0.5f, 596, ALIGN_LEFT);
   text_draw(T("Back"), x + 832, y + 4, 24, 600, ACC2, 0, 200, ALIGN_RIGHT);
   hit_act(x + 660, y - 12, 180, 56, dialogue_back, 0, 0);
-  gfx_rrect(x, y + 56, 832, 60, 16, WHITE_A(24));
+  gfx_rrect(x, y + 56, 832, 60, 16, WHITE_A(20));
+  gfx_ring(x, y + 56, 832, 60, 16, 1.2f, WHITE_A(36));
   text_draw(*DS.query ? DS.query : T("Enter a phrase"), x + 18, y + 69, 26, 600, WHITE_A(*DS.query ? 255 : 154),
             0, 796, ALIGN_LEFT);
   if (DS.keyboard.open) {
@@ -7426,9 +7435,11 @@ static void dialogue_draw(void) {
       char stamp[32];
       fmt_time(d->hits[i].time, stamp, sizeof stamp);
       if (focus)
-        gfx_rrect(x, top, 832, 54, 14, ACC);
+        noir_cta(x, top, 832, 54, 14, 1, 1);
+      else
+        gfx_rrect(x, top, 832, 54, 14, WHITE_A(10));
       text_draw(stamp, x + 14, top + 12, 23, 700, focus ? ACC_FG : ACC2, 0, 124, ALIGN_LEFT);
-      text_draw(d->hits[i].line, x + 148, top + 12, 24, 600, focus ? ACC_FG : WHITE_A(230), 0, 666, ALIGN_LEFT);
+      text_draw(d->hits[i].line, x + 148, top + 12, 24, 600, focus ? ACC_FG : WHITE_A(232), 0, 666, ALIGN_LEFT);
       hit_add(x, top, 832, 54, dialogue_focus, NULL, i, 0);
     }
   }
@@ -9150,7 +9161,7 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   }
 }
 static void on_p2p(void *ud, const char *url, const char *err, uint64_t size) {
-  if (!P.open || P.closing || (unsigned)(uintptr_t)ud != p2pTok)
+  if (!P.open || P.closing || (unsigned)(uintptr_t)ud != p2pTok || mix_blocks_start())
     return;
   P.resolving = 0;
   if (!url) {
@@ -9175,7 +9186,7 @@ static void on_p2p(void *ud, const char *url, const char *err, uint64_t size) {
 }
 static void on_yt(const Trailer *t, const char *err, void *ud) {
   (void)err;
-  if (!P.open || P.closing || (unsigned)(uintptr_t)ud != p2pTok)
+  if (!P.open || P.closing || (unsigned)(uintptr_t)ud != p2pTok || mix_blocks_start())
     return;
   P.resolving = 0;
   P.ytTok = 0;
@@ -9264,7 +9275,7 @@ static void on_best_status(const char *t, void *ud) {
 }
 static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
   if (!P.open || P.closing || P.started || (unsigned)(uintptr_t)ud != bestSess ||
-      (mix.queue.count && mix.scope != store_scope_serial()))
+      mix_blocks_start())
     return;
   bestTok = 0;
   if (!s) {
@@ -9279,7 +9290,6 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
     fail(T("No stream suits this TV. Pick one from the list"));
     return;
   }
-  fprintf(stderr, "[best] %s\n", r ? r->sum : "");
   if (r)
     set_status(r->sum);
   Stream c = *s;
@@ -9319,7 +9329,7 @@ static void mix_play_entry(void) {
 
 static void next_auto(void) {
   if (mix.queue.count) {
-    if (partyapp_active() || mix.scope != store_scope_serial())
+    if (partyapp_active() || mix_blocks_start())
       return;
     int position;
     if (!mix_upcoming(&position, 1)) {
@@ -9450,7 +9460,7 @@ static void open_title(const char *type, const char *id) {
 }
 
 int player_tvmix(const TvMixQueue *queue) {
-  if (!queue->count || P.open || partyapp_active())
+  if (!queue->count || P.open || partyapp_active() || app_away())
     return 0;
   mix.queue = *queue;
   mix.at = -1;
@@ -9846,6 +9856,8 @@ void player_profile_locked(void) {
     best_choose_cancel(bestTok);
     bestTok = 0;
   }
+  if (mix.queue.count && P.ytTok)
+    trailer_cancel(P.ytTok);
   if (form_touch()) {
     player_touch_cancel();
     ph_gest_restore();
@@ -12732,9 +12744,9 @@ static void draw_srcs(float ix, float top, float W) {
   gfx_clip_pop();
   /* more above or below: the list's edges fade */
   if (SR.y.v > 2)
-    gfx_rrect_v(ix, vy, RW + 60, 36, 0, RGBA(18, 16, 28, 200), RGBA(18, 16, 28, 0));
+    gfx_rrect_v(ix, vy, RW + 60, 36, 0, col_alpha(NOIR_OBS_BASE, 0.80f), col_alpha(NOIR_OBS_BASE, 0));
   if (ly - 10 - SR.y.v > vh + 2)
-    gfx_rrect_v(ix, vy + vh - 36, RW + 60, 36, 0, RGBA(18, 16, 28, 0), RGBA(18, 16, 28, 200));
+    gfx_rrect_v(ix, vy + vh - 36, RW + 60, 36, 0, col_alpha(NOIR_OBS_BASE, 0), col_alpha(NOIR_OBS_BASE, 0.80f));
   for (int j = 0; j < na; j++)
     src_ask(ask[j]); /* (after the drawing: an answer can come at once and lay the list out again) */
 }
@@ -12843,9 +12855,11 @@ static void draw_tray(void) {
   float sc = P.tray.open.v;
   gfx_opacity_push(P.tray.openA.v);
   gfx_scale_push(sc, sc, P.tray.ox, P.tray.oy);
-  gfx_shadow(x, y + 12, W, H, 28, 40, BLACK_A(112));
-  gfx_rrect_v(x, y, W, H, 28, RGBA(27, 34, 48, 239), RGBA(10, 14, 23, 246));
-  gfx_ring(x, y, W, H, 28, 1.5f, WHITE_A(50));
+  gfx_shadow(x, y + 16, W, H, 28, 56, BLACK_A(155));
+  gfx_rrect_v(x, y, W, H, 28, col_alpha(NOIR_OBS_TOP, 242 / 255.0f), col_alpha(NOIR_OBS_BASE, 248 / 255.0f));
+  gfx_rrect_v(x, y, W, H * 0.36f, 28, WHITE_A(14), WHITE_A(0));
+  lglass_rim(x, y, W, H, 28, 0, 0.32f, 1);
+  gfx_ring(x, y, W, H, 28, 1.5f, WHITE_A(48));
   gfx_offset_push(nudge_x(&P.nudge) * (P.mode == 2), nudge_y(&P.nudge) * (P.mode == 2));
   float ix = x + 1, cy = y + 1 + 22;
   if (P.tray.ntabs) {
@@ -15014,10 +15028,11 @@ static void dly_draw(void) {
   float w = 28 + B + G + VW + G + B + 28 + 2 + 28 + B + G + dw + 28, x = SB_W / 2 - w / 2, y = 44 - 24 * (1 - a);
   gfx_opacity_push(a);
   gfx_offset_push(nudge_x(&P.nudge), 0);
-  gfx_shadow(x, y + 14, w, h, 30, 40, BLACK_A(110));
-  gfx_rrect(x, y, w, h, 30, RGBA(18, 16, 28, 222));
-  gfx_rrect_v(x, y, w, h, 30, WHITE_A(18), WHITE_A(4));
-  gfx_ring(x, y, w, h, 30, 1, WHITE_A(36));
+  gfx_shadow(x, y + 16, w, h, 30, 52, BLACK_A(150));
+  gfx_rrect_v(x, y, w, h, 30, col_alpha(NOIR_OBS_TOP, 238 / 255.0f), col_alpha(NOIR_OBS_BASE, 246 / 255.0f));
+  gfx_rrect_v(x, y, w, h * 0.42f, 30, WHITE_A(16), WHITE_A(0));
+  lglass_rim(x, y, w, h, 30, 0, 0.30f, 1);
+  gfx_ring(x, y, w, h, 30, 1.5f, WHITE_A(46));
   float cy = y + h / 2, bx[4], bw[4];
   bx[0] = x + 28;
   bw[0] = B;

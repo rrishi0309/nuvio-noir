@@ -14,6 +14,8 @@ typedef struct {
 } TonightMovie;
 
 int tonight_saved(const cJSON *row);
+int tonight_taste_source(const cJSON *row); /* saved, non-dropped movies, including watched titles */
+TonightGenres tonight_genres(const cJSON *row);
 void tonight_read(TonightMovie *out, const cJSON *row, const cJSON *meta);
 const char *tonight_genre_name(int index); /* 0 is any genre, NULL marks the end */
 TonightGenres tonight_genre(const char *name);

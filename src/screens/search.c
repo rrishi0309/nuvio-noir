@@ -6,6 +6,7 @@
 #include "core/recent.h"
 #include "core/i18n.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "screens/art.h"
 #include "ui/text.h"
 #include "ui/img.h"
@@ -34,7 +35,7 @@ static double echoUntil;
 #define SMAX 24
 #define NCAT 16
 #define SGC 4
-#define SPITCH 420.0f /* a poster (354) and the space under it (66) */
+#define SPITCH 450.0f /* poster, focus lift and two lines for names of sequels */
 #define LEFT_X 72.0f
 #define TOP_Y 132.0f
 #define RIGHT_X (72.0f + 620)
@@ -1314,7 +1315,7 @@ static void tick(float dt) {
   }
   int row = S.ri / SGC;
   if (!app_scroll_hold())
-    tween_to(&S.gridY, -(row > 0 ? (row - 1) * SPITCH + (S.nsug ? 36 : 0) : 0), 0.3f,
+    tween_to(&S.gridY, -(row > 0 ? (row - 1) * SPITCH + (S.nsug ? 100 : 40) : 0), 0.3f,
              EASE_OUT); /* (a desktop's hover: the results stay put) */
   if (act && S.zone == 2 && S.ri < S.items.n) {
     float gx = (app_rtl() ? SB_W - RIGHT_X - 236 - (S.ri % SGC) * 272 : RIGHT_X + (S.ri % SGC) * 272),
@@ -1337,6 +1338,13 @@ static void key_focus(int ki, int b) {
     S.kr = kr;
     S.kc = kc;
   }
+}
+/* A pointer click names a specific key, even when a hardware keyboard
+   just typed the query and Enter would normally submit it. */
+static void key_activate(int ki, int b) {
+  key_focus(ki, b);
+  kbTyped = 0;
+  type_key(ki);
 }
 static void sug_focus(int i, int b) {
   (void)b;
@@ -1390,15 +1398,15 @@ static void history_draw(float x, float y, int rtl, int active) {
                         recentOff ? T("Turn on search history") : T("Turn off and clear history");
     float w = GRID_W - (item ? 80 : 0), tx = left + (rtl && item ? 80 : 0);
     int focus = selected && !recentDelete;
-    gfx_rrect(tx, y, w, 62, 18, focus ? WHITE_A(250) : WHITE_A(item ? 17 : 9));
+    noir_pill(tx, y, w, 62, 18, focus, 0);
     text_draw(label, rtl ? tx + w - 24 : tx + 24, y + (62 - text_line_height(26)) / 2, 26, focus ? 650 : 500,
-              focus ? BLACK_A(240) : WHITE_A(item ? 225 : 177), 0, w - 48, al);
+              focus ? NOIR_INK : WHITE_A(item ? 232 : 184), 0, w - 48, al);
     hit_add(tx, y, w, 62, history_focus, NULL, i, 0);
     if (item) {
       float dx = rtl ? left : left + GRID_W - 62;
       int del = selected && recentDelete;
-      gfx_rrect(dx, y, 62, 62, 31, del ? WHITE_A(250) : WHITE_A(18));
-      text_draw("×", dx + 31, y + (62 - text_line_height(32)) / 2, 32, 500, del ? BLACK_A(255) : WHITE_A(196),
+      noir_pill(dx, y, 62, 62, 31, del, 0);
+      text_draw("×", dx + 31, y + (62 - text_line_height(32)) / 2, 32, 500, del ? NOIR_INK : WHITE_A(205),
                 0, 60, ALIGN_CENTER);
       hit_add(dx, y, 62, 62, history_focus, NULL, i, 1);
     }
@@ -1412,9 +1420,16 @@ static void draw(void) {
   gfx_offset_push(0, S.in.on ? iy : 0); /* the pieces rise in; the grid only fades (its own scroll stays) */
   /* the query box */
   float qx = rtl ? SB_W - LEFT_X - 552 : LEFT_X, qy = TOP_Y;
-  gfx_rrect(qx, qy, 552, 76, 20, WHITE_A(18));
+  gfx_shadow(qx, qy + 10, 552, 76, 22, 28, BLACK_A(120));
+  gfx_rrect_v(qx, qy, 552, 76, 22, RGBA(22, 28, 44, 210), RGBA(12, 16, 26, 225));
+  gfx_rrect_v(qx, qy, 552, 30, 22, WHITE_A(14), WHITE_A(0));
   int keys = show_keys();
-  gfx_ring(qx, qy, 552, 76, 20, act && S.zone == QUERY_FIELD ? 3 : 1, act && S.zone == QUERY_FIELD ? ACC : WHITE_A(26));
+  if (act && S.zone == QUERY_FIELD) {
+    gfx_ring_out(qx, qy, 552, 76, 22, 4.0f, col_alpha(ACC2 | 0xff000000u, 0.34f));
+    gfx_ring(qx, qy, 552, 76, 22, 2.5f, ACC2 | 0xff000000u);
+  } else {
+    gfx_ring(qx, qy, 552, 76, 22, 1.2f, WHITE_A(40));
+  }
   if (query_is_field())
     hit_add(qx, qy, 552, 76, query_focus, query_activate, 0, 0);
   if (!keys && S.q[0]) {
@@ -1451,16 +1466,19 @@ static void draw(void) {
     gfx_rrect(cx, qy + 20, 3, 36, 1.5f, col_alpha(ACC2 | 0xff000000u, ca));
   }
   if (keys) {
-    /* the keyboard: the accent block slides under the focused key */
+    /* the keyboard: tactile dark-glass keycaps, luminous pearl gliding under the focused key */
     for (int i = 0; i < NK + 3; i++) {
       float x, y, w;
       key_rect(i, &x, &y, &w);
-      hit_add(x, y, w, 66, key_focus, NULL, i, 0);
-      gfx_rrect(x, y, w, 66, 14, WHITE_A(15));
-    } /* every key's plate, under the accent too: no hole where it glides to */
+      hit_add(x, y, w, 66, key_focus, key_activate, i, 0);
+      gfx_rrect_v(x, y, w, 66, 15, WHITE_A(22), WHITE_A(11));
+      gfx_ring(x, y, w, 66, 15, 1.0f, WHITE_A(28));
+    } /* every key's plate, under the highlight too: no hole where it glides to */
     if (act && S.zone == 0) {
       gfx_offset_push(nudge_x(&S.nudge), nudge_y(&S.nudge));
-      gfx_rrect(S.kfx.v, S.kfy.v, S.kfw.v, 66, 14, ACC);
+      gfx_shadow(S.kfx.v, S.kfy.v + 6, S.kfw.v, 66, 15, 22, BLACK_A(118));
+      gfx_rrect_v(S.kfx.v, S.kfy.v, S.kfw.v, 66, 15, NOIR_PEARL_TOP, NOIR_PEARL_BOT);
+      gfx_ring(S.kfx.v, S.kfy.v, S.kfw.v, 66, 15, 1.5f, WHITE_A(250));
       gfx_offset_pop();
     }
     for (int i = 0; i < NK + 3; i++) {
@@ -1468,7 +1486,7 @@ static void draw(void) {
       key_rect(i, &x, &y, &w);
       int f = act && S.zone == 0 && key_at(S.kr, S.kc) == i;
       float nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0;
-      uint32_t fg = f ? ACC_FG : WHITE_A(219);
+      uint32_t fg = f ? NOIR_INK : WHITE_A(228);
       if (i < NK) {
         char s[2] = { (char)(SKEYS[i] >= 'a' ? SKEYS[i] - 32 : SKEYS[i]), 0 };
         text_draw(s, x + w / 2 + nx, y + (66 - text_line_height(28)) / 2 + ny, 28, 700, fg, 0, 0, ALIGN_CENTER);
@@ -1496,22 +1514,28 @@ static void draw(void) {
 #endif
   /* the QR for typing on the phone, under the keyboard (the code only where the TV has a network address) */
   if (S.qrOk) {
-    float qy = TOP_Y + 76 + 18 + (keys ? (rows_of() + 1) * 74 : 0) + 30, qx = rtl ? SB_W - LEFT_X - 150 : LEFT_X;
+    float qy = TOP_Y + 76 + 18 + (keys ? (rows_of() + 1) * 74 : 0) + 30;
 #if SB_WEBOS
     if (!keys)
       qy += 106;
 #endif
+    float cardX = rtl ? SB_W - LEFT_X - 552 : LEFT_X, cardY = qy - 14;
+    gfx_shadow(cardX, cardY + 10, 552, 178, 22, 26, BLACK_A(100));
+    gfx_rrect_v(cardX, cardY, 552, 178, 22, RGBA(20, 26, 40, 188), RGBA(12, 16, 26, 178));
+    gfx_rrect_v(cardX, cardY, 552, 56, 22, WHITE_A(10), WHITE_A(0));
+    gfx_ring(cardX, cardY, 552, 178, 22, 1.2f, WHITE_A(30));
+    float qx = rtl ? cardX + 552 - 14 - 150 : cardX + 14;
     if (!qr_draw(S.qrUrl, qx, qy, 150, 14, 8))
       gfx_rrect(qx, qy, 150, 150, 14, WHITE_A(20));
     const char *t1 = T("Type on your phone"), *t2 = T("Scan to type or dictate on your phone");
-    float tw = 552 - 150 - 22, lh2 = 31;
+    float tw = 552 - 14 - 150 - 20 - 16, lh2 = 31;
     static int n2;
     static unsigned n2Lg;
     if (n2Lg != i18n_gen()) {
       n2Lg = i18n_gen();
       n2 = text_wrap_count(t2, tw, 3, 23, 400, 0);
     } /* once per language */
-    float th = text_line_height(24) + 6 + n2 * lh2, ty = qy + 75 - th / 2, tx = rtl ? qx - 22 : qx + 150 + 22;
+    float th = text_line_height(24) + 6 + n2 * lh2, ty = qy + 75 - th / 2, tx = rtl ? qx - 20 : qx + 150 + 20;
     text_draw(t1, tx, ty, 24, 700, WHITE_A(255), 0, tw, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
     text_draw_wrapped(t2, tx, ty + text_line_height(24) + 6 + (lh2 - text_line_height(23)) / 2, tw, 3, 23, 400,
                       WHITE_A(191), 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT, lh2);
@@ -1576,14 +1600,14 @@ static void draw(void) {
         want -= L + ws[S.si] - GRID_W;
     }
     tween_to(&S.sugX, want, 0.25f, EASE_OUT); /* the focused one whole */
-    gfx_clip_push(rtl ? rx - GRID_W : rx, ry, GRID_W, 60);
+    gfx_clip_push(rtl ? rx - GRID_W : rx, ry - 6, GRID_W, 74);
     for (int i = 0; i < S.nsug; i++) {
       int f = act && S.zone == 1 && i == S.si;
       float x = rtl ? rx - xs[i] - S.sugX.v - ws[i] : rx + xs[i] + S.sugX.v, h = 20 + text_line_height(24);
       float nx = f ? nudge_x(&S.nudge) : 0;
       hit_add(x, ry, ws[i], h, sug_focus, NULL, i, 0);
-      gfx_rrect(x + nx, ry, ws[i], h, 24, f ? WHITE_A(255) : WHITE_A(18));
-      text_draw(S.sug[i], x + 20 + nx, ry + 10, 24, 600, f ? RGB(17, 17, 17) : WHITE_A(209), 0, ws[i] - 40, ALIGN_LEFT);
+      noir_pill(x + nx, ry, ws[i], h, h / 2, f, 0);
+      text_draw(S.sug[i], x + 20 + nx, ry + 10, 24, 600, f ? NOIR_INK : WHITE_A(218), 0, ws[i] - 40, ALIGN_LEFT);
     }
     gfx_clip_pop();
     ry += 60;
@@ -1607,22 +1631,22 @@ static void draw(void) {
       const TmdbLoc *L = tmdb_loc(it->type, it->id, 1); /* translated poster and name, in place when they land */
       const char *src = L && L->poster && L->poster[0] ? L->poster : i < SMAX ? S.pu[i] : "";
       unsigned long long lk = lift_key(&S, i);
-      float lift = lift_begin(lk, pass, pass ? hp : 0, x, y, 236, 354, 16);
-      GLuint t = src && *src ? img_get_shaped(src, 236, 354, 16, 0) : 0;
+      float lift = lift_begin(lk, pass, pass ? hp : 0, x, y, 236, 354, CARD_R);
+      GLuint t = src && *src ? img_get_shaped(src, 236, 354, CARD_R, 0) : 0;
       if (t && i == 0 && (qLogged & 6) == 4) {
         qLogged |= 2;
         SSTAT("first poster on screen");
       }
-      if (!t && (!src || !*src || img_shaped_failed(src, 236, 354, 16, 0)))
-        ph_surface(x, y, 236, 354, 16);
+      if (!t && (!src || !*src || img_shaped_failed(src, 236, 354, CARD_R, 0)))
+        ph_surface(x, y, 236, 354, CARD_R);
       else
-        ph_picture(t, x, y, 236, 354, 16, WHITE_A(255));
+        ph_picture(t, x, y, 236, 354, CARD_R, WHITE_A(255));
       if (pass && hp > 0)
-        hold_trace_draw(x, y, 236, 354, 16, ease_apply(EASE_IN_OUT, hp));
-      lift_end(lk, x, y, 236, 354, 16);
-      hit_add(x, y, 236, 354 + 28 + 32, res_focus, NULL, i, 0);
-      text_draw(L && L->name && L->name[0] ? L->name : it->name, rtl ? x + 236 - 2 : x + 2, y + 354 + 12 + 16 * lift, 25, 600,
-                pass ? WHITE_A(255) : WHITE_A(217), 0, 232, al);
+        hold_trace_draw(x, y, 236, 354, CARD_R, ease_apply(EASE_IN_OUT, hp));
+      lift_end(lk, x, y, 236, 354, CARD_R);
+      hit_add(x, y, 236, SPITCH - 8, res_focus, NULL, i, 0);
+      text_draw_wrapped(L && L->name && L->name[0] ? L->name : it->name, rtl ? x + 234 : x + 2,
+                        y + 354 + 12 + 16 * lift, 232, 2, 25, 600, pass ? WHITE_A(255) : WHITE_A(212), 0, al, 29);
     }
 
   gfx_offset_pop();

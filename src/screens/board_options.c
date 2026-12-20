@@ -23,7 +23,7 @@
 #define ROW_H 82
 static struct {
   BoardChoice rows[OPTIONS_MAX];
-  int live, split, n, index, first;
+  int live, split, shortcuts, n, index, first;
   unsigned scope;
 } O;
 
@@ -35,9 +35,12 @@ static void collection_choice(char kind, const char *id, const char *title) {
 }
 static void load(void) {
   O.n = 0;
-  if (O.live)
+  if (O.live) {
     O.n = sb_live_choices(O.rows, OPTIONS_MAX, &O.split);
-  else {
+    O.shortcuts = O.n;
+    if (O.n)
+      O.n += board_live_shortcuts(O.rows + O.n, OPTIONS_MAX - O.n);
+  } else {
     const cJSON *saved;
     cJSON_ArrayForEach(saved, saved_collections()) {
       const char *name = saved_collection_name(saved);
@@ -123,6 +126,11 @@ static void focus(int i, int unused) {
   if (i >= 0 && i < O.n)
     O.index = i;
 }
+static void page(int dir, int unused) {
+  (void)unused;
+  int i = O.index + dir * VISIBLE;
+  focus(i < 0 ? 0 : i >= O.n ? O.n - 1 : i, 0);
+}
 static int key(int k) {
   if (k == K_BACK || O.scope != store_scope_serial() || !O.n) {
     app_overlay = NULL;
@@ -130,10 +138,17 @@ static int key(int k) {
   }
   if (k == K_UP || k == K_DOWN)
     focus((O.index + (k == K_UP ? O.n - 1 : 1)) % O.n, 0); /* Up from the first row reaches Reset */
+  else if (k == K_CH_UP || k == K_CH_DOWN)
+    page(k == K_CH_UP ? -1 : 1, 0);
   else if (k == K_OK || k == K_LEFT || k == K_RIGHT) {
     int move = k == K_LEFT ? -1 : k == K_RIGHT;
     if (move && !(catalogue(O.index) && catalogue(O.index + move)))
       return 1;
+    if (O.live && O.index >= O.shortcuts) {
+      app_overlay = NULL;
+      board_live_open(O.rows[O.index].key);
+      return 1;
+    }
     if (O.live && O.rows[O.index].selected) {
       const char *field = O.index < O.split ? "addon" : "genre";
       if (!strcmp(js_str(store_node("liveRows"), field, ""), O.rows[O.index].key))
@@ -164,11 +179,6 @@ static void click(int i, int k) {
     focus(i, 0);
   key(k);
 }
-static void page(int dir, int unused) {
-  (void)unused;
-  int i = O.index + dir * VISIBLE;
-  focus(i < 0 ? 0 : i >= O.n ? O.n - 1 : i, 0);
-}
 static void tick(float dt) {
   if (O.scope != store_scope_serial() || !O.n)
     app_overlay = NULL;
@@ -187,10 +197,10 @@ static void draw(void) {
   float left = x + 56, right = x + WIDTH - 56, start = rtl ? right : left, end = rtl ? left : right;
   hit_act(0, 0, SB_W, SB_H, click, -1, K_BACK);
   hit_shield(x, y, WIDTH, HEIGHT);
-  gfx_rrect(0, 0, SB_W, SB_H, 0, BLACK_A(118));
-  sglass_draw(&glass, x, y, WIDTH, HEIGHT, 32);
-  gfx_ring(x, y, WIDTH, HEIGHT, 32, 1, WHITE_A(32));
-  text_draw(O.live ? T("Live TV") : T("Home rows"), start, y + 32, 40, 700, WHITE_A(255), 0, 720, align);
+  noir_scrim(0.72f);
+  noir_card_frame(&glass, x, y, WIDTH, HEIGHT, 32);
+  text_draw(O.live ? T("Live TV") : T("Home rows"), start, y + 30, 40, TEXT_DISPLAY, WHITE_A(255), -0.6f, 720, align);
+  noir_divider(x + 36, y + 96, WIDTH - 72, 0.9f);
   if (O.index < O.first)
     O.first = O.index;
   if (O.index >= O.first + VISIBLE)
@@ -211,26 +221,35 @@ static void draw(void) {
     BoardChoice *r = &O.rows[i];
     float cy = y + 105 + ROW_H * (i - O.first + .5f);
     int on = i == O.index, reset = !O.live && i == O.n - 1;
-    uint32_t fg = on ? ACC_FG : WHITE_A(240), dim = on ? ACC_FG : WHITE_A(175);
-    if (on)
-      gfx_rrect(x + 30, cy - 39, WIDTH - 60, 78, 16, ACC);
+    uint32_t fg = on ? NOIR_INK : WHITE_A(248), dim = on ? NOIR_INK_SUB : WHITE_A(178);
+    noir_pill(x + 30, cy - 39, WIDTH - 60, 78, 18, on, r->selected && !reset);
     hit_add(x + 30, cy - 39, WIDTH - 60, 78, focus, click, i, K_OK);
-    const char *group = O.live ? (i < O.split ? T("Live TV addon") : T("Category"))
+    const char *group = O.live ? (i < O.split ? T("Live TV addon") : i < O.shortcuts ? T("Category") : T("Channels"))
                                : (i < O.split ? T("Collections") : r->addon);
-    text_draw(r->title, start, cy - text_line_height(29) / 2 - (reset ? 0 : 13), 29, 600, fg, 0, 790, align);
+    text_draw(r->title, start, cy - text_line_height(29) / 2 - (reset ? 0 : 13), 29, on ? 650 : 600, fg, 0, 790, align);
     if (!reset)
       text_draw(group, start, cy + 5, 21, 500, dim, 0, 790, align);
     if (O.live && r->selected)
-      icon_draw("check", rtl ? end : end - 32, cy - 16, 32, fg);
+      icon_draw("check", rtl ? end : end - 32, cy - 16, 32, on ? NOIR_INK : ACC2);
     else if (!O.live && !reset) {
       const char *status = i < O.split ? (r->selected ? T("Pinned") : T("Pin"))
                                        : (r->selected ? T("Shown") : T("Hidden"));
-      text_draw(status, end, cy - text_line_height(25) / 2, 25, 600, fg, 0, 238, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+      float sw = fminf(text_width(status, 22, 600, 0) + 32, 238), sh = 38;
+      float bx = rtl ? end : end - sw, by = cy - sh / 2;
+      uint32_t bbg = on ? col_alpha(NOIR_INK, r->selected ? 0.14f : 0.08f)
+                        : (r->selected ? col_alpha(ACC2 | 0xff000000u, 0.22f) : WHITE_A(14));
+      uint32_t brg = on ? col_alpha(NOIR_INK, 0.26f)
+                        : (r->selected ? col_alpha(ACC2 | 0xff000000u, 0.56f) : WHITE_A(34));
+      uint32_t bfg = on ? NOIR_INK : (r->selected ? WHITE_A(252) : WHITE_A(182));
+      gfx_rrect(bx, by, sw, sh, sh / 2, bbg);
+      gfx_ring(bx, by, sw, sh, sh / 2, 1.0f, brg);
+      text_draw(status, bx + sw / 2, cy - text_line_height(22) / 2, 22, 600, bfg, 0, sw - 20, ALIGN_CENTER);
     }
   }
+  noir_divider(x + 36, y + HEIGHT - 88, WIDTH - 72, 0.85f);
   float hy = y + HEIGHT - 50;
   int selected = O.rows[O.index].selected;
-  const char *action = O.live ? T("Select") : O.index == O.n - 1 ? T("Reset")
+  const char *action = O.live ? (O.index >= O.shortcuts ? T("Open") : T("Select")) : O.index == O.n - 1 ? T("Reset")
                        : O.index < O.split ? (selected ? T("Unpin") : T("Pin"))
                                             : (selected ? T("Hide") : T("Show"));
   start += hint(start, hy, K_OK, action, rtl);

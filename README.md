@@ -24,12 +24,14 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.6.5
+## What’s new in 0.7.0
 
-- **LG keyboard.** Select Search or press Green while browsing. If the keyboard flashes and disappears, Noir tries once more.
-- **Search results.** Submit a search to select the first poster as soon as it appears. Later replies keep that title selected.
-- **Pause.** The controls and dimming fade after eight idle seconds. Watched checkmarks refresh when you return to a series.
-- **Sources.** Keep your addons in order and still see the TV’s best pick at the top. [Release notes](docs/releases/0.6.5.md)
+- **Pick for tonight** finds an unwatched movie in My List that fits your evening. Set a finish time and genre or invite other profiles on this TV to [share their favourite genres](docs/privacy.md#shared-movie-picks).
+- **TV Mix** alternates between saved shows. Watch new episodes in order and shuffle reruns without losing your place.
+- **Episode order** on a series page lets you switch to air date or a DVD order when available.
+- **Live TV** shows the current and next programme when an addon supplies a schedule. **Sources** remembers your preferred release groups.
+
+[Read the release notes](docs/releases/0.7.0.md)
 
 ## Phone setup and playback
 
@@ -61,7 +63,9 @@ See the [0.5.0 guide](docs/releases/0.5.0.md) for watch parties and more shortcu
 
 ## Live TV
 
-The Live TV tab appears when an enabled addon offers channels. Press **Yellow** to pick an addon or category, then **Blue** on a channel shelf to open the list. If the addon supplies a programme guide, you’ll see what’s on now, how far along it is and what’s next. Times follow the TV’s local clock.
+The Live TV tab appears when an enabled addon offers channels. Move down to a channel shelf and press **Yellow**. Pick an addon or category, or jump straight to a list such as **Live Formula 1** if your addon offers it. Press **Blue** to open the shelf you’re on.
+
+If the addon supplies a programme guide, you’ll see what’s on now, how far along it is and what’s next. Times follow the TV’s local clock.
 
 - Use **Up** and **Down** to move one channel or **CH+** and **CH−** to move a page. **Blue** opens Filters, where **A–Z** sorts the channels you’ve loaded. You can also sort movie and series addon catalogues this way.
 - In the list, **OK** follows your automatic playback setting. **Play** picks a source straight away. Hold **OK** and select **Choose source** to pick one yourself.
@@ -70,6 +74,8 @@ The Live TV tab appears when an enabled addon offers channels. Press **Yellow** 
 ## Choosing a source
 
 Move through the list to compare file size, picture format and sound. Hold OK to read the original addon description.
+
+Open **Release groups** to mark a group as **Preferred** or **Avoided**. This breaks ties between comparable files. **Reset release groups** clears all eight slots for the current profile.
 
 **Best for this TV** uses your ranking settings and the formats your setup can play. With picture ranking, a higher bitrate gives a file an edge when the other details are similar. Extra audio tracks can make a file larger without improving the picture. **May buffer** means the estimated bitrate leaves little room for peaks at your last measured connection speed.
 
@@ -82,7 +88,7 @@ The **Dolby Atmos** badge marks a file that could play in Atmos on your setup. *
 
 You can also filter by resolution, cached sources or preferred audio. **Clear filters** returns to all addons and removes the filters you applied to this list. It keeps the sort order and your language settings. Open **Addon health** to check for errors and retry an individual addon. **Settings → Playback → Preserve addon order** changes how you browse while keeping your autoplay ranking.
 
-With picture ranking, go to **Settings → Preferences → Preferred edition** to pick a favourite. **Auto** favours compatible IMAX and Encore files at the same resolution. Choose **No preference** to ignore edition labels when ranking. A newer upload can break a tie.
+**Best for this TV** ignores edition labels by default. To favour a particular cut, choose it under **Settings → Preferences → Preferred edition**. You can still find Encore with **Blue** in Sources. A newer upload can break a tie between otherwise similar files.
 
 Noir reads the filename, description and any edition label the addon supplies. For example, a file marked “Director’s Cut Remastered” shows up under both filters. If a cut has its own catalogue entry, open that entry to see its files.
 

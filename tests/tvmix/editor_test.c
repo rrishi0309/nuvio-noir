@@ -1,8 +1,8 @@
 #include "../../src/screens/tvmix.c"
+#include "../glass_stubs.h"
 #include <assert.h>
 
 Screen *app_overlay;
-uint32_t ACC, ACC_FG;
 static int rtl, party, launches, writes;
 static unsigned scope = 1;
 static double now;
@@ -48,7 +48,6 @@ const char *T1(const char *s, const char *key, const char *value) { return s; }
 void toast(const char *msg, int ms, const char *key) {}
 void gfx_rect(float x, float y, float w, float h, uint32_t color) {}
 void gfx_rrect(float x, float y, float w, float h, float r, uint32_t color) {}
-void gfx_ring(float x, float y, float w, float h, float r, float thick, uint32_t color) {}
 void gfx_xform_point(float *x, float *y) {}
 int form_touch(void) { return 0; }
 int gfx_clip_get(float *x, float *y, float *w, float *h) { return 0; }

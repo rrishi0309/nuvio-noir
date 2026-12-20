@@ -13,6 +13,7 @@
 #include "core/store.h"
 #include "core/tmdb.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
 #include "ui/img.h"
@@ -77,6 +78,7 @@ static struct {
 } G;
 
 static Screen filterSheet;
+static SGlass filterGlass;
 static void ask_page(void);
 static void load(void);
 
@@ -746,6 +748,11 @@ static void open_filters(void) {
   time_t now = time(NULL);
   struct tm t;
   G.yearNow = gmtime_r(&now, &t) ? t.tm_year + 1900 : 2026;
+  int rows[MAX_PROVIDER_FIELDS + 8], providers[MAX_PROVIDER_FIELDS + 8];
+  int n = controls(rows, providers);
+  const float w = 780, h = 250 + 69 * (n < SHEET_ROWS ? n : SHEET_ROWS), y = (SB_H - h) / 2;
+  float x = app_rtl() ? 88 : SB_W - 88 - w;
+  sglass_bake(&filterGlass, x, y, w, h);
   timer_start(&G.slide, 0.23f);
   app_overlay = &filterSheet;
 }
@@ -875,6 +882,7 @@ static void tick(float dt) {
   }
   timer_tick(&G.fade, dt);
   timer_tick(&G.slide, dt);
+  sglass_tick(&filterGlass, dt);
   if (!G.p.discover && G.nview && G.more && !G.paging && !G.failed && !G.active.floor &&
       G.active.order == CAT_ORDER_ORIGINAL && G.header < 0 && !app_overlay && !player_open() &&
       (G.nview - G.idx <= COLS * 3 || (catgrid_is_channels() && G.restore.id[0])))
@@ -927,21 +935,22 @@ static void channel_text(const char *label, float x, float y, float width, int s
 
 static void programme(const TvShow *show, time_t now, float x, float y, float width, int active, int focus) {
   if (!show->title[0]) {
-    channel_text("—", x, y + 28, width, 25, 500, WHITE_A(115));
+    channel_text("—", x, y + 28, width, 25, 500, focus ? NOIR_INK_SUB : WHITE_A(115));
     return;
   }
   struct tm local;
   char clock[24] = "";
   if (localtime_r(&show->start, &local))
     sb_fmt_clock(&local, !strcmp(i18n_lang(), "en"), clock, sizeof clock);
-  channel_text(show->title, x, y + 12, width, 27, focus ? 650 : 550, WHITE_A(active || focus ? 254 : 205));
-  channel_text(clock, x, y + 49, 139, 21, 500, WHITE_A(focus ? 224 : 170));
-  if (active) {
+  channel_text(show->title, x, y + 12, width, 27, focus ? 650 : 550, focus ? NOIR_INK : WHITE_A(active ? 252 : 205));
+  channel_text(clock, x, y + 49, 139, 21, 500, focus ? NOIR_INK_SUB : WHITE_A(170));
+  if (active && show->end > show->start) {
     float bar = width - 160;
-    float elapsed = bar * (float)(now - show->start) / (float)(show->end - show->start);
-    gfx_rrect(mirrored(x + 155, bar), y + 60, bar, 5, 2.5f, WHITE_A(43));
+    float pct = (float)(now - show->start) / (float)(show->end - show->start);
+    float elapsed = bar * (pct < 0 ? 0 : pct > 1 ? 1 : pct);
+    gfx_rrect(mirrored(x + 155, bar), y + 60, bar, 5, 2.5f, focus ? col_alpha(NOIR_INK, 0.20f) : WHITE_A(44));
     if (elapsed > 1)
-      gfx_rrect(mirrored(x + 155, elapsed), y + 60, elapsed, 5, 2.5f, ACC);
+      gfx_rrect(mirrored(x + 155, elapsed), y + 60, elapsed, 5, 2.5f, focus ? ACC : ACC2);
   }
 }
 
@@ -949,41 +958,46 @@ static void draw_channels(void) {
   time_t now = time(NULL);
   int guide = G.p.def.epg;
   float width = SB_W - GRID_EDGE * 2, mid = GRID_EDGE + 570, slot = (width - 570) / 2;
-  channel_text(T("Channels"), GRID_EDGE + 22, GRID_TOP, 520, 23, 600, WHITE_A(182));
+  channel_text(T("Channels"), GRID_EDGE + 22, GRID_TOP + 2, 520, 21, 700, WHITE_A(168));
   if (guide) {
-    channel_text(T("On now"), mid, GRID_TOP, slot - 30, 23, 600, WHITE_A(182));
-    channel_text(T("Up next"), mid + slot, GRID_TOP, slot - 30, 23, 600, WHITE_A(182));
+    channel_text(T("On now"), mid, GRID_TOP + 2, slot - 30, 21, 700, WHITE_A(168));
+    channel_text(T("Up next"), mid + slot, GRID_TOP + 2, slot - 30, 21, 700, WHITE_A(168));
   }
+  noir_divider(GRID_EDGE, TV_TOP - 10, width, 0.85f);
   for (int i = G.first; i < G.nview && i < G.first + TV_ROWS; ++i) {
     const Item *it = at(i);
     int focus = i == G.idx && focused_card();
     float y = TV_TOP + (i - G.first) * TV_ROW_H;
-    gfx_rrect(GRID_EDGE, y, width, TV_ROW_H - 8, 16, focus ? acc_a(.24f) : WHITE_A(13));
-    if (focus)
-      gfx_ring(GRID_EDGE, y, width, TV_ROW_H - 8, 16, 3, ACC);
+    noir_pill(GRID_EDGE, y, width, TV_ROW_H - 8, 18, focus, 0);
     char index[16];
     snprintf(index, sizeof index, "%d", i + 1);
-    channel_text(index, GRID_EDGE + 21, y + 30, 64, 22, 550, WHITE_A(focus ? 234 : 145));
+    channel_text(index, GRID_EDGE + 21, y + 30, 64, 22, focus ? 650 : 550, focus ? NOIR_INK_SUB : WHITE_A(155));
     float aspect = 0;
     const char *image = it->logo[0] ? it->logo : it->poster;
     GLuint logo = *image ? img_get(image, 100, 64, &aspect) : 0;
     if (logo && aspect > 0) {
+      float wx = mirrored(GRID_EDGE + 82, 112);
+      if (focus) {
+        gfx_rrect(wx, y + 10, 112, 68, 12, RGBA(12, 16, 26, 215));
+        gfx_ring(wx, y + 10, 112, 68, 12, 1.0f, WHITE_A(34));
+      } else
+        gfx_rrect(wx, y + 10, 112, 68, 12, RGBA(8, 11, 18, 92));
       float w = fminf(100, 64 * aspect), h = w / aspect;
       gfx_image(logo, mirrored(GRID_EDGE + 138 - w / 2, w), y + 44 - h / 2, w, h, 5, WHITE_A(255), 0, 0, 1, 1);
     }
     float nameW = guide ? 328 : width - 255;
     int description = !guide && it->description[0];
     channel_text(*it->name ? it->name : T("Live TV"), GRID_EDGE + 210, y + (description ? 11 : 25),
-                 nameW, 29, focus ? 700 : 600, WHITE_A(247));
+                 nameW, 29, focus ? 700 : 600, focus ? NOIR_INK : WHITE_A(248));
     if (description)
-      channel_text(it->description, GRID_EDGE + 210, y + 50, nameW, 21, 500, WHITE_A(170));
+      channel_text(it->description, GRID_EDGE + 210, y + 50, nameW, 21, 500, focus ? NOIR_INK_SUB : WHITE_A(175));
     if (guide) {
       TvSchedule schedule = tvguide_get(it->id, now);
       programme(&schedule.now, now, mid, y, slot - 46, 1, focus);
       programme(&schedule.next, now, mid + slot, y, slot - 32, 0, focus);
     }
     if (focus && app_hold_progress() > 0)
-      hold_trace_draw(GRID_EDGE, y, width, TV_ROW_H - 8, 16, ease_apply(EASE_IN_OUT, app_hold_progress()));
+      hold_trace_draw(GRID_EDGE, y, width, TV_ROW_H - 8, 18, ease_apply(EASE_IN_OUT, app_hold_progress()));
     hit_add(GRID_EDGE, y, width, TV_ROW_H - 8, cat_focus, NULL, i, 0);
   }
 }
@@ -1064,14 +1078,17 @@ static float mirrored(float x, float w) {
 }
 
 static void button(const char *label, float x, float y, float w, float h, int focus, int blue) {
-  gfx_rrect(x, y, w, h, 14, focus ? WHITE_A(247) : WHITE_A(26));
+  noir_pill(x, y, w, h, h / 2, focus, 0);
   /* Centre the label and the remote hint together, with the dot on the leading edge. */
   int dir = blue ? (app_rtl() ? -1 : 1) : 0;
   float cx = x + w / 2 + dir * 12;
-  float width = text_draw(label, cx, y + h / 2 - 14, 25, 650, focus ? RGB(19, 23, 32) : WHITE_A(225),
+  float width = text_draw(label, cx, y + h / 2 - 14, 25, 650, focus ? NOIR_INK : WHITE_A(232),
                           0, w - 24 - (blue ? 24 : 0), ALIGN_CENTER);
-  if (blue)
-    gfx_circle(cx - dir * (width / 2 + 17), y + h / 2, 7, RGB(68, 145, 255));
+  if (blue) {
+    float dx = cx - dir * (width / 2 + 17), dy = y + h / 2;
+    gfx_circle(dx, dy, 10.5f, RGBA(68, 145, 255, focus ? 62 : 78));
+    gfx_circle(dx, dy, 6.5f, RGB(68, 145, 255));
+  }
 }
 
 static void draw_header(void) {
@@ -1121,6 +1138,7 @@ static void draw_header(void) {
     button(label, x, 127, w, 56, hf && G.header == HEADER_MORE, 0);
     hit_add(x, 127, w, 56, header_focus, header_act, HEADER_MORE, 0);
   }
+  noir_divider(GRID_EDGE, 212, SB_W - GRID_EDGE * 2, catgrid_is_channels() ? 0.50f : 0.75f);
 }
 
 static const char *field_label(int field, const ProviderField *p) {
@@ -1185,13 +1203,11 @@ static void edit_draw(void) {
   float x = mirrored(SB_W - 88 - w, w), edge = rtl ? x + w - inset : x + inset;
   int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float t = G.slide.on ? ease_apply(EASE_FOCUS, timer_x(&G.slide)) : 1;
-  gfx_rect(0, 0, SB_W, SB_H, RGBA(5, 8, 14, (int)(160 * t)));
+  noir_scrim(0.75f * t);
   hit_shield(0, 0, SB_W, SB_H);
   gfx_offset_push((rtl ? -56 : 56) * (1 - t), 0);
   gfx_opacity_push(t);
-  gfx_shadow(x, y + 10, w, h, 30, 32, BLACK_A(155));
-  gfx_rrect_v(x, y, w, h, 30, RGBA(29, 35, 47, 252), RGBA(17, 20, 28, 250));
-  gfx_ring(x, y, w, h, 30, 1.5f, WHITE_A(40));
+  noir_card_frame(&filterGlass, x, y, w, h, 32);
   text_draw(T("Filters"), edge, y + 27, 40, TEXT_DISPLAY, WHITE_A(255), -0.6f, w - inset * 2, align);
   char loaded[16];
   snprintf(loaded, sizeof loaded, "%d", G.items.n);
@@ -1204,6 +1220,7 @@ static void edit_draw(void) {
     scope = channels;
   }
   text_draw(scope, edge, y + 79, 22, 450, WHITE_A(188), 0, w - inset * 2, align);
+  noir_divider(x + inset, y + 112, w - inset * 2, 0.85f);
   int start = G.editScroll, end = start + SHEET_ROWS < n ? start + SHEET_ROWS : n;
   for (int i = start; i < end; i++) {
     const ProviderField *p = rows[i] == FIELD_PROVIDER ? &G.provider[providers[i]] : NULL;
@@ -1212,15 +1229,16 @@ static void edit_draw(void) {
     char scratch[24];
     const char *label = field_label(rows[i], p);
     const char *value = field_value(rows[i], p, scratch, sizeof scratch);
-    uint32_t fg = chosen ? RGB(17, 23, 34) : WHITE_A(235);
-    gfx_rrect(x + inset, fy, w - inset * 2, 57, 12, chosen ? WHITE_A(247) : WHITE_A(12));
-    text_draw(label, rtl ? edge - 17 : edge + 17, fy + 13, 25, 600, fg, 0, 305, align);
+    uint32_t fg = chosen ? NOIR_INK : WHITE_A(240), dim = chosen ? NOIR_INK_SUB : WHITE_A(196);
+    noir_pill(x + inset, fy, w - inset * 2, 57, 16, chosen, 0);
+    text_draw(label, rtl ? edge - 17 : edge + 17, fy + 13, 25, chosen ? 650 : 600, fg, 0, 305, align);
     float tx = rtl ? x + inset + 58 : x + w - inset - 58;
-    text_draw(value, tx, fy + 13, 24, 500, fg, 0, 300, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
-    text_draw(rtl ? "‹" : "›", rtl ? tx - 28 : tx + 28, fy + 10, 29, 600, fg, 0, 0, ALIGN_CENTER);
+    text_draw(value, tx, fy + 13, 24, 500, chosen ? NOIR_INK : WHITE_A(222), 0, 300, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+    text_draw(rtl ? "‹" : "›", rtl ? tx - 28 : tx + 28, fy + 10, 29, 600, dim, 0, 0, ALIGN_CENTER);
     hit_add(x + inset, fy, w - inset * 2, 57, edit_focus, edit_act, i, 1);
   }
   float fy = y + h - 84;
+  noir_divider(x + inset, fy - 16, w - inset * 2, 0.85f);
   float applyX = rtl ? x + inset : x + w - inset - 222;
   float resetX = rtl ? applyX + 236 : applyX - 236;
   button(T("Apply"), applyX, fy, 222, 56, G.editRow == n, 0);

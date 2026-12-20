@@ -10,13 +10,17 @@ static time_t fixture_time(time_t *out) {
 }
 #define time fixture_time
 #include "screens/tonight.c"
+#include "../glass_stubs.h"
 #undef time
 
 Scr SCR = SCR_LIB;
 Screen *app_overlay;
 static cJSON *library, *cache;
-static unsigned scope, library_version;
+static unsigned scope, library_version, metadata_version;
 static int profile, rtl, share_on, share_allowed = 1, guest_count, open_count, play_count, cache_calls;
+static int async_guests, guest_checks;
+static void (*guest_reply)(int, const char *, void *);
+static void *guest_context;
 static MovieGuest eligible_guests[12];
 static char opened[64];
 static double monotonic;
@@ -38,6 +42,7 @@ int prof_current(void) { return profile; }
 int prof_count(void) { return guest_count + 1; }
 int sb_signed_in(void) { return 1; }
 unsigned lib_version(void) { return library_version; }
+unsigned sb_meta_version(void) { return metadata_version; }
 cJSON *lib_all(void) { return library; }
 cJSON *lib_get(const char *id) { return cJSON_GetObjectItemCaseSensitive(library, id); }
 int lib_movie_watched(const cJSON *row) {
@@ -50,6 +55,21 @@ int movie_share(int on) {
     return 0;
   share_on = on;
   return 1;
+}
+void movie_confirm_guests(void (*cb)(int, const char *, void *), void *ud) {
+  guest_checks++;
+  if (async_guests) {
+    assert(!guest_reply);
+    guest_reply = cb;
+    guest_context = ud;
+  } else
+    cb(1, NULL, ud);
+}
+static void confirm_guest_reply(int ok) {
+  assert(guest_reply);
+  void (*cb)(int, const char *, void *) = guest_reply;
+  guest_reply = NULL;
+  cb(ok, ok ? NULL : "fixture unavailable", guest_context);
 }
 int movie_guests(MovieGuest *out, int cap) {
   assert(cap >= guest_count);
@@ -74,10 +94,17 @@ void sb_meta(const char *type, const char *id, void (*cb)(cJSON *, void *), void
 }
 static void answer(int i, const char *meta) {
   assert(requests[i].cb);
-  cJSON *node = cJSON_Parse(meta);
+  cJSON *node = meta ? cJSON_Parse(meta) : NULL;
   requests[i].cb(node, requests[i].context);
   requests[i].cb = NULL;
   cJSON_Delete(node);
+}
+static void cache_meta(const char *id, const char *json) {
+  cJSON *meta = cJSON_Parse(json);
+  assert(meta);
+  cJSON_DeleteItemFromObjectCaseSensitive(cache, id);
+  assert(cJSON_AddItemToObject(cache, id, meta));
+  metadata_version++;
 }
 int sb_runtime_min(const char *s) { return atoi(s); }
 void addon_extra_add(char *extra, size_t cap, const char *name, const char *value) { assert(0); }
@@ -99,10 +126,13 @@ void app_play_from_start(const Item *item) {
 void toast(const char *msg, int ms, const char *key) { assert(0); }
 int form_touch(void) { return 0; }
 int gfx_clip_get(float *x, float *y, float *w, float *h) { return 0; }
+GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit) { return 0; }
+int img_shaped_failed(const char *url, int w, int h, float radius, int fit) { return 0; }
+int ph_picture(GLuint tex, float x, float y, float w, float h, float r, uint32_t tint) { return 0; }
+void ph_surface(float x, float y, float w, float h, float r) {}
 void gfx_xform_point(float *x, float *y) {}
 void gfx_rect(float x, float y, float w, float h, uint32_t ink) {}
 void gfx_rrect(float x, float y, float w, float h, float radius, uint32_t ink) {}
-void gfx_ring(float x, float y, float w, float h, float radius, float thick, uint32_t ink) {}
 void icon_draw(const char *name, float x, float y, float size, uint32_t ink) { last_icon = name; }
 uint32_t acc_a(float a) { return 0; }
 const char *T(const char *s) { return s; }
@@ -136,6 +166,9 @@ static time_t local(int y, int m, int d, int h, int mn, int s) {
 }
 static void reset(const char *json) {
   dismiss();
+  for (int i = 0; i < (int)(sizeof requests / sizeof *requests); i++)
+    if (requests[i].cb)
+      answer(i, NULL);
   cJSON_Delete(library);
   cJSON_Delete(cache);
   library = cJSON_Parse(json);
@@ -146,6 +179,8 @@ static void reset(const char *json) {
   wall = local(2026, 12, 31, 23, 30, 15);
   share_allowed = 1;
   share_on = guest_count = rtl = open_count = play_count = cache_calls = 0;
+  async_guests = guest_checks = 0;
+  assert(!guest_reply);
   monotonic = 1;
 }
 static void press(int k) {
@@ -178,10 +213,12 @@ static void tick_at(double at) {
 #define COLD "\"cold\":{" SAVED("cold") "\"genres\":[\"Comedy\"]}"
 #define LATE "\"future\":{" SAVED("future") "\"runtime\":90,\"released\":\"2027-01-01\"}"
 #define SEEN "\"seen\":{" SAVED("seen") "\"runtime\":90,\"state\":{\"timesWatched\":1}}"
+#define COMPLETED "\"completed\":{" SAVED("completed") "\"nvStatus\":\"completed\",\"runtime\":80}"
+#define DROPPED "\"dropped\":{" SAVED("dropped") "\"nvStatus\":\"dropped\",\"runtime\":70}"
 #define GROUP_MOVIE "\"joint\":{" SAVED("joint") "\"runtime\":100,\"genres\":[\"Action\",\"Science Fiction\"]}"
 
 static void facts_and_cutoff(void) {
-  reset("{" A "," B "," COLD "," LATE "," SEEN "}");
+  reset("{" A "," B "," COLD "," LATE "," SEEN "," COMPLETED "," DROPPED "}");
   TonightMovie a, b, cold, future;
   tonight_read(&a, lib_get("a"), NULL);
   tonight_read(&b, lib_get("b"), NULL);
@@ -196,6 +233,9 @@ static void facts_and_cutoff(void) {
   assert(!tonight_fits(&future, wall, midnight + 7200, 0, NULL, 0));
   assert(tonight_fits(&future, midnight, midnight + 7200, 0, NULL, 0));
   assert(!tonight_saved(lib_get("seen")));
+  assert(!tonight_saved(lib_get("completed")) && !tonight_saved(lib_get("dropped")));
+  assert(tonight_taste_source(lib_get("seen")) && tonight_taste_source(lib_get("completed")));
+  assert(!tonight_taste_source(lib_get("dropped")));
   assert(tonight_genre("sCiEnCe FiCtIoN") == tonight_genre("Sci-Fi"));
   time_t spring = local(2026, 3, 8, 1, 55, 0);
   assert(tonight_first_finish(spring) == local(2026, 3, 8, 3, 0, 0));
@@ -242,6 +282,104 @@ static void remote_and_pointer(void) {
   tap(SB_W - 370, 616);
   press(K_PLAY);
   assert(play_count == 1 && !strcmp(opened, "a") && !app_overlay);
+  assert(!guest_checks);
+}
+
+static void joint_selection(void) {
+  assert(C.group && C.guestAction == GUEST_LIST);
+  confirm_guest_reply(1);
+  assert(C.ng == 1 && C.guestFocus == 10);
+  press(K_OK);
+  press(K_DOWN);
+  press(K_OK);
+  assert(!C.group && C.ns == 1);
+}
+
+static void guest_revalidation(void) {
+  reset("{" A "," GROUP_MOVIE "}");
+  cache_meta("a", "{\"runtime\":89,\"genres\":[\"Comedy\",\"Sci-Fi\"]}");
+  cache_meta("joint", "{\"runtime\":100,\"genres\":[\"Action\",\"Science Fiction\"]}");
+  async_guests = 1;
+  eligible_guests[0] = (MovieGuest){ .id = 10, .name = "Sam", .genres = { "Action" }, .n = 1 };
+  guest_count = 1;
+  tonight_show();
+  tick_at(2);
+  assert(!guest_checks);
+  activate(GROUP);
+  assert(guest_checks == 1);
+  paint();
+  assert(!strstr(rendered, "Sam"));
+  guest_count = 0; /* PIN added since the last cached roster */
+  confirm_guest_reply(1);
+  assert(C.group && !C.ng);
+  press(K_BACK);
+  activate(GROUP);
+  confirm_guest_reply(0);
+  assert(C.group && !C.ng && C.notice == GROUP_UNAVAILABLE);
+  press(K_BACK);
+
+  guest_count = 1;
+  activate(GROUP);
+  joint_selection();
+  activate(PICK);
+  activate(PICK);
+  tick_at(4);
+  assert(guest_checks == 4 && C.ns == 1 && !C.result[0]);
+  confirm_guest_reply(0);
+  assert(!C.result[0] && C.groupBlocked);
+  activate(PICK);
+  assert(guest_checks == 4 && !C.result[0]);
+
+  activate(GROUP);
+  joint_selection();
+  activate(PICK);
+  assert(!C.result[0]);
+  confirm_guest_reply(1);
+  assert(!strcmp(C.result, "joint"));
+  activate(OPEN);
+  assert(!open_count && app_overlay);
+  guest_count = 0;
+  confirm_guest_reply(1);
+  assert(!open_count && !C.result[0] && C.groupBlocked);
+
+  guest_count = 1;
+  activate(GROUP);
+  joint_selection();
+  activate(PICK);
+  confirm_guest_reply(1);
+  press(K_PLAY);
+  assert(!play_count && app_overlay);
+  confirm_guest_reply(0);
+  assert(!play_count && !C.result[0] && C.groupBlocked);
+
+  activate(GROUP);
+  joint_selection();
+  activate(PICK);
+  confirm_guest_reply(1);
+  press(K_PLAY);
+  confirm_guest_reply(1);
+  assert(play_count == 1 && !strcmp(opened, "joint") && !app_overlay);
+
+  tonight_show();
+  activate(GROUP);
+  joint_selection();
+  activate(PICK);
+  confirm_guest_reply(1);
+  activate(OPEN);
+  confirm_guest_reply(1);
+  assert(open_count == 1 && !strcmp(opened, "joint") && !app_overlay);
+
+  tonight_show();
+  activate(GROUP);
+  joint_selection();
+  activate(PICK);
+  confirm_guest_reply(1);
+  activate(OPEN);
+  press(K_BACK);
+  tonight_show();
+  confirm_guest_reply(1);
+  assert(open_count == 1 && app_overlay && !C.result[0]);
+  press(K_BACK);
 }
 
 static void consent_and_scope(void) {
@@ -312,11 +450,90 @@ static void empty_and_async(void) {
   press(K_BACK);
 }
 
+static void late_metadata(void) {
+  reset("{\"late\":{" SAVED("late") "\"year\":2020}}");
+  tonight_show();
+  C.genre = 5; /* Comedy */
+  tick_at(1.1);
+  assert(cache_calls == 1 && !strcmp(requests[0].id, "late"));
+  /* The disk reply ends the callback. The complete network reply only updates the cache. */
+  const char *disk = "{\"id\":\"late\",\"year\":2020}";
+  cache_meta("late", disk);
+  answer(0, disk);
+  tick_at(1.2);
+  pick();
+  assert(C.notice == NO_MATCH && !C.result[0]);
+  cache_meta("late", "{\"id\":\"late\",\"runtime\":55,\"genres\":[\"Comedy\"]}");
+  pick(); /* Input can arrive before the next tick. */
+  assert(!strcmp(C.result, "late"));
+  cache_meta("late", "{\"id\":\"late\",\"runtime\":60,\"genres\":[\"Comedy\"]}");
+  tick_at(1.3);
+  assert(C.movies[0].minutes == 60);
+  press(K_BACK);
+}
+
+static void rotate_lookups(void) {
+  reset("{}");
+  for (int i = 0; i <= LOOKUPS; i++) {
+    char id[64];
+    snprintf(id, sizeof id, "movie%d", i);
+    cJSON *row = cJSON_Parse("{\"type\":\"movie\",\"name\":\"Movie\",\"removed\":false}");
+    assert(row && cJSON_AddStringToObject(row, "_id", id) && cJSON_AddItemToObject(library, id, row));
+  }
+  tonight_show();
+  for (int i = 0; i < LOOKUPS; i++) {
+    tick_at(1.1 + i * 0.1);
+    assert(cache_calls == i + 1);
+    answer(0, NULL);
+  }
+  tick_at(3.0);
+  assert(cache_calls == LOOKUPS);
+  press(K_BACK);
+  tonight_show();
+  tick_at(3.1);
+  assert(!strcmp(requests[0].id, "movie12"));
+  answer(0, "{\"id\":\"movie12\",\"runtime\":90}");
+  pick();
+  assert(!strcmp(C.result, "movie12"));
+  tick_at(3.2);
+  assert(!strcmp(requests[0].id, "movie0"));
+  answer(0, NULL);
+  press(K_BACK);
+  scope++;
+  tonight_show();
+  tick_at(3.3);
+  assert(!strcmp(requests[0].id, "movie0"));
+  answer(0, NULL);
+  press(K_BACK);
+}
+
+static void watched_only(void) {
+  reset("{" SEEN ",\"history\":{\"_id\":\"history\",\"name\":\"History\",\"type\":\"movie\",\"removed\":true,"
+        "\"temp\":true,\"state\":{\"timesWatched\":1}}}");
+  assert(!tonight_taste_source(lib_get("history")));
+  tonight_show();
+  assert(C.n == 0 && !sb_meta_cached("movie", "seen"));
+  tick_at(1.1);
+  assert(cache_calls == 1 && !strcmp(requests[0].id, "seen"));
+  const char *meta = "{\"id\":\"seen\",\"genres\":[\"Drama\"]}";
+  cache_meta("seen", meta);
+  answer(0, meta);
+  assert(tonight_genres(sb_meta_cached("movie", "seen")) == tonight_genre("Drama"));
+  tick_at(1.2);
+  pick();
+  assert(cache_calls == 1 && C.notice == NO_MATCH && !C.result[0]);
+  press(K_BACK);
+}
+
 int main(void) {
   facts_and_cutoff();
   remote_and_pointer();
   consent_and_scope();
+  guest_revalidation();
   empty_and_async();
+  late_metadata();
+  rotate_lookups();
+  watched_only();
   cJSON_Delete(library);
   cJSON_Delete(cache);
   puts("tonight tests passed");

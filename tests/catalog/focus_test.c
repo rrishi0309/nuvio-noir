@@ -84,6 +84,7 @@ void player_choose_best(const char *t, const char *id, const char *vid) {
   assert(!strcmp(t, "tv") && !strcmp(id, "ch1") && !strcmp(vid, id));
   tuned++;
 }
+static int opened;
 static void live_shelf(void) {
   Board *b = &boards[B_LIVE];
   b->n = 1;
@@ -108,6 +109,28 @@ static void live_shelf(void) {
   on_page(l, 1, tok(b, 0));
   assert(r->items.n == 22 && !strcmp(r->items.items[20].id, "ch20"));
   assert(r->col == 1 && r->skipAt == 23 && r->more);
+  strcpy(r->title, "Formula 1");
+  BoardChoice jump;
+  b->rowScope = scope;
+  b->built = 1;
+  assert(!board_live_shortcuts(&jump, 1));
+  SCR = SCR_DISC;
+  discBoard = B_LIVE;
+  assert(board_live_shortcuts(&jump, 1) == 1 && !strcmp(jump.title, r->title));
+  board_live_open(jump.key);
+  assert(opened == 1);
+  r->hidden = 1;
+  assert(!board_live_shortcuts(&jump, 1));
+  r->resolved = 0;
+  assert(board_live_shortcuts(&jump, 1) == 1); /* a later, unfetched sports row */
+  r->hidden = 0;
+  b->gen++;
+  board_live_open(jump.key);
+  assert(opened == 1);
+  b->rowScope++;
+  assert(!board_live_shortcuts(&jump, 1));
+  discBoard = 1;
+  SCR = SCR_HOME;
   row_clear(r);
 }
 int main(void) {
@@ -204,7 +227,10 @@ int sb_pinned_defs(CatalogDef *out, int max) {
 void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) { assert(0); }
 
 /* The board also hosts other tabs. No requests to them should be made. */
-void app_go(Scr s, const void *p, int clear) { assert(0); }
+void app_go(Scr s, const void *p, int clear) {
+  assert(s == SCR_CAT && !clear && !strcmp(((const CatParams *)p)->title, "Formula 1"));
+  opened++;
+}
 void app_open_item(const Item *it) { assert(0); }
 void board_live_options(void) { assert(0); }
 int app_anime_on(void) { return 0; }

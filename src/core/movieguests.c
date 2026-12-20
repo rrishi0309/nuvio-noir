@@ -101,9 +101,16 @@ int movie_share(int on) {
   return saved;
 }
 
+void movie_confirm_guests(void (*cb)(int ok, const char *err, void *ud), void *ud) {
+  if (acct_is_nuvio())
+    nv_confirm_guest_profiles(cb, ud);
+  else
+    cb(1, NULL, ud);
+}
+
 int movie_guests(MovieGuest *out, int cap) {
   const cJSON *self = current();
-  if (!out || cap <= 0 || !eligible(self))
+  if (!out || cap <= 0 || !eligible(self) || (acct_is_nuvio() && !nv_guest_profiles_fresh()))
     return 0;
   const cJSON *row;
   int count = 0;

@@ -6,9 +6,11 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
 #include "ui/img.h"
+#include "screens/art.h"
 #include "screens/sheet.h"
 #include <stdio.h>
 #include <string.h>
@@ -860,8 +862,9 @@ static void sim_focus(int i, int b) {
 }
 static void draw(void) {
   int rtl = app_rtl();
-  text_draw(G.title, rtl ? SB_W - 48 : 48, 120, 44, 800, WHITE_A(255), -0.8f, SB_W - 96,
+  text_draw(G.title, rtl ? SB_W - 48 : 48, 120, 44, TEXT_DISPLAY, WHITE_A(255), -0.9f, SB_W - 96,
             rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  noir_divider(48, 206, SB_W - 96, 0.72f);
   float top = 120 + 104;
   gfx_clip_push(34, top, SB_W - 34, SB_H - top);
   float fa = G.fade.on ? 1 - powf(1 - timer_x(&G.fade), 2) : 1;
@@ -878,13 +881,15 @@ static void draw(void) {
       gfx_rrect(x0, 52, W, 3, 1.5f, WHITE_A(22));
       float l = sx < x0 ? x0 : sx, r = sx + sw > x0 + W ? x0 + W : sx + sw;
       if (r - l > 1)
-        gfx_rrect(l, 52, r - l, 3, 1.5f, ACC);
+        gfx_rrect(l, 52, r - l, 3, 1.5f, ACC2);
       gfx_opacity_pop();
     }
   } /* the stroke enters and leaves at the line's ends */
-  if (G.empty && !G.loading)
-    text_draw(T("Nothing found."), rtl ? SB_W - 48 - 40 : 48 + 40, 40, 27, 400, WHITE_A(191), 0, 0,
-              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  if (G.empty && !G.loading) {
+    empty_art(SB_ART_EMPTY_RESULTS, SB_W / 2, 98, 352);
+    text_draw_wrapped(T("Nothing found."), SB_W / 2, 390, 1240, 3, 32, TEXT_DISPLAY, WHITE_A(230), 0, ALIGN_CENTER,
+                      43);
+  }
   /* the cards; the focused one last, over its neighbours as it grows */
   int fi = !topNav.active && G.idx < G.items.n ? G.idx : -1;
   float hp = app_hold_progress();

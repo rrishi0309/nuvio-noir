@@ -263,6 +263,32 @@ int catalog_has_order(const CatalogMetrics *m, CatalogOrder order) {
   return metric(m, order) >= 0;
 }
 
+/* Keep numbered channels and sequels together. Compare digit runs by length
+   first so even a long provider identifier cannot overflow a machine integer. */
+static int compare_names(const char *a, const char *b) {
+  while (*a && *b) {
+    if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+      while (*a == '0')
+        a++;
+      while (*b == '0')
+        b++;
+      size_t na = strspn(a, "0123456789"), nb = strspn(b, "0123456789");
+      if (na != nb)
+        return na < nb ? -1 : 1;
+      int d = memcmp(a, b, na);
+      if (d)
+        return d;
+      a += na;
+      b += nb;
+    } else {
+      int d = tolower((unsigned char)*a++) - tolower((unsigned char)*b++);
+      if (d)
+        return d;
+    }
+  }
+  return (unsigned char)*a - (unsigned char)*b;
+}
+
 int catalog_index(const Item *items, int n, int *out, CatalogOrder order, CatalogOrder score, int floorScore,
                   int includeUnrated) {
   int count = 0;
@@ -278,7 +304,7 @@ int catalog_index(const Item *items, int n, int *out, CatalogOrder order, Catalo
       while (lo < hi) {
         int mid = (lo + hi) / 2;
         const char *name = items[out[mid]].name;
-        if (!*name || strcasecmp(name, items[i].name) > 0)
+        if (!*name || compare_names(name, items[i].name) > 0)
           hi = mid;
         else
           lo = mid + 1;

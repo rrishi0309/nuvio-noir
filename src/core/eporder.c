@@ -4,6 +4,7 @@
 #include "core/store.h"
 #include "core/tmdb.h"
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 static int valid_key(const char *key) {
@@ -184,9 +185,15 @@ int eporder_next(const char *series, const cJSON *videos, const char *current, c
   if (!series || !current || !*current || !next)
     return 0;
   int pending;
-  EpisodeOrder order = eporder_resolve(series, videos, eporder_saved(series), &pending);
-  int found = 0;
-  for (int i = 0; i < order.count; i++) {
+  const char *key = eporder_saved(series);
+  EpisodeOrder order = eporder_resolve(series, videos, key, &pending);
+  if (pending) {
+    *next = NULL; /* A late DVD order can disagree with the conventional successor. */
+    fprintf(stderr, "[episodes] order=group next=pending\n");
+    return 1;
+  }
+  int found = 0, limit = order.count;
+  for (int i = 0; i < limit; i++) {
     const cJSON *video = order.videos[i];
     const char *id = js_str(video, "id", "");
     if (found && i < order.regular && *id && strcmp(id, current)) {
@@ -196,8 +203,14 @@ int eporder_next(const char *series, const cJSON *videos, const char *current, c
     if (!strcmp(id, current)) {
       *next = NULL;
       found = 1;
+      /* The detail page puts unmatched episodes on a separate rail. Do
+         not jump back into an earlier season at the end of a partial group. */
+      limit = i < order.matched ? order.matched : order.regular;
     }
   }
+  if (*key)
+    fprintf(stderr, "[episodes] order=%s matched=%d regular=%d next=%s\n", *key == 'g' ? "group" : "air",
+            order.matched, order.regular, !found ? "original" : *next ? "selected" : "end");
   free(order.videos);
   return found;
 }

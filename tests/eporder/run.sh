@@ -13,8 +13,14 @@ if [ -n "${SAN:-}" ]; then
 elif [ -n "${SB_ASAN:-}" ]; then
   set -- "-fsanitize=address,undefined"
 fi
+# The macOS SDL compatibility library can open a modal error in its loader
+# before main under ASan. Match tests/stprof for the SDL-linked store test.
+store_san=${1:-}
+if [[ $(uname -s) == Darwin && -n "${SB_ASAN:-}" && -z "${SAN:-}" ]]; then
+  store_san=-fsanitize=undefined
+fi
 "${CC:-cc}" -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -O1 -g \
-  "$@" -pthread -Isrc -Ithird_party/cjson \
+  ${store_san:+"$store_san"} -pthread -Isrc -Ithird_party/cjson \
   $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" \
   tests/eporder/eporder_test.c src/core/eporder.c src/core/reltime.c \
   src/core/stprof.c src/core/store.c third_party/cjson/cJSON.c \

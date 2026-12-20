@@ -3,12 +3,13 @@
 #include <assert.h>
 
 static unsigned scope = 7;
-static int in_party, autoplay = 1, enabled = 1;
+static int in_party, away, autoplay = 1, enabled = 1;
 static cJSON *series, *anime, *meta;
 static int order_reads;
 
 unsigned store_scope_serial(void) { return scope; }
 int partyapp_active(void) { return in_party; }
+int app_away(void) { return away; }
 const char *store_get(const char *key, const char *def) {
   if (!strcmp(key, "bingeWatch"))
     return autoplay ? "true" : "false";
@@ -49,6 +50,27 @@ int main(void) {
   strcpy(P.vid, "series:1:e1");
   assert(mix_current()->title == 0);
   assert(mix_owns_progress());
+  assert(mix_start_pending()); /* Best is still choosing a source. */
+  P.resolving = 1; /* Best has handed off to P2P or YouTube. */
+  away = 1;
+  assert(mix_start_pending() && mix_blocks_start());
+  P.started = 1;
+  P.resolving = 0;
+  P.dts.deferUntil = 4;
+  assert(mix_start_pending());
+  P.dts.deferUntil = 0;
+  P.autoNextAt = 5;
+  assert(mix_start_pending());
+  P.autoNextAt = 0;
+  assert(!mix_start_pending()); /* Active playback still takes the normal pause and save path. */
+  mix.queue.count = 0;
+  P.started = 0;
+  P.resolving = 1;
+  assert(!mix_start_pending() && !mix_blocks_start()); /* Ordinary playback keeps its lifecycle behavior. */
+  mix.queue.count = 3;
+  P.resolving = 0;
+  away = 0;
+  assert(!mix_blocks_start());
   P.meta = cJSON_Parse("{\"name\":\"First Show\",\"videos\":[{\"id\":\"series:1:e1\",\"season\":1,\"episode\":1},"
                        "{\"id\":\"series:1:e2\",\"season\":1,\"episode\":2}]}");
   assert(P.meta);
@@ -64,6 +86,7 @@ int main(void) {
   in_party = 0;
   scope++;
   assert(!mix_owns_progress());
+  assert(mix_blocks_start());
   assert(!mix_upcoming(NULL, 0));
   mix.scope = scope;
   mix.queue.count = 1;

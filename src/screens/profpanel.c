@@ -15,6 +15,7 @@
 #include "core/update.h"
 #include "core/stremio.h"
 #include "ui/gfx.h"
+#include "ui/glass.h"
 #include "ui/text.h"
 #include "ui/icon.h"
 #include <math.h>
@@ -31,9 +32,7 @@
 #define PIC_X 68.0f /* the bar's picture: the column of pictures and icons */
 #define PIC_D 48.0f
 #define TXT_X 140.0f
-#define CARD_C RGBA(0x31, 0x31, 0x34, 248)
-#define PILL_ON RGB(0xe5, 0xe5, 0xe5)
-#define INK_ON RGB(0x14, 0x14, 0x14)
+#define INK_ON NOIR_INK
 
 enum { R_SET, R_LOGS, R_EXIT };
 static struct {
@@ -235,8 +234,7 @@ static void draw(void) {
     hit_act(0, 0, SB_W, SB_H, h_out, 0, 0);
   gfx_offset_push(nx, ny);
   gfx_opacity_push(a < 0.25f ? a / 0.25f : 1);
-  gfx_shadow(cx, CARD_Y + 18, cw, ch, CARD_R, 48, BLACK_A((int)(120 * e)));
-  gfx_rrect(cx, CARD_Y, cw, ch, CARD_R, CARD_C);
+  noir_card_frame(NULL, cx, CARD_Y, cw, ch, CARD_R);
   gfx_opacity_pop();
   gfx_clip_push(cx, CARD_Y, cw, ch);
   /* the focus: one light pill, gliding from row to row */
@@ -265,7 +263,14 @@ static void draw(void) {
   }
   float ca = e < 0.35f ? 0 : (e - 0.35f) / 0.65f; /* the rows come in once the card has mostly opened */
   gfx_opacity_push(ca);
-  gfx_rrect(mx(CARD_X + PAD, W - 2 * PAD), PP.pillY.v, W - 2 * PAD, PP.pillH.v, 16, PILL_ON);
+  if (np < n)
+    noir_divider(mx(CARD_X + PAD + 14, W - 2 * PAD - 28), rows[np] - 1, W - 2 * PAD - 28, 0.75f);
+  {
+    float px = mx(CARD_X + PAD, W - 2 * PAD), pw = W - 2 * PAD;
+    gfx_shadow(px, PP.pillY.v + 6, pw, PP.pillH.v, 16, 22, BLACK_A(112));
+    gfx_rrect_v(px, PP.pillY.v, pw, PP.pillH.v, 16, NOIR_PEARL_TOP, NOIR_PEARL_BOT);
+    gfx_ring(px, PP.pillY.v, pw, PP.pillH.v, 16, 1.5f, WHITE_A(250));
+  }
   gfx_opacity_pop();
   /* the picture of the profile in use never fades: it is the bar's, now the card's first row */
   if (!nuv) {

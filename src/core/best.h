@@ -144,7 +144,7 @@ typedef struct {
   int res;
   unsigned qmask;
   int stype;
-  int edition; /* 0 automatic, -1 no preference, otherwise one EDITION_* bit */
+  int edition; /* zero by default, otherwise one explicitly chosen EDITION_* bit */
   BestGroups groups;
 } BestOrder;
 unsigned best_edition_mask(const BestOrder *o);

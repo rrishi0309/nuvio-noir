@@ -73,7 +73,7 @@ static struct {
   NetCb cb;
   void *ud;
   int timeout, bg, cancelled;
-} wire[128];
+} wire[192];
 
 double app_now(void) { return now; }
 const char *nv_user_key(void) { return "fixture"; }
@@ -778,7 +778,9 @@ static void filters_and_health(void) {
   finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/early\",\"title\":\"720p\"}]}");
   assert(S.n == 1 && S.kind[0] == R_BEST);
   finish(issued - 1, 200, files);
-  assert(S.kind[0] == R_BEST && S.idx > 0 && strstr(S.items[S.idx]->url, "/early"));
+  /* No navigation yet. An early slow source must not pull the viewer down
+     the sorted results when the final recommendation arrives. */
+  assert(S.kind[0] == R_BEST && S.idx == 0 && !strstr(S.items[0]->url, "/early"));
   streams_close(1);
   unsigned before = issued;
   streams_addon_health();
@@ -802,10 +804,38 @@ static void filters_and_health(void) {
   streams_scope_moved();
 }
 
+static void late_movie_sources(void) {
+  cJSON *addon;
+  cJSON_ArrayForEach(addon, fixtureAddons)
+    cJSON_AddItemToArray(cJSON_GetObjectItem(cJSON_GetObjectItem(addon, "manifest"), "types"), cJSON_CreateString("movie"));
+  const char *early = "{\"streams\":[{\"url\":\"https://fixture.invalid/early\",\"title\":\"1080p WEB-DL 4 GB English\"}]}";
+  const char *late = "{\"streams\":[{\"url\":\"https://fixture.invalid/late\",\"title\":\"4K WEB-DL 16 GB English DV DD+ Atmos\"}]}";
+  measuredMbps = 200;
+  wanted = (BestLangs){ .pri = "eng" };
+  for (int manual = 0; manual < 2; manual++) {
+    const char *id = manual ? "filmB" : "filmA";
+    unsigned first = issued + 1;
+    streams_show("movie", id, id, "Film", "");
+    assert(issued == first + 1);
+    finish(first, 200, early);
+    assert(S.n == 1 && S.idx == 0 && S.kind[0] == R_BEST && S.loading);
+    if (manual)
+      item_focus(0, S.rev);
+    now += 2.75;
+    finish(first + 1, 200, late);
+    layout();
+    assert(!S.loading && S.n == 2 && S.kind[0] == R_BEST && S.rows[0].atmos);
+    assert(strstr(S.items[S.idx]->url, manual ? "/early" : "/late"));
+    streams_close(1);
+  }
+  wanted = (BestLangs){0};
+  measuredMbps = 0;
+}
 static void late_focus(void) {
   streams_show("series", "test", "test:1:11", "Title", "Episode 11");
   finish(issued, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/shared\",\"title\":\"720p\"}]}");
   assert(S.n == 1 && !strcmp(S.items[S.idx]->addon, "Late"));
+  item_focus(0, S.rev); /* Explicit pointer focus follows the file, even on row zero. */
   finish(issued - 1, 200, "{\"streams\":[{\"url\":\"https://fixture.invalid/shared\",\"title\":\"720p [RD+]\"}]}");
   assert(S.n == 2 && !strcmp(S.items[S.idx]->addon, "Late") && (S.options & Q_CACHED));
   streams_close(1);
@@ -1027,6 +1057,42 @@ static void clipped_playback_atmos(void) {
   for (int i = 0; i < S.n; i++)
     assert(S.groups[1].iord[i] == i && S.items[i] == &S.groups[1].items[i]);
   streams_close(1);
+  /* A preferred group beyond the 39-row share is still retained. The pin
+     should match Best without displacing a row from the original order. */
+  originalOrder = 1;
+  first = issued + 1;
+  streams_show("series", "test", "test:1:36", "Title", "");
+  reply = cJSON_CreateObject();
+  rows = cJSON_AddArrayToObject(reply, "streams");
+  for (int i = 0; i < 40; i++) {
+    cJSON *row = cJSON_CreateObject();
+    char url[96];
+    snprintf(url, sizeof url, "https://fixture.invalid/group-%d.mkv", i);
+    cJSON_AddStringToObject(row, "url", url);
+    cJSON_AddStringToObject(row, "title", i == 39 ? "Show.S01E36.1080p.WEB-DL.x265-PlayWEB"
+                                                  : "Show.S01E36.1080p.WEB-DL.x265-FLUX");
+    cJSON_AddItemToArray(rows, row);
+  }
+  body = cJSON_PrintUnformatted(reply);
+  finish(first, 200, body);
+  for (unsigned request = first + 1; request <= issued; request++)
+    finish(request, 200, "{\"streams\":[]}");
+  free(body);
+  cJSON_Delete(reply);
+  assert(S.groups[1].n == 39 && S.kind[0] == R_BEST && strstr(S.items[0]->url, "/group-0."));
+  group_editor_open();
+  assert(S.groupN == 2 && !strcmp(S.groupRows[1], "playweb"));
+  group_act(1, S.rev);
+  assert(S.kind[0] == R_BEST && strstr(S.items[0]->url, "/group-39."));
+  key(K_BACK);
+  streams_close(1);
+  streams_in_video("series", "test", "test:1:36", "Title", "", &current, unexpected_switch);
+  assert(S.kind[1] == R_BEST && strstr(S.items[1]->url, "/group-39."));
+  for (int i = 0; i < 39; i++)
+    assert(S.groups[1].iord[i] == i);
+  streams_close(1);
+  store_set(BEST_GROUP_KEY, "");
+  originalOrder = 0;
   while (cJSON_GetArraySize(fixtureAddons) > 2)
     cJSON_DeleteItemFromArray(fixtureAddons, 2);
 }
@@ -1187,6 +1253,7 @@ int main(void) {
   channel_links();
   picker_release_groups(0);
   picker_release_groups(1);
+  late_movie_sources();
   assert(!streamLookups && !streamRequests);
   cJSON_Delete(fixtureAddons);
   puts("Stream joins, reuse, scope cancellation, filters, order, provider retries and addon health passed");
