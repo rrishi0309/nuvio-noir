@@ -120,6 +120,26 @@ SCENES = {  # remote input, screenshot frame
     "sources": ("190:down,210:right,230:right,250:ok", 320),
     "subtitles": ("190:down,210:right,230:right,250:right,270:ok", 330),
     "audio": ("190:down,210:right,230:right,250:right,270:right,290:ok", 345),
+    "live-reconnect": ("", 262),
+    "live-reconnect-rtl": ("", 262),
+    "live-held": ("262:play", 330),
+    "live-held-rtl": ("262:play", 330),
+    "live-failed": ("", 2700),
+    "live-failed-rtl": ("", 2700),
+}
+# The player over a picture: film-<what>-<snow, credits or busy>[-rtl]. Input, frame, first second played, settings.
+FILM = {
+    "next": ("", 420, 2588, {}),
+    "skip": ("", 330, 10, {}),
+    "skip-auto": ("", 330, 10, dict(autoSkipIntro="true")),
+    "controls": ("300:down", 345, 700, {}),
+    "lines": ("", 330, 700, {}),
+    "paused": ("300:play", 380, 700, {}),
+    "seek": ("300:right", 345, 700, {}),
+    "audio": ("250:down,262:right,274:right,286:right,298:right,310:right,322:right,340:ok", 400, 700, {}),
+    "subtitles": ("250:down,262:right,274:right,286:right,298:right,310:right,328:ok", 390, 700, {}),
+    "sub-fails": ("250:down,262:right,274:right,286:right,298:right,310:right,328:ok,360:down,375:right,390:down,405:ok", 450, 700, {}),
+    "reconnect": ("", 362, 0, {}),
 }
 LIVE_TAB = "150:up,175:right,195:right,215:right,235:right,255:down"
 SPORT = LIVE_TAB + ",275:ok"
@@ -324,10 +344,45 @@ def resume_state(scene, state, env, server):
     state["uiLang"] = "ar" if scene.endswith("-rtl") else "de" if scene.endswith("-de") else "en"
 
 
+def film(kind):
+    """A frame to stand behind the player: bright snow, a dark end card or a busy scene."""
+    rng = np.random.default_rng(80)
+    w, h = 1920, 1080
+    y, x = np.mgrid[0:h, 0:w] / np.array([h, w]).reshape(2, 1, 1)
+    if kind == "snow":
+        img = np.array([214, 228, 244]) + np.array([34, 24, 11]) * y[..., None] ** .6
+        for i in range(4):
+            ridge = .34 + .13 * i + .05 * np.sin(x[0] * (5 + 2 * i) + i)
+            mask = y > ridge
+            img[mask] = np.array([236, 242, 250]) + (3 * i - 4) + 10 * np.sin(x * 40 + y * 90)[mask][:, None]
+    elif kind == "credits":
+        img = np.zeros((h, w, 3)) + 5
+    else:
+        img = np.array([120, 96, 70]) + 50 * np.sin(x * 9 + 2 * np.sin(y * 7))[..., None]
+        for _ in range(420):
+            cx, cy, r = rng.random() * w, rng.random() * h, rng.integers(12, 70)
+            x0, x1, y0, y1 = int(max(cx - r, 0)), int(cx + r), int(max(cy - r, 0)), int(cy + r)
+            img[y0:y1, x0:x1] = img[y0:y1, x0:x1] * .25 + rng.integers(20, 255, 3) * .75
+    img += rng.normal(0, 3, (h, w))[..., None]
+    out = Image.fromarray(img.clip(0, 255).astype("uint8"))
+    if kind == "credits":
+        draw = ImageDraw.Draw(out)
+        font = ImageFont.truetype(str(ROOT / "assets/fonts/OnestVariable.ttf"), 34)
+        for i in range(14):
+            draw.text((w / 2 - 24, 60 + i * 74), "Camera assistant", fill=(196, 196, 196), font=font, anchor="ra")
+            draw.text((w / 2 + 24, 60 + i * 74), TITLES[i % 10], fill="white", font=font)
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
 def serve():
     pictures = {f"/{kind}{i}.jpg": scenery(i, kind == "p") for i in range(len(TITLES)) for kind in ("p", "b")}
     pictures.update({f"/tv{kind}-{c[0]}.png": channel_art(i, c[1], kind == "p") for i, c in enumerate(CHANNELS + PLAIN)
                      for kind in ("p", "")})
+    films = {f"/{kind}.jpg": kind for kind in ("snow", "credits", "busy")}
+    srt = "\n".join(f"{i+1}\n{i//720:02}:{i//12%60:02}:{i*5%60:02},000 --> {i//720:02}:{i//12%60:02}:{i*5%60+4:02},900\n"
+                    "We follow the signal.\nIt has to come from somewhere.\n" for i in range(700)).encode()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -362,8 +417,10 @@ def serve():
                 if self.command == "GET":
                     self.wfile.write(data)
                 return
-            data = pictures.get(path)
-            typ = "image/png" if path.endswith(".png") else "image/jpeg"
+            if path in films and path not in pictures:
+                pictures[path] = film(films[path])
+            data = srt if path == "/lines.srt" else pictures.get(path)
+            typ = "application/x-subrip" if path == "/lines.srt" else "image/png" if path.endswith(".png") else "image/jpeg"
             if not data:
                 typ = "application/json"
                 if path.startswith("/empty-results/discover/"):
@@ -414,7 +471,7 @@ def serve():
                 elif "/meta/series/" in path and unquote(path).split("/")[-1][:-5] in self.server.metas:
                     result = {"meta": self.server.metas[unquote(path).split("/")[-1][:-5]]}
                 elif "/meta/series/" in path:
-                    series = next((s for s in shows if s["id"] in path), shows[0])
+                    series = next((s for s in [*shows, film_show] if s["id"] in path), shows[0])
                     result = {"meta": series}
                 elif "/meta/" in path and "noart" in path:
                     result = {"meta": dict(movies[0], id="noart", poster="", background="")}
@@ -457,6 +514,9 @@ def serve():
         for e, (day, title) in enumerate([(2, "Crossing"), (9, "The Visitors"),
                                           (16, "Signal Fire"), (23, "Long Way Home")], 1)])
         for i, m in enumerate(movies[:3])]
+    film_show = dict(shows[0], id="filmshow", videos=[
+        dict(v, id=f"filmshow:2:{e}", overview="The crew finds the first beacon. Someone has been here before them.",
+             thumbnail=f"{url}/b{e}.jpg", released="2026-01-01") for e, v in enumerate(shows[0]["videos"], 1)])
     server.library = {s["id"]: dict(s, _id=s["id"], removed=False, temp=False, state={}) for s in shows}
     server.saved_movies = {m["id"]: dict(m, _id=m["id"], removed=False, temp=False, state={}, runtime="85 min")
                            for m in movies[3:]}
@@ -516,9 +576,10 @@ def main():
     policy = ('(version 1)(allow default)(deny network-outbound)'
               f'(allow network-outbound (remote ip "localhost:{server.server_port}"))')
     for scene in args.scenes or SCENES:
+        film_what, still = scene.removesuffix("-rtl").removeprefix("film-").rsplit("-", 1) if scene.startswith("film-") else ("", "")
         choices = {**LIVE_WORDS, **SCENES}
-        keys, frame = SEEK_SCENE if scene == "seek-preview" else choices.get(scene) or choices[scene.rsplit("-", 1)[0]]
-        if scene.endswith("-rtl") and scene not in choices:
+        keys, frame = SEEK_SCENE if scene == "seek-preview" else FILM[film_what][:2] if still else choices.get(scene) or choices[scene.rsplit("-", 1)[0]]
+        if scene.endswith("-rtl") and scene not in choices and not still:
             keys = keys.replace("right", "<").replace("left", "right").replace("<", "left")
         server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click", "streams-click-rtl")
         server.stream_calls.clear()
@@ -593,7 +654,8 @@ def main():
                 env["SB_OPEN"] = "stremio:///detail/movie/sky0"
             if scene.startswith("sources") or scene in ("player", "audio", "subtitles", "seek-preview"):
                 env.update(SB_PLAY_ID="sky0", SB_PLAY_FROM="North")
-            if scene.startswith("live"):
+            live_drop = scene.startswith(("live-reconnect", "live-held", "live-failed"))
+            if scene.startswith("live") and not live_drop:
                 live = json.loads(json.dumps(server.live))
                 kind = scene.split("-")[2] if scene.startswith("live-sport-") else ""
                 if kind in ("many", "failed", "loading", "none"):
@@ -615,6 +677,26 @@ def main():
                                                  end=int(minutes_on(m + 120).timestamp()), at=int(minutes_on(m - 5).timestamp()))
                                             for m, c, n, t in sorted(zip(ahead, ("apex", "arena1"), ("Apex F1", "Arena Sport 1"),
                                                                         ("F1: Australian Grand Prix, Qualifying", "Basketball: Lakeside v Union")))]
+            if still:
+                url = f"http://127.0.0.1:{server.server_port}"
+                for addon in state["addons"]:
+                    addon["manifest"]["types"] += ["series", "tv"]
+                state.update(FILM[film_what][3])
+                env.update(SB_PLAY_TYPE="series", SB_PLAY_ID="filmshow", SB_PLAY_VID="filmshow:2:1", SB_PLAY_FROM="North",
+                           SB_VID_DUR="2600", SB_VID_START=str(FILM[film_what][2]), SB_PLAY_SKIPS="intro:5-60",
+                           SB_VID_STILL=f"{url}/{still}.jpg", SB_PLAY_SUBS=f"{url}/lines.srt,{url}/missing.srt")
+                del env["SB_VID_SUBS"]
+                if film_what == "reconnect":
+                    env.update(SB_PLAY_TYPE="tv", SB_PLAY_ID="sky7", SB_PLAY_VID="sky7", SB_VID_DUR="0", SB_VID_DROP="3:error")
+                if scene.endswith("-rtl"):
+                    state["uiLang"] = "ar"
+            if live_drop:
+                for addon in state["addons"]:
+                    addon["manifest"]["types"].append("tv")
+                env.update(SB_PLAY_TYPE="tv", SB_PLAY_ID="sky7", SB_PLAY_FROM="North", SB_VID_DUR="0", SB_VID_START="0",
+                           SB_VID_DROP="0.4:error")
+                if scene.endswith("-rtl"):
+                    state["uiLang"] = "ar"
             server.clip = None
             if scene == "seek-preview":
                 if not (args.build / "desktop/libseekpreview.dylib").is_file():

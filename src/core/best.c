@@ -3366,6 +3366,12 @@ void best_skip(const char *url) {
   if (url && *url)
     skipped[nSkipped++ % 24] = url_hash(url);
 }
+void best_unskip(const char *url) {
+  unsigned long long h = url_hash(url);
+  for (int i = 0; i < 24; i++)
+    if (skipped[i] == h)
+      skipped[i] = 0;
+}
 int best_was_skipped(const Stream *s) {
   unsigned long long h = url_hash(s->url);
   for (int i = 0; i < nSkipped && i < 24; i++)

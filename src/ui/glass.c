@@ -164,7 +164,7 @@ void lglass_light(float at) {
 void lglass_shell(float x, float y, float w, float h, float r, uint32_t body, float k) {
   if (k <= 0.004f)
     return;
-  gfx_shadow(x, y + h * 0.18f, w, h, r, fminf(h * 0.65f, 44), BLACK_A((int)(84 * fminf(k, 1))));
+  gfx_shadow(x, y + fminf(h * 0.18f, 26), w, h, r, fminf(h * 0.65f, 44), BLACK_A((int)(84 * fminf(k, 1))));
   if (body >> 24)
     gfx_rrect(x, y, w, h, r, col_alpha(body, fminf(k, 1)));
   gfx_rrect(x, y, w, h, r, acc_a(0.075f * fminf(k, 1.4f)));

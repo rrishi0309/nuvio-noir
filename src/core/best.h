@@ -280,6 +280,7 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
 void best_choose_cancel(unsigned tok);
 void best_skip(
     const char *url); /* a stream that failed to play: left out of the next choices (until the app restarts) */
+void best_unskip(const char *url); /* asked for again by the viewer */
 int best_was_skipped(const Stream *s);
 
 void best_tick(void); /* once a frame: hands back worker results, runs the waits */

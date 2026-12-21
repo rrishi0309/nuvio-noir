@@ -18,6 +18,10 @@ void video_seek(double at) {
   sought = at;
   seeks++;
 }
+/* (a place past the file's end loads it again: no such place here) */
+int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char *out, size_t cap) { return 0; }
+void video_buffer_ahead(int secs) { assert(0); }
+void video_load(const char *url) { assert(0); }
 int video_settling(void) { return settling; }
 int video_pause_intent(void) { return pauseIntent; }
 int video_live(void) { return live; }

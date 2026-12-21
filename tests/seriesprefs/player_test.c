@@ -34,6 +34,7 @@ int mkv_state(MkvSession *s) {
 int mkv_listed(MkvSession *s) {
   return 0;
 }
+void mkv_select_pair(MkvSession *s, int n, int second) {}
 int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
   return 0;
 }

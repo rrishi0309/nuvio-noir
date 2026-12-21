@@ -146,8 +146,7 @@ static char *to_text(const unsigned char *b, size_t n, int legacy) {
   for (size_t i = 0; i < o; i++) {
     if (out[i] == '\r') {
       out[w++] = '\n';
-      if (out[i + 1] == '\n')
-        i++;
+      i += out[i + 1] == '\r' && out[i + 2] == '\n' ? 2 : out[i + 1] == '\n'; /* ("\r\r\n": saved twice over) */
     } else
       out[w++] = out[i];
   }
@@ -273,7 +272,64 @@ static int parse_ass(const char *txt, Cue **out) {
   return n;
 }
 
-/* blocks separated by blank lines; the line with "-->" times the text under it; tags and {..} are dropped */
+/* the next line that reads "time --> time" from p on; *text: where its words begin */
+static char *timing_line(char *p, double *s, double *e, char **text) {
+  for (char *arrow; (arrow = strstr(p, "-->")); p = arrow + 3) {
+    char *ln = arrow;
+    while (ln > p && ln[-1] != '\n')
+      ln--;
+    const char *a = ln, *b = arrow + 3, *end;
+    while (*a == ' ')
+      a++;
+    while (*b == ' ')
+      b++;
+    if (!tc(a, s, &end) || !tc(b, e, &end))
+      continue;
+    char *nl = strchr(arrow, '\n');
+    *text = nl ? nl + 1 : arrow + strlen(arrow);
+    return ln;
+  }
+  return NULL;
+}
+/* a cue's words, up to the first blank line, without its tags; a sign that opens no tag is a word's own ("<3") */
+static void cue_text(const char *p, const char *stop, char *out, size_t cap) {
+  static const char *const ent[][2] = { { "&amp;", "&" },  { "&lt;", "<" },    { "&gt;", ">" }, { "&quot;", "\"" },
+                                        { "&#39;", "'" },  { "&apos;", "'" }, { "&nbsp;", " " },
+                                        { "&lrm;", "\xe2\x80\x8e" }, { "&rlm;", "\xe2\x80\x8f" } };
+  size_t o = 0;
+  int blank = 1; /* the line so far */
+  while (p < stop && o < cap - 4) {
+    if (*p == '\n') {
+      if (blank)
+        break;
+      blank = 1;
+    } else if (*p != ' ' && *p != '\t')
+      blank = 0;
+    if (*p == '<' || *p == '{') {
+      const char *z = p, close = *p == '<' ? '>' : '}';
+      while (z < stop && z - p < 512 && *z != '\n' && *z != close)
+        z++;
+      if (z < stop && *z == close) {
+        p = z + 1;
+        continue;
+      }
+    }
+    if (*p == '&') {
+      size_t k = 0, l = 0;
+      while (k < sizeof ent / sizeof *ent && strncmp(p, ent[k][0], l = strlen(ent[k][0])))
+        k++;
+      if (k < sizeof ent / sizeof *ent) {
+        o += (size_t)snprintf(out + o, cap - o, "%s", ent[k][1]);
+        p += l;
+        continue;
+      }
+    }
+    out[o++] = *p++;
+  }
+  out[o] = 0;
+}
+/* a line that reads "time --> time" times the words under it, up to a blank line or the next such line (with its
+   number); tags and {..} are dropped */
 int subs_parse(const char *txt, Cue **out) {
   *out = NULL;
   if (!txt)
@@ -288,70 +344,30 @@ int subs_parse(const char *txt, Cue **out) {
   }
   Cue *cues = NULL;
   int n = 0, cap = 0;
-  char *blk = buf;
-  while (blk && *blk) {
-    char *next = strstr(blk, "\n\n");
-    if (next) {
-      *next = 0;
-      next += 2;
-      while (*next == '\n')
-        next++;
+  double s, e, s1, e1;
+  char *words, *words1, *next;
+  for (char *ln = timing_line(buf, &s, &e, &words); ln; ln = next, words = words1, s = s1, e = e1) {
+    next = timing_line(words, &s1, &e1, &words1);
+    char *stop = next ? next : words + strlen(words);
+    if (next) { /* the number over it is the next cue's */
+      char *q = next;
+      while (q > words && (q[-1] == '\n' || q[-1] == ' '))
+        q--;
+      char *d = q;
+      while (d > words && d[-1] >= '0' && d[-1] <= '9')
+        d--;
+      if (d < q && (d == words || d[-1] == '\n'))
+        stop = d;
     }
-    char *arrow = strstr(blk, "-->");
-    if (arrow) {
-      char *ls = arrow;
-      while (ls > blk && ls[-1] != '\n')
-        ls--;
-      double s, e;
-      const char *p1, *p2;
-      const char *a = ls;
-      while (*a == ' ')
-        a++;
-      if (tc(a, &s, &p1)) {
-        const char *b = arrow + 3;
-        while (*b == ' ')
-          b++;
-        if (tc(b, &e, &p2)) {
-          char *tl = strchr(arrow, '\n');
-          char text[2048] = "";
-          size_t o = 0;
-          if (tl) {
-            tl++;
-            int tag = 0, brace = 0;
-            for (const char *c = tl; *c && o < sizeof text - 1; c++) {
-              if (*c == '<') {
-                tag = 1;
-                continue;
-              }
-              if (*c == '>') {
-                tag = 0;
-                continue;
-              }
-              if (*c == '{') {
-                brace = 1;
-                continue;
-              }
-              if (*c == '}') {
-                brace = 0;
-                continue;
-              }
-              if (!tag && !brace)
-                text[o++] = *c;
-            }
-            text[o] = 0;
-          }
-          char *t0 = text;
-          while (*t0 == ' ' || *t0 == '\n')
-            t0++;
-          char *t1 = t0 + strlen(t0);
-          while (t1 > t0 && (t1[-1] == ' ' || t1[-1] == '\n'))
-            *--t1 = 0;
-          if (*t0 && e > s)
-            cue_add(&cues, &n, &cap, s, e, t0);
-        }
-      }
-    }
-    blk = next;
+    char text[2048];
+    cue_text(words, stop, text, sizeof text);
+    char *t0 = text;
+    t0 += strspn(t0, " \t\n");
+    char *t1 = t0 + strlen(t0);
+    while (t1 > t0 && strchr(" \t\n", t1[-1]))
+      *--t1 = 0;
+    if (*t0 && e > s)
+      cue_add(&cues, &n, &cap, s, e, t0);
   }
   free(buf);
   if (n)

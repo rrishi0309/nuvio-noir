@@ -99,6 +99,7 @@ int video_audio_report(VidTrack *out) {
   *out = haveActive ? active : (VidTrack){ 0 };
   return haveActive;
 }
+void mkv_select_pair(MkvSession *s, int n, int second) {}
 int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
   (void)s;
   if (!inventory)
