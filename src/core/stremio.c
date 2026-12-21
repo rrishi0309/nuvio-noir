@@ -1372,33 +1372,43 @@ void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, 
 unsigned sb_catalog_grid_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
   return ask_page(d, skip, 1, cb, ud);
 }
-/* every catalog that takes a search (and needs nothing else), in addon order */
+/* Every catalog that takes a search (and needs nothing else): each addon's first, then each one's second and so on.
+   A cap then never leaves a whole addon out. */
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
-  int n = 0;
+  int n = 0, found = 1;
   cJSON *a = sb_addons();
   const cJSON *ad;
   if (!a)
     return 0;
   static const char *const SN[1] = { "search" };
-  cJSON_ArrayForEach(ad, a) {
-    if (!sb_addon_on(ad))
-      continue;
-    const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
-    char base[ADDON_URL_MAX];
-    addon_base(ad, base, sizeof base);
-    if (cats)
-      cJSON_ArrayForEach(cat, cats) {
-        const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL);
-        if (!ctype || !cid || !addon_cat_accepts(cat, SN, 1) || n >= max)
-          continue;
-        char path[ADDON_URL_MAX], te[96], ie[300], t[420], ex[300] = "";
-        addon_urlenc(ctype, te, sizeof te);
-        addon_urlenc(cid, ie, sizeof ie);
-        snprintf(t, sizeof t, "/catalog/%s/%s", te, ie);
-        addon_join(path, sizeof path, base, t);
-        addon_extra_add(ex, sizeof ex, "search", q);
-        def_set(&out[n++], js_str(cat, "name", ""), ctype, path, ex, 0, "");
-      }
+  for (int turn = 0; found && n < max; turn++) {
+    found = 0;
+    cJSON_ArrayForEach(ad, a) {
+      if (n >= max)
+        break;
+      if (!sb_addon_on(ad))
+        continue;
+      const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat = cats ? cats->child : NULL;
+      for (int k = 0; cat; cat = cat->next)
+        if (js_str(cat, "type", NULL) && js_str(cat, "id", NULL) && addon_cat_accepts(cat, SN, 1) && k++ == turn)
+          break;
+      if (!cat)
+        continue;
+      found = 1;
+      const char *ctype = js_str(cat, "type", ""), *cid = js_str(cat, "id", "");
+      char base[ADDON_URL_MAX], path[ADDON_URL_MAX], te[96], ie[300], t[420], ex[300] = "";
+      addon_base(ad, base, sizeof base);
+      addon_urlenc(ctype, te, sizeof te);
+      addon_urlenc(cid, ie, sizeof ie);
+      snprintf(t, sizeof t, "/catalog/%s/%s", te, ie);
+      addon_join(path, sizeof path, base, t);
+      addon_extra_add(ex, sizeof ex, "search", q);
+      def_set(&out[n], js_str(cat, "name", ""), ctype, path, ex, 0, "");
+      int twice = 0;
+      for (int i = 0; i < n && !twice; i++)
+        twice = !strcmp(out[i].url, out[n].url); /* the same addon installed twice */
+      n += !twice;
+    }
   }
   return n;
 }
@@ -4641,6 +4651,11 @@ static void on_sug(int st, const unsigned char *b, size_t n, void *ud) {
       double y = js_num(x, "y", 0);
       if (y)
         snprintf(it->metaLine, sizeof it->metaLine, "%d", (int)y);
+      double rank = js_num(x, "rank", 0); /* 1 is the most looked up. On the scale of TMDB's popularity, as addons use */
+      if (rank >= 1) {
+        it->catalog.popularity = 3000 / sqrt(rank);
+        it->catalog.hasPopularity = 1;
+      }
       if (nn < 6) {
         int dup = 0;
         for (int i = 0; i < nn; i++)
@@ -4666,7 +4681,13 @@ unsigned sb_suggest(const char *q, void (*cb)(ItemList *, char[6][128], int, voi
   char enc[400];
   urlenc(s, enc, sizeof enc);
   char url[600];
-  snprintf(url, sizeof url, "https://v3.sg.media-imdb.com/suggestion/%c/%s.json", first, enc);
+  const char *host = "https://v3.sg.media-imdb.com";
+#if SB_PREVIEW
+  const char *fixture = getenv("SB_IMDB"); /* screenshots: tools/shot-noir.py */
+  if (fixture && getenv("SB_CLEAN_SHOT") && !strncmp(fixture, "http://127.0.0.1:", 17))
+    host = fixture;
+#endif
+  snprintf(url, sizeof url, "%.80s/suggestion/%c/%s.json", host, first, enc);
   SugReq *r = malloc(sizeof *r);
   if (r) {
     r->cb = cb;

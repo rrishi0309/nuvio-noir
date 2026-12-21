@@ -1,13 +1,19 @@
 /* Search shows suggestions and results alongside the platform's available text input.
-   IMDb answers first, then the installed catalogues. */
+   IMDb answers first, then the installed catalogues, a group at a time. Channels come from core/livefind.h. */
 #include "screens/search.h"
 #include "core/keys.h"
 #include "core/store.h"
 #include "core/recent.h"
+#include "core/searchrank.h"
+#include "core/livefind.h"
+#include "core/best.h"
+#include "core/reltime.h"
 #include "core/i18n.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
 #include "screens/art.h"
+#include "screens/player.h"
+#include "screens/streams.h"
 #include "ui/text.h"
 #include "ui/img.h"
 #include "ui/icon.h"
@@ -32,15 +38,29 @@ static double echoUntil;
 
 #define SKEYS SEARCH_KEYS
 #define NK SEARCH_NK
-#define SMAX 24
-#define NCAT 16
-#define SGC 4
-#define SPITCH 468.0f /* poster, focus lift and two lines for names of sequels */
+#define SMAX 120 /* results held. A small device keeps SMAX_LOW */
+#define SMAX_LOW 48
+#define NGROUP 16 /* catalogues asked at once */
+#define NASK 64 /* and in all for one query */
+#define NASK_LOW 32
+#define LMAX 8 /* channels shown */
+#define QCAP QUERY_CAP
+#define SGC 5
+#define PW 212.0f
+#define PH 318.0f
+#define SCOLW 236.0f
+#define SPITCH 406.0f /* poster, focus lift and two lines for a sequel's name: two rows fit on the screen */
 #define LEFT_X 72.0f
 #define TOP_Y 132.0f
 #define RIGHT_X (72.0f + 620)
 #define GRID_W (SB_W - 72 - RIGHT_X)
-enum { QUERY_FIELD = 3, HISTORY };
+#define LCARD_W 540.0f /* a channel */
+#define LCARD_H 138.0f
+#define LCARD_TW (LCARD_W - 14 - 112 - 18 - 18) /* its words, beside the logo */
+#define LCARD_GAP 20.0f
+#define LCARD_Y 42.0f
+#define LIVE_H (LCARD_Y + LCARD_H + 24)
+enum { KEYS, CHIPS, RESULTS, QUERY_FIELD, HISTORY, LIVE, RETRY };
 static Recent recent;
 static int recentOff, recentIdx, recentDelete;
 static unsigned searchScope;
@@ -64,24 +84,42 @@ static int history_last(void) {
   return recent.n ? recent.n + 1 : 0; /* Clear all when populated, then the history switch */
 }
 static struct {
-  int zone; /* 0 keyboard, 1 suggestions, 2 results, 3 native input field */
-  int kr, kc, si, ri;
-  char q[48];
-  unsigned tok;
-  int built;
+  int zone;
+  int kr, kc, si, ri, li;
+  char q[QCAP];
+  SearchQuery sq; /* q as titles are compared with it */
+  unsigned tok, catTok; /* the query IMDb and the catalogues answer. Older answers are dropped */
   ItemList items;
+  SearchRank rank[SMAX];
+  int moved; /* the focus went into the results: what was on screen since (seen) keeps its place */
+  int touched; /* and not only by itself, after OK */
+  int seen;
   char sug[6][128];
   int nsug;
-  int loading, final;
-  ItemList top, cat[NCAT];
-  int topDone, ncat, catDone[NCAT], topFail, catFail[NCAT], allFailed;
-  double liveAt, catAt;
-  int livePending, catPending;
+  int loading;
+  int topDone, topFail, allFailed, anyFailed;
+  struct {
+    char *url;
+    char type[16];
+    unsigned req;
+    unsigned char done, fail, parked; /* parked: dropped when the page was left, asked again on the way back */
+  } cat[NASK];
+  int ncat, nasked; /* the catalogues for this query, and how many were asked so far */
+  double groupAt; /* the last group went out */
+  double handAt; /* the last key or letter on the typing side */
+  int whole; /* submitted, or the viewer moved on to the results: nothing more is being typed */
+  int nearEnd; /* a phone scrolled near the end of what there is */
+  double askAt, catAt;
+  int askPending, catPending;
+  int nlive, liveStale, liveFold; /* liveFold: found late, kept above the screen until the viewer goes up */
+  unsigned liveVer;
+  double liveAt;
+  time_t liveMin;
+  Timer1 liveIn;
   Tween kfx, kfy, kfw, caretX;
   double caretAt;
   int caretSeen; /* (the text cursor's glide and breath) */
-  Tween sugX;
-  Ring ring;
+  Tween sugX, liveX;
   Tween gridY;
   Timer1 in;
   Timer1 gridIn;
@@ -94,16 +132,19 @@ static struct {
   int seq; /* most recent phone query seen during this visit */
   int focusResults; /* explicitly submitted while results were still loading */
   char pu[SMAX][512]; /* each result's poster address, resolved when the results change */
-  unsigned reqSug,
-      reqCat[NCAT]; /* the requests out for the query asked (dropped from their queues when a newer one is asked) */
-  char askedQ[48]; /* the query those answers are for */
+  unsigned reqSug; /* IMDb's request for the query asked */
+  char askedQ[QCAP]; /* the query those answers are for */
   int catGone; /* its catalogs were asked (until then it is not whole) */
   int tImdb, tFirst, tCats, tSlow, slowC,
       nEmpty; /* for the one line each search leaves in the log (ms after the last key) */
 } S;
+static LiveHit liveHit[LMAX];
+static unsigned liveMade; /* bumps when they change, for the words drawn from them */
 #define TYPE_PAUSE 0.15 /* IMDb is asked once the typing pauses this long (it answers in ~0.2 s and costs little) */
 #define CAT_PAUSE \
-  0.35 /* the catalogs (up to 16 addons) once it pauses this long: not on every letter of a word being typed */
+  0.35 /* the catalogs (the first group) once it pauses this long: not on every letter of a word being typed */
+#define TYPED_PAUSE 2.0 /* the other groups and the channel lists: only once nobody is typing any more */
+#define GROUP_WAIT 2.5 /* a group most of which has not answered holds the next one up this long at most */
 /* SB_SLOWLOG: how long each part of a search took, counted from the key that made the query */
 static double qAt;
 static int qLogged;
@@ -176,19 +217,36 @@ static int key_near(int r, float mx) {
   }
   return best;
 }
-static void live(void);
+static void ask(void);
 /* ---- the searches of this session, kept in memory: Backspace and a query typed again show their results at once ----
  */
 typedef struct {
-  char q[48];
+  char q[QCAP];
   Item *items;
-  int n;
+  SearchRank *rank;
+  int n, ncat, nasked;
   char sug[6][128];
   int nsug;
   double at;
 } SMem;
 static SMem smem[12];
-static int smemN = -1;
+static int low_memory(void) { /* a Firestick. Nothing is said when the total is not known */
+  static int v = -1;
+  if (v < 0) {
+    int mb = plat_mem_total_mb();
+    v = mb > 0 && mb < 1200;
+  }
+  return v;
+}
+static void smem_drop(SMem *m) {
+  free(m->items);
+  free(m->rank);
+  memset(m, 0, sizeof *m);
+}
+static void smem_clear(void) {
+  for (int i = 0; i < 12; i++)
+    smem_drop(&smem[i]);
+}
 static void q_key(const char *q, char *out, size_t cap) { /* trimmed, lower case */
   while (*q == ' ')
     q++;
@@ -200,16 +258,12 @@ static void q_key(const char *q, char *out, size_t cap) { /* trimmed, lower case
   out[n] = 0;
 }
 static void smem_put(const char *q, const ItemList *l) {
-  if (smemN < 0) {
-    int mb = plat_mem_total_mb();
-    smemN = mb > 0 && mb < 1200 ? 6 : 12;
-  } /* about 85 KB each; a Firestick keeps half */
-  char k[48];
+  char k[sizeof smem->q];
   q_key(q, k, sizeof k);
   if (!*k || !l->n)
     return;
-  int at = 0;
-  for (int i = 0; i < smemN; i++) {
+  int slots = low_memory() ? 6 : 12, room = low_memory() ? 144 : 480, at = 0, total = l->n; /* about 3.5 KB a title */
+  for (int i = 0; i < slots; i++) {
     if (!strcmp(smem[i].q, k)) {
       at = i;
       break;
@@ -218,19 +272,37 @@ static void smem_put(const char *q, const ItemList *l) {
       at = i;
   } /* the same query, else the oldest */
   SMem *m = &smem[at];
-  free(m->items);
+  smem_drop(m);
+  for (int i = 0; i < slots; i++)
+    total += smem[i].n;
+  while (total > room) {
+    SMem *old = NULL;
+    for (int i = 0; i < slots; i++)
+      if (smem[i].n && (!old || smem[i].at < old->at))
+        old = &smem[i];
+    if (!old)
+      break;
+    total -= old->n;
+    smem_drop(old);
+  }
   m->items = malloc(l->n * sizeof(Item));
-  if (!m->items)
+  m->rank = malloc(l->n * sizeof(SearchRank));
+  if (!m->items || !m->rank) {
+    smem_drop(m);
     return;
+  }
   memcpy(m->items, l->items, l->n * sizeof(Item));
+  memcpy(m->rank, S.rank, l->n * sizeof(SearchRank));
   m->n = l->n;
+  m->ncat = S.ncat;
+  m->nasked = S.nasked;
   snprintf(m->q, sizeof m->q, "%s", k);
   memcpy(m->sug, S.sug, sizeof m->sug);
   m->nsug = S.nsug;
   m->at = app_now();
 }
 static const SMem *smem_get(const char *q) {
-  char k[48];
+  char k[sizeof smem->q];
   q_key(q, k, sizeof k);
   if (!*k)
     return NULL;
@@ -239,41 +311,36 @@ static const SMem *smem_get(const char *q) {
       return &smem[i];
   return NULL;
 } /* (10 minutes) */
-/* a name holding every word of the query (any case): what is kept on screen while the new answers are on their way */
-static int ci_has(const char *s, const char *w, size_t L) {
-  for (; *s; s++)
-    if (!strncasecmp(s, w, L))
-      return 1;
-  return 0;
-}
-static int name_fits(const char *name, const char *q) {
-  for (const char *p = q; *p;) {
-    while (*p == ' ')
-      p++;
-    const char *e = p;
-    while (*e && *e != ' ')
-      e++;
-    if (e > p && !ci_has(name, p, (size_t)(e - p)))
-      return 0;
-    p = e;
-  }
-  return 1;
-}
 static void results_draw_state(void);
+static int results_room(void) {
+  return low_memory() ? SMAX_LOW : SMAX;
+}
+static void results_clear(void) {
+  itemlist_clear(&S.items);
+  S.ri = S.moved = S.touched = S.seen = 0;
+}
+static void posters_of(void) {
+  for (int i = 0; i < S.items.n; i++)
+    sb_poster_of(&S.items.items[i], S.pu[i], sizeof S.pu[i]);
+}
+/* What still fits stays on screen while the new answers are on their way */
 static void keep_fitting(void) {
   int k = 0;
   for (int i = 0; i < S.items.n; i++)
-    if (name_fits(S.items.items[i].name, S.q)) {
-      if (k != i) {
+    if (search_fits(&S.sq, &S.items.items[i])) {
+      if (k != i)
         S.items.items[k] = S.items.items[i];
-        memcpy(S.pu[k], S.pu[i], sizeof S.pu[k]);
-      }
+      SearchRank was = S.rank[i];
+      S.rank[k] = search_rank(&S.sq, &S.items.items[k], was.source, was.place);
+      if (was.pop > S.rank[k].pop)
+        S.rank[k].pop = was.pop;
       k++;
     }
-  S.items.n = k;
+  S.items.n = search_merge(&S.sq, S.items.items, S.rank, k, results_room(), 0, NULL, 0, 0);
+  posters_of();
   int j = 0;
   for (int i = 0; i < S.nsug; i++)
-    if (name_fits(S.sug[i], S.q)) {
+    if (search_tier(&S.sq, S.sug[i], 0) >= SEARCH_WORDS) {
       if (j != i)
         memcpy(S.sug[j], S.sug[i], sizeof S.sug[j]);
       j++;
@@ -281,32 +348,41 @@ static void keep_fitting(void) {
   S.nsug = j;
   results_draw_state();
 }
+static void cats_clear(void) { /* the catalogues of the query before, and their requests */
+  for (int c = 0; c < S.ncat; c++) {
+    if (S.cat[c].req && !S.cat[c].done)
+      net_cancel(S.cat[c].req);
+    free(S.cat[c].url);
+  }
+  memset(S.cat, 0, sizeof S.cat);
+  S.ncat = S.nasked = 0;
+  S.catTok++;
+}
 static void cancel_asked(void) {
   if (S.reqSug)
-    net_cancel_queued(S.reqSug);
+    net_cancel(S.reqSug);
   S.reqSug = 0;
-  for (int c = 0; c < S.ncat && c < NCAT; c++) {
-    if (S.reqCat[c])
-      net_cancel_queued(S.reqCat[c]);
-    S.reqCat[c] = 0;
-  }
+  cats_clear();
+}
+static int outstanding(void) {
+  int n = 0;
+  for (int c = 0; c < S.nasked; c++)
+    n += !S.cat[c].done;
+  return n;
 }
 static void history_profile(void) {
   if (searchScope == store_scope_serial())
     return;
   searchScope = store_scope_serial();
   cancel_asked();
-  unsigned tok = S.tok + 1;
+  unsigned tok = S.tok + 1, catTok = S.catTok;
   itemlist_clear(&S.items);
-  itemlist_clear(&S.top);
-  for (int i = 0; i < NCAT; ++i)
-    itemlist_clear(&S.cat[i]);
   memset(&S, 0, sizeof S);
   S.tok = tok;
-  for (int i = 0; i < 12; i++)
-    free(smem[i].items);
-  memset(smem, 0, sizeof smem);
-  recent = (Recent){0};
+  S.catTok = catTok;
+  memset(liveHit, 0, sizeof liveHit);
+  smem_clear();
+  recent = (Recent){ 0 };
   recentIdx = recentDelete = 0;
   recentOff = !strcmp(store_get("searchHistoryOff", "false"), "true");
   const cJSON *a = store_node("searchHistory");
@@ -325,27 +401,26 @@ static int from_memory(void) {
     return 0;
   cancel_asked();
   S.tok++;
-  itemlist_clear(&S.top);
-  for (int c = 0; c < S.ncat; c++)
-    itemlist_clear(&S.cat[c]);
-  S.ncat = 0;
-  S.livePending = S.catPending = 0;
-  itemlist_clear(&S.items);
-  S.items.items = malloc(m->n * sizeof(Item));
+  S.askPending = S.catPending = 0;
+  results_clear();
+  S.items.items = malloc((size_t)results_room() * sizeof(Item));
   if (!S.items.items)
     return 0;
   memcpy(S.items.items, m->items, m->n * sizeof(Item));
+  memcpy(S.rank, m->rank, m->n * sizeof(SearchRank));
   S.items.n = m->n;
-  for (int i = 0; i < m->n && i < SMAX; i++)
-    sb_poster_of(&S.items.items[i], S.pu[i], sizeof S.pu[i]);
+  posters_of();
   memcpy(S.sug, m->sug, sizeof S.sug);
   S.nsug = m->nsug;
   snprintf(S.askedQ, sizeof S.askedQ, "%s", S.q);
   S.topDone = 1;
-  S.topFail = 0;
-  S.allFailed = 0;
-  S.final = 1;
+  S.topFail = S.allFailed = S.anyFailed = 0;
   S.loading = 0;
+  S.catGone = 1;
+  S.ncat = m->ncat; /* the groups after those it had are asked as usual (group_go) */
+  S.nasked = m->nasked;
+  for (int c = 0; c < S.nasked; c++)
+    S.cat[c].done = 1;
   S.drawn = 1;
   timer_start(&S.gridIn, 0.3f);
   results_draw_state();
@@ -360,41 +435,48 @@ static size_t query_prefix(const char *text, size_t limit) {
   return len;
 }
 static void copy_query(const char *query) {
-  size_t len = query_prefix(query, 40);
-  memcpy(S.q, query, len);
+  while (*query == ' ')
+    query++;
+  size_t len = query_prefix(query, QCAP - 1);
+  memmove(S.q, query, len);
   S.q[len] = 0;
+  search_read(&S.sq, S.q);
+  S.liveStale = 1;
+  S.liveFold = S.whole = 0;
+  S.handAt = app_now();
 }
 static void set_q(const char *q) {
   S.focusResults = 0;
   if (S.zone == HISTORY)
-    S.zone = 0;
+    S.zone = KEYS;
   copy_query(q);
+  S.ri = S.moved = S.touched = S.seen = 0;
   qAt = app_now();
   qLogged = 0;
   if (!S.q[0]) {
     /* Invalidate any replies still in flight before showing history. */
-    S.livePending = S.catPending = 0;
-    live();
+    S.askPending = S.catPending = 0;
+    ask();
     return;
   }
   if (from_memory())
     return;
   keep_fitting();
-  S.liveAt = app_now() + TYPE_PAUSE;
-  S.livePending = 1;
+  S.askAt = app_now() + TYPE_PAUSE;
+  S.askPending = 1;
   S.catPending = 0;
-} /* (live() asks for the catalogs again) */
+} /* (ask() asks for the catalogs again) */
 static void type_key(int ki) {
-  char q[64];
+  char q[QCAP];
   snprintf(q, sizeof q, "%s", S.q);
   size_t n = strlen(q);
   if (ki < NK) {
-    if (n < 40) {
+    if (n + 1 < QCAP) {
       q[n] = SKEYS[ki];
       q[n + 1] = 0;
     }
   } else if (ki == NK) {
-    if (n && n < 40 && q[n - 1] != ' ') {
+    if (n && n + 1 < QCAP && q[n - 1] != ' ') {
       q[n] = ' ';
       q[n + 1] = 0;
     }
@@ -446,7 +528,7 @@ void search_open_keyboard(void) {
   manualKeys = 0;
   if (!webos_ime_open(S.q, app_now())) {
     manualKeys = 1;
-    S.zone = 0;
+    S.zone = KEYS;
   }
 }
 #endif
@@ -460,12 +542,29 @@ static void native_input(void) {
   SDL_StartTextInput();
 #endif
 }
+/* Every source failed, or nothing was found and some did not answer */
+static int can_retry(void) {
+  return S.q[0] && !S.items.n && !S.nlive && !S.loading && !S.askPending && !S.catPending && S.anyFailed;
+}
+static void to_results(void) {
+  S.zone = RESULTS;
+  S.ri = 0;
+  S.moved = 1;
+}
+/* After OK: the first title, once there is one. Channels take the focus only when no title does */
 static void focus_results(void) {
-  S.focusResults = !S.items.n && S.loading;
-  if (S.items.n) {
-    S.zone = 2;
-    S.ri = 0;
-  }
+  int busy = S.loading || S.askPending || S.catPending;
+  S.focusResults = 0;
+  if (S.items.n)
+    to_results();
+  else if (busy)
+    S.focusResults = 1;
+  else if (S.nlive) {
+    S.zone = LIVE;
+    S.li = 0;
+    S.moved = 1;
+  } else if (can_retry())
+    S.zone = RETRY;
 }
 static void submit_query(void) {
   history_add(S.q);
@@ -473,10 +572,27 @@ static void submit_query(void) {
   search_now();
   focus_results();
 }
+static void ask_again(void) {
+  net_link_reset();
+  qAt = app_now();
+  qLogged = 0;
+  ask();
+  search_now();
+}
+static void retry(int a, int b) {
+  (void)a;
+  (void)b;
+  if (!can_retry())
+    return;
+  topnav_leave();
+  ask_again();
+  S.focusResults = 1;
+  results_draw_state();
+}
 
 /* Select All picks the whole query (the arrows here move over the keys, so there is no caret): the next typed text or
    Backspace replaces it, Copy and Cut take it. It holds only while the query is as it was when it was picked */
-static char qSelQ[64];
+static char qSelQ[QCAP];
 static int qSel;
 static int sel_on(void) {
   return qSel && S.q[0] && !strcmp(qSelQ, S.q);
@@ -487,7 +603,7 @@ static void text_in(const char *s) {
     return; /* The same key can arrive as a text_model commit and an SDL event. */
 #endif
   if (S.zone == HISTORY)
-    S.zone = 0;
+    S.zone = KEYS;
   if (s[0] == '\b') {
     if (sel_on()) {
       set_q("");
@@ -498,17 +614,18 @@ static void text_in(const char *s) {
     kbTyped = 1;
     return;
   }
-  char q[64];
+  char q[QCAP];
   size_t n = sel_on() ? 0 : strlen(S.q), m = 0;
-  while (m < 40 - n && (unsigned char)s[m] >= ' ')
+  while (m < QCAP - 1 - n && (unsigned char)s[m] >= ' ')
     m++;
   m = query_prefix(s, m);
   if (!m)
     return;
   snprintf(q, sizeof q, "%.*s%.*s", (int)n, S.q, (int)m, s);
   set_q(q);
-  S.zone = (native_field() && SDL_IsTextInputActive()) || !show_keys() ? QUERY_FIELD : 0; /* (a hardware keyboard on
-                                                                                             Android TV still lands on the keys) */
+  S.zone = (native_field() && SDL_IsTextInputActive()) || !show_keys() ? QUERY_FIELD
+                                                                       : KEYS; /* (a hardware keyboard on
+                                                                               Android TV still lands on the keys) */
   kbTyped = 1;
   nativeTyped = 1;
 }
@@ -534,7 +651,7 @@ static int edit(int cmd) {
   case TE_PASTE: {
     if (!tedit_clipboard(c, sizeof c))
       return 1;
-    size_t room = sel_on() ? 40 : 40 - strlen(S.q), m = strlen(c);
+    size_t room = QCAP - 1 - (sel_on() ? 0 : strlen(S.q)), m = strlen(c);
     if (m > room) { /* what fits, whole characters */
       m = room;
       while (m && ((unsigned char)c[m] & 0xc0) == 0x80)
@@ -560,7 +677,7 @@ static int edit(int cmd) {
       text_in("\b");
       return 1;
     }
-    char q[64];
+    char q[QCAP];
     snprintf(q, sizeof q, "%s", S.q);
     size_t n = strlen(q);
     while (n && q[n - 1] == ' ')
@@ -589,17 +706,16 @@ static void results_draw_state(void) {
     S.ri = S.items.n ? S.items.n - 1 : 0;
   if (S.si >= S.nsug)
     S.si = S.nsug ? S.nsug - 1 : 0;
-  if (S.zone == 2 && !S.items.n)
-    S.zone = 0;
-  if (S.zone == 1 && !S.nsug)
-    S.zone = 0;
-  if (S.zone == 0 && !show_keys())
+  if (S.li >= S.nlive)
+    S.li = S.nlive ? S.nlive - 1 : 0;
+  if (S.zone == RETRY && !can_retry())
+    S.zone = S.items.n ? RESULTS : KEYS;
+  if (S.zone == LIVE && !S.nlive)
+    S.zone = S.items.n ? RESULTS : S.nsug ? CHIPS : KEYS;
+  if ((S.zone == RESULTS && !S.items.n) || (S.zone == CHIPS && !S.nsug))
+    S.zone = KEYS;
+  if (S.zone == KEYS && !show_keys())
     S.zone = QUERY_FIELD; /* (no keys drawn: a gamepad was unplugged, or the focus came back from the results) */
-}
-/* the same title from two sources (an IMDb id and another addon's id): the same kind, name and year */
-static int same_title(const Item *a, const Item *b) {
-  return !strcmp(a->id, b->id) ||
-         (!strcmp(a->type, b->type) && !strcasecmp(a->name, b->name) && !strncmp(a->metaLine, b->metaLine, 4));
 }
 /* a notice an addon sends as a result (its search failing, a missing key): not a title. Its id says so, or a name
    saying so on an id that is no title's */
@@ -623,152 +739,174 @@ static int notice_item(const Item *it) {
       return 0;
   return has_word(it->name, NM, 6);
 }
-static void merge(void) {
-  Item *out = calloc(SMAX, sizeof(Item));
-  if (!out) {
-    S.focusResults = S.loading = 0;
-    S.allFailed = !S.items.n;
+/* ---- the page: the channels, then the posters ---- */
+static float live_h(void) {
+  return S.nlive ? LIVE_H : 0;
+}
+static float grid_top(void) { /* where that content starts, under the hint line and the names */
+  return TOP_Y + text_line_height(24) + 18 + (S.nsug ? 60 : 0) + 22;
+}
+static float scroll_target(void) { /* two rows of posters, the focused one second. The channels above the first */
+  int row = S.ri / SGC;
+  if (S.zone == LIVE)
+    return 0;
+  if (!row)
+    return S.liveFold ? live_h() : 0;
+  return live_h() + (row - 1) * SPITCH;
+}
+/* The last poster on screen. Rows seen since the viewer moved in never change again */
+static void note_seen(void) {
+  if (!S.moved)
     return;
-  }
-  int n = 0;
-#define ADD(it)                          \
-  do {                                   \
-    int dup = notice_item(it);           \
-    for (int d = 0; d < n; d++)          \
-      if (same_title(&out[d], (it)))     \
-        dup = 1;                         \
-    if (!dup && (it)->id[0] && n < SMAX) \
-      out[n++] = *(it);                  \
-  } while (0)
-  for (int i = 0; i < S.top.n && n < SMAX; i++)
-    ADD(&S.top.items[i]);
-  for (int j = 0; j < 40 && n < SMAX; j++)
-    for (int c = 0; c < S.ncat && n < SMAX; c++)
-      if (j < S.cat[c].n)
-        ADD(&S.cat[c].items[j]); /* the catalogs take turns */
-#undef ADD
-  if (strcmp(S.askedQ, S.q)) {
-    int k = 0;
-    for (int i = 0; i < n; i++)
-      if (name_fits(out[i].name, S.q))
-        out[k++] = out[i];
-    n = k;
-  } /* typed on since: what still fits */
-  int changed = n != S.items.n;
-  for (int i = 0; !changed && i < n; i++)
-    if (strcmp(out[i].id, S.items.items[i].id))
-      changed = 1;
-  /* IMDb and catalogues can finish in either order. Keep the selected
-     poster under OK even if a new row arrives ahead of it. */
-  if (changed && S.zone == 2 && S.ri < S.items.n) {
-    const Item *selected = &S.items.items[S.ri];
-    for (int i = 0; i < n; ++i)
-      if (same_title(selected, &out[i])) {
-        S.ri = i;
-        break;
-      }
-  }
-  itemlist_clear(&S.items);
-  S.items.items = out;
-  S.items.n = n;
-  for (int i = 0; i < n; i++)
-    sb_poster_of(&out[i], S.pu[i], sizeof S.pu[i]);
-  if (changed && n)
-    timer_start(&S.gridIn, 0.3f); /* new results fade in */
-  int all = S.topDone && S.catGone;
-  for (int c = 0; c < S.ncat; c++)
-    all = all && S.catDone[c];
-  S.final = all;
-  S.loading = !S.final;
+  int rows = (int)((scroll_target() + SB_H - grid_top() - live_h()) / SPITCH) + 1, n = rows * SGC;
+  if (n <= S.ri)
+    n = S.ri + 1;
+  if (n > S.items.n)
+    n = S.items.n;
+  if (n > S.seen)
+    S.seen = n;
+}
+
+/* ---- the answers ---- */
+/* One word fewer finds more: offered when nothing was found and IMDb had no other name either */
+static void fewer_words(void) {
+  char q[QCAP];
+  search_ask(S.q, 1, q, sizeof q);
+  char *last = strrchr(q, ' '), *first = strchr(q, ' ');
+  if (!last)
+    return;
+  *last = 0;
+  if (strcasecmp(q, "the") && strcasecmp(q, "a") && strcasecmp(q, "an"))
+    snprintf(S.sug[S.nsug++], sizeof S.sug[0], "%s", q);
+  if (first == last && strlen(last + 1) > 2)
+    snprintf(S.sug[S.nsug++], sizeof S.sug[0], "%s", last + 1);
+}
+static void settle(void) {
+  int out = outstanding(), more = S.nasked < S.ncat, n = S.items.n;
   int mine = !strcmp(S.askedQ, S.q); /* answers for the query on screen (not one typed over since) */
+  S.loading = !S.topDone || !S.catGone || out || (more && !n);
   if (mine && n && !(qLogged & 4)) {
     qLogged |= 4;
     S.tFirst = (int)((app_now() - qAt) * 1000);
     SSTAT("first results on screen, %d", n);
   }
-  if (mine && all && !(qLogged & 1)) {
-    qLogged |= 1;
-    SSTAT("all answered, %d results", n);
-    /* one line per search, always (Share logs): where the time went, counted from the last key */
-    fprintf(
-        stderr,
-        "[search] took: imdb %d ms, first results %d ms, %d catalogs asked at %d ms, %d empty or failed, slowest %d ms (catalog %d), %d results (%d MB device)\n",
-        S.tImdb, S.tFirst, S.ncat, S.tCats, S.nEmpty, S.tSlow, S.slowC, n, plat_mem_total_mb());
+  int failed = S.topFail, any = S.topFail;
+  for (int c = 0; c < S.nasked; c++) {
+    failed = failed && S.cat[c].fail;
+    any = any || S.cat[c].fail;
   }
-  if (mine && all && !S.topFail)
-    smem_put(S.q, &S.items);
-  int failed = all && S.topFail;
-  for (int c = 0; c < S.ncat; c++)
-    failed = failed && S.catFail[c];
-  S.allFailed = failed && !n; /* every source failed: said in the hint line, never as a card */
-  if (mine && S.focusResults && (n || all)) {
+  S.anyFailed = any;
+  S.allFailed = !S.loading && failed && !n; /* every source failed: said in the hint line, never as a card */
+  if (mine && !S.loading) {
+    if (!(qLogged & 1)) {
+      qLogged |= 1;
+      SSTAT("all answered, %d results", n);
+      /* one line per search, always (Share logs): where the time went, counted from the last key */
+      fprintf(
+          stderr,
+          "[search] took: imdb %d ms, first results %d ms, %d of %d catalogs asked at %d ms, %d empty or failed, slowest %d ms (catalog %d), %d results (%d MB device)\n",
+          S.tImdb, S.tFirst, S.nasked, S.ncat, S.tCats, S.nEmpty, S.tSlow, S.slowC, n, plat_mem_total_mb());
+    }
+    if (!S.topFail)
+      smem_put(S.q, &S.items);
+    if (!n && !S.nlive && !S.nsug && !S.allFailed && S.q[0])
+      fewer_words();
+  }
+  if (mine && S.focusResults && (n || !S.loading)) {
     S.focusResults = 0;
     if (SCR == SCR_SEARCH && !topNav.active && !app_overlay)
       focus_results();
   }
   results_draw_state();
 }
+static int shown_live(const Item *it) {
+  for (int i = 0; i < S.nlive; i++)
+    if (!strcmp(liveHit[i].channel.id, it->id))
+      return 1;
+  return 0;
+}
+/* A source's titles into the grid. source: 0 IMDb, then the catalogues in the order they are asked */
+static void take(ItemList *l, int source) {
+  if (!l || l->n <= 0)
+    return;
+  int typedOn = strcmp(S.askedQ, S.q), n = 0, had = S.items.n;
+  for (int i = 0; i < l->n; i++) {
+    const Item *it = &l->items[i];
+    if (!it->id[0] || notice_item(it) || (typedOn && !search_fits(&S.sq, it)) ||
+        (!strcmp(it->type, "tv") && shown_live(it)))
+      continue;
+    if (n != i)
+      l->items[n] = *it;
+    n++;
+  }
+  if (!S.items.items && !(S.items.items = malloc((size_t)results_room() * sizeof(Item))))
+    return;
+  note_seen();
+  S.items.n =
+      search_merge(&S.sq, S.items.items, S.rank, had, results_room(), S.moved ? S.seen : 0, l->items, n, source);
+  posters_of();
+  if (!had && S.items.n)
+    timer_start(&S.gridIn, 0.3f); /* the first results fade in */
+}
 static void on_sug(ItemList *l, char names[6][128], int nn, void *ud) {
   if ((unsigned)(uintptr_t)ud != S.tok) {
-    if (l)
-      itemlist_free(l);
+    itemlist_free(l);
     return;
   }
-  itemlist_clear(&S.top);
   S.topFail = !l || l->total < 0;
-  if (l) {
-    S.top = *l;
-    free(l);
-  }
   S.nsug = 0;
   for (int i = 0; i < nn && S.nsug < 6; i++) {
-    int dup = 0;
+    int dup = search_tier(&S.sq, names[i], 0) == SEARCH_EXACT && !S.sq.year; /* what the query box says already */
     for (int k = 0; k < S.nsug; k++)
       if (!strcasecmp(S.sug[k], names[i]))
         dup = 1;
     if (!dup && names[i][0])
       snprintf(S.sug[S.nsug++], 128, "%s", names[i]);
   }
-  SSTAT("imdb %s, %d titles", S.topFail ? "failed" : "answered", S.top.n);
+  SSTAT("imdb %s, %d titles", S.topFail ? "failed" : "answered", l ? l->n : 0);
   S.tImdb = (int)((app_now() - qAt) * 1000);
   S.topDone = 1;
-  merge();
+  S.reqSug = 0;
+  take(l, 0);
+  itemlist_free(l);
+  settle();
 }
-/* a catalog's answer: the query's token above, the catalog's place in the low 5 bits */
+/* a catalog's answer: the query's token above, the catalog's place in the low 7 bits */
+#define CAT_TOKEN(c) ((void *)(uintptr_t)(((uintptr_t)(S.catTok & 0x1ffffff) << 7) | (uintptr_t)(c)))
 static void on_cat(ItemList *l, int cached, void *ud) {
   (void)cached;
-  uintptr_t t = (uintptr_t)ud;
-  int c = (int)(t & 31);
-  if ((unsigned)(t >> 5) != (S.tok & 0x7ffffff) || c >= S.ncat) {
+  int c = (int)((uintptr_t)ud & 127);
+  if (ud != CAT_TOKEN(c) || c >= S.nasked || S.cat[c].done || S.cat[c].parked) {
     itemlist_free(l);
     return;
   }
-  itemlist_clear(&S.cat[c]);
-  S.catFail[c] = !l || l->total < 0;
-  if (!S.catFail[c]) {
+  int fail = !l || l->total < 0, n = l ? l->n : 0;
+  if (!fail) {
     int k = 0;
-    for (int i = 0; i < l->n; i++)
+    for (int i = 0; i < n; i++)
       if (!notice_item(&l->items[i]))
         k++;
       else
         fprintf(stderr, "[search] catalog %d sent a notice\n", c);
-    S.catFail[c] = l->n > 0 && !k;
+    fail = n > 0 && !k;
   } /* only notices: failed too */
-  SSTAT("catalog %d %s, %d titles", c, S.catFail[c] ? "failed" : "answered", l ? l->n : 0);
+  SSTAT("catalog %d %s, %d titles", c, fail ? "failed" : "answered", n);
   {
     int t = (int)((app_now() - qAt) * 1000);
     if (t > S.tSlow) {
       S.tSlow = t;
       S.slowC = c;
     }
-    if (S.catFail[c] || !l->n)
+    if (fail || !n)
       S.nEmpty++;
   }
-  if (l)
-    S.cat[c] = *l;
-  free(l);
-  S.catDone[c] = 1;
-  merge();
+  S.cat[c].fail = (unsigned char)fail;
+  S.cat[c].done = 1;
+  S.cat[c].req = 0;
+  if (!fail)
+    take(l, c + 1);
+  itemlist_free(l);
+  settle();
 }
 static void urlenc(const char *s, char *out, size_t cap) {
   size_t o = 0;
@@ -781,90 +919,201 @@ static void urlenc(const char *s, char *out, size_t cap) {
   }
   out[o] = 0;
 }
-static void live(void) {
-  char q[48];
-  snprintf(q, sizeof q, "%s", S.q);
-  char *e = q + strlen(q);
-  while (e > q && e[-1] == ' ')
-    *--e = 0;
-  const char *p = q;
-  while (*p == ' ')
-    p++;
+static void ask(void) {
+  char q[QCAP];
+  search_ask(S.q, 1, q, sizeof q);
   cancel_asked();
   snprintf(S.askedQ, sizeof S.askedQ, "%s", S.q);
-  S.catGone = 0;
+  S.catGone = S.catPending = 0;
   S.tImdb = S.tFirst = S.tCats = S.tSlow = S.nEmpty = 0;
   S.slowC = -1;
   S.tok++;
-  itemlist_clear(&S.top); /* No stale suggestions if the new catalogues answer first. */
-  S.topDone = 0;
-  S.topFail = 0;
-  S.allFailed = 0;
-  for (int c = 0; c < S.ncat; c++) {
-    S.catDone[c] = 0;
-    S.catFail[c] = 0;
-    itemlist_clear(&S.cat[c]);
-  }
-  S.ncat = 0;
+  S.topDone = S.topFail = S.allFailed = S.anyFailed = 0;
   S.drawn = 1;
-  if (!*p) {
-    itemlist_clear(&S.items);
+  if (!q[0]) {
+    results_clear();
     S.nsug = 0;
     S.loading = 0;
-    S.final = 1;
     results_draw_state();
     return;
   }
   S.loading = 1;
-  S.final = 0;
   SSTAT("asked imdb");
-  S.reqSug = sb_suggest(p, on_sug, (void *)(uintptr_t)S.tok);
   S.catAt = qAt + CAT_PAUSE;
   S.catPending = 1; /* (cat_go at once when the query came whole: a suggestion, the phone, Enter) */
+  S.reqSug = sb_suggest(q, on_sug, (void *)(uintptr_t)S.tok);
 }
-static void cat_go(void) {
-  char q[48];
-  snprintf(q, sizeof q, "%s", S.askedQ);
-  char *e = q + strlen(q);
-  while (e > q && e[-1] == ' ')
-    *--e = 0;
-  const char *p = q;
-  while (*p == ' ')
-    p++;
-  CatalogDef defs[NCAT];
-  int n = sb_search_defs(p, defs, NCAT);
+/* Every catalogue there is to ask, the addons taking turns. Only the addresses are kept */
+static void cats_list(void) {
+  char full[QCAP], bare[QCAP];
+  search_ask(S.askedQ, 1, full, sizeof full);
+  search_ask(S.askedQ, 0, bare, sizeof bare);
+  int max = low_memory() ? NASK_LOW : NASK, had = S.ncat;
+  CatalogDef *d = malloc((size_t)max * sizeof *d);
+  int n = d ? sb_search_defs(bare, d, max) : 0, imdbToo = 0;
+  for (int c = 0; c < n; c++) {
+    free(S.cat[c].url);
+    S.cat[c].url = strdup(d[c].url);
+    snprintf(S.cat[c].type, sizeof S.cat[c].type, "%s", d[c].type);
+    imdbToo = imdbToo || !strncmp(d[c].path, CINEMETA, strlen(CINEMETA));
+  }
+  /* Cinemeta knows a title's year. The others look for the number in its name */
+  if (imdbToo && strcmp(full, bare) && sb_search_defs(full, d, max) == n)
+    for (int c = 0; c < n; c++)
+      if (!strncmp(d[c].path, CINEMETA, strlen(CINEMETA))) {
+        free(S.cat[c].url);
+        S.cat[c].url = strdup(d[c].url);
+      }
+  free(d);
   if (!n) {
-    char enc[200];
-    urlenc(p, enc, sizeof enc);
-    const char *ty[2] = { "movie", "series" }; /* no installed catalog searches: Cinemeta's */
-    for (int i = 0; i < 2; i++) {
-      memset(&defs[n], 0, sizeof defs[n]);
-      snprintf(defs[n].type, sizeof defs[n].type, "%s", ty[i]);
-      snprintf(defs[n].url, sizeof defs[n].url, CINEMETA "/catalog/%s/top/search=%s.json", ty[i], enc);
-      n++;
+    char enc[QCAP * 3], url[QCAP * 3 + 96];
+    urlenc(full, enc, sizeof enc);
+    static const char *const ty[2] = { "movie", "series" }; /* no installed catalog searches: Cinemeta's */
+    for (; n < 2; n++) {
+      snprintf(url, sizeof url, CINEMETA "/catalog/%s/top/search=%s.json", ty[n], enc);
+      free(S.cat[n].url);
+      S.cat[n].url = strdup(url);
+      snprintf(S.cat[n].type, sizeof S.cat[n].type, "%s", ty[n]);
     }
   }
-  for (int c = 0; c < S.ncat; c++)
-    itemlist_clear(&S.cat[c]);
+  for (int c = n; c < had; c++)
+    free(S.cat[c].url), S.cat[c].url = NULL;
   S.ncat = n;
+  if (S.nasked > n)
+    S.nasked = n;
+}
+static void cat_ask(int c) {
+  /* A small device (Firestick): its previews' lane keeps no connections, so everything stays on the quick one. Else
+     every other one of the first group, and all later ones, are on the previews' lane: idle on Search */
+  int bg = !low_memory() && ((c & 1) || c >= NGROUP);
+  S.cat[c].done = S.cat[c].fail = S.cat[c].parked = 0;
+  void *token = CAT_TOKEN(c);
+  unsigned req = S.cat[c].url ? sb_search_catalog(S.cat[c].url, S.cat[c].type, 20, bg, on_cat, token) : 0;
+  if (S.cat[c].done || token != CAT_TOKEN(c))
+    return; /* (answered before it returned) */
+  S.cat[c].req = req;
+  if (!S.cat[c].url)
+    on_cat(NULL, 0, token);
+}
+static void group_go(void) {
+  if (S.nasked < S.ncat && !S.cat[S.nasked].url)
+    cats_list(); /* (back from memory: only how many is known) */
+  int c = S.nasked, end = c + NGROUP < S.ncat ? c + NGROUP : S.ncat;
+  S.nasked = end;
+  S.groupAt = app_now();
+  SSTAT("asked %d catalog(s)", end - c);
+  unsigned tok = S.catTok;
+  for (; c < end && tok == S.catTok; c++)
+    cat_ask(c);
+}
+static void cat_go(void) {
+  cats_clear();
   S.catGone = 1;
   S.tCats = (int)((app_now() - qAt) * 1000);
-  for (int c = 0; c < n; c++)
-    S.catDone[c] = S.catFail[c] = 0;
-  SSTAT("asked %d catalog(s)", n);
-  int mb = plat_mem_total_mb(), two = !(mb > 0 && mb < 1200); /* a small device (Firestick): its previews' lane keeps no
-                                                                 connections, so everything stays on the quick one */
-  for (int c = 0; c < n; c++)
-    S.reqCat[c] = sb_search_catalog(
-        defs[c].url, defs[c].type, 20, two && (c & 1), on_cat,
-        (void *)(uintptr_t)(((uintptr_t)(S.tok & 0x7ffffff) << 5) |
-                            (uintptr_t)c)); /* else every other one on the previews' lane: idle on Search */
+  cats_list();
+  group_go();
 }
 static void cat_now(void) {
   if (S.catPending) {
     S.catPending = 0;
     cat_go();
   }
+}
+/* Letters picked with the arrows come seconds apart, so a pause alone does not mean the query is whole */
+static int typing_done(void) {
+  if (S.whole)
+    return 1;
+#if SB_WEBOS
+  if (webos_ime_active())
+    return 0;
+#endif
+  return app_now() - S.handAt >= TYPED_PAUSE;
+}
+/* The next group, once most of the last one answered, or at once when the viewer nears the end of what there is */
+static void more_tick(void) {
+  if (!S.q[0] || S.askPending || S.catPending || !S.catGone || S.nasked >= S.ncat || !typing_done())
+    return;
+  int out = outstanding(), end = S.nearEnd || (S.zone == RESULTS && S.items.n - S.ri <= 2 * SGC);
+  S.nearEnd = 0;
+  if (out * 4 <= NGROUP || (end && out < NGROUP) || app_now() - S.groupAt >= GROUP_WAIT)
+    group_go();
+}
+/* The title page that opens next gets the connections. Coming back asks again for what had not answered */
+static void cats_park(void) {
+  for (int c = 0; c < S.nasked; c++)
+    if (!S.cat[c].done) {
+      S.cat[c].parked = 1;
+      if (S.cat[c].req)
+        net_cancel(S.cat[c].req);
+      S.cat[c].req = 0;
+    }
+}
+static void cats_resume(void) {
+  unsigned tok = ++S.catTok;
+  for (int c = 0; c < S.nasked && tok == S.catTok; c++)
+    if (S.cat[c].parked)
+      cat_ask(c);
+}
+
+/* ---- Live TV ---- */
+static int live_same(const LiveHit *a, const LiveHit *b) {
+  return !strcmp(a->channel.id, b->channel.id) && !strcmp(a->source, b->source) && a->byShow == b->byShow &&
+         (!a->byShow || a->show.start == b->show.start);
+}
+/* Whatever is on screen stays where it is: the posters while the channels come and go above them, and the channels
+   themselves once the viewer has moved in */
+static void live_set(const LiveHit *next, int n) {
+  int had = S.nlive, order[LMAX], k = 0;
+  unsigned used = 0;
+  char id[sizeof next->channel.id] = "";
+  if (S.moved)
+    for (int i = 0; i < had; i++)
+      for (int j = 0; j < n; j++)
+        if (!(used & 1u << j) && live_same(&liveHit[i], &next[j])) {
+          if (S.zone == LIVE && i == S.li)
+            S.li = k, snprintf(id, sizeof id, "%s", next[j].channel.id);
+          used |= 1u << j;
+          order[k++] = j;
+          break;
+        }
+  for (int j = 0; j < n; j++)
+    if (!(used & 1u << j))
+      order[k++] = j;
+  float before = live_h();
+  for (int i = 0; i < n; i++)
+    liveHit[i] = next[order[i]];
+  S.nlive = n;
+  liveMade++;
+  if (!had && n) {
+    S.liveFold = S.touched;
+    timer_start(&S.liveIn, 0.3f);
+    tween_set(&S.liveX, 0);
+  }
+  if (live_h() != before)
+    tween_set(&S.gridY, S.gridY.v + before - live_h());
+  results_draw_state();
+}
+static void live_tick(void) {
+  static LiveHit next[LMAX];
+  if (!S.q[0] || form_touch() || !livefind_available()) { /* (a phone lists titles only) */
+    if (S.nlive)
+      live_set(next, 0);
+    return;
+  }
+  if (typing_done())
+    livefind_want();
+  unsigned v = livefind_version();
+  time_t clock = time(NULL);
+  if (S.askPending || (!S.liveStale && ((v == S.liveVer && clock / 60 == S.liveMin) || app_now() - S.liveAt < 0.25)))
+    return;
+  char q[QCAP];
+  search_ask(S.q, 1, q, sizeof q);
+  S.liveStale = 0;
+  S.liveVer = v;
+  S.liveMin = clock / 60; /* a programme starts or ends */
+  S.liveAt = app_now();
+  int n = q[0] ? livefind_query(q, clock, next, LMAX) : 0;
+  live_set(next, n < 0 ? 0 : n > LMAX ? LMAX : n);
 }
 /* the QR for typing on the phone, and what arrives from it (asked only while Search is up) */
 static void phone_ask(void) {
@@ -880,13 +1129,13 @@ static void phone_ask(void) {
 static void replace_query(const char *q) {
   copy_query(q); /* q can point into S.sug */
   qSel = kbTyped = S.focusResults = 0;
-  S.zone = show_keys() ? 0 : QUERY_FIELD;
-  S.ri = S.si = S.nsug = 0;
-  itemlist_clear(&S.items);
+  S.zone = show_keys() ? KEYS : QUERY_FIELD;
+  S.si = S.nsug = 0;
+  results_clear();
   qAt = app_now();
   qLogged = 0;
   S.catPending = 0;
-  S.livePending = !from_memory();
+  S.askPending = !from_memory();
 }
 static void phone_tick(void) {
   double now = app_now();
@@ -908,6 +1157,7 @@ static void phone_tick(void) {
     app_glow_kick();
     replace_query(t);
     search_now();
+    S.whole = 0; /* it sends every pause while someone types there */
     focus_results();
   }
 }
@@ -926,8 +1176,8 @@ static void warm_hosts(void) {
   at = app_now();
   net_get_bg("https://v3.sg.media-imdb.com/suggestion/a/a.json", 5000, warm_done,
              NULL); /* (on the previews' lane: never ahead of a query) */
-  CatalogDef d[NCAT];
-  int n = sb_search_defs("a", d, NCAT);
+  CatalogDef d[NGROUP];
+  int n = sb_search_defs("a", d, NGROUP);
   char seen[8][128];
   int ns = 0;
   for (int i = 0; i < n && ns < 8; i++) {
@@ -964,7 +1214,9 @@ static void enter(const void *p) {
 #endif
   if (!getenv("SB_CLEAN_SHOT"))
     warm_hosts();
-  S.zone = (S.zone == 2 && S.items.n) ? 2 : query_is_field() ? QUERY_FIELD : 0;
+  if (!(S.zone == RESULTS && S.items.n) && !(S.zone == LIVE && S.nlive))
+    S.zone = query_is_field() ? QUERY_FIELD : KEYS;
+  cats_resume();
   timer_start(&S.in, 0.42f);
   results_draw_state();
   if (SB_PHONE_TYPE)
@@ -974,6 +1226,7 @@ static void enter(const void *p) {
 }
 static void leave(void) {
   S.focusResults = 0;
+  cats_park();
 #if SB_WEBOS
   webos_ime_close();
 #else
@@ -982,19 +1235,31 @@ static void leave(void) {
 #endif
 } /* Search keeps its query and results for when you come back */
 static const Item *focused(void) {
-  return S.zone == 2 && S.ri < S.items.n ? &S.items.items[S.ri] : NULL;
+  return S.zone == RESULTS && S.ri < S.items.n ? &S.items.items[S.ri]
+         : S.zone == LIVE && S.li < S.nlive    ? &liveHit[S.li].channel
+                                               : NULL;
 }
 static void open_result(const Item *it) {
+  if (searchScope != store_scope_serial())
+    return; /* another profile's results, a frame before they go */
   history_add(S.q);
-  app_open_item(it);
+  search_open_item(it);
+}
+void search_open_item(const Item *it) {
+  if (strcmp(it->type, "tv"))
+    app_open_item(it);
+  else if (best_on()) /* a channel tunes in, as it does in its own list (catgrid.c) */
+    player_choose_best("tv", it->id, it->id);
+  else
+    streams_show("tv", it->id, it->id, it->name, "");
 }
 static void history_choose(void) {
   if (recentIdx == history_last()) {
     recentOff = !recentOff;
     store_set("searchHistoryOff", recentOff ? "true" : "false");
-    recent = (Recent){0};
+    recent = (Recent){ 0 };
   } else if (recentIdx == recent.n) {
-    recent = (Recent){0};
+    recent = (Recent){ 0 };
   } else if (recentDelete) {
     recent_remove(&recent, recentIdx);
   } else {
@@ -1003,9 +1268,7 @@ static void history_choose(void) {
     return;
   }
   history_save();
-  for (int i = 0; i < 12; ++i)
-    free(smem[i].items);
-  memset(smem, 0, sizeof smem);
+  smem_clear();
   if (recentIdx >= recent.n)
     recentIdx = recent.n ? recent.n - 1 : 0;
   recentDelete = 0;
@@ -1014,7 +1277,7 @@ static void history_choose(void) {
 static void ime_tick(void) {
   if (!webos_ime_active())
     return;
-  char text[41];
+  char text[QCAP];
   int event = webos_ime_poll(text, app_now());
   if (event && strcmp(text, S.q)) {
     qSel = 0;
@@ -1028,7 +1291,7 @@ static void ime_tick(void) {
       submit_query();
   } else if (event == IME_UNAVAILABLE) {
     manualKeys = 1;
-    S.zone = 0;
+    S.zone = KEYS;
   }
 }
 static void remote_keys(int a, int b) {
@@ -1037,7 +1300,7 @@ static void remote_keys(int a, int b) {
   topnav_leave();
   S.focusResults = kbTyped = 0;
   manualKeys = !manualKeys;
-  S.zone = manualKeys ? 0 : QUERY_FIELD;
+  S.zone = manualKeys ? KEYS : QUERY_FIELD;
 }
 /* Intercept before app_back and the result card's long-press handling. */
 int search_ime_key(int k, int repeat) {
@@ -1059,6 +1322,55 @@ int search_ime_key(int k, int repeat) {
   return 1;
 }
 #endif
+/* Down from the names, or straight in when there are none */
+static void go_down(void) {
+  if (S.nlive && S.ri < SGC) {
+    S.zone = LIVE;
+    S.moved = 1;
+  } else if (S.items.n) { /* to the poster left before (the first, for a new query) */
+    S.zone = RESULTS;
+    S.moved = 1;
+  } else if (can_retry())
+    S.zone = RETRY;
+}
+/* From the keys or the query box toward the results */
+static void go_in(void) {
+  if (!S.q[0]) {
+    S.zone = HISTORY;
+    recentIdx = recentDelete = 0;
+  } else if (S.nsug) {
+    S.zone = CHIPS;
+    S.si = 0;
+  } else
+    go_down();
+}
+static void go_back(void) { /* and back. Channels found late come into view */
+  S.zone = show_keys() ? KEYS : QUERY_FIELD;
+  S.liveFold = 0;
+}
+static int go_up(void) { /* above the channels, or above the first row when there are none */
+  if (S.nsug)
+    S.zone = CHIPS;
+  else
+    topnav_focus();
+  return 1;
+}
+/* A channel opens from its card. (A poster says where it is itself, ui/widgets.h) */
+static float liveMid[2];
+static int origin(float *x, float *y) {
+  if (S.zone != LIVE || !S.nlive || topNav.active)
+    return 0;
+  *x = liveMid[0];
+  *y = liveMid[1];
+  return 1;
+}
+static int play_key(int k) {
+  if ((k != K_PLAY && k != K_PLAYPAUSE) || S.zone != LIVE)
+    return 0;
+  history_add(S.q);
+  player_choose_best("tv", liveHit[S.li].channel.id, liveHit[S.li].channel.id);
+  return 1;
+}
 static int key(int k) {
   S.focusResults = 0;
   int rows = rows_of(), C = SGC;
@@ -1092,7 +1404,7 @@ static int key(int k) {
     if (k == K_OK)
       history_choose();
     else if (k == K_BACK || (k == K_LEFT && !recentDelete))
-      S.zone = query_is_field() ? QUERY_FIELD : 0;
+      S.zone = query_is_field() ? QUERY_FIELD : KEYS;
     else if (k == K_UP && recentIdx == 0)
       topnav_focus();
     else if (k == K_DOWN && recentIdx < history_last())
@@ -1107,38 +1419,35 @@ static int key(int k) {
   }
   if (S.zone == QUERY_FIELD) {
     if (k == K_OK) {
-      if (native_field())
+      if (native_field() && !kbTyped)
         native_input();
       else
-        submit_query();
+        submit_query(); /* (Enter, after typing on a keyboard) */
     } else if (k == K_UP) {
       topnav_focus();
     } else if (k == K_DOWN && show_keys()) {
-      S.zone = 0;
+      S.zone = KEYS;
       S.kr = S.kc = 0;
     } else if (k == K_DOWN || k == K_RIGHT) {
-      if (!S.q[0]) {
-        S.zone = HISTORY;
-        recentIdx = recentDelete = 0;
-      } else if (S.nsug) {
-        S.zone = 1;
-        S.si = 0;
-      } else if (S.items.n) {
-        S.zone = 2;
-        S.ri = 0;
-      }
+      go_in();
     } else if (k == K_BACK) {
       return 0;
     }
+    kbTyped = 0;
+    if (S.zone == RESULTS || S.zone == LIVE)
+      S.whole = 1;
     return 1;
   }
-  if (kbTyped && k == K_OK && S.zone == 0) {
+  if (kbTyped && k == K_OK && S.zone == KEYS) {
     submit_query();
     return 1;
   }
   if (k != K_OK)
     kbTyped = 0;
-  if (S.zone == 0) {
+  if (play_key(k))
+    return 1;
+  if (S.zone == KEYS) {
+    S.handAt = app_now();
     /* the keys keep their left-to-right order in every language, so the arrows move the way they look; the side
        toward the results is the right (the left in a right-to-left language, where the keyboard sits on the right) */
     int rtl = app_rtl(), vk = rtl ? app_mirror_key(k) : k, last = search_key_row_len(S.kr) - 1;
@@ -1146,18 +1455,9 @@ static int key(int k) {
     float x, y, w;
     search_key_pos(key_at(S.kr, S.kc), &x, &y, &w);
     float mx = x + w / 2;
-    if (out) {
-      if (!S.q[0]) {
-        S.zone = HISTORY;
-        recentIdx = recentDelete = 0;
-      } else if (S.nsug) {
-        S.zone = 1;
-        S.si = 0;
-      } else if (S.items.n) {
-        S.zone = 2;
-        S.ri = 0;
-      }
-    } else if (vk == K_LEFT) {
+    if (out)
+      go_in();
+    else if (vk == K_LEFT) {
       if (S.kc > 0)
         S.kc--;
     } else if (vk == K_RIGHT) {
@@ -1184,20 +1484,17 @@ static int key(int k) {
       return 0;
     if (k != K_OK && z0 == S.zone && kr0 == S.kr && kc0 == S.kc)
       nudge_start(&S.nudge, k); /* the key with its ring */
-  } else if (S.zone == 1) {
+  } else if (S.zone == CHIPS) {
     if (k == K_LEFT) {
       if (S.si > 0)
         S.si--;
       else
-        S.zone = show_keys() ? 0 : QUERY_FIELD;
+        go_back();
     } else if (k == K_RIGHT) {
       if (S.si < S.nsug - 1)
         S.si++;
     } else if (k == K_DOWN) {
-      if (S.items.n) {
-        S.zone = 2;
-        S.ri = 0;
-      }
+      go_down();
     } else if (k == K_UP) {
       topnav_focus();
       return 1;
@@ -1205,30 +1502,67 @@ static int key(int k) {
       replace_query(S.sug[S.si]);
       submit_query();
     } else if (k == K_BACK) {
-      S.zone = show_keys() ? 0 : QUERY_FIELD;
+      go_back();
       return 1;
     }
     if (k != K_OK && z0 == S.zone && si0 == S.si)
       nudge_start(&S.nudge, k);
+  } else if (S.zone == LIVE) {
+    int li0 = S.li;
+    S.liveFold = 0;
+    S.touched = 1;
+    if (k == K_LEFT) {
+      if (S.li > 0)
+        S.li--;
+      else
+        go_back();
+    } else if (k == K_RIGHT) {
+      if (S.li < S.nlive - 1)
+        S.li++;
+    } else if (k == K_UP) {
+      return go_up();
+    } else if (k == K_DOWN) {
+      if (S.items.n)
+        to_results();
+    } else if (k == K_OK) { /* (the app opens a card itself when OK comes up) */
+      Item it = liveHit[S.li].channel;
+      open_result(&it);
+      return 1;
+    } else if (k == K_BACK) {
+      go_back();
+      return 1;
+    }
+    if (z0 == S.zone && li0 == S.li)
+      nudge_start(&S.nudge, k);
+  } else if (S.zone == RETRY) {
+    if (k == K_OK)
+      retry(0, 0);
+    else if (k == K_UP)
+      return go_up();
+    else if (k == K_LEFT || k == K_BACK)
+      go_back();
+    else
+      nudge_start(&S.nudge, k);
+    return 1;
   } else {
     int r = S.ri / C, c = S.ri % C;
+    S.touched = 1;
     if (k == K_LEFT) {
       if (c > 0)
         S.ri--;
       else
-        S.zone = show_keys() ? 0 : QUERY_FIELD;
+        go_back();
     } else if (k == K_RIGHT) {
       if (c < C - 1 && S.ri < S.items.n - 1)
         S.ri++;
     } else if (k == K_UP) {
       if (r > 0)
         S.ri -= C;
-      else if (S.nsug)
-        S.zone = 1;
-      else {
-        topnav_focus();
-        return 1;
-      }
+      else if (S.nlive) {
+        S.zone = LIVE;
+        S.liveFold = 0;
+      } else
+        return go_up();
     } else if (k == K_DOWN) {
       if (S.ri + C < S.items.n)
         S.ri += C;
@@ -1238,12 +1572,14 @@ static int key(int k) {
       open_result(&S.items.items[S.ri]);
       return 1;
     } else if (k == K_BACK) {
-      S.zone = show_keys() ? 0 : QUERY_FIELD;
+      go_back();
       return 1;
     }
     if (z0 == S.zone && ri0 == S.ri)
       nudge_start(&S.nudge, k);
   }
+  if (S.zone == RESULTS || S.zone == LIVE)
+    S.whole = 1; /* nobody is typing any more */
   return 1;
 }
 static void key_rect(int ki, float *x, float *y, float *w) {
@@ -1255,7 +1591,7 @@ static void key_rect(int ki, float *x, float *y, float *w) {
 static void logos_ahead(void) {
   static double at0;
   double now = app_now();
-  if (now - at0 < 0.5 || S.zone != 2)
+  if (now - at0 < 0.5 || S.zone != RESULTS)
     return;
   at0 = now;
   for (int i = S.ri - SGC; i <= S.ri + SGC; i++) {
@@ -1289,18 +1625,21 @@ static void tick(float dt) {
   tween_tick(&S.kfy, dt);
   tween_tick(&S.kfw, dt);
   tween_tick(&S.sugX, dt);
-  ring_tick(&S.ring, dt);
+  tween_tick(&S.liveX, dt);
+  timer_tick(&S.liveIn, dt);
   tween_tick(&S.gridY, dt);
-  if (S.livePending && app_now() >= S.liveAt) {
-    S.livePending = 0;
-    live();
+  if (S.askPending && app_now() >= S.askAt) {
+    S.askPending = 0;
+    ask();
   }
   if (S.catPending && app_now() >= S.catAt) {
     S.catPending = 0;
     cat_go();
   }
   phone_tick();
-  int act = !topNav.active;
+  live_tick();
+  more_tick();
+  note_seen();
   float x, y, w;
   key_rect(key_at(S.kr, S.kc), &x, &y, &w);
   if (!S.kfShown) {
@@ -1313,16 +1652,15 @@ static void tick(float dt) {
     tween_to(&S.kfy, y, 0.14f, EASE_OUT);
     tween_to(&S.kfw, w, 0.14f, EASE_OUT);
   }
-  int row = S.ri / SGC;
-  if (!app_scroll_hold())
-    tween_to(&S.gridY, -(row > 0 ? (row - 1) * SPITCH + (S.nsug ? 118 : 58) : 0), 0.3f,
-             EASE_OUT); /* (a desktop's hover: the results stay put) */
-  if (act && S.zone == 2 && S.ri < S.items.n) {
-    float gx = (app_rtl() ? SB_W - RIGHT_X - 236 - (S.ri % SGC) * 272 : RIGHT_X + (S.ri % SGC) * 272),
-          gy = row * SPITCH;
-    ring_to(&S.ring, gx, gy, 0);
-  } else
-    ring_hide(&S.ring);
+  if (!app_ptr_hold()) { /* (the focus came from pointing: nothing moves under the pointer) */
+    tween_to(&S.gridY, -scroll_target(), 0.3f, EASE_OUT);
+    float x0 = S.li * (LCARD_W + LCARD_GAP), at = S.liveX.to;
+    if (x0 + at < 0)
+      at = -x0;
+    else if (x0 + LCARD_W + at > GRID_W)
+      at = GRID_W - x0 - LCARD_W;
+    tween_to(&S.liveX, at, 0.3f, EASE_OUT);
+  }
 }
 static void ptr_off(void) {
   S.focusResults = 0;
@@ -1333,8 +1671,9 @@ static void key_focus(int ki, int b) {
   int kr, kc;
   search_key_rc(ki, &kr, &kc);
   ptr_off();
-  if (S.zone != 0 || S.kr != kr || S.kc != kc) {
-    S.zone = 0;
+  S.handAt = app_now();
+  if (S.zone != KEYS || S.kr != kr || S.kc != kc) {
+    S.zone = KEYS;
     S.kr = kr;
     S.kc = kc;
   }
@@ -1349,24 +1688,41 @@ static void key_activate(int ki, int b) {
 static void sug_focus(int i, int b) {
   (void)b;
   ptr_off();
-  if (S.zone != 1 || S.si != i) {
-    S.zone = 1;
-    S.si = i;
-  }
+  S.zone = CHIPS;
+  S.si = i;
 }
 static void res_focus(int i, int b) {
   (void)b;
   ptr_off();
-  if (S.zone != 2 || S.ri != i) {
-    S.zone = 2;
-    S.ri = i;
-  }
+  S.zone = RESULTS;
+  S.ri = i;
+  S.moved = S.touched = 1;
+}
+static void live_focus(int i, int b) {
+  (void)b;
+  ptr_off();
+  S.zone = LIVE;
+  S.li = i;
+  S.liveFold = 0;
+  S.moved = S.touched = 1;
+}
+static void live_show(int a, int b) { /* the channels found late, from the hint line */
+  (void)a;
+  (void)b;
+  live_focus(0, 0);
+  S.whole = 1;
+}
+static void retry_focus(int a, int b) {
+  (void)a;
+  (void)b;
+  ptr_off();
+  S.zone = RETRY;
 }
 static void query_focus(int a, int b) {
   (void)a;
   (void)b;
   ptr_off();
-  S.zone = query_is_field() ? QUERY_FIELD : 0;
+  S.zone = query_is_field() ? QUERY_FIELD : KEYS;
 }
 static void query_activate(int a, int b) {
   query_focus(a, b);
@@ -1394,8 +1750,10 @@ static void history_draw(float x, float y, int rtl, int active) {
   for (int i = 0; i <= history_last(); ++i, y += 74) {
     int selected = active && S.zone == HISTORY && recentIdx == i;
     int item = i < recent.n;
-    const char *label = item ? recent.q[i] : i < history_last() ? T("Clear all") :
-                        recentOff ? T("Turn on search history") : T("Turn off and clear history");
+    const char *label = item                 ? recent.q[i]
+                        : i < history_last() ? T("Clear all")
+                        : recentOff          ? T("Turn on search history")
+                                             : T("Turn off and clear history");
     float w = GRID_W - (item ? 80 : 0), tx = left + (rtl && item ? 80 : 0);
     int focus = selected && !recentDelete;
     noir_pill(tx, y, w, 62, 18, focus, 0);
@@ -1406,11 +1764,208 @@ static void history_draw(float x, float y, int rtl, int active) {
       float dx = rtl ? left : left + GRID_W - 62;
       int del = selected && recentDelete;
       noir_pill(dx, y, 62, 62, 31, del, 0);
-      text_draw("×", dx + 31, y + (62 - text_line_height(32)) / 2, 32, 500, del ? NOIR_INK : WHITE_A(205),
-                0, 60, ALIGN_CENTER);
+      text_draw("×", dx + 31, y + (62 - text_line_height(32)) / 2, 32, 500, del ? NOIR_INK : WHITE_A(205), 0, 60,
+                ALIGN_CENTER);
       hit_add(dx, y, 62, 62, history_focus, NULL, i, 1);
     }
   }
+}
+/* the last letter typed is Hebrew or Arabic: the next one goes to its left */
+static int ends_rtl(const char *q) {
+  for (const char *p = q + strlen(q); p > q;) {
+    unsigned char c = (unsigned char)*--p;
+    if ((c & 0xc0) == 0x80 || c <= '@')
+      continue;
+    return (c >= 0xd6 && c <= 0xdd) || c == 0xef;
+  }
+  return app_rtl();
+}
+/* the hint line over the results: made when the query, what was found or the language change */
+enum { HINT_FOUND, HINT_CLOSEST, HINT_BUSY, HINT_FAILED, HINT_NONE };
+static int hint_state(int busy) {
+  if (!S.items.n)
+    return S.nlive ? HINT_FOUND : busy ? HINT_BUSY : S.allFailed ? HINT_FAILED : HINT_NONE;
+  if (busy || S.nlive)
+    return HINT_FOUND;
+  int near = 0; /* (no more than an actor's films or a translated name: the source knows why it sent them) */
+  for (int i = 0; i < S.items.n; i++) {
+    if (!S.rank[i].near && S.rank[i].tier % SEARCH_YEAR >= SEARCH_WORDS)
+      return HINT_FOUND;
+    near = near || S.rank[i].near;
+  }
+  return near ? HINT_CLOSEST : HINT_FOUND;
+}
+static void hint_draw(float rx, float ry, int rtl, int busy, int act) {
+  static char h[260], hq[sizeof S.q];
+  static int hn = -1;
+  static unsigned hLg;
+  int hs = hint_state(busy), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+  if (hLg != i18n_gen() || hn != hs || strcmp(hq, S.q)) {
+    hLg = i18n_gen();
+    hn = hs;
+    snprintf(hq, sizeof hq, "%s", S.q);
+    snprintf(h, sizeof h, "%s",
+             hs == HINT_BUSY      ? T("Searching…")
+             : hs == HINT_FAILED  ? T("Search is unavailable right now. Try again in a moment")
+             : hs == HINT_CLOSEST ? T1("No title called “{q}”. These are the closest", "q", S.q)
+             : hs == HINT_NONE    ? T1("No results for “{q}”", "q", S.q)
+                                  : T1("Results for “{q}”", "q", S.q));
+  }
+  if (hs != HINT_FAILED && hs != HINT_NONE) {
+    float side = 0; /* what the far end of the line says */
+    int hidden = S.nlive && S.zone != LIVE && scroll_target() >= LIVE_H;
+    if (hidden) { /* the channels are above the screen: Up leads there */
+      const char *label = T("Live TV");
+      float w = text_width(label, 22, 650, 0) + 74, x = rtl ? rx - GRID_W : rx + GRID_W - w, h2 = 38, y = ry - 5;
+      noir_pill(x, y, w, h2, h2 / 2, 0, 0);
+      gfx_circle(rtl ? x + w - 21 : x + 21, y + h2 / 2, 5, NOIR_LIVE);
+      text_draw(label, rtl ? x + w - 36 : x + 36, y + (h2 - text_line_height(22)) / 2, 22, 650, WHITE_A(235), 0, 0, al);
+      icon_draw("k_up", rtl ? x + 12 : x + w - 30, y + 10, 18, WHITE_A(205));
+      hit_act(x, y - 6, w, h2 + 12, live_show, 0, 0);
+      side = w + 24;
+    } else if (busy && hs == HINT_FOUND) {
+      const char *label = T("Searching…");
+      side = text_draw(label, rtl ? rx - GRID_W : rx + GRID_W, ry, 22, 500, WHITE_A(160), 0, 320,
+                       rtl ? ALIGN_LEFT : ALIGN_RIGHT) +
+             24;
+    }
+    text_draw(h, rx, ry, 24, 600, WHITE_A(191), 0, GRID_W - side, al);
+    return;
+  }
+  /* nothing to show: what happened, and what to do about it */
+  const char *more = hs == HINT_FAILED ? NULL
+                     : S.anyFailed     ? T("Some addons didn’t answer.")
+                                       : T("Check the spelling, or try fewer words.");
+  float cx = rx + (rtl ? -1 : 1) * GRID_W / 2, y = ry + (S.nsug ? 84 : 64);
+  if (S.nsug)
+    text_draw(T("Try one of these"), rx, ry, 24, 600, WHITE_A(191), 0, GRID_W, al);
+  empty_art(hs == HINT_FAILED ? SB_ART_EMPTY_OFFLINE : SB_ART_EMPTY_RESULTS, cx, y, 360);
+  y += 298;
+  y += 43 * text_draw_wrapped(h, cx, y, GRID_W - 64, 2, 32, TEXT_DISPLAY, WHITE_A(235), 0, ALIGN_CENTER, 43) + 8;
+  if (more) {
+    text_draw(more, cx, y, 26, TEXT_READING, WHITE_A(190), 0, GRID_W - 64, ALIGN_CENTER);
+    y += 46;
+  }
+  if (can_retry()) {
+    const char *label = T("Try again");
+    int f = act && S.zone == RETRY;
+    float w = text_width(label, 26, 650, 0) + 72, x = cx - w / 2 + (f ? nudge_x(&S.nudge) : 0);
+    y += 14 + (f ? nudge_y(&S.nudge) : 0);
+    noir_pill(x, y, w, 62, 31, f, 0);
+    text_draw(label, x + w / 2, y + (62 - text_line_height(26)) / 2, 26, 650, f ? NOIR_INK : WHITE_A(232), 0, 0,
+              ALIGN_CENTER);
+    hit_add(x, y, w, 62, retry_focus, retry, 0, 0);
+  }
+}
+/* When a programme is on, in the viewer's own time */
+static void live_when(const LiveHit *h, time_t now, char *out, size_t cap) {
+  struct tm at, today;
+  char clock[24] = "";
+  out[0] = 0;
+  if (!h->show.title[0])
+    return;
+  if (h->live) {
+    snprintf(out, cap, "%s", T("On now"));
+    return;
+  }
+  if (!localtime_r(&h->show.start, &at) || !localtime_r(&now, &today))
+    return;
+  sb_fmt_clock(&at, !strcmp(i18n_lang(), "en"), clock, sizeof clock);
+  today.tm_hour = 12; /* (noon: a day either side stays that day when the clocks change) */
+  today.tm_min = today.tm_sec = 0;
+  struct tm noon = at;
+  noon.tm_hour = 12;
+  noon.tm_min = noon.tm_sec = 0;
+  noon.tm_isdst = today.tm_isdst = -1;
+  int days = (int)lround(difftime(mktime(&noon), mktime(&today)) / 86400);
+  static const char *const D[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+  if (days == 1)
+    snprintf(out, cap, "%s", T1("Tomorrow at {t}", "t", clock));
+  else if (days > 1)
+    snprintf(out, cap, "%s %s", T(D[at.tm_wday]), clock);
+  else
+    snprintf(out, cap, "%s", clock);
+}
+/* The lines of each card: made when the channels, the language or the minute change */
+static struct {
+  char top[256], mid[96], when[96], source[64];
+  int lines; /* of top */
+} liveText[LMAX];
+static void live_words(void) {
+  static unsigned lg, seen;
+  static int n = -1;
+  static time_t minute;
+  if (lg == i18n_gen() && n == S.nlive && seen == liveMade && minute == S.liveMin)
+    return;
+  lg = i18n_gen();
+  n = S.nlive;
+  seen = liveMade;
+  minute = S.liveMin;
+  for (int i = 0; i < n; i++) {
+    const LiveHit *h = &liveHit[i];
+    const char *name = h->channel.name[0] ? h->channel.name : T("Live TV");
+    snprintf(liveText[i].top, sizeof liveText[i].top, "%s", h->show.title[0] ? h->show.title : name);
+    snprintf(liveText[i].mid, sizeof liveText[i].mid, "%.95s", h->show.title[0] ? name : "");
+    live_when(h, time(NULL), liveText[i].when, sizeof liveText[i].when);
+    snprintf(liveText[i].source, sizeof liveText[i].source, "%s", h->source);
+    liveText[i].lines = text_wrap_count(liveText[i].top, LCARD_TW, 2, 26, 650, 0);
+  }
+}
+static void live_draw(float rx, int rtl, int act) {
+  int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+  live_words();
+  gfx_opacity_push(S.liveIn.on ? timer_x(&S.liveIn) : 1);
+  text_draw(T("Live TV"), rx, 0, 26, 700, WHITE_A(242), 0, GRID_W, al);
+  gfx_clip_push(rtl ? rx - GRID_W - 22 : rx - 22, LCARD_Y - 12, GRID_W + 44, LCARD_H + 36);
+  for (int i = 0; i < S.nlive; i++) {
+    const LiveHit *h = &liveHit[i];
+    int f = act && S.zone == LIVE && S.li == i;
+    float at = i * (LCARD_W + LCARD_GAP) + S.liveX.v;
+    if (at >= GRID_W + 22 || at + LCARD_W <= -22)
+      continue;
+    float x = (rtl ? rx - at - LCARD_W : rx + at) + (f ? nudge_x(&S.nudge) : 0),
+          y = LCARD_Y + (f ? nudge_y(&S.nudge) : 0);
+    noir_pill(x, y, LCARD_W, LCARD_H, 18, f, 0);
+    if (f) {
+      liveMid[0] = x + LCARD_W / 2;
+      liveMid[1] = grid_top() + S.gridY.v + y + LCARD_H / 2;
+    }
+    if (f && app_hold_progress() > 0)
+      hold_trace_draw(x, y, LCARD_W, LCARD_H, 18, ease_apply(EASE_IN_OUT, app_hold_progress()));
+    float px = rtl ? x + LCARD_W - 14 - 112 : x + 14, aspect = 0;
+    gfx_rrect(px, y + 14, 112, LCARD_H - 28, 12, f ? RGBA(12, 16, 26, 215) : RGBA(8, 11, 18, 92));
+    const char *image = h->channel.logo[0] ? h->channel.logo : h->channel.poster;
+    GLuint logo = *image ? img_get(image, 100, 72, &aspect) : 0;
+    if (logo && aspect > 0) {
+      float w = fminf(100, 72 * aspect), hh = w / aspect;
+      gfx_image(logo, px + 56 - w / 2, y + LCARD_H / 2 - hh / 2, w, hh, 5, WHITE_A(255), 0, 0, 1, 1);
+    }
+    float tx = rtl ? px - 18 : px + 112 + 18, tw = LCARD_TW, dir = rtl ? -1 : 1, used = 0;
+    int channel = liveText[i].mid[0] != 0, last = liveText[i].when[0] || liveText[i].source[0];
+    float ly = y + (LCARD_H - liveText[i].lines * 31 - (channel + last) * 29) / 2;
+    text_draw_wrapped(liveText[i].top, tx, ly, tw, 2, 26, 650, f ? NOIR_INK : WHITE_A(250), 0, al, 31);
+    ly += liveText[i].lines * 31 + 1;
+    if (channel) {
+      text_draw(liveText[i].mid, tx, ly, 22, 550, f ? NOIR_INK_SUB : WHITE_A(205), 0, tw, al);
+      ly += 29;
+    }
+    if (liveText[i].when[0]) {
+      if (h->live) {
+        gfx_circle(tx + dir * 6, ly + text_line_height(22) / 2, 5.5f, f ? RGB(14, 128, 74) : NOIR_LIVE);
+        used = 20;
+      }
+      used += text_draw(liveText[i].when, tx + dir * used, ly, 22, 650, f ? NOIR_INK : WHITE_A(242), 0, tw - used, al);
+    }
+    if (used > 0 && liveText[i].source[0]) {
+      gfx_circle(tx + dir * (used + 13), ly + text_line_height(22) / 2 + 1, 2.5f, f ? NOIR_INK_SUB : WHITE_A(150));
+      used += 26;
+    }
+    if (liveText[i].source[0] && used < tw - 40)
+      text_draw(liveText[i].source, tx + dir * used, ly, 22, 500, f ? NOIR_INK_SUB : WHITE_A(175), 0, tw - used, al);
+    hit_add(x, y, LCARD_W, LCARD_H, live_focus, NULL, i, 0);
+  }
+  gfx_clip_pop();
+  gfx_opacity_pop();
 }
 static void draw(void) {
   int rtl = app_rtl();
@@ -1440,18 +1995,27 @@ static void draw(void) {
   icon_draw("search_box", rtl ? qx + 552 - 24 - 32 : qx + 24, qy + 22, 32, WHITE_A(153));
   float tx = rtl ? qx + 552 - 24 - 32 - 16 : qx + 24 + 32 + 16, th = text_line_height(32);
   /* the text cursor: rounded, gliding to where the next letter goes, solid while typing, else a soft slow breath */
-  float cw = 0;
-  if (sel_on() && !rtl) {
-    float sw = text_width(S.q, 32, 600, 0);
-    gfx_rect(tx, qy + 20, sw < 552 - 120 ? sw : 552 - 120, 36, col_alpha(ACC | 0xff000000u, 0.4f));
-  }
-  if (S.q[0])
-    cw = text_draw(S.q, tx, qy + (76 - th) / 2, 32, 600, WHITE_A(255), 0, 552 - 120, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
-  else
-    text_draw(T("Search films and series"), rtl ? tx - 14 : tx + 14, qy + (76 - th) / 2, 32, 500, WHITE_A(133), 0,
-              552 - 120, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  float cw = S.q[0] ? text_width(S.q, 32, 600, 0) : 0, room = 552 - 120;
+  /* The end being typed stays in sight: a long query runs out at its start. Words in the other direction from the
+     page's end where they began */
+  int back = S.q[0] && ends_rtl(S.q);
+  float slip = cw > room && back == rtl ? cw - room : 0;
+  if (S.q[0]) {
+    gfx_clip_push(rtl ? tx - room : tx, qy, room + 4, 76);
+    if (sel_on())
+      gfx_rect(rtl ? tx - (cw < room ? cw : room) : tx, qy + 20, cw < room ? cw : room, 36,
+               col_alpha(ACC | 0xff000000u, 0.4f));
+    text_draw(S.q, rtl ? tx + slip : tx - slip, qy + (76 - th) / 2, 32, 600, WHITE_A(255), 0, slip ? 0 : room,
+              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    gfx_clip_pop();
+    if (cw > room)
+      cw = room;
+  } else
+    text_draw(livefind_available() ? T("Search titles and Live TV") : T("Search films and series"),
+              rtl ? tx - 14 : tx + 14, qy + (76 - th) / 2, 32, 500, WHITE_A(133), 0, room,
+              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   {
-    float want = S.q[0] ? cw + 4 : 0;
+    float want = S.q[0] && back == rtl ? cw + 4 : S.q[0] ? -4 : 0;
     if (S.caretX.to != want) {
       if (!S.caretSeen)
         tween_set(&S.caretX, want);
@@ -1474,7 +2038,7 @@ static void draw(void) {
       gfx_rrect_v(x, y, w, 66, 15, WHITE_A(22), WHITE_A(11));
       gfx_ring(x, y, w, 66, 15, 1.0f, WHITE_A(28));
     } /* every key's plate, under the highlight too: no hole where it glides to */
-    if (act && S.zone == 0) {
+    if (act && S.zone == KEYS) {
       gfx_offset_push(nudge_x(&S.nudge), nudge_y(&S.nudge));
       gfx_shadow(S.kfx.v, S.kfy.v + 6, S.kfw.v, 66, 15, 22, BLACK_A(118));
       gfx_rrect_v(S.kfx.v, S.kfy.v, S.kfw.v, 66, 15, NOIR_PEARL_TOP, NOIR_PEARL_BOT);
@@ -1484,7 +2048,7 @@ static void draw(void) {
     for (int i = 0; i < NK + 3; i++) {
       float x, y, w;
       key_rect(i, &x, &y, &w);
-      int f = act && S.zone == 0 && key_at(S.kr, S.kc) == i;
+      int f = act && S.zone == KEYS && key_at(S.kr, S.kc) == i;
       float nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0;
       uint32_t fg = f ? NOIR_INK : WHITE_A(228);
       if (i < NK) {
@@ -1550,31 +2114,8 @@ static void draw(void) {
     gfx_opacity_pop();
     return;
   }
-  if (S.drawn || busy) {
-    static char h[160], hq[48];
-    static int hn = -1;
-    static unsigned hLg; /* the hint line: made when the query, the results, the busy state or the language change */
-    int hs = !S.q[0] ? 0 : S.items.n ? 1 : busy ? 3 : S.allFailed ? 2 : 4;
-    if (hLg != i18n_gen() || hn != hs || strcmp(hq, S.q)) {
-      hLg = i18n_gen();
-      hn = hs;
-      snprintf(hq, sizeof hq, "%s", S.q);
-      if (hs == 0)
-        snprintf(h, sizeof h, "%s", T("Type to search films and series"));
-      else if (hs == 3)
-        snprintf(h, sizeof h, "%s", T("Searching…"));
-      else if (hs == 2)
-        snprintf(h, sizeof h, "%s", T("Search is unavailable right now. Try again in a moment"));
-      else
-        snprintf(h, sizeof h, "%s", T1(hs == 1 ? "Results for “{q}”" : "No results for “{q}”", "q", S.q));
-    }
-    if ((hs == 2 || hs == 4) && !S.nsug) {
-      float cx = rx + (rtl ? -1 : 1) * GRID_W / 2;
-      empty_art(hs == 2 ? SB_ART_EMPTY_OFFLINE : SB_ART_EMPTY_RESULTS, cx, ry + 144, 360);
-      text_draw_wrapped(h, cx, ry + 442, GRID_W - 64, 3, 32, TEXT_DISPLAY, WHITE_A(235), 0, ALIGN_CENTER, 43);
-    } else
-      text_draw(h, rx, ry, 24, 600, WHITE_A(191), 0, GRID_W, al);
-  }
+  if (S.drawn || busy)
+    hint_draw(rx, ry, rtl, busy, act);
   ry += text_line_height(24) + 18;
   if (S.nsug) {
     float cx = 0, xs[6], ws[6];
@@ -1591,8 +2132,8 @@ static void draw(void) {
       xs[i] = cx;
       cx += ws[i] + 12;
     }
-    float want = S.sugX.v;
-    if (S.zone == 1) {
+    float want = S.zone == CHIPS || app_ptr_hold() ? S.sugX.v : 0;
+    if (S.zone == CHIPS && !app_ptr_hold()) {
       float L = xs[S.si] + want;
       if (L < 0)
         want -= L;
@@ -1602,7 +2143,7 @@ static void draw(void) {
     tween_to(&S.sugX, want, 0.25f, EASE_OUT); /* the focused one whole */
     gfx_clip_push(rtl ? rx - GRID_W : rx, ry - 6, GRID_W, 74);
     for (int i = 0; i < S.nsug; i++) {
-      int f = act && S.zone == 1 && i == S.si;
+      int f = act && S.zone == CHIPS && i == S.si;
       float x = rtl ? rx - xs[i] - S.sugX.v - ws[i] : rx + xs[i] + S.sugX.v, h = 20 + text_line_height(24);
       float nx = f ? nudge_x(&S.nudge) : 0;
       hit_add(x, ry, ws[i], h, sug_focus, NULL, i, 0);
@@ -1618,37 +2159,73 @@ static void draw(void) {
   gfx_clip_push(rtl ? rx - GRID_W - 22 : rx - 22, gy - 14, GRID_W + 44, SB_H - gy + 14);
   float ga = S.gridIn.on ? 1 - powf(1 - timer_x(&S.gridIn), 2) : 1;
   gfx_opacity_push(ga);
-  gfx_offset_push(nudge_x(&S.nudge) * (S.zone == 2), nudge_y(&S.nudge) * (S.zone == 2) + gy + 12 + S.gridY.v);
-  int fi = act && S.zone == 2 && S.ri < S.items.n ? S.ri : -1;
+  gfx_offset_push(0, gy + 12 + S.gridY.v);
+  float lh = live_h();
+  if (lh > 0 && S.gridY.v > -lh)
+    live_draw(rx, rtl, act);
+  gfx_offset_push(nudge_x(&S.nudge) * (S.zone == RESULTS), nudge_y(&S.nudge) * (S.zone == RESULTS));
+  int fi = act && S.zone == RESULTS && S.ri < S.items.n ? S.ri : -1;
   float hp = app_hold_progress();
+  /* the rows on screen, and the next one's pictures behind them */
+  int r0 = (int)((-S.gridY.v - lh - SPITCH) / SPITCH), r1 = (int)((-S.gridY.v - lh + SB_H - gy) / SPITCH);
+  if (r0 < 0)
+    r0 = 0;
   for (int pass = 0; pass < 2; pass++)
-    for (int i = 0; i < S.items.n; i++) {
+    for (int i = r0 * SGC; i < S.items.n && i < (r1 + 2) * SGC; i++) {
       if ((i == fi) != pass)
         continue; /* the focused poster last, over its neighbours as it grows */
       int row = i / SGC;
-      float x = rtl ? SB_W - RIGHT_X - 236 - (i % SGC) * 272 : RIGHT_X + (i % SGC) * 272, y = row * SPITCH;
+      float x = rtl ? SB_W - RIGHT_X - PW - (i % SGC) * SCOLW : RIGHT_X + (i % SGC) * SCOLW, y = lh + row * SPITCH;
       const Item *it = &S.items.items[i];
       const TmdbLoc *L = tmdb_loc(it->type, it->id, 1); /* translated poster and name, in place when they land */
-      const char *src = L && L->poster && L->poster[0] ? L->poster : i < SMAX ? S.pu[i] : "";
-      unsigned long long lk = lift_key(&S, i);
-      float lift = lift_begin(lk, pass, pass ? hp : 0, x, y, 236, 354, CARD_R);
-      GLuint t = src && *src ? img_get_shaped(src, 236, 354, CARD_R, 0) : 0;
-      if (t && i == 0 && (qLogged & 6) == 4) {
-        qLogged |= 2;
-        SSTAT("first poster on screen");
+      const char *src = L && L->poster && L->poster[0] ? L->poster : S.pu[i];
+      int channel = !strcmp(it->type, "tv");
+      if (row > r1) {
+        if (*src && !channel) {
+          img_prefetch_mode(1);
+          img_get_shaped(src, PW, PH, CARD_R, 0);
+          img_prefetch_mode(0);
+        }
+        continue;
       }
-      if (!t && (!src || !*src || img_shaped_failed(src, 236, 354, CARD_R, 0)))
-        ph_surface(x, y, 236, 354, CARD_R);
-      else
-        ph_picture(t, x, y, 236, 354, CARD_R, WHITE_A(255));
+      unsigned long long lk = lift_key(&S, i);
+      float lift = lift_begin(lk, pass, pass ? hp : 0, x, y, PW, PH, CARD_R);
+      if (channel) { /* a channel sends its logo as the poster: whole, on a plate */
+        float aspect = 0;
+        const char *logo = it->logo[0] ? it->logo : src;
+        GLuint t = *logo ? img_get(logo, 176, 176, &aspect) : 0;
+        gfx_rrect_v(x, y, PW, PH, CARD_R, NOIR_OBS_TOP, NOIR_OBS_BASE);
+        gfx_ring(x, y, PW, PH, CARD_R, 1.2f, WHITE_A(38));
+        if (t && aspect > 0) {
+          float w = fminf(176, 176 * aspect), h = w / aspect;
+          gfx_image(t, x + (PW - w) / 2, y + (PH - h) / 2, w, h, 6, WHITE_A(255), 0, 0, 1, 1);
+        }
+      } else {
+        GLuint t = *src ? img_get_shaped(src, PW, PH, CARD_R, 0) : 0;
+        if (t && i == 0 && (qLogged & 6) == 4) {
+          qLogged |= 2;
+          SSTAT("first poster on screen");
+        }
+        if (!t && (!*src || img_shaped_failed(src, PW, PH, CARD_R, 0)))
+          ph_surface(x, y, PW, PH, CARD_R);
+        else
+          ph_picture(t, x, y, PW, PH, CARD_R, WHITE_A(255));
+      }
       if (pass && hp > 0)
-        hold_trace_draw(x, y, 236, 354, CARD_R, ease_apply(EASE_IN_OUT, hp));
-      lift_end(lk, x, y, 236, 354, CARD_R);
-      hit_add(x, y, 236, SPITCH - 8, res_focus, NULL, i, 0);
-      text_draw_wrapped(L && L->name && L->name[0] ? L->name : it->name, rtl ? x + 234 : x + 2,
-                        y + 354 + 12 + 16 * lift, 232, 2, 25, 600, pass ? WHITE_A(255) : WHITE_A(212), 0, al, 29);
+        hold_trace_draw(x, y, PW, PH, CARD_R, ease_apply(EASE_IN_OUT, hp));
+      lift_end(lk, x, y, PW, PH, CARD_R);
+      hit_add(x, y, PW, SPITCH - 8, res_focus, NULL, i, 0);
+      float under =
+          fminf(1, (y + S.gridY.v + SPITCH) / 90); /* the names of a row that has gone up do not stay behind */
+      if (under > 0) {
+        gfx_opacity_push(under);
+        text_draw_wrapped(L && L->name && L->name[0] ? L->name : it->name, rtl ? x + PW - 2 : x + 2,
+                          y + PH + 8 + 16 * lift, PW - 4, 2, 25, 600, pass ? WHITE_A(255) : WHITE_A(212), 0, al, 29);
+        gfx_opacity_pop();
+      }
     }
 
+  gfx_offset_pop();
   gfx_offset_pop();
   gfx_opacity_pop();
   gfx_clip_pop();
@@ -1656,10 +2233,16 @@ static void draw(void) {
   gfx_opacity_pop();
 }
 #ifndef SB_SEARCH_TEST
-Screen searchScreen = {
-  .enter = enter, .leave = leave, .key = key, .tick = tick, .draw = draw, .focused = focused,
-  .open = open_result, .text = text_in, .edit = edit
-};
+Screen searchScreen = { .enter = enter,
+                        .leave = leave,
+                        .key = key,
+                        .tick = tick,
+                        .draw = draw,
+                        .focused = focused,
+                        .open = open_result,
+                        .text = text_in,
+                        .edit = edit,
+                        .origin = origin };
 #endif
 
 /* ---- phones (screens/phone_search.c): the same search, typed on the system's keyboard ---- */
@@ -1673,7 +2256,7 @@ const ItemList *search_results(void) {
   return &S.items;
 }
 int search_busy(void) {
-  return S.q[0] && (S.livePending || S.catPending || S.loading);
+  return S.q[0] && (S.askPending || S.catPending || S.loading);
 }
 int search_sug_list(const char **out, int max) {
   int n = 0;
@@ -1682,9 +2265,25 @@ int search_sug_list(const char **out, int max) {
   return n;
 }
 void search_now(void) {
-  if (S.livePending) {
-    S.livePending = 0;
-    live();
+  S.whole = 1;
+  if (S.askPending) {
+    S.askPending = 0;
+    ask();
   }
   cat_now();
+}
+void search_shown(int n) {
+  if (n > S.items.n)
+    n = S.items.n;
+  S.moved = 1;
+  if (n > S.seen)
+    S.seen = n;
+  S.nearEnd = S.items.n - n < 12;
+}
+int search_failed(void) {
+  return can_retry();
+}
+void search_retry(void) {
+  if (can_retry())
+    ask_again();
 }

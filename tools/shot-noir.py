@@ -44,6 +44,21 @@ SCENES = {  # remote input, screenshot frame
     "recent": ("150:green", 240),
     "search-titles": ("150:green,210:text Meridian", 405),
     "search-next": ("150:green,210:text Meridian,375:move 793 418,410:down", 493),
+    "search-names": ("150:green,210:text Merid,375:move 793 418", 410),
+    "search-names-rtl": ("150:green,210:text Merid,375:move 1127 418", 410),
+    "search-none": ("150:green,210:text Lost sgnal", 405),
+    "search-failed": ("150:green,210:text Offline,330:ok", 405),
+    "search-failed-rtl": ("150:green,210:text Offline,330:ok", 405),
+    "search-live": ("150:green,210:text meridian,375:move 939 359", 410),
+    "search-live-rtl": ("150:green,210:text meridian,375:move 981 359", 410),
+    "search-live-de": ("150:green,210:text meridian,375:move 939 359", 410),
+    "search-live-below": ("150:green,210:text meridian,375:move 939 359,390:down,405:down,420:down", 480),
+    "search-closest-de": ("150:green,210:text Meridain Rising", 405),
+    "search-long-rtl": ("150:green,210:text البحث عن الزمن المفقود في المدينة", 405),
+    "search-none-de": ("150:green,210:text Lost sgnal", 405),
+    "search-failed-de": ("150:green,210:text Offline,330:ok", 405),
+    "recent-de": ("150:green", 240),
+    "recent-rtl": ("150:green", 240),
     "login": ("", 170),
     "discover": ("150:up,175:right,207:ok", 320),
     "empty-results": ("150:up,175:right,207:ok", 330),
@@ -295,6 +310,16 @@ def serve():
                              vote_average=round(8.9 - i*.2, 1), popularity=100-i,
                              poster_path=f"/p{i}.jpg", backdrop_path=f"/b{i}.jpg")
                         for i, m in enumerate(movies)]}
+                elif "search=Offline" in path:
+                    self.send_error(503)
+                    return
+                elif "search=Lost" in path or "/suggestion/l/" in path:
+                    result = {"metas": [], "d": []}
+                elif "/suggestion/" in path: # IMDb's names
+                    result = {"d": [dict(id=f"tt000{i}", qid="movie", l=name, y=2026 - i, rank=40 * (i + 1),
+                                         i=dict(imageUrl=f"{self.server.url}/p{i}.jpg"))
+                                    for i, name in enumerate(["Meridian Rising", "The Last Meridian",
+                                                              "Meridian Hotel: The Long Winter"])]}
                 elif "/catalog/movie/search/" in path:
                     result = {"metas": [dict(m, name=f"Meridian {i + 1} · {m['name']}") for i, m in enumerate(movies)]}
                 elif path.startswith("/f1"):
@@ -303,8 +328,19 @@ def serve():
                     channel = next((c for c in CHANNELS if path.endswith(f":{c[0]}.json")), CHANNELS[0])
                     result = {"meta": dict(id="sofa:" + channel[0], type="tv", name=channel[1], poster=f"{url}/tvp-{channel[0]}.png",
                                            logo=f"{url}/tv-{channel[0]}.png")}
-                elif "/catalog/tv/" in path:
+                elif "/catalog/tv/" in path and "/north/" not in path:
                     result = channel_metas(path, url)
+                elif "/catalog/tv/" in path: # what is on now and next, for search-live
+                    now = datetime.datetime.now(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
+                    result = {"metas": [
+                        dict(id=f"channel{i}", type="tv", name=name, logo=f"{self.server.url}/b{i}.jpg", videos=[
+                            dict(id=f"channel{i}:{h}", title=title,
+                                 startTime=(now + datetime.timedelta(hours=h)).isoformat().replace("+00:00", "Z"),
+                                 endTime=(now + datetime.timedelta(hours=h + 2)).isoformat().replace("+00:00", "Z"))])
+                        for i, (name, h, title) in enumerate([
+                            ("Sky Sports F1", 0, "Formula 1: Meridian Grand Prix, Qualifying"),
+                            ("Arena Sport Premium HD", 2, "Meridian Grand Prix: Race"),
+                            ("Meridian TV", 0, "Evening News"), ("Channel Nine", 0, "Cooking")])]}
                 elif "/catalog/" in path:
                     result = {"metas": movies if "origin" in path else movies[4:] + movies[:4]}
                 elif "/meta/series/" in path:
@@ -339,7 +375,7 @@ def serve():
     server.retry_scene = False
     server.count_lock = threading.Lock()
     server.stream_calls = {}
-    url = f"http://127.0.0.1:{server.server_port}"
+    server.url = url = f"http://127.0.0.1:{server.server_port}"
     movies = [dict(id=f"sky{i}", type="movie", name=title, releaseInfo="2026", year=2026,
                    genres=["Adventure", "Sci-Fi"], runtime="128 min", imdbRating=f"{(8.3, 7.6, 8.1, 7.8, 8.7, 7.9, 8.2, 7.5, 8.4, 7.7)[i]:.1f}",
                    description="When the last beacon on a frozen moon goes dark, a cartographer follows a signal beyond the edge of every known map.",
@@ -447,9 +483,18 @@ def main():
             if scene in ("catalog", "catalog-back"):
                 state["addons"][0]["manifest"]["catalogs"][0]["extra"] = [
                     {"name": "genre", "options": ["Adventure", "Comedy", "Drama", "Mystery"]}]
-            if scene == "recent":
+            if scene.startswith("recent"):
                 state["searchHistory"] = ["Arclight Bay", "The Violet Reach", "Vela Station"]
+            if scene.startswith(("recent", "search-")) and scene.endswith(("-rtl", "-de")):
+                state["uiLang"] = "ar" if scene.endswith("-rtl") else "de"
             if scene.startswith("search-"):
+                if scene.startswith("search-live"):
+                    north = state["addons"][0]["manifest"]
+                    north["behaviorHints"] = {"epgProvider": True}
+                    north["types"].append("tv")
+                    north["catalogs"].append(dict(type="tv", id="live", name="Channels", extra=[{"name": "date"}]))
+                if scene != "search-titles" and not scene.startswith("search-failed"):
+                    env["SB_IMDB"] = server.url
                 state["addons"][0]["manifest"]["catalogs"].append(
                     dict(type="movie", id="search", name="Movie search", extra=[{"name": "search", "isRequired": True}]))
             if scene == "streams-click-only":

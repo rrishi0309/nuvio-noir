@@ -95,10 +95,11 @@ void sb_catalog_page(const CatalogDef *def, int skip, void (*cb)(ItemList *list,
 /* The matching installed manifest entry, borrowed. Grid replies can hold up to CATALOG_GRID_LIMIT items. */
 const cJSON *sb_catalog_manifest(const CatalogDef *def);
 unsigned sb_catalog_grid_page(const CatalogDef *def, int skip, void (*cb)(ItemList *, int, void *), void *ud);
-/* every installed catalog that searches (its other properties optional), asked for q; 0 when none (Cinemeta's then) */
 int sb_source_def(const char *addonId, const char *base, const char *type, const char *catalog, const char *genre,
                   const char *title, CatalogDef *d);
 int sb_name_defs(const char *title, CatalogDef *out, int max);
+/* installed catalogs that search (their other properties optional), asked for q, the addons taking turns; 0 when none
+   (Cinemeta's then) */
 int sb_search_defs(const char *q, CatalogDef *out, int max);
 void itemlist_free(ItemList *l); /* a malloc'd list (catalog answers) */
 void itemlist_clear(ItemList *l); /* the items of a list kept elsewhere */

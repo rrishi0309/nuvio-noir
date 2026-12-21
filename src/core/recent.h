@@ -4,8 +4,9 @@
 #include <strings.h>
 
 #define RECENT_MAX 8
+#define QUERY_CAP 64 /* a query with its end: 63 Latin letters, or about 31 Arabic or Russian ones */
 typedef struct {
-  char q[RECENT_MAX][41];
+  char q[RECENT_MAX][QUERY_CAP];
   int n;
 } Recent;
 
@@ -25,7 +26,7 @@ static inline void recent_commit(Recent *h, const char *q) {
     --n;
   if (!n || n >= sizeof h->q[0])
     return;
-  char label[41] = {0};
+  char label[QUERY_CAP] = {0};
   memcpy(label, q, n);
   for (int i = 0; i < h->n; i++)
     if (!strcasecmp(h->q[i], label)) {

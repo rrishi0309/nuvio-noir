@@ -20,7 +20,7 @@ static int active;
 static struct {
   int pending, visible, hidden, changed, result, edited, lost, retried;
   double opened, shownAt, hiddenAt, retryAt;
-  char text[41];
+  char text[QUERY_CAP];
 } input;
 
 static void insert_text(const char *s) {
@@ -300,7 +300,7 @@ void webos_ime_remote(int ok, double now) {
   } else if (!input.lost)
     submit_key(now);
 }
-int webos_ime_poll(char out[41], double now) {
+int webos_ime_poll(char out[QUERY_CAP], double now) {
   if (!webos_ime_active())
     return IME_WAIT;
   if (!input.result && input.retryAt && now >= input.retryAt) {

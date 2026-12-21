@@ -93,7 +93,16 @@ const char *sb_poster_of(const Item *it, char *buf, size_t cap) {
 unsigned net_get_bg(const char *url, int timeoutMs, NetCb cb, void *ud) {
   return 1;
 }
-void net_cancel_queued(unsigned id) {}
+void net_cancel(unsigned id) {}
+void net_link_reset(void) {}
+int best_on(void) {
+  return 0;
+}
+void player_choose_best(const char *type, const char *id, const char *vid) {}
+void streams_show(const char *type, const char *id, const char *vid, const char *title, const char *label) {}
+int text_line_height(int px) {
+  return px * 5 / 4;
+}
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
   assert(max >= 1);
   *out = (CatalogDef){ 0 };
@@ -154,11 +163,11 @@ int main(void) {
   on_cat(result("tt1", "Odyssey"), 0, catToken);
   assert(focused() && !strcmp(focused()->id, "tt1"));
   on_sug(result("tt2", "Odyssey 2"), NULL, 0, suggestToken);
-  assert(S.ri == 1 && !strcmp(focused()->id, "tt1"));
+  assert(S.ri == 0 && !strcmp(focused()->id, "tt1") && S.items.n == 2); /* what comes later goes behind it */
   assert(press(K_OK) && opens == 1 && saves == 1);
   leave();
   enter(NULL);
-  assert(focused() && S.ri == 1 && !webos_ime_active());
+  assert(focused() && S.ri == 0 && !webos_ime_active());
   assert(press(K_BACK) && S.zone == QUERY_FIELD);
   query_activate(0, 0);
   assert(webos_ime_active() && !strcmp(input.text, "Odyssey"));
@@ -179,6 +188,26 @@ int main(void) {
   assert(!focused() && S.zone == QUERY_FIELD);
   assert(press(K_YELLOW) && !webos_ime_active() && show_keys());
   assert(press(K_YELLOW) && S.zone == QUERY_FIELD);
+  /* A keyboard plugged into the TV: Enter after typing searches. It used to open the LG keyboard over the results. */
+  int shown = panels, asked = requests, kept = saves;
+  text_in("Du");
+  text_in("ne");
+  assert(S.zone == QUERY_FIELD && kbTyped);
+  assert(press(K_OK) && !webos_ime_active() && panels == shown);
+  assert(!strcmp(S.q, "Odyssey 3Dune") && S.focusResults && requests == asked + 2 && saves == kept + 1);
+  S.focusResults = 0;
+  assert(press(K_OK) && webos_ime_active() && panels == shown + 1); /* pressed again it is the box's own OK */
+  /* While the LG keyboard is up nobody is done typing, however long the pause */
+  insert_text(" 2");
+  ime_tick();
+  assert(!strcmp(S.q, "Odyssey 3Dune 2") && !S.whole);
+  now += 30;
+  assert(!typing_done());
+  ime_key(0xff0d, now);
+  ime_tick();
+  assert(typing_done() && S.whole);
+  S.focusResults = 0;
+  now += .3;
   supported = 0;
   assert(press(K_OK) && !webos_ime_active() && show_keys());
   text_in("X");
