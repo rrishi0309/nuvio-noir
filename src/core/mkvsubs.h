@@ -30,7 +30,7 @@ typedef struct {
 typedef struct {
   int n, num;
   char lang[16], name[128], codec[32];
-  int channels, def;
+  int channels, def, original;
 } MkvAudio; /* n = order among the file's audio tracks, num its track number */
 
 MkvSession *mkv_open(const char *url, double startPos, int p2p);

@@ -1,6 +1,10 @@
 {
-"Force original language": "فرض اللغة الأصلية",
-"A title in the language it was made in when a stream has it. Otherwise the default language": "العنوان بلغته الأصلية عندما يتوفر في البث. وإلا فاللغة الافتراضية",
+"Prefer original language": "تفضيل اللغة الأصلية",
+"Start movies and shows in their original language when available.": "تبدأ الأفلام والمسلسلات بلغتها الأصلية عند توفرها.",
+"Choose a track automatically. You can switch tracks in Audio.": "يُختار المسار تلقائيًا. يمكنك تغييره من قائمة «الصوت».",
+"If you prefer the original language, this is your second choice.": "إذا كنت تفضّل اللغة الأصلية، فهذه اللغة هي خيارك الثاني.",
+"Language over resolution": "أولوية اللغة على دقة الصورة",
+"Prefer the original language, then {lang}.": "تُفضّل اللغة الأصلية، ثم {lang}.",
 "Streams in this language come first, and the player picks its track": "تظهر البثوث بهذه اللغة أولًا، ويختار المشغّل مسارها",
 "Tamil": "التاميلية", "Telugu": "التيلوغوية", "Malayalam": "المالايالامية", "Kannada": "الكانادية", "Bengali": "البنغالية", "Marathi": "الماراثية", "Punjabi": "البنجابية"
 }

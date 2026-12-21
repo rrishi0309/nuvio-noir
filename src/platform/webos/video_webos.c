@@ -853,6 +853,9 @@ static void parse_audio_info(const char *payload) {
     }
     S.audioChanged |= S.awaitingAudio;
     S.awaitingAudio = 0;
+    if (cJSON_IsNumber(idx) && idx->valueint >= 0 && (!S.hasAudioReport || S.audioReport.idx != track))
+      fprintf(stderr, "[sound] LG report index=%d channels=%d\n", track,
+              cJSON_IsNumber(channels) ? channels->valueint : 0);
     S.audioReport = (VidTrack){ .idx = track, .channels = cJSON_IsNumber(channels) ? channels->valueint : 0 };
     snprintf(S.audioReport.codec, sizeof S.audioReport.codec, "%s", codec ? codec : "");
     snprintf(S.audioReport.immersive, sizeof S.audioReport.immersive, "%s", immersive ? immersive : "");
@@ -1942,7 +1945,8 @@ int video_audio_current(void) {
   pthread_mutex_lock(&mu);
   /* A container can start on any track. Until we explicitly select one,
      use LG's actual index when deciding whether a track change is needed. */
-  int idx = !S.audioSelected && S.hasAudioReport ? S.audioReport.idx : S.curAud;
+  int idx = S.audioSelected ? S.curAud : S.hasAudioReport ? S.audioReport.idx :
+            S.naud > 1 && !S.awaitingAudio ? -1 : S.curAud;
   pthread_mutex_unlock(&mu);
   return idx;
 }
@@ -1989,22 +1993,48 @@ void video_dolby_report(VidDolbyReport *out) {
   }
   pthread_mutex_unlock(&mu);
 }
-void video_select_audio(int idx) {
+int video_select_audio(int idx) {
   char mid[64];
   pthread_mutex_lock(&mu);
   snprintf(mid, sizeof mid, "%s", S.mediaId);
+  if (!mid[0]) {
+    int same = S.starfish && S.naud == 1 && idx == 0;
+    pthread_mutex_unlock(&mu);
+    return same;
+  }
+  unsigned mine = session;
+  unsigned route = S.audioRoute;
+  VidTrack report = S.audioReport;
+  int previous = S.curAud, wasSelected = S.audioSelected;
+  int hadReport = S.hasAudioReport, refused = S.audioUnsup;
   S.audioUnsup = 0;
   S.audioSelected = 1;
   S.audioChanged |= S.curAud != idx;
+  if (S.hasAudioReport && S.audioReport.idx != idx)
+    S.hasAudioReport = 0; /* A rapid A → B → A switch needs a fresh report for A. */
   S.curAud = idx; /* a pick clears the refusal, even of the same index: the TV reports a track it hides (TrueHD) as the
                      first listed one */
   source_immersive_locked();
   pthread_mutex_unlock(&mu);
-  if (!mid[0])
-    return;
   char b[192];
   snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"type\":\"audio\",\"index\":%d}", mid, idx);
-  call("selectTrack", b, NULL, NULL);
+  int sent = call("selectTrack", b, NULL, NULL);
+  fprintf(stderr, "[sound] LG request index=%d sent=%d\n", idx, sent);
+  if (!sent) {
+    pthread_mutex_lock(&mu);
+    if (mine == session && S.curAud == idx) {
+      S.curAud = previous;
+      S.audioSelected = wasSelected;
+      if (S.audioRoute == route) {
+        S.audioReport = report;
+        S.hasAudioReport = hadReport;
+        S.audioUnsup = refused;
+      }
+      source_immersive_locked();
+    }
+    pthread_mutex_unlock(&mu);
+  }
+  return sent;
 }
 int video_text_tracks(VidTrack *out, int max) {
   pthread_mutex_lock(&mu);

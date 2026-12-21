@@ -291,12 +291,30 @@ def init_check(data, profile, complexity, video_tag, compat=1):
     return data[hvc + 8:hvc_end]
 
 
-def packet_hashes(path):
+def packet_hashes(path, stream="a"):
     result = subprocess.check_output([
-        "ffprobe", "-v", "error", "-select_streams", "a", "-show_packets", "-show_data_hash", "md5",
+        "ffprobe", "-v", "error", "-select_streams", stream, "-show_packets", "-show_data_hash", "md5",
         "-show_entries", "packet=data_hash", "-of", "json", path
     ], text=True)
     return [p["data_hash"] for p in json.loads(result)["packets"]]
+
+
+def check_dual_audio(root):
+    # Exercise both file ordinals with distinguishable, otherwise identical DD+ 5.1 tracks.
+    dual = root / "dual.mkv"
+    ffmpeg("-i", root / "input.mkv", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+           "-map", "0:v", "-map", "0:a", "-map", "1:a", "-c", "copy", "-c:a:1", "eac3", "-ac:a:1", "6",
+           "-b:a:1", "768k", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn", dual)
+    tracks = [packet_hashes(dual, f"a:{i}") for i in range(2)]
+    assert all(tracks) and tracks[0] != tracks[1]
+    for i, variant in enumerate(("ts-copy", "ts-second")):
+        with proxy(root, dual, variant=variant) as url:
+            playlist = fetch(urljoin(url, "index.m3u8")).decode()
+            out = root / f"dual-{i}.ts"
+            out.write_bytes(b"".join(fetch(urljoin(url, part)) for part in playlist.splitlines()
+                                     if part and not part.startswith("#")))
+            assert packet_hashes(out) == tracks[i], variant
+    print("Both DD+ 5.1 file ordinals copied with matching packets")
 
 
 def fragment_info(fragment, count=1):
@@ -598,6 +616,7 @@ def check(root, source, profile, complexity, seek=False, convert=False, variant=
 
 
 root = Path(sys.argv[1])
+check_dual_audio(root)
 check_muted_preview(root, root / "input.mkv")
 check_audio_first(root, root / "input.mkv")
 check_audio_ahead(root)

@@ -512,7 +512,8 @@ static struct {
   int locDone;
   int curAud;
   int autoAudDone;
-  int langsSet; /* langPri, langFb: the audio languages for this playback, fixed the first time asked */
+  int langsSet; /* Freeze preferences once the initial audio choice has been made. */
+  unsigned langVersion;
   char langPri[4], langFb[4];
   int didResume;
   /* the place the load was asked to begin at until the platform confirms it (resume_verify); when the picture came */
@@ -542,6 +543,8 @@ static struct {
     HlsConvStats priorProxy;
     int fellBack; /* the sound couldn't be converted: the original stream plays the TV's own way, no conversion again */
     int prevPick; /* the file track the TV was playing before one picked in Audio was converted, plus one */
+    int ordinalCopy; /* LG omitted this track. Keep the previous native track for recovery. */
+    int saveAudio; /* Save an explicit track choice only once local playback succeeds. */
     int pickAlt; /* after a fallback: a track the TV plays is to be chosen once its tracks are known */
     double pickAltAt;
     int indexed, played; /* the converted stream: in HLS segments (not one stream); its picture seen running */
@@ -2839,7 +2842,13 @@ static void audio_hint_file(int idx, const MkvAudio *tracks, int n, int ord) {
     video_audio_atmos_hint(idx, sound_codec(tracks[ord].codec) == SOUND_EAC3, audio_file_atmos(tracks, n, ord));
 }
 #endif
-static void set_audio(int i, int fileOrd) {
+static int set_audio(int i, int fileOrd) {
+#if SB_WEBOS
+  if (!video_select_audio(i))
+    return 0;
+#else
+  video_select_audio(i);
+#endif
   audio_clear_status();
   P.curAud = i;
   P.audioFilePick = fileOrd + 1;
@@ -2851,11 +2860,11 @@ static void set_audio(int i, int fileOrd) {
   int n = fileOrd >= 0 ? mkv_audio_tracks(mkv, tracks, AUDIO_MAX) : 0;
   audio_hint_file(i, tracks, n, fileOrd);
 #endif
-  video_select_audio(i);
   if (P.dts.nativeOrd) {
     P.dts.nativeOrd = 0;
     video_play();
   }
+  return 1;
 }
 static int aud_kind(const char *codec) { /* the platform's "dts" and Matroska's "A_DTS" */
   char c[32];
@@ -2879,11 +2888,7 @@ static const char *aud_codec_name(const char *codec) {
 #if SB_WEBOS
 /* LG can reorder a Matroska track list even when it doesn't omit any tracks.
    Missing metadata alone is not a reason to discard a matching file order. */
-static int audio_tv_compatible(const MkvAudio *f, const VidTrack *v) {
-  if (*f->lang && *v->lang && strcasecmp(v->lang, "und") && strcasecmp(f->lang, "und") && !lang_match(f->lang, v->lang))
-    return 0;
-  if (f->channels > 0 && v->channels > 0 && f->channels != v->channels)
-    return 0;
+static int audio_tv_codec(const MkvAudio *f, const VidTrack *v) {
   if (!*v->codec || !*f->codec)
     return 1;
   int fc = sound_codec(f->codec), vc = sound_codec(v->codec);
@@ -2894,23 +2899,68 @@ static int audio_tv_compatible(const MkvAudio *f, const VidTrack *v) {
   return len == strcspn(tv, "/") && !strncasecmp(codec, tv, len);
 }
 
-/* Once order is contradicted, require a unique match in both directions.
-   In particular, never assign one native Atmos report to two file tracks. */
+static int audio_tagged(const char *lang) {
+  return *lang && strcasecmp(lang, "und") && strcasecmp(lang, "unknown") && strcasecmp(lang, "(null)");
+}
+static int audio_tv_compatible(const MkvAudio *f, const VidTrack *v) {
+  return (!audio_tagged(f->lang) || !audio_tagged(v->lang) || lang_match(f->lang, v->lang)) &&
+         (!f->channels || !v->channels || f->channels == v->channels) && audio_tv_codec(f, v);
+}
+/* When LG reorders or omits tracks, pair named languages before using blank
+   entries. Channel counts can describe the output mix. Use them to separate
+   variants, but don't reject a unique language on that basis alone. */
 static void audio_map_unordered(AudioTracks *a) {
-  int candidates[AUDIO_MAX] = { 0 }, owners[AUDIO_MAX] = { 0 };
-  for (int i = 0; i < a->nFile; i++) {
+  int taken[AUDIO_MAX] = { 0 };
+  for (int i = 0; i < a->nFile; i++)
     a->map[i] = -1;
-    for (int j = 0; j < a->nNative; j++) {
-      if ((!*a->native[j].codec && aud_kind(a->file[i].codec)) || !audio_tv_compatible(&a->file[i], &a->native[j]))
+  enum { EXACT, LANGUAGE, SPARSE };
+  for (int pass = EXACT; pass <= SPARSE; pass++) {
+    int candidates[AUDIO_MAX] = { 0 }, owners[AUDIO_MAX] = { 0 }, match[AUDIO_MAX];
+    for (int i = 0; i < a->nFile; i++) {
+      const MkvAudio *f = &a->file[i];
+      if (a->map[i] >= 0)
         continue;
-      candidates[i]++;
-      owners[j]++;
-      a->map[i] = j;
+      for (int j = 0; j < a->nNative; j++) {
+        const VidTrack *v = &a->native[j];
+        if (taken[j] || (!*v->codec && aud_kind(f->codec)))
+          continue;
+        if (pass != SPARSE && (!audio_tagged(f->lang) || !audio_tagged(v->lang)))
+          continue;
+        if (pass == LANGUAGE ? !lang_match(f->lang, v->lang) || !audio_tv_codec(f, v)
+                             : !audio_tv_compatible(f, v))
+          continue;
+        candidates[i]++;
+        owners[j]++;
+        match[i] = j;
+      }
+    }
+    for (int i = 0; i < a->nFile; i++) {
+      if (candidates[i] != 1 || owners[match[i]] != 1)
+        continue;
+      a->map[i] = match[i];
+      taken[match[i]] = 1;
     }
   }
-  for (int i = 0; i < a->nFile; i++)
-    if (candidates[i] != 1 || owners[a->map[i]] != 1)
-      a->map[i] = -1;
+  /* If just one entry remains on each side and LG omitted its language,
+     the output mix may still have a different channel count. */
+  if (a->nNative != a->nFile || a->nFile < 2)
+    return;
+  int file = -1, tv = -1;
+  for (int i = 0; i < a->nFile; i++) {
+    if (a->map[i] < 0) {
+      if (file >= 0)
+        return;
+      file = i;
+    }
+    if (!taken[i])
+      tv = i;
+  }
+  if (file >= 0 && tv >= 0) {
+    const MkvAudio *f = &a->file[file];
+    const VidTrack *v = &a->native[tv];
+    if ((!audio_tagged(f->lang) || !audio_tagged(v->lang)) && *f->codec && *v->codec && audio_tv_codec(f, v))
+      a->map[file] = tv;
+  }
 }
 #else
 static int audio_matches(const MkvAudio *a, const VidTrack *t) {
@@ -3021,12 +3071,12 @@ static void audio_read(AudioTracks *a) {
 #endif
 #endif
 }
-/* the languages to look for among the file's tracks, best first: the wanted one, its Portuguese partner (pob / por),
-   the next one (Force original language: the default), its partner. Fixed for this playback the first time asked, so
-   an original language that comes in later never switches the sound mid-film */
+/* Refresh a provisional lookup while the file and TV lists load. A late
+   reply must never change a track after it has been selected. */
 static int want_order(const char *out[4]) {
-  if (!P.langsSet) {
+  if (!P.langsSet || (!P.autoAudDone && P.langVersion != audiolang_version())) {
     audiolang_for(P.type, P.id, P.langPri, P.langFb);
+    P.langVersion = audiolang_version();
     P.langsSet = 1;
   }
   int n = 0;
@@ -3060,6 +3110,9 @@ static int audio_role(const MkvAudio *f, const VidTrack *v) {
 static const char *audio_choice_lang(const MkvAudio *f, const VidTrack *v) {
   return f && subs_lang_name(f->lang) ? f->lang : v ? v->lang : "";
 }
+static const char *audio_file_lang(const AudioTracks *a, int i) {
+  return audio_choice_lang(&a->file[i], a->map[i] >= 0 ? &a->native[a->map[i]] : NULL);
+}
 static int audio_native_quality(const VidTrack *track, unsigned pass) {
   return sound_atmos_priority(sound_codec(track->codec), track->atmos || aud_atmos_named(track->name), pass, 0);
 }
@@ -3084,6 +3137,7 @@ static int audio_language_rank(const char *lang, const char *const want[], int n
 }
 /* Return a position in this file's list (or the native list when that's all we have). A remembered
    language doesn't authorize a conversion or identify a decoder index. Leave both to dts_tick. */
+static int aud_copyable(const char *codec);
 static int series_audio_pick(const AudioTracks *a) {
   const SeriesPrefs *p = &P.seriesPrefs;
   if (!*p->audio || P.isTrailer || P.dts.fellBack)
@@ -3100,8 +3154,9 @@ static int series_audio_pick(const AudioTracks *a) {
     const char *codec = f ? f->codec : v->codec;
     int hidden = !v && a->nNative;
     int convert = hidden || aud_convert_needed(codec);
-    if (convert && (!f || !SB_HAS_DTS || SB_WINDOWED || !file_source() || !dts_allowed(aud_kind(codec)) ||
-                    (hidden && sound_codec_passes(sound_codec(codec), pass))))
+    int copy = SB_WEBOS && hidden && !aud_kind(codec) && aud_copyable(codec);
+    if (convert && (!f || !SB_HAS_DTS || SB_WINDOWED || !file_source() ||
+                    (!copy && (!dts_allowed(aud_kind(codec)) || (hidden && sound_codec_passes(sound_codec(codec), pass))))))
       continue;
     int quality = f ? audio_file_quality(a, i, pass) : audio_native_quality(v, pass);
     /* Prefer exact language, then direct playback, then playable Atmos and the file's default. */
@@ -3122,12 +3177,15 @@ static int audio_file_default(const AudioTracks *a) {
   const char *want[4];
   int nw = want_order(want);
   int haveMain = 0, pick = 0, score = -1;
+  int original = nw && !strcmp(store_get("forceOrigAudio", AUDIO_ORIGINAL_DEFAULT), "true");
   for (int i = 0; i < a->nFile; i++)
     haveMain |= audio_file_main(a, i);
   for (int i = 0; i < a->nFile; i++) {
     if (haveMain && !audio_file_main(a, i))
       continue;
-    int rank = 2 * audio_language_rank(a->file[i].lang, want, nw) + a->file[i].def;
+    int rank = 2 * audio_language_rank(audio_file_lang(a, i), want, nw) + a->file[i].def;
+    if (original && a->file[i].original)
+      rank += 10; /* Explicit Matroska FlagOriginal outranks a dubbed default. */
     if (rank > score) {
       score = rank;
       pick = i;
@@ -3139,12 +3197,12 @@ static int audio_file_default(const AudioTracks *a) {
   if (!preferCompanion && !nw && strcmp(store_get("enableDefaultAudioTrack", "true"), "true"))
     return pick;
   unsigned pass = best_audio_passthrough();
-  const char *lang = a->file[pick].lang;
+  const char *lang = audio_file_lang(a, pick);
   int minChannels = a->file[pick].channels < 6 ? a->file[pick].channels : 6;
   for (int i = 0; i < a->nFile; i++) {
     const MkvAudio *track = &a->file[i];
     if (aud_convert_needed(track->codec) || (haveMain && !audio_file_main(a, i)) ||
-        (i != pick && !lang_match(track->lang, lang)))
+        (i != pick && (!*lang || !lang_match(audio_file_lang(a, i), lang))))
       continue;
     int codec = sound_codec(track->codec);
     int quality = audio_file_quality(a, i, pass);
@@ -3262,8 +3320,6 @@ static int audio_file_current(const AudioTracks *a) {
     return P.dts.nativeOrd - 1;
   if (P.audioFilePick)
     return P.audioFilePick - 1;
-  if (!P.autoAudDone && !SB_WINDOWED && !P.isTrailer)
-    return audio_file_default(a);
   int sel = audio_native_current();
   for (int i = 0; i < a->nFile; i++)
     if (a->map[i] >= 0 && a->native[a->map[i]].idx == sel)
@@ -3325,8 +3381,7 @@ static int audio_late_atmos(const AudioTracks *a) {
   fprintf(stderr, "[sound] late Atmos candidate source=%u track=%d to=%d\n", loadGen, idx, next);
   P.atmosSwitched = 1;
   dv81_cancel();
-  set_audio(next, a->nFile ? pick : -1);
-  return 1;
+  return set_audio(next, a->nFile ? pick : -1);
 }
 static const char *dv_named_audio(void) {
   if (P.dts.conv == 2)
@@ -3385,8 +3440,14 @@ static void aud_format(const char *codec, int channels, char *out, size_t cap) {
 static void aud_label(const VidTrack *t, char *out, size_t cap) {
   aud_format(t->codec, t->channels, out, cap);
 }
+/* Give an in-flight title lookup the opening seconds to settle. Direct
+   playback continues meanwhile. A saved or manual choice always wins. */
+static int audio_wait_original(void) {
+  return !P.autoAudDone && !P.isTrailer && !P.dts.nativeOrd && !P.dts.fellBack && !P.seriesPrefs.audio[0] &&
+         now_() - P.openedAt < 2 && audiolang_pending(P.type, P.id);
+}
 static void auto_audio(void) {
-  if (P.autoAudDone || P.dts.conv || P.dts.nativeOrd || P.dts.pickAlt)
+  if (P.autoAudDone || P.dts.conv || P.dts.nativeOrd || P.dts.pickAlt || audio_wait_original())
     return; /* after a fallback dts_tick chooses */
   if (!*P.seriesPrefs.audio && strcmp(store_get("enableDefaultAudioTrack", "true"), "true"))
     return;
@@ -3973,6 +4034,19 @@ static void audio_restore_native(int ord, double at) {
   hls_conv_stop();
   if (P.prompt.k == PR_DV_ATMOS)
     dismiss_prompt();
+  P.dts.saveAudio = 0;
+  int restoring = P.dts.ordinalCopy;
+  if (restoring) {
+    /* Never pause the original file waiting for an index known to be absent. */
+    ord = P.dts.prevPick - 1;
+    P.dts.ordinalCopy = 0;
+    P.dts.prevPick = 0;
+    P.dts.fellBack = 1;
+    P.audioFilePick = ord + 1;
+    if (!P.dts.played && !resume_sane(at))
+      at = P.dts.convAt;
+    toast(T("Audio track unavailable"), 4000, NULL);
+  }
   int from81 = P.dts.dv == 8;
   if (from81 && !resume_sane(at))
     at = P.dts.convAt;
@@ -3982,7 +4056,7 @@ static void audio_restore_native(int ord, double at) {
   P.dts.nativeUntil = now_() + 20;
   audio_reload_at(at);
   if (P.dts.fellBack || from81) {
-    P.dts.pickAlt = !P.dts.copyA; /* recheck the TV's own list if it omits the expected companion track */
+    P.dts.pickAlt = restoring || !P.dts.copyA; /* recheck the TV list if it omits the expected companion track */
     P.dts.pickAltAt = now_();
     pl_load_resume(P.url); /* protect the position until the native load confirms it */
 #if SB_WEBOS
@@ -3993,7 +4067,8 @@ static void audio_restore_native(int ord, double at) {
 #endif
   } else
     pl_load(P.url);
-  video_pause(); /* wait for the chosen track before resuming the original container */
+  if (P.dts.nativeOrd && !restoring)
+    video_pause(); /* wait for the chosen track before resuming the original container */
   refresh_tray(3);
 }
 static int dv_retry_ts(void) {
@@ -4062,6 +4137,7 @@ static void dts_fallback_native(int reload, double at, const char *why) {
     pl_load_resume(P.url);
   }
   P.dts.prevPick = 0;
+  P.dts.saveAudio = 0;
   refresh_tray(3);
 }
 /* Only native tracks and supported passthrough formats are candidates after a converter failure. */
@@ -4087,7 +4163,7 @@ static int audio_native_playable(const AudioTracks *a) {
   return pick;
 }
 static int audio_file_rank(const AudioTracks *a, int i, unsigned pass, const char *const want[], int nw) {
-  return 8 * audio_language_rank(a->file[i].lang, want, nw) + 2 * audio_file_quality(a, i, pass) + a->file[i].def;
+  return 8 * audio_language_rank(audio_file_lang(a, i), want, nw) + 2 * audio_file_quality(a, i, pass) + a->file[i].def;
 }
 static int audio_file_playable(const AudioTracks *a) {
   const char *want[4];
@@ -4110,6 +4186,78 @@ static int audio_file_playable(const AudioTracks *a) {
 static void remember_audio(const MkvAudio *f, const VidTrack *v) {
   seriesprefs_audio(&P.seriesPrefs, audio_choice_lang(f, v), audio_role(f, v));
 }
+static void manual_audio_begin(void) {
+#if SB_WEBOS
+  P.audioManual = 1;
+  dv81_cancel();
+#endif
+}
+static int manual_audio(const MkvAudio *f, const VidTrack *v, int ord) {
+  manual_audio_begin();
+  if (!set_audio(v->idx, ord))
+    return 0;
+  remember_audio(f, v);
+  return 1;
+}
+static void audio_picture_started(void) {
+  if (P.dts.played || video_state() == VID_ERROR || video_audio_unsupported())
+    return;
+  if (P.dts.saveAudio) {
+    if (video_state() != VID_PLAYING)
+      return;
+    P.dts.saveAudio = 0;
+    MkvAudio tracks[AUDIO_MAX];
+    int n = mkv_audio_tracks(mkv, tracks, AUDIO_MAX);
+    if (P.dts.convOrd >= 0 && P.dts.convOrd < n)
+      remember_audio(&tracks[P.dts.convOrd], NULL);
+  }
+  P.dts.played = 1;
+}
+#if SB_WEBOS
+/* Use the original MKV ordinal when LG hides the
+   track or reports contradictory metadata. Only carry through formats
+   supported by the existing copy path. Never guess another language. */
+static int audio_copy_route(const MkvAudio *track) {
+  char codec[32];
+  if (!file_source() || P.isP2p || P.altTried || P.dts.fellBack || P.dts.nativeOrd || P.dts.deferUntil ||
+      P.dts.conv || !P.live || !P.didResume || P.seekT >= 0 || video_settling() || partyapp_active() ||
+      !mkv_listed(mkv) || !aud_copyable(track->codec) || aud_kind(track->codec) ||
+      !mkv_video_codec(mkv, codec, sizeof codec) || (!strstr(codec, "AVC") && !strstr(codec, "HEVC")))
+    return -1;
+  int el = 0, profile = mkv_dovi(mkv, &el);
+  if (profile <= 0)
+    return 0;
+  if (dv_route() == DV_DIRECT)
+    return -1;
+  if (profile == 8 && !el && mkv_dovi_compat(mkv) == 1 && mkv_has_index(mkv) == 1)
+    return 8;
+  int dv = dv7_wanted();
+  return dv ? dv : -1;
+}
+#endif
+static int audio_previous_file(const AudioTracks *a) {
+  int sel = audio_native_current();
+  for (int i = 0; i < a->nFile; i++)
+    if (a->map[i] >= 0 && a->native[a->map[i]].idx == sel)
+      return i + 1;
+  return 0;
+}
+#if SB_WEBOS
+static int audio_copy_file(const AudioTracks *a, int ord, int manual) {
+  int dv = audio_copy_route(&a->file[ord]);
+  if (dv < 0)
+    return 0;
+  int prev = audio_previous_file(a);
+  if (!audio_convert(ord, 1, dv, manual ? "manual file track without native match" : "preferred file track hidden"))
+    return 0;
+  if (manual)
+    manual_audio_begin();
+  P.dts.prevPick = prev;
+  P.dts.ordinalCopy = 1;
+  P.dts.saveAudio = manual;
+  return 1;
+}
+#endif
 static void audio_file_select(int ord) {
   AudioTracks a;
   audio_read(&a);
@@ -4117,47 +4265,62 @@ static void audio_file_select(int ord) {
     return;
   int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
   const VidTrack *v = j >= 0 ? &a.native[j] : NULL;
+#if SB_WEBOS
+  const char *lang = subs_lang_name(audio_choice_lang(&a.file[ord], v));
+  fprintf(stderr, "[sound] manual source=%u file=%d/%d language=%s codec=%s channels=%d native=%d count=%d\n",
+          loadGen, ord, a.nFile, lang ? lang : "unknown", audio_codec_label(a.file[ord].codec),
+          a.file[ord].channels, v ? v->idx : -1, a.nNative);
+  if (!v && !P.dts.conv)
+    for (int i = 0; i < a.nNative && i < 8; i++) {
+      const VidTrack *t = &a.native[i];
+      const char *tag = subs_lang_name(t->lang);
+      fprintf(stderr, "[sound] candidate index=%d language=%s codec=%s channels=%d\n",
+              t->idx, tag ? tag : "unknown", audio_codec_label(t->codec), t->channels);
+    }
+#endif
   if (P.dts.conv && ord == P.dts.convOrd) {
-    remember_audio(&a.file[ord], v);
+    manual_audio_begin();
+    if (P.dts.played)
+      remember_audio(&a.file[ord], v);
+    else
+      P.dts.saveAudio = 1;
     return;
   }
   if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack &&
       (aud_convert_needed(a.file[ord].codec) ||
        (j < 0 && (dts_allowed(kind) || extra_audio(a.file[ord].codec)) &&
         !sound_codec_passes(sound_codec(a.file[ord].codec), best_audio_passthrough())))) {
-    int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
-    if (!P.dts.conv) { /* else the file's track the TV is playing now */
-      prev = 0;
-      for (int i = 0, sel = audio_native_current(); i < a.nFile; i++)
-        if (a.map[i] >= 0 && a.native[a.map[i]].idx == sel)
-          prev = i + 1;
-    }
+    int prev = P.dts.conv ? P.dts.prevPick : audio_previous_file(&a);
     if (!audio_convert(ord, 0, P.dts.dv ? P.dts.dv : dv7_wanted(), "selected in Audio")) {
-      audio_unavailable(); /* not converted: what plays stays */
+      audio_unavailable();
       return;
     }
+    P.dts.ordinalCopy = 0;
     P.dts.prevPick = prev;
   } else if (P.dts.conv) {
     if (!aud_copyable(a.file[ord].codec) || !audio_convert(ord, 1, P.dts.dv, "selected in Audio")) {
-      if (P.r81.on || P.dts.rescue) { /* the original stream can't play this file from here */
-        audio_unavailable();
+      if (P.r81.on || P.dts.rescue || P.dts.ordinalCopy) {
+        audio_unavailable(); /* keep playing the working stream */
         return;
       }
+      manual_audio_begin();
       audio_restore_native(ord, audio_position());
+      return;
     }
-  } else if (j >= 0) {
-    set_audio(a.native[j].idx, ord);
   } else {
+    if (v && manual_audio(&a.file[ord], v, ord))
+      return;
+#if SB_WEBOS
+    if (audio_copy_file(&a, ord, 1))
+      return;
+#endif
     audio_unavailable();
     return;
   }
-  remember_audio(&a.file[ord], v);
+  manual_audio_begin();
+  P.dts.saveAudio = 1;
 }
 static void audio_select(int id) {
-#if SB_WEBOS
-  P.audioManual = 1;
-  dv81_cancel();
-#endif
   if (id >= FILE_AUDIO_ID) {
     audio_file_select(id - FILE_AUDIO_ID);
   } else if (!P.dts.conv) {
@@ -4165,8 +4328,8 @@ static void audio_select(int id) {
     int n = video_audio_tracks(tracks, AUDIO_MAX);
     for (int i = 0; i < n; i++)
       if (tracks[i].idx == id) {
-        set_audio(id, -1);
-        remember_audio(NULL, &tracks[i]);
+        if (!manual_audio(NULL, &tracks[i], -1))
+          audio_unavailable();
         return;
       }
   }
@@ -4186,7 +4349,7 @@ static void audio_id(int key, char *out, size_t cap) {
 static TrackOrder audio_order_key(const AudioTracks *a, int i, const char *const want[], int nw) {
   const MkvAudio *f = a->nFile ? &a->file[i] : NULL;
   const VidTrack *v = !f ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
-  const char *lang = f && *f->lang ? f->lang : v ? v->lang : "";
+  const char *lang = audio_choice_lang(f, v);
   const char *name = f && *f->name ? f->name : v ? v->name : "";
   int codec = sound_codec(f ? f->codec : v->codec);
   int immersive = (v && (v->atmos || sound_immersive(v->immersive) == SOUND_IMMERSIVE_ATMOS)) ||
@@ -4203,7 +4366,9 @@ static const char *audio_converted_label(void) {
 static int audio_row(const AudioTracks *a, int i, char *label, size_t cap, char *detail, size_t detailCap) {
   const MkvAudio *file = a->nFile ? &a->file[i] : NULL;
   const VidTrack *v = !file ? &a->native[i] : a->map[i] >= 0 ? &a->native[a->map[i]] : NULL;
-  const char *lang = file && file->lang[0] ? file->lang : v ? v->lang : "";
+  const char *lang = audio_choice_lang(file, v);
+  if (!*lang && file && strcasecmp(file->lang, "und"))
+    lang = file->lang;
   const char *name = file && file->name[0] ? file->name : v ? v->name : "";
   const char *ln = lang_name(lang);
   if (*ln || *lang)
@@ -4273,7 +4438,7 @@ static int dv_immersive_stable(const VidTrack *track, unsigned gen, double now) 
 #endif
 static void dv_immersive_tick(void) {
 #if SB_WEBOS
-  if (!dv_auto_learns() || !P.dts.dv || !P.dts.copyA || !P.liveT0 || now_() - P.liveT0 < 5 ||
+  if (P.dts.ordinalCopy || !dv_auto_learns() || !P.dts.dv || !P.dts.copyA || !P.liveT0 || now_() - P.liveT0 < 5 ||
       !best_tv_decodes_audio())
     return;
   if (!P.dts.joc || video_state() != VID_PLAYING || !video_live())
@@ -4328,7 +4493,7 @@ static void dts_conv_tick(void) {
      */
     if (now_() - P.dts.convT0 > (P.isP2p ? 60 : 30) / (P.dts.forced ? 2 : 1)) {
       const char *whyTimeout = "the converter took too long to open the file";
-      if (!P.r81.on && conversion_input_exhausted(hls_conv_stats())) {
+      if (!P.r81.on && !P.dts.ordinalCopy && conversion_input_exhausted(hls_conv_stats())) {
         conversion_disconnected();
         return;
       }
@@ -4341,7 +4506,7 @@ static void dts_conv_tick(void) {
       }
       if (dv_retry_ts())
         return;
-      if (P.dts.copyA && P.dts.dv) {
+      if (P.dts.copyA && (P.dts.dv || P.dts.ordinalCopy)) {
         audio_restore_native(P.dts.convOrd, P.dts.convAt);
         return;
       }
@@ -4360,7 +4525,7 @@ static void dts_conv_tick(void) {
       return;
     }
     if (st < 0) {
-      if (conversion_input_exhausted(hls_conv_stats())) {
+      if (!P.dts.ordinalCopy && conversion_input_exhausted(hls_conv_stats())) {
         conversion_disconnected();
         return;
       }
@@ -4387,7 +4552,8 @@ static void dts_conv_tick(void) {
       }
       return;
     }
-    if (P.dts.dv == 8 && (!ci.indexed || ci.continuous || ci.dvIn != 8 || ci.dvOut != 8 || !ci.copiedAudio)) {
+    if ((P.dts.ordinalCopy && !ci.copiedAudio) ||
+        (P.dts.dv == 8 && (!ci.indexed || ci.continuous || ci.dvIn != 8 || ci.dvOut != 8 || !ci.copiedAudio))) {
       audio_restore_native(P.dts.convOrd, P.dts.convAt);
       return;
     }
@@ -4447,9 +4613,9 @@ static void dts_conv_tick(void) {
     return;
   }
   if (P.dts.conv == 2 && video_state() == VID_PLAYING && video_live())
-    P.dts.played = 1;
+    audio_picture_started();
   char why[160];
-  if ((P.dts.rescue || (P.dts.copyA && P.dts.dv)) && hls_conv_pack_failure(why, sizeof why)) {
+  if ((P.dts.rescue || P.dts.ordinalCopy || (P.dts.copyA && P.dts.dv)) && hls_conv_pack_failure(why, sizeof why)) {
     dts_conv_failed(why, 0);
     return;
   }
@@ -4542,6 +4708,10 @@ static void dts_conv_failed(const char *why, int videoErr) {
   }
   double at = audio_position();
   HlsConvStats proxy = hls_conv_stats();
+  if (P.dts.ordinalCopy && !P.dts.played && proxy.inputError) {
+    audio_restore_native(P.dts.convOrd, P.dts.convAt);
+    return;
+  }
   if (!P.dts.played && conversion_input_exhausted(proxy)) {
     conversion_disconnected();
     return;
@@ -4696,7 +4866,7 @@ static void dts_tick(void) {
   if (SB_WEBOS && !P.pictured && !P.isP2p && !P.altTried &&
       (video_state() == VID_ERROR || P.r81.holding || P.r81.release))
     return;
-  if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
+  if (SB_WINDOWED || P.dts.deferUntil || audio_wait_original() || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
     return;
   AudioTracks a;
   audio_read(&a);
@@ -4711,6 +4881,8 @@ static void dts_tick(void) {
   }
 #endif
   int ord = a.nFile ? audio_file_current(&a) : -1;
+  if (a.nFile && !P.autoAudDone && !P.dts.nativeOrd && !P.audioFilePick)
+    ord = audio_file_default(&a);
   if (ord >= a.nFile)
     ord = -1;
   int j = ord >= 0 ? a.map[ord] : -1, unsup = video_audio_unsupported();
@@ -4779,18 +4951,40 @@ static void dts_tick(void) {
   }
   if (ord >= 0 && (kind != 1 || j >= 0) && !P.dts.nativeOrd && dv7_convert(&a, ord, "read from the file"))
     return;
+#if SB_WEBOS
+  /* Some LG decoders never list the preferred mix. Wait for the initial
+     inventory and resume to settle, then try the actual file ordinal once.
+     Never trigger a late change or a reload just for an unknown language. */
+  if (initial && hidden && !kind && !P.dts.nativeOrd && !P.dts.pickAlt && !P.dts.fellBack &&
+      !P.audioManual && P.live && P.didResume && P.liveT0 && now_() - P.liveT0 >= 1) {
+    const char *want[4];
+    int nw = want_order(want);
+    int preferred = series_audio_pick(&a) == ord ||
+                    (nw && (audio_language_rank(a.file[ord].lang, want, nw) ||
+                            (a.file[ord].original && !strcmp(store_get("forceOrigAudio", AUDIO_ORIGINAL_DEFAULT), "true"))));
+    if (preferred && a.nFile > 1 && now_() - P.liveT0 < 5 && !P.metrics.seeks && !video_pause_intent() &&
+        audio_copy_file(&a, ord, 0))
+      return;
+    P.autoAudDone = 1;
+    refresh_tray(3);
+  }
+#endif
   if (initial && ord >= 0 && j >= 0) {
     if (P.dts.nativeOrd || unsup || audio_native_current() != a.native[j].idx) {
-      set_audio(a.native[j].idx, ord);
-      refresh_tray(3);
-      return;
-    }
+      if (set_audio(a.native[j].idx, ord)) {
+        refresh_tray(3);
+        return;
+      }
+      if (!P.dts.nativeOrd)
+        P.autoAudDone = 1;
+    } else {
 #if SB_WEBOS
-    audio_hint_file(a.native[j].idx, a.file, a.nFile, ord);
+      audio_hint_file(a.native[j].idx, a.file, a.nFile, ord);
 #endif
-    P.autoAudDone = 1;
-    P.audioFilePick = ord + 1;
-    refresh_tray(3);
+      P.autoAudDone = 1;
+      P.audioFilePick = ord + 1;
+      refresh_tray(3);
+    }
   }
   if (P.dts.nativeOrd && now_() >= P.dts.nativeUntil) { /* the track never came: the film plays on with the TV's */
     P.dts.nativeOrd = 0;
@@ -8649,7 +8843,7 @@ static int dts_defer_wanted(void) {
 }
 static void dts_defer_tick(void) {
   int listed = mkv_listed(mkv);
-  if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
+  if (now_() < P.dts.deferUntil && ((!listed && mkv_state(mkv) != MKV_FALLBACK) || audio_wait_original()))
     return;
   P.dts.deferUntil = 0;
   AudioTracks a;
@@ -8867,7 +9061,7 @@ static int startup_rescue(void) {
   audio_read(&a);
   int ord = 0, copy = 1;
   if (a.nFile) {
-    ord = audio_file_current(&a);
+    ord = P.autoAudDone ? audio_file_current(&a) : -1;
     if (ord < 0 || ord >= a.nFile)
       ord = audio_file_default(&a);
     const char *codec = a.file[ord].codec;
@@ -8904,6 +9098,7 @@ static void start_video(void) {
   read_source_format();
   P.started = 1;
   P.isTrailer = !strcmp(P.type, "other");
+  audiolang_prefetch(P.type, P.id); /* Resume can skip both Details and Sources. */
   seriesprefs_load(&P.seriesPrefs, P.type, P.id, P.vid);
   P.isHls = strcasestr(P.url, ".m3u8") != NULL || strcasestr(P.st.url, ".m3u8") != NULL;
   best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -10757,8 +10952,8 @@ void player_tick(float dt) {
       player_chapters(P.url, pc, n);
     }
   }
-  if (P.dts.conv == 2 && video_live())
-    P.dts.played = 1; /* (each frame: a picture that ran, however briefly, says the TV plays it) */
+  if (P.dts.conv == 2 && !P.dts.played && video_live())
+    audio_picture_started();
   if (P.dts.conv == 2 && !video_live() && video_pause_intent())
     P.dts.convT0 = now_(); /* a paused reload may not produce a frame until Play */
   if (P.dts.conv == 2 && !P.failed &&
@@ -14886,7 +15081,7 @@ void player_diag(cJSON *status) {
       snprintf(lang, sizeof lang, "%s", tracks.native[i].lang);
       break;
     }
-  if (!*lang && ord >= 0 && ord < tracks.nFile)
+  if (!subs_lang_name(lang) && ord >= 0 && ord < tracks.nFile && subs_lang_name(tracks.file[ord].lang))
     snprintf(lang, sizeof lang, "%s", tracks.file[ord].lang);
   if (!*lang && converted && index >= 0 && index < P.dts.nOriginal)
     snprintf(lang, sizeof lang, "%s", P.dts.original[index].lang);

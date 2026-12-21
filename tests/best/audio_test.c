@@ -21,7 +21,11 @@ static int probeStarts, probeStops, probeFlags, probeStatus, selectedTrack;
 static HlsConvInfo probeInfo;
 static const char *testRoute, *testSound;
 static int mp4Lesson = -1, tsLesson = -1, atmosLesson = -1;
-static int disableAudio;
+static int disableAudio, dubFirst;
+static unsigned langVersion;
+static int pendingLang, refusedAudio;
+int audiolang_pending(const char *type, const char *id) { return pendingLang; }
+unsigned audiolang_version(void) { return langVersion; }
 static unsigned generation = 9;
 static cJSON *orders;
 unsigned store_scope_serial(void) { return 1; }
@@ -41,7 +45,23 @@ const SoundPath *best_sound_path(void) { return &output; }
 const TvCaps *best_caps(void) { return &tvCaps; }
 void video_dolby_report(VidDolbyReport *out) { *out = screen; }
 void video_play(void) { assert(0); }
-void video_select_audio(int idx) { selectedTrack = idx; }
+static int rejectSwitch;
+int video_select_audio(int idx) {
+  if (rejectSwitch)
+    return 0;
+  selectedTrack = idx;
+  return 1;
+}
+void seriesprefs_audio(SeriesPrefs *p, const char *lang, int role) {
+  subs_lang_canon(lang, p->audio, sizeof p->audio);
+  p->role = role;
+}
+const char *plat_device_name(void) { return "fixture"; }
+int mkv_listed(MkvSession *s) { return inventory != NULL; }
+int mkv_video_codec(MkvSession *s, char *out, int cap) {
+  snprintf(out, cap, "V_MPEGH/ISO/HEVC");
+  return 1;
+}
 void video_audio_atmos_hint(int idx, int eac3, int evidence) {}
 int mkv_dovi(MkvSession *s, int *el) {
   if (el)
@@ -123,6 +143,8 @@ void video_seek(double t) {
 }
 double app_now(void) { return playback; }
 const char *store_get(const char *key, const char *fallback) {
+  if (dubFirst && !strcmp(key, "forceOrigAudio"))
+    return "false";
   if (testRoute && !strcmp(key, "dvRoute"))
     return testRoute;
   if (testSound && !strcmp(key, "dvAtmosPreference"))
@@ -272,12 +294,12 @@ int best_learned(const char *what) {
 void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   (void)type;
   (void)id;
-  strcpy(pri, "eng");
-  fb[0] = 0;
+  strcpy(pri, langVersion ? "jpn" : "eng");
+  strcpy(fb, langVersion ? "eng" : "");
 }
 int video_audio_current(void) { return -1; }
 int video_audio_unsupported(void) {
-  return 0;
+  return refusedAudio;
 }
 
 static void source_labels(void) {
@@ -570,6 +592,103 @@ static void reordered_tracks(void) {
   inventory = NULL;
   memset(&P, 0, sizeof P);
 }
+static void multilingual_tracks(void) {
+  /* The original DD+ mix may be reported with a different channel count
+     while the dub and original are listed in reverse order. */
+  memset(&P, 0, sizeof P);
+  AudioTracks a, tracks = {
+    .nFile = 2, .nNative = 2,
+    .file = { { .codec = "A_EAC3", .lang = "eng", .channels = 6, .def = 1 },
+              { .codec = "A_EAC3", .lang = "jpn", .channels = 6 } },
+    .native = { { .idx = 0, .codec = "E-AC-3", .lang = "ja-JP", .channels = 8, .atmos = 1 },
+                { .idx = 1, .codec = "DD+", .lang = "en", .channels = 6 } }
+  };
+  inventory = &tracks;
+  audio_read(&a);
+  assert(a.map[0] == 1 && a.map[1] == 0);
+  assert(audio_order_key(&a, 1, NULL, 0).atmos && !audio_order_key(&a, 0, NULL, 0).atmos);
+  strcpy(a.file[1].lang, "und");
+  char label[128], detail[128];
+  const char *want[] = { "jpn" };
+  audio_row(&a, 1, label, sizeof label, detail, sizeof detail);
+  assert(!strcmp(label, "Japanese") && audio_order_key(&a, 1, want, 1).language > 0);
+  strcpy(a.file[1].lang, "jpn");
+  assert(audio_file_default(&a) == 0);
+  a.file[1].original = 1;
+  assert(audio_file_default(&a) == 1);
+  dubFirst = 1;
+  assert(audio_file_default(&a) == 0);
+  dubFirst = a.file[1].original = 0;
+  langVersion++;
+  assert(audio_file_default(&a) == 1); /* Original language resolved before selection. */
+  strcpy(P.seriesPrefs.audio, "eng");
+  assert(audio_file_default(&a) == 0); /* A manual choice for this series takes precedence. */
+  P.seriesPrefs.audio[0] = 0;
+  P.curAud = 1;
+  assert(audio_selected_id(&a) == FILE_AUDIO_ID); /* The target isn't the playing track yet. */
+  P.openedAt = playback;
+  pendingLang = 1;
+  assert(audio_wait_original());
+  P.openedAt -= 2;
+  assert(!audio_wait_original());
+  P.openedAt = playback;
+  selectedTrack = -1;
+  manual_audio(&a.file[1], &a.native[a.map[1]], 1);
+  assert(!audio_wait_original());
+  pendingLang = 0;
+  assert(P.audioManual && P.autoAudDone && selectedTrack == 0 && audio_selected_id(&a) == FILE_AUDIO_ID + 1);
+  assert(!strcmp(P.seriesPrefs.audio, "jpn"));
+  rejectSwitch = 1;
+  assert(!manual_audio(&a.file[0], &a.native[a.map[0]], 0));
+  assert(!strcmp(P.seriesPrefs.audio, "jpn") && P.curAud == 0 && selectedTrack == 0);
+  rejectSwitch = 0;
+  manual_audio(&a.file[0], &a.native[a.map[0]], 0);
+  assert(selectedTrack == 1 && audio_selected_id(&a) == FILE_AUDIO_ID && !audio_late_atmos(&a));
+  assert(!strcmp(P.seriesPrefs.audio, "eng"));
+  manual_audio(&a.file[1], &a.native[a.map[1]], 1);
+  assert(selectedTrack == 0 && audio_selected_id(&a) == FILE_AUDIO_ID + 1);
+  langVersion = 0;
+  strcpy(tracks.native[0].lang, "und");
+  audio_read(&a);
+  assert(a.map[0] == 1 && a.map[1] == 0); /* Only one codec-compatible track left, mixed to 8 channels. */
+  tracks.native[0].channels = 6;
+  audio_read(&a);
+  assert(a.map[0] == 1 && a.map[1] == 0);
+  tracks.file[2] = (MkvAudio){ .lang = "jpn", .codec = "A_TRUEHD", .channels = 8 };
+  tracks.nFile = 3;
+  audio_read(&a);
+  assert(a.map[0] == 1 && a.map[1] == 0 && a.map[2] == -1);
+  strcpy(tracks.native[0].lang, "ko");
+  audio_read(&a);
+  assert(a.map[0] == 1 && a.map[1] == -1 && a.map[2] == -1);
+  manual_audio(NULL, &a.native[0], -1);
+  assert(selectedTrack == 0 && !strcmp(P.seriesPrefs.audio, "kor"));
+  P.live = P.didResume = 1;
+  P.seekT = -1;
+  strcpy(P.url, "https://host/film.mkv");
+  assert(audio_copy_route(&a.file[1]) == 8);
+  assert(audio_copy_route(&a.file[2]) < 0);
+  party = 1;
+  assert(audio_copy_route(&a.file[1]) < 0);
+  party = 0;
+  fileProfile = 0;
+  assert(audio_copy_route(&a.file[1]) == 0);
+  strcpy(P.seriesPrefs.audio, "jpn");
+  assert(series_audio_pick(&a) == 1);
+  strcpy(P.seriesPrefs.audio, "eng");
+  P.dts.ordinalCopy = P.dts.saveAudio = 1;
+  P.dts.convOrd = 1;
+  state = VID_PLAYING;
+  refusedAudio = 1;
+  audio_picture_started();
+  assert(!P.dts.played && !strcmp(P.seriesPrefs.audio, "eng"));
+  refusedAudio = 0;
+  audio_picture_started();
+  assert(P.dts.played && !strcmp(P.seriesPrefs.audio, "jpn"));
+  fileProfile = 8;
+  inventory = NULL;
+  memset(&P, 0, sizeof P);
+}
 static void early_atmos(void) {
   memset(&P, 0, sizeof P);
   state = VID_PLAYING;
@@ -859,6 +978,7 @@ int main(void) {
   dolby_tv_readings();
   current_audio();
   reordered_tracks();
+  multilingual_tracks();
   early_atmos();
   dual_range();
   restart_playback();

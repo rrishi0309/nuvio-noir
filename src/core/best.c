@@ -3379,7 +3379,8 @@ static struct {
   int waitingCaps, waitAll;
   double t0, useAt; /* useAt: when a stream was first usable (hasUse) */
   char type[16], vid[80];
-  BestLangs langs; /* the languages of this choice, fixed when it starts */
+  BestLangs langs;
+  unsigned langVersion;
   BestOrder ord; /* the ranking order of this choice, fixed when it starts (the setting may change meanwhile) */
   int hasLang; /* a rated stream names the wanted language (tier 0, or 1 with a second language) */
   int noLangList; /* autoBestNoLang "list": no stream in the wanted language is not played, the list is shown */
@@ -3496,6 +3497,17 @@ static void decide(int force) {
     }
   } else {
     int channel = !strcmp(F.type, "tv");
+    /* A cold original-language lookup may finish while providers are answering.
+       Re-score all retained candidates together, without delaying playback. */
+    if (!channel && F.langVersion != audiolang_version()) {
+      BestLangs current;
+      audiolang_langs(F.type, F.vid, &current);
+      F.langVersion = audiolang_version();
+      if (!best_langs_eq(&F.langs, &current)) {
+        F.langs = current;
+        F.ranked = F.graceScanned = 0;
+      }
+    }
     int early = !F.prefer && !F.done && !force && el < 12;
     double mbps = best_net_mbps();
     const TvCaps *c = best_caps();
@@ -3705,8 +3717,8 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
   static unsigned tokN;
   flow_end();
   memset(&F, 0, sizeof F);
-  audiolang_langs(type, vid, &F.langs); /* the user's audio and subtitle languages, for this choice (from the
-                                           arguments: F was just cleared) */
+  audiolang_langs(type, vid, &F.langs);
+  F.langVersion = audiolang_version();
   F.first = best_first_on();
   F.waitAll = !strcmp(store_get("autoBestWaitAll", "false"), "true");
   best_order_load(&F.ord);

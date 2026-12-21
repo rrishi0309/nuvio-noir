@@ -67,6 +67,7 @@ enum {
   ID_FLAGDEFAULT = 0x88,
   ID_FLAGFORCED = 0x55AA,
   ID_FLAGHI = 0x55AB,
+  ID_FLAGORIGINAL = 0x55AE,
   ID_ENCODINGS = 0x6D80,
   ID_ENCODING = 0x6240,
   ID_COMPRESSION = 0x5034,
@@ -216,7 +217,7 @@ typedef struct {
 typedef struct {
   int num, type, n, kind; /* kind 0 unsupported, 1 SubRip-like text, 2 ASS, 3 PGS */
   char codec[32], lang[16], bcp[24], name[128];
-  int def, forced, sdh, encrypted, channels;
+  int def, forced, sdh, encrypted, channels, original;
   int dvProfile, dvEl, dvCompat; /* Dolby Vision from BlockAdditionMapping */
   unsigned char *priv;
   long privLen;
@@ -564,6 +565,9 @@ static int each_track(void *c_, unsigned id, long d, long long sz, long at) {
     break;
   case ID_FLAGDEFAULT:
     t->def = read_uint(c->b, d, sz) != 0;
+    break;
+  case ID_FLAGORIGINAL:
+    t->original = read_uint(c->b, d, sz) != 0;
     break;
   case ID_FLAGFORCED:
     t->forced = read_uint(c->b, d, sz) != 0;
@@ -3275,6 +3279,7 @@ int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
       snprintf(o->codec, sizeof o->codec, "%s", t->codec);
       o->channels = t->channels ? t->channels : 2;
       o->def = t->def;
+      o->original = t->original;
       n++;
     }
   unlock(s);

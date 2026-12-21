@@ -1,6 +1,10 @@
 {
-"Force original language": "Всегда язык оригинала",
-"A title in the language it was made in when a stream has it. Otherwise the default language": "Фильм на языке оригинала, если он есть в потоке. Иначе язык по умолчанию",
+"Prefer original language": "Предпочитать язык оригинала",
+"Start movies and shows in their original language when available.": "Фильмы и сериалы начинаются на языке оригинала, если он доступен.",
+"Choose a track automatically. You can switch tracks in Audio.": "Выбирать дорожку автоматически. Сменить её можно в меню «Аудио».",
+"If you prefer the original language, this is your second choice.": "Если вы предпочитаете язык оригинала, этот язык будет запасным.",
+"Language over resolution": "Язык важнее разрешения",
+"Prefer the original language, then {lang}.": "Сначала язык оригинала, затем {lang}.",
 "Streams in this language come first, and the player picks its track": "Потоки на этом языке идут первыми, и плеер выбирает его дорожку",
 "Tamil": "Тамильский", "Telugu": "Телугу", "Malayalam": "Малаялам", "Kannada": "Каннада", "Bengali": "Бенгальский", "Marathi": "Маратхи", "Punjabi": "Панджаби"
 }

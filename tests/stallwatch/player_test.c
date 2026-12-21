@@ -36,6 +36,8 @@ int video_audio_tracks(VidTrack *out, int max) {
 int best_dts_mode(void) { return mode; }
 const TvCaps *best_caps(void) { return &caps; }
 unsigned best_audio_passthrough(void) { return caps.pass; }
+int audiolang_pending(const char *type, const char *id) { return 0; }
+unsigned audiolang_version(void) { return 1; }
 void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   strcpy(pri, "eng");
   fb[0] = 0;

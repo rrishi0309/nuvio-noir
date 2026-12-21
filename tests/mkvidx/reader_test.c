@@ -5,6 +5,15 @@
 int main(void) {
   MkvSession s = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
                    .state = MKV_HARVESTING, .listed = 1, .nts = 2, .pos = 3308, .sel = 3 };
+  /* Default and original are independent flags. */
+  const unsigned char dual[] = {
+    0xae, 0x86, 0x83, 0x81, 2, 0x88, 0x81, 1,
+    0xae, 0x91, 0x83, 0x81, 2, 0x88, 0x81, 0, 0x55, 0xae, 0x81, 1, 0x22, 0xb5, 0x9c, 0x83, 'j', 'p', 'n'
+  };
+  parse_tracks(&s.info, dual, sizeof dual, 0, sizeof dual);
+  MkvAudio audio[2];
+  assert(mkv_audio_tracks(&s, audio, 2) == 2);
+  assert(audio[0].def && !audio[0].original && !audio[1].def && audio[1].original && !strcmp(audio[1].lang, "jpn"));
   Track tracks[] = { { .num = 3, .n = 0, .kind = 1 }, { .num = 4, .n = 1, .kind = 1 } };
   Point points[] = { { .num = 4, .t = 3306 }, { .num = 3, .t = 3307 },
                      { .num = 3, .t = 3322 }, { .num = 3, .t = 3600 } };

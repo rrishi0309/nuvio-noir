@@ -4,6 +4,7 @@
 #include "core/anime_map.h"
 #include "core/app.h"
 #include "core/store.h"
+#include "core/stremio.h"
 #include "core/subs.h"
 #include "core/tmdb.h"
 #include "cJSON.h"
@@ -91,11 +92,11 @@ int audiolang_auto(void) {
   return strcmp(store_get("enableDefaultAudioTrack", "true"), "true") == 0;
 }
 int audiolang_force(void) {
-  return strcmp(store_get("forceOrigAudio", "false"), "true") == 0;
+  return !strcmp(store_get("forceOrigAudio", AUDIO_ORIGINAL_DEFAULT), "true");
 }
 unsigned audiolang_version(void) {
   check_alias_scope();
-  return ver;
+  return ver + sb_meta_version();
 }
 static long today(void) {
   return (long)(time(NULL) / 86400);
@@ -160,7 +161,7 @@ static const char *known(const char *key) {
     return NULL;
   return c->valuestring;
 }
-/* TMDB's two letters ("ko", "zh", "cn") as the app's three ("kor", "chi"); "-" when the stream text isn't read for it */
+/* The track language catalogue covers more languages than filename recognition. */
 static void to_code(const char *iso, char out[4]) {
   char b[8];
   snprintf(out, 4, "-");
@@ -169,8 +170,32 @@ static void to_code(const char *iso, char out[4]) {
   if (!strcmp(iso, "cn"))
     iso = "zh"; /* (TMDB's Cantonese) */
   subs_lang_canon(iso, b, sizeof b);
-  if (strlen(b) == 3 && best_lang_known(b))
+  if (strlen(b) == 3 && strcmp(b, "und") && subs_lang_name(b))
     snprintf(out, 4, "%s", b);
+}
+/* Use explicit original-language metadata even for titles without an IMDb
+   alias. Look up the parent of an episode, never a translated display language. */
+static int addon_original(const char *type, const char *id, char out[4]) {
+  char title[96];
+  if (!type || !id || !*id || strlen(id) >= sizeof title)
+    return 0;
+  strcpy(title, id);
+  for (int k = 0; k <= 2; k++) {
+    const cJSON *m = sb_meta_cached(type, title);
+    if (m) {
+      const cJSON *lang = cJSON_GetObjectItemCaseSensitive(m, "original_language");
+      if (!cJSON_IsString(lang))
+        lang = cJSON_GetObjectItemCaseSensitive(m, "originalLanguage");
+      to_code(cJSON_GetStringValue(lang), out);
+      return out[0] != '-';
+    }
+    char *suffix = strrchr(title, ':');
+    if (!suffix || !suffix[1] || suffix[1 + strspn(suffix + 1, "0123456789")] ||
+        (suffix == strchr(title, ':') && !imdb_title_len(title)) || !strcmp(type, "movie"))
+      break;
+    *suffix = 0;
+  }
+  return 0;
 }
 static int slot_of(const char *key) {
   for (int i = 0; i < 16; i++)
@@ -186,7 +211,7 @@ static void on_answer(int status, const unsigned char *body, size_t len, void *u
   Q[i].busy = 0;
   if (status < 200 || status >= 300 || !body) {
     Q[i].failAt = app_now(); /* asked again later; the default stands in */
-    fprintf(stderr, "[audiolang] %s: TMDB answered %d, the default language stands in\n", Q[i].key, status);
+    fprintf(stderr, "[audiolang] TMDB status=%d, using fallback\n", status);
     return;
   }
   cJSON *j = cJSON_Parse((const char *)body);
@@ -202,8 +227,7 @@ static void on_answer(int status, const unsigned char *body, size_t len, void *u
   const cJSON *ol = t ? cJSON_GetObjectItemCaseSensitive(t, "original_language") : NULL;
   char code[4];
   to_code(cJSON_IsString(ol) ? ol->valuestring : "", code);
-  fprintf(stderr, "[audiolang] %s: original language %s (%s)\n", Q[i].key, code,
-          cJSON_IsString(ol) ? ol->valuestring : "none");
+  fprintf(stderr, "[audiolang] original=%s\n", code);
   cJSON_Delete(j);
   keep(Q[i].key, code);
   Q[i].key[0] = 0;
@@ -246,8 +270,18 @@ const char *audiolang_original(const char *type, const char *id) {
   ask(key);
   return "";
 }
+int audiolang_pending(const char *type, const char *id) {
+  char key[40], code[4];
+  if (!audiolang_auto() || !audiolang_force() || !title_key(type, id, key, sizeof key) ||
+      addon_original(type, id, code))
+    return 0;
+  int i = slot_of(key);
+  return i >= 0 && Q[i].busy;
+}
 void audiolang_prefetch(const char *type, const char *id) {
-  if (audiolang_auto() && audiolang_force())
+  char code[4];
+  if (type && strcmp(type, "tv") && strcmp(type, "other") && audiolang_auto() && audiolang_force() &&
+      !addon_original(type, id, code))
     (void)audiolang_original(type, id);
 }
 void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
@@ -258,9 +292,10 @@ void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   if (!*def)
     def = "eng";
   snprintf(pri, 4, "%s", def);
-  if (!audiolang_force())
+  if (!audiolang_force() || (type && (!strcmp(type, "tv") || !strcmp(type, "other"))))
     return;
-  const char *o = audiolang_original(type, id);
+  char code[4];
+  const char *o = addon_original(type, id, code) ? code : audiolang_original(type, id);
   if (!o[0] || o[0] == '-' || !strcmp(o, def) || (!strcmp(o, "por") && !strcmp(def, "pob")))
     return; /* not known (yet), or the default already */
   snprintf(pri, 4, "%s", o);

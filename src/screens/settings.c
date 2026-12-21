@@ -26,6 +26,7 @@
 #include "core/store.h"
 #include "core/json.h"
 #include "core/addons.h"
+#include "core/audiolang.h"
 #include "core/best.h"
 #include "core/seekpreview.h"
 #include "core/subs.h"
@@ -994,7 +995,7 @@ static int rank_lang_wanted(void) { /* a language is wanted: the auto audio trac
   return !strcmp(store_get("enableDefaultAudioTrack", "true"), "true") && *store_get("defaultAudioTrack", "eng");
 }
 static int rank_orig(void) {
-  return !strcmp(store_get("forceOrigAudio", "false"), "true");
+  return audiolang_force();
 }
 static int rank_by_lang(void) { /* the plain ranking is picture first: the language rows follow the other two */
   return strcmp(store_get("autoBestRank", "picture"), "picture") != 0;
@@ -1060,7 +1061,7 @@ static int rank_refresh(void) {
   snprintf(sig, sizeof sig, "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%u", store_get("autoBestRank", "picture"),
            store_get("autoBestOrder", ""), store_get("autoBestNoLang", "play"),
            store_get("enableDefaultAudioTrack", "true"), store_get("defaultAudioTrack", "eng"),
-           store_get("forceOrigAudio", "false"), store_get("autoBestMode", "best"), store_get("prefRes", "auto"),
+           store_get("forceOrigAudio", AUDIO_ORIGINAL_DEFAULT), store_get("autoBestMode", "best"), store_get("prefRes", "auto"),
            store_get("prefQuality", QUAL_ALL), store_get("prefStreamType", "both"), i18n_gen());
   if (!strcmp(sig, rankSig))
     return 0;
@@ -1068,9 +1069,9 @@ static int rank_refresh(void) {
   char nm[96], a[200], b[200], c[200], sum[672], rest[240];
   rank_name(nm, sizeof nm);
   int orig = rank_orig();
-  snprintf(a, sizeof a, "%s", orig ? T("Prefer the original language") : T1("Prefer {lang} audio", "lang", nm));
+  snprintf(a, sizeof a, "%s", orig ? T("Language over resolution") : T1("Prefer {lang} audio", "lang", nm));
   snprintf(b, sizeof b, "%s",
-           orig ? T1("Then {lang}, over a higher resolution", "lang", val_text(&prefBase[PB_LANG], c, sizeof c))
+           orig ? T1("Prefer the original language, then {lang}.", "lang", val_text(&prefBase[PB_LANG], c, sizeof c))
                 : T("Over a higher resolution"));
   rank_set(&prefBase[PB_BEST], a, b);
   snprintf(a, sizeof a, "%s", orig ? T("No stream in the original language") : T1("No stream in {lang}", "lang", nm));
@@ -1423,14 +1424,16 @@ static void build(void) {
           "fails. Off leaves DTS to the TV",
           DTSM, 3, "auto");
   set_s(&prefBase[PB_AUTO], "enableDefaultAudioTrack", "Auto audio track",
-        "Pick the audio language below when a film has several", OO, 2, "true");
-  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language", "Preferred language for audio tracks",
+        "Choose a track automatically. You can switch tracks in Audio.", OO, 2, "true");
+  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language",
+        "If you prefer the original language, this is your second choice.",
         COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "eng");
   set_s(&prefBase[PB_BEST], "__bestLang", "Prefer audio", "Over a higher resolution", OO, 2,
         "false"); /* (no stored key: it is autoBestRank lang / picture) */
   prefBase[PB_BEST].sub = 1;
-  set_s(&prefBase[PB_ORIG], "forceOrigAudio", "Force original language",
-        "A title in the language it was made in when a stream has it. Otherwise the default language", OO, 2, "false");
+  set_s(&prefBase[PB_ORIG], "forceOrigAudio", "Prefer original language",
+        "Start movies and shows in their original language when available.", OO, 2,
+        AUDIO_ORIGINAL_DEFAULT);
   set_s(&prefBase[PB_SUBS], "subsLang", "Subtitles", "Chosen by itself when a film starts", COMMON_LANGUAGES,
         sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
   set_s(&prefBase[PB_SERIES], "rememberSeriesTracks", "Remember tracks by series",
@@ -2043,6 +2046,8 @@ static float right_w(const Setting *o,
 /* Rows that need their status or explanation visible on a TV. */
 static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
+         !strcmp(o->k, "enableDefaultAudioTrack") || !strcmp(o->k, "defaultAudioTrack") ||
+         !strcmp(o->k, "forceOrigAudio") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
          !strcmp(o->k, "prefEdition") || !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") ||
          !strcmp(o->k, "starfishPlayback") || !strcmp(o->k, "preserveAddonOrder") ||
