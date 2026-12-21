@@ -185,8 +185,8 @@ static void ref_map(const cJSON *lit, const cJSON *videos, int *flags) {
   }
 }
 
-/* the next episode as it was: the first not watched, released and not TBA after the current one, once that is finished
- */
+/* the next episode, the plain way: the first not watched, released and not TBA after the current one, once that is
+   finished; after a special, the one after the furthest regular episode seen */
 static int ref_next(const cJSON *l, const cJSON *videos, time_t now, UpNextPick *out) {
   const cJSON *s = js_obj(l, "state");
   const char *cur = js_str(s, "video_id", "");
@@ -196,7 +196,7 @@ static int ref_next(const cJSON *l, const cJSON *videos, time_t now, UpNextPick 
   int nv = cJSON_GetArraySize(videos);
   int *flags = calloc(nv ? (size_t)nv : 1, sizeof *flags);
   ref_map(l, videos, flags);
-  double cs = -1, ce = 0, bs = 0, be = 0;
+  double cs = -1, ce = 0, bs = 0, be = 0, ms = 0, me = 0;
   int k = 0, done = 0;
   const cJSON *v, *best = NULL;
   cJSON_ArrayForEach(v, videos) {
@@ -205,7 +205,16 @@ static int ref_next(const cJSON *l, const cJSON *videos, time_t now, UpNextPick 
       ce = js_num(v, "episode", 0);
       done = flags[k] || (to > 0 && d > 0 && to > d * 0.96);
     }
+    double se = js_num(v, "season", -1), ep = js_num(v, "episode", 0);
+    if (flags[k] && se > 0 && (se > ms || (se == ms && ep > me))) {
+      ms = se;
+      me = ep;
+    }
     k++;
+  }
+  if (cs == 0 && done) {
+    cs = ms;
+    ce = me;
   }
   if (cs > 0 && done) {
     k = 0;

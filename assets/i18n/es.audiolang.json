@@ -1,6 +1,10 @@
 {
-"Force original language": "Forzar idioma original",
-"A title in the language it was made in when a stream has it. Otherwise the default language": "Un título en su idioma original cuando un stream lo tiene. Si no, el idioma predeterminado",
+"Prefer original language": "Preferir el idioma original",
+"Start movies and shows in their original language when available": "Las películas y series empiezan en su idioma original si está disponible",
+"Choose a track automatically. You can switch tracks in Audio": "Elige la pista automáticamente. Puedes cambiarla en Audio",
+"If you prefer the original language, this is your second choice.": "Si prefieres el idioma original, este será tu segundo idioma.",
+"Language over resolution": "Priorizar el idioma sobre la resolución",
+"Prefer the original language, then {lang}": "Primero el idioma original y después {lang}",
 "Streams in this language come first, and the player picks its track": "Los streams en este idioma van primero, y el reproductor elige su pista",
 "Tamil": "Tamil", "Telugu": "Telugu", "Malayalam": "Malayalam", "Kannada": "Canarés", "Bengali": "Bengalí", "Marathi": "Maratí", "Punjabi": "Panyabí"
 }

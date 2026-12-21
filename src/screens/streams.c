@@ -39,6 +39,7 @@
 #define LW (SW - 2 * PADX) /* its content */
 #define CHIPS_Y 136.0f
 #define CLIP_Y 350.0f
+#define ROW_PX 22      /* text of the two rows of buttons above the list */
 #define LIST_PAD                                                                                                    \
   14.0f /* the list starts this far under its clip: a held row's line runs outside the row, and the first one's top \
            was cut */
@@ -112,7 +113,7 @@ static struct {
   unsigned editions, formats, preferred;
   int chips[MAXG + 1];
   int nchips;
-  QT chipsX;
+  QT chipsX, controlX, quickX; /* how far each row above the list has moved to keep the focus in view */
   const Stream *items[MAXITEMS];
   int itemGroup[MAXITEMS], kind[MAXITEMS], quality[MAXITEMS];
   int n, idx, rev; /* rev: moves on whenever the rows are taken again, so a hit from an older draw can be told */
@@ -1139,6 +1140,8 @@ void streams_in_video(const char *type, const char *id, const char *vid, const c
   S.sort = S.original ? SORT_ADDON : SORT_QUALITY;
   S.quick = S.edition = S.format = S.control = 0;
   S.quickFocus = 0;
+  qt_set(&S.controlX, 0);
+  qt_set(&S.quickX, 0);
   best_only_langs_sig(S.onlySig);
   groups_clear();
   snprintf(S.type, sizeof S.type, "%s", type);
@@ -1276,7 +1279,7 @@ static const char *info_text(const Stream *s, int i) {
 static const char *info_title(void) {
   if (S.infoKind == R_RESUME)
     return T(S.playing ? "Now playing" : "Resume last stream");
-  return S.infoKind == R_BEST ? T("Best fit for this TV") : T("Source details");
+  return S.infoKind == R_BEST ? T("Best for this TV") : T("Source details");
 } /* the details panel's heading: the row it came from */
 static void info_sub(const Stream *s, char *out, size_t cap) {
   const char *sum = S.infoSum;
@@ -2151,6 +2154,8 @@ static void tick(float dt) {
     group_close(0, S.rev);
   nudge_tick(&S.nudge, dt);
   qt_tick(&S.chipsX, dt);
+  qt_tick(&S.controlX, dt);
+  qt_tick(&S.quickX, dt);
   qt_tick(&S.listY, dt);
   fpill_tick(&S.pill, dt);
   sglass_tick(&S.glass, dt);
@@ -2475,17 +2480,53 @@ static void inspector(int rtl) {
     text_draw(hint, tx, 920 - text_line_height(23) / 2, 23, 500, WHITE_A(198), 0, w - width - 30, al);
   }
 }
+/* One row of buttons, each as wide as its label. Room left over is shared out; a row that doesn't fit takes its
+   spacing in, then follows the focus sideways instead of shrinking its text. `extra` is what a button holds beside its
+   label. Returns the row's scroll. */
+static float fit_row(const char *const *labels, const float *extra, int n, int focus, QT *scroll, float *x, float *w) {
+  float gap = 12, pad = 0, total = 0;
+  int shown = 0;
+  for (int i = 0; i < n; i++) {
+    w[i] = labels[i] ? extra[i] + text_width(labels[i], ROW_PX, 600, 0) : 0;
+    total += w[i];
+    shown += labels[i] != NULL;
+  }
+  if (shown) {
+    float room = LW - total - gap * (shown - 1);
+    if (room < 0) {
+      gap = 6;
+      room = LW - total - gap * (shown - 1);
+    }
+    pad = clampf(room / shown, -10, 28);
+  }
+  float at = 0, end = 0;
+  for (int i = 0; i < n; i++) {
+    x[i] = at;
+    if (!labels[i])
+      continue;
+    w[i] += pad;
+    end = at + w[i];
+    at = end + gap;
+  }
+  /* hovering never moves a row; the arrows do */
+  if (focus < 0 || end <= LW)
+    qt_to(scroll, 0, GLIDE_DUR);
+  else if (!app_ptr_hold())
+    qt_to(scroll, clampf(x[focus] + w[focus] / 2 - LW / 2, 0, end - LW), GLIDE_DUR);
+  return scroll->v;
+}
 static void controls(float x0, int rtl) {
   const uint32_t dots[] = { RGB(255, 205, 72), RGB(95, 168, 255), RGB(255, 103, 112), RGB(97, 215, 166) };
-  const char *labels[] = { T(orderNames[S.sort]), T(edition_name(S.edition)), T(formatNames[S.format]), T("Refresh") };
-  const float widths[] = { 230, 282, 220, LW - 768 };
-  const float withoutFormat[] = { 318, 326, 0, LW - 668 };
-  float pos = 0;
+  const char *labels[] = { T(orderNames[S.sort]), T(edition_name(S.edition)), S.formats ? T(formatNames[S.format]) : NULL,
+                           T("Refresh") };
+  const float extra[] = { 66, 66, 66, 66 };
+  float xs[CTRL_COUNT], ws[CTRL_COUNT], y = 217;
+  float scroll = fit_row(labels, extra, CTRL_COUNT, S.zone == 3 ? S.control : -1, &S.controlX, xs, ws);
+  gfx_clip_push(x0 - 24, y - 30, LW + 48, 112); /* wide enough for the focused button's glow */
   for (int i = 0; i < CTRL_COUNT; i++) {
-    float w = S.formats ? widths[i] : withoutFormat[i];
-    if (!w)
+    if (!labels[i])
       continue;
-    float x = rtl ? x0 + LW - pos - w : x0 + pos, y = 217;
+    float w = ws[i], x = rtl ? x0 + LW - xs[i] + scroll - w : x0 + xs[i] - scroll;
     int enabled = i == CTRL_EDITION ? !!S.editions : i != CTRL_REFRESH || (!S.loading && !S.requestTruncated);
     int f = S.zone == 3 && S.control == i;
     if (S.open && enabled)
@@ -2494,24 +2535,27 @@ static void controls(float x0, int rtl) {
       lglass_accent(x, y, w, 52, 26, 1);
     else
       lglass_shell(x, y, w, 52, 26, WHITE_A(13), enabled ? .80f : .35f);
-    gfx_circle(rtl ? x + w - 27 : x + 27, y + 26, 7, col_alpha(dots[i], enabled ? 1 : .4f));
-    int px = 23;
-    while (px > 18 && text_width(labels[i], px, 600, 0) > w - 56)
-      px--;
-    text_draw(labels[i], rtl ? x + w - 42 : x + 42, y + (52 - text_line_height(px)) / 2,
-              px, 600, f ? ACC_FG : WHITE_A(enabled ? 238 : 140), 0, w - 56, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
-    pos += w + 12;
+    float tw = text_width(labels[i], ROW_PX, 600, 0), left = (w - tw - 28) / 2; /* the dot and label together */
+    gfx_circle(rtl ? x + w - left - 7 : x + left + 7, y + 26, 7, col_alpha(dots[i], enabled ? 1 : .4f));
+    text_draw(labels[i], rtl ? x + w - left - 28 : x + left + 28, y + (52 - text_line_height(ROW_PX)) / 2, ROW_PX, 600,
+              f ? ACC_FG : WHITE_A(enabled ? 238 : 140), 0, tw + 4, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   }
+  gfx_clip_pop();
 }
 static void quick_controls(float x0, int rtl) {
-  const char *labels[] = { "4K", "1080p", T("Cached"), T("Preferred audio"), T("Addon health"), T("Clear filters"),
-                           T("Release groups") };
-  const float widths[] = { 68, 89, 104, 152, 140, 140, 183 };
-  int count = strcmp(S.type, "tv") ? QUICK_COUNT : QUICK_GROUPS;
-  const float liveWidths[] = { 83, 111, 139, 188, 194, LW - 775 };
-  float pos = 0;
+  int live = !strcmp(S.type, "tv"), count = live ? QUICK_GROUPS : QUICK_COUNT;
+  /* Clear shows only once there is something to clear. */
+  const char *labels[] = { "4K", "1080p", T("Cached"), T("Preferred audio"), T("Addon health"),
+                           S.options & (1u << QUICK_RESET) ? T("Clear") : NULL, T("Release groups") };
+  float extra[QUICK_COUNT], xs[QUICK_COUNT], ws[QUICK_COUNT], y = 281;
+  for (int i = 0; i < count; i++)
+    extra[i] = S.quick & (1u << i) ? 42 : 28;
+  float scroll = fit_row(labels, extra, count, S.zone == 4 ? S.quickFocus : -1, &S.quickX, xs, ws);
+  gfx_clip_push(x0 - 24, y - 30, LW + 48, 110);
   for (int i = 0; i < count; i++) {
-    float w = (count == QUICK_COUNT ? widths : liveWidths)[i], x = rtl ? x0 + LW - pos - w : x0 + pos, y = 281;
+    if (!labels[i])
+      continue;
+    float w = ws[i], x = rtl ? x0 + LW - xs[i] + scroll - w : x0 + xs[i] - scroll;
     int focused = S.zone == 4 && S.quickFocus == i;
     int active = (S.quick & (1u << i)) != 0;
     int enabled = (S.options & (1u << i)) != 0;
@@ -2521,16 +2565,13 @@ static void quick_controls(float x0, int rtl) {
       lglass_accent(x, y, w, 50, 25, 1);
     else
       lglass_shell(x, y, w, 50, 25, active ? acc_a(.33f) : WHITE_A(13), enabled ? .8f : .35f);
+    float room = w - (active ? 34 : 16);
     if (active)
       gfx_circle(rtl ? x + w - 18 : x + 18, y + 25, 5, focused ? ACC_FG : ACC2);
-    int px = 22;
-    float room = w - (active ? 34 : 16);
-    while (px > 17 && text_width(labels[i], px, 600, 0) > room)
-      px--;
-    text_draw(labels[i], x + w / 2 + (active ? (rtl ? -6 : 6) : 0), y + (50 - text_line_height(px)) / 2,
-              px, 600, focused ? ACC_FG : WHITE_A(enabled ? 242 : 117), 0, room, ALIGN_CENTER);
-    pos += w + 12;
+    text_draw(labels[i], x + w / 2 + (active ? (rtl ? -7 : 7) : 0), y + (50 - text_line_height(ROW_PX)) / 2, ROW_PX,
+              600, focused ? ACC_FG : WHITE_A(enabled ? 242 : 117), 0, room, ALIGN_CENTER);
   }
+  gfx_clip_pop();
 }
 static void draw_picker(float sx, int rtl);
 static void draw(void) {

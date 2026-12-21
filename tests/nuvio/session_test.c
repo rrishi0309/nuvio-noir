@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_REQUESTS 64
+#define MAX_REQUESTS 96
 static struct {
   char url[700], headers[3000], body[1000];
   NetCb cb;
@@ -140,6 +140,54 @@ static void late_refresh(int replace) {
   assert(count == after && pin == 0);
   if (replace)
     nv_logout();
+}
+
+/* The other service is opened while the session is being renewed. The server has already retired the old refresh
+   token, so the new one must be kept: coming back would otherwise end in a sign-out. */
+static void renewal_across_services(void) {
+  store_set("acctKind", "nuvio");
+  store_set("nvAccess", "old-session");
+  store_set("nvRefresh", "old-refresh");
+  store_set("nvExp", "0");
+  unsigned refresh = count;
+  int pin = -1;
+  nv_profile_verify_pin(2, "1234", done, &pin);
+  assert(count == refresh + 1 && strstr(requests[refresh].url, "grant_type=refresh_token"));
+  acct_begin_add();
+  assert(!acct_is_nuvio() && pin == 0);
+  unsigned after = count;
+  reply(refresh, 200, "{\"access_token\":\"new-session\",\"refresh_token\":\"new-refresh\"}");
+  assert(count == after && !acct_is_nuvio());
+  assert(!strcmp(store_get("nvAccess", ""), "new-session") && !strcmp(store_get("nvRefresh", ""), "new-refresh"));
+  nv_logout();
+}
+
+/* Signing out erases the profile's data from this TV, so only the account server may end a session: a proxy's or a
+   firewall's error page is one more failed request. */
+static void renewal_refused(void) {
+  static const struct { int status, lost; const char *body; } cases[] = {
+    { 403, 0, "<html><title>Attention required</title></html>" },
+    { 401, 0, "{\"message\":\"Invalid API key\"}" },
+    { 400, 0, "" },
+    { 503, 0, "{\"msg\":\"unavailable\"}" },
+    { 400, 1, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid Refresh Token\"}" },
+    { 400, 1, "{\"code\":400,\"error_code\":\"refresh_token_already_used\",\"msg\":\"Invalid Refresh Token\"}" },
+    { 403, 1, "{\"code\":\"session_not_found\",\"message\":\"Session not found\"}" },
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    store_set("acctKind", "nuvio");
+    store_set("nvAccess", "old-session");
+    store_set("nvRefresh", "old-refresh");
+    store_set("nvExp", "0");
+    unsigned refresh = count;
+    int pin = -1;
+    nv_profile_verify_pin(2, "1234", done, &pin);
+    assert(count == refresh + 1);
+    reply(refresh, cases[i].status, cases[i].body);
+    assert(pin == 0);
+    assert(nv_session_lost() == cases[i].lost && nv_signed_in() == !cases[i].lost);
+    nv_logout();
+  }
 }
 
 static void save_kept_profiles(void) {
@@ -292,19 +340,23 @@ static void profile_credentials(void) {
   store_set("releaseGroups", "+studio");
   store_set_node("tvMix", cJSON_Parse("[{}]"));
   store_set_node("episodeOrders", cJSON_Parse("{\"tt1\":\"air\"}"));
+  store_set_node("historyHidden", cJSON_Parse("{\"tt1\":1}"));
   store_set("episodeGuide", "fixture");
   store_set("sceneMarks", "my scenes");
   store_set("homeRows", "my home");
   store_set("savedCollections", "my collections");
   store_set("remoteGreen", "sleep");
   store_set("liveRows", "my channels");
+  store_set_node("recentChannels", cJSON_Parse("[{\"id\":\"tv:one\"}]"));
+  store_set_node("tvReminders", cJSON_Parse("[{\"id\":\"tv:one\"}]"));
   unsigned stale = count;
   nv_use_tmdb_key();
   nv_profile_select(2);
   assert(!store_node("seriesTrackPrefs") && !store_node("rememberSeriesTracks"));
   assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
-  assert(!store_node("savedCollections") && !store_node("remoteGreen"));
+  assert(!store_node("savedCollections") && !store_node("remoteGreen") && !store_node("historyHidden"));
   assert(!store_node("episodeGuide") && !store_node("sceneMarks") && !store_node("homeRows") && !store_node("liveRows"));
+  assert(!store_node("recentChannels") && !store_node("tvReminders"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvTmdbValidated", NULL));
   req = addon_pull(2, 1); /* the new profile gets its own ten-minute throttle */
   reply(stale, 200, credential);
@@ -323,18 +375,20 @@ static void profile_credentials(void) {
   assert(!nv_has_tmdb_key() && !imported);
   nv_profile_select(1);
   assert(!strcmp(store_get("nvTmdbValidated", ""), "profile-one") && !imported);
-  assert(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1);
+  assert(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1 && store_node("historyHidden"));
   assert(!strcmp(store_get("rememberSeriesTracks", ""), "false"));
   assert(cJSON_IsObject(store_node("episodeOrders")) && cJSON_IsArray(store_node("tvMix")));
   assert(!strcmp(store_get("releaseGroups", ""), "+studio"));
   assert(!strcmp(store_get("episodeGuide", ""), "fixture") && !strcmp(store_get("sceneMarks", ""), "my scenes"));
   assert(!strcmp(store_get("savedCollections", ""), "my collections") && !strcmp(store_get("remoteGreen", ""), "sleep"));
   assert(!strcmp(store_get("homeRows", ""), "my home") && !strcmp(store_get("liveRows", ""), "my channels"));
+  assert(cJSON_GetArraySize(store_node("recentChannels")) == 1 && cJSON_GetArraySize(store_node("tvReminders")) == 1);
   reply(addon_pull(1, 1), 200, credential);
   assert(imported);
   acct_begin_add();
   assert(!acct_is_nuvio() && !imported && !nv_has_tmdb_key() && !store_get("nvTmdbValidated", NULL));
   assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
+  assert(!store_node("recentChannels") && !store_node("tvReminders"));
   assert(acct_restore_kept() && !imported);
   assert(cJSON_IsObject(store_node("episodeOrders")) && cJSON_IsArray(store_node("tvMix")));
   assert(!strcmp(store_get("releaseGroups", ""), "+studio"));
@@ -349,6 +403,7 @@ static void profile_credentials(void) {
   nv_logout();
   reply(req, 200, credential);
   assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
+  assert(!store_node("recentChannels") && !store_node("tvReminders"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvHasTmdb", NULL) && !store_get("nvTmdbValidated", NULL));
 }
 static void profile_locks(void) {
@@ -580,6 +635,8 @@ int main(int argc, char **argv) {
   logout(0, "0"); /* Back from the sign-in profile chooser, even when the token needs renewal */
   late_refresh(0);
   late_refresh(1);
+  renewal_across_services();
+  renewal_refused();
   pin_replies();
   abandoned_login(0);
   abandoned_login(1);

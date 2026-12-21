@@ -17,6 +17,7 @@ typedef enum {
   SCR_SET,
   SCR_CAT,
   SCR_COL,
+  SCR_SPORT,
   SCR_N
 } Scr;
 typedef struct {
@@ -45,6 +46,7 @@ typedef struct {
   int openStreams;
   int reopenStreams;
   int focusSeason, focusEpisode; /* calendar selection, without a request to play */
+  int play; /* Play as soon as the page knows which episode is next (the card menu's Play) */
 } DetailParams;
 
 extern Scr SCR;

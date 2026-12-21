@@ -44,6 +44,13 @@ cJSON *lib_all(void) {
 cJSON *lib_get(const char *id) {
   return cJSON_GetObjectItemCaseSensitive(library, id);
 }
+double lib_seen_at(const cJSON *item) {
+  return nm_row_ms(cJSON_GetObjectItemCaseSensitive(js_obj(item, "state"), "lastWatched"));
+}
+int lib_in_history(const char *id) {
+  const cJSON *state = js_obj(lib_get(id), "state");
+  return js_num(state, "timeOffset", 0) > 0 || js_arr(state, "nvEps");
+}
 cJSON *store_node(const char *key) {
   assert(!strcmp(key, "cwDismissed"));
   return marks;
@@ -230,6 +237,24 @@ static void test_status(void) {
   assert(nm_status_choose(item, NM_WATCHING, 400) && eligible(item));
   assert(nm_status_choose(item, NM_COMPLETED, 500) && eligible(item));
 }
+/* a show followed without saving it stays on the calendar between its episodes */
+static void test_followed(void) {
+  char recent[40], old[40], text[900];
+  double now = (double)time(NULL) * 1000;
+  nm_ms_iso(now - 5 * 86400000.0, recent, sizeof recent);
+  nm_ms_iso(now - 90 * 86400000.0, old, sizeof old);
+#define SHOW(id, state) "\"" id "\":{\"_id\":\"" id "\",\"name\":\"N\",\"type\":\"series\",\"removed\":true,\"temp\":true,\"state\":{" state "}}"
+  snprintf(text, sizeof text,
+           "{" SHOW("end", "\"timeOffset\":99,\"duration\":100,\"lastWatched\":\"%s\"") "," SHOW(
+               "marked", "\"nvEps\":[\"1:1\"],\"lastWatched\":\"%s\"") "," SHOW("looked", "\"lastWatched\":\"%s\"") "," SHOW(
+               "left", "\"nvEps\":[\"1:1\"],\"lastWatched\":\"%s\"") "}",
+           recent, recent, recent, old);
+  reset(text);
+  assert(eligible(lib_get("end")) && eligible(lib_get("marked")));
+  assert(!eligible(lib_get("looked")) && !eligible(lib_get("left")));
+  cJSON_AddItemToObject(marks, "marked", cJSON_Parse("{\"at\":1,\"offset\":0}")); /* taken off Continue Watching */
+  assert(!eligible(lib_get("marked")));
+}
 static void test_agenda(void) {
   reset(
       "{" SAVED ","
@@ -369,6 +394,7 @@ static void test_limits(void) {
 int main(void) {
   test_dates();
   test_status();
+  test_followed();
   test_agenda();
   test_scope();
   test_limits();

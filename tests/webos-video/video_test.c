@@ -5,6 +5,7 @@
 static Uint32 ticks = 1000;
 static cJSON *request;
 static int seeks, position, plays, mutes;
+static int selectedAudio = -1, rejectAudio;
 Uint32 SDL_GetTicks(void) {
   return ticks;
 }
@@ -43,6 +44,13 @@ static bool capture(LSHandle *h, const char *uri, const char *data, LSFilterFunc
   }
   if (!strcmp(uri, "luna://com.webos.media/play"))
     plays++;
+  if (!strcmp(uri, "luna://com.webos.media/selectTrack") && !strcmp(js_str(j, "type", ""), "audio")) {
+    if (rejectAudio) {
+      cJSON_Delete(j);
+      return false;
+    }
+    selectedAudio = (int)js_num(j, "index", -1);
+  }
   if (!strcmp(uri, "luna://com.webos.media/setVolume") && !js_num(j, "volume", -1))
     mutes++;
   if (!strcmp(uri, "luna://com.webos.media/seek")) {
@@ -156,6 +164,39 @@ static void preview_gate(void) {
   assert(plays == before + 2 && mutes == 5 && video_silent_ready());
   video_unload();
 }
+static void switch_languages(void) {
+  video_load("https://host/dual");
+  check_load("https://host/dual", 0, 0);
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"dual\"}", (void *)(uintptr_t)session);
+  event("{\"sourceInfo\":{\"audioTrackInfo\":[{\"language\":\"jpn\",\"codec\":\"EAC3\",\"channels\":6},"
+        "{\"language\":\"eng\",\"codec\":\"EAC3\",\"channels\":6}]}}");
+  VidTrack list[2], now;
+  assert(video_audio_tracks(list, 2) == 2 && !strcmp(list[0].lang, "jpn") && !strcmp(list[1].lang, "eng"));
+  assert(video_audio_current() == -1); /* track zero is not a confirmed selection */
+  const char *english = "{\"audioInfo\":{\"track\":1,\"codec\":\"EAC3\",\"channels\":6}}";
+  const char *japanese = "{\"audioInfo\":{\"track\":0,\"codec\":\"EAC3\",\"channels\":6}}";
+  event(english);
+  assert(video_audio_current() == 1);
+  rejectAudio = 1;
+  video_select_audio(list[0].idx);
+  assert(video_audio_current() == 1 && video_audio_report(&now) && now.idx == 1);
+  rejectAudio = 0;
+  video_select_audio(list[0].idx);
+  event(english);
+  assert(selectedAudio == 0 && !video_audio_report(&now));
+  event(japanese);
+  assert(video_audio_report(&now) && now.idx == 0);
+  video_select_audio(list[1].idx);
+  assert(selectedAudio == 1 && !video_audio_report(&now));
+  video_select_audio(list[0].idx);
+  assert(selectedAudio == 0 && !video_audio_report(&now));
+  event(japanese);
+  assert(video_audio_report(&now) && now.idx == 0);
+  video_select_audio(list[1].idx);
+  event(english);
+  assert(selectedAudio == 1 && video_audio_report(&now) && now.idx == 1);
+  video_unload();
+}
 static void callbacks(void) {
   video_load("https://host/film");
   check_load("https://host/film", 0, 0);
@@ -255,6 +296,7 @@ int main(void) {
   loads();
   preview_gate();
   callbacks();
+  switch_languages();
   media_errors();
   concurrent_reads();
   puts("webOS video loads and callbacks passed");

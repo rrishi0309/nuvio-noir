@@ -13,7 +13,7 @@ static void close_panel(void) {}
 #include "../../src/platform/webos/search_ime.c"
 
 int main(void) {
-  char query[41] = "";
+  char query[QUERY_CAP] = "";
   assert(!webos_ime_open("original", 0) && !webos_ime_active());
   supported = 1;
   assert(webos_ime_open("original", 1));
@@ -31,14 +31,20 @@ int main(void) {
   ime_key(0xff0d, 14);
   assert(webos_ime_poll(query, 14) == IME_SUBMIT && !strcmp(query, "a movie"));
   assert(webos_ime_poll(query, 14) == IME_WAIT && !webos_ime_active());
-  assert(webos_ime_open("12345678901234567890123456789012345678", 15));
+  assert(webos_ime_open("1234567890123456789012345678901234567890123456789012345678901", 15));
   insert_text("🙂");
-  assert(strlen(input.text) == 38);
+  assert(strlen(input.text) == QUERY_CAP - 3);
   insert_text("éx");
   erase_text(INT32_MIN, UINT32_MAX);
-  assert(strlen(input.text) == 40 && !strcmp(input.text + 38, "é"));
+  assert(strlen(input.text) == QUERY_CAP - 1 && !strcmp(input.text + QUERY_CAP - 3, "é"));
   ime_key(0xff1b, 16);
   assert(webos_ime_poll(query, 16) == IME_DISMISSED && !webos_ime_active());
+  /* A spoken title in a script of two bytes a letter: 40 bytes used to cut this one short. */
+  assert(webos_ime_open("", 17));
+  panel_state(1, 17);
+  insert_text("властелин колец две крепости");
+  ime_key(0xff0d, 17.1);
+  assert(webos_ime_poll(query, 17.1) == IME_SUBMIT && !strcmp(query, "властелин колец две крепости"));
   /* A click can arrive before SDL has given the application keyboard focus. */
   supported = -1;
   assert(webos_ime_open("pending", 20) && webos_ime_active());

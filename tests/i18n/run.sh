@@ -21,3 +21,5 @@ esac
 for scenario in keyboard early late manual switch saved same invalid absent unsupported migrate-pt migrate-br migrate-timeout; do
   "$OUT/locale_test" "$fixture" "$scenario"
 done
+# Every string the TV shows has a translation, with the same placeholders.
+python3 "$ROOT/tests/i18n/coverage.py"

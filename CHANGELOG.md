@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.0](docs/releases/0.8.0.md)
+
+- **Live TV → Sport** shows upcoming programmes and Formula 1 session times. Choose **Remind me** and keep Noir open. Each profile has its own reminders and recent channels.
+- Search ranks closer title matches first and checks more addon catalogues in groups. Press **OK** on a matching channel or programme to tune in live. Phone Search can load more results and retry failed searches.
+- Resume shows the episode and time left when known. Continue Watching keeps focus as the row changes. **My List → In progress** and **Watched** include unsaved titles, and the calendar keeps shows you follow between episodes.
+- Original audio is preferred by default. Saved series choices take priority. LG handles reordered tracks and can use a supported MKV track missing from the TV’s list.
+- A dropped live channel can reconnect at the current broadcast time, then try another link. Subtitles stay visible while a replacement loads. **Back** dismisses the next episode card.
+- Settings explains each option, marks changes and lets you reset a section. Arabic text and keyboard navigation improved. Artwork retries after the network returns, and a delayed sign-in renewal is less likely to sign you out.
+- Kept and shared logs omit more viewing details.
+
 ## [0.7.1](docs/releases/0.7.1.md)
 
 - Sources gets priority over queued catalogue requests. A background addon check no longer interrupts a lookup when the provider list stays the same. If a request stalls, the picker keeps the results that arrived and offers a retry.

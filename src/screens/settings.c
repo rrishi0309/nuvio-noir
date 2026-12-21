@@ -16,6 +16,7 @@
 #include "screens/guide.h"
 #include "screens/streams.h"
 #include "core/playtools.h"
+#include "core/reltime.h"
 #include "platform/plat.h"
 #if SB_WEBOS && SB_STARFISH
 #include "platform/webos/starfish.h"
@@ -26,6 +27,7 @@
 #include "core/store.h"
 #include "core/json.h"
 #include "core/addons.h"
+#include "core/audiolang.h"
 #include "core/best.h"
 #include "core/seekpreview.h"
 #include "core/subs.h"
@@ -98,6 +100,7 @@ typedef struct {
   int nopts;
   const char *d;
   int action, info, raw, off, sub;
+  const char *grp; /* the small heading its row sits under (one text, shared by the group's rows) */
   Opt dyn[40];
   char dynS[40][64];
 } Setting; /* off: greyed, not selectable */
@@ -107,6 +110,7 @@ typedef struct {
   Setting *opts;
   int n;
   int out;
+  int resets; /* ends in "Reset this section" while something in it differs from how it came */
 } Cat;
 static const Opt OO[] = { { "true", "On" }, { "false", "Off" } };
 static const Opt SHOWO[] = { { "all", "All" }, { "mine", "My languages" } };
@@ -356,7 +360,7 @@ static const Opt EDGE[] = {
 static const Opt SUBFONT[] = { { "onest", "Onest" }, { "atkinson", "Atkinson Hyperlegible Next" } };
 static const Opt ASSO[] = { { "styled", "Styled" }, { "plain", "Plain" } };
 static const Opt SS_OPTS[] = {
-  { "0", "Off" }, { "1", "1 min" }, { "2", "2 min" }, { "5", "5 min" }, { "10", "10 min" }
+  { "0", "Off" }, { "1", "1 minute" }, { "2", "2 minutes" }, { "5", "5 minutes" }, { "10", "10 minutes" }
 };
 static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "adaptive", "From the artwork" },
@@ -380,10 +384,10 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "graphite", "Graphite" } };
 #define NCAT 13
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
-enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_SERIES, PB_FORGET, PB_RES, PB_EDITION, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
+enum { PB_AUTO, PB_ORIG, PB_LANG, PB_BEST, PB_SUBS, PB_SERIES, PB_FORGET, PB_RES, PB_EDITION, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_N };
-static Setting recsS[12 + RECS_MAX_LANGS];
-static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
+static Setting recsS[13 + RECS_MAX_LANGS]; /* (every list has room for its reset row) */
+static Setting prefBase[PB_N], prefS[PB_N + 1], autoBase[AB_N], autoS[AB_N + 1];
 /* the addons' switches, and the "Sync addons now" row before them. It was 40, so an account with more than 39 addons
    had the rest left out of this list (they still ran); a Setting is about 4 KB, so these rows are half a megabyte of
    static memory: the sync row and a switch for each of the ADDONS_MAX addons an account can hold */
@@ -393,15 +397,15 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[20], playS[20];
-static Setting subsS[15];
-static Setting audS[5];
-static Setting lookS[12];
+static Setting playBase[20], playS[21];
+static Setting subsS[16];
+static Setting audS[6];
+static Setting lookS[13];
 static Setting langS[2];
 static Setting keyS[7];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[12];
+static Setting supS[13];
 static Setting profS[16];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -454,7 +458,7 @@ static struct {
   int dirty;
   float catY[NCAT], grpY[NCAT], catsH;
   int catK[NCAT], grpK[NCAT], gap[NCAT];
-  float optY[MAXROWS], optH[MAXROWS], optTot, prevH;
+  float optY[MAXROWS], optH[MAXROWS], headY[MAXROWS], optTot, prevH; /* headY: its group's heading, -1 for none */
   int optN, optN0;
   RowA ra[MAXROWS];
   int raShown;
@@ -467,6 +471,17 @@ static void set_s(Setting *s, const char *k, const char *lb, const char *ds, con
   s->opts = o;
   s->nopts = n;
   s->d = d;
+}
+/* the headings inside a long section: rows next to each other with the same one share it */
+static const char G_TRACKS[] = "Audio and subtitles", G_PICTURE[] = "Picture and sources", G_WATCH[] = "While watching",
+                  G_BROWSE[] = "While browsing", G_DV[] = "Dolby Vision", G_SOURCES[] = "Sources",
+                  G_BUTTONS[] = "Colour buttons in the player", G_FIND[] = "Which subtitles", G_LOOKS[] = "How they look",
+                  G_PICKS[] = "Your picks", G_HOME[] = "Home", G_CARDS[] = "Colour and cards", G_TABS[] = "Tabs and rows",
+                  G_IDLE[] = "When idle", G_REMOTE[] = "Remote", G_UPDATES[] = "Updates", G_HELP[] = "Help",
+                  G_ADVANCED[] = "Advanced";
+static void group(Setting *rows, int from, int to, const char *name) {
+  for (int i = from; i < to; i++)
+    rows[i].grp = name;
 }
 static void set_act(Setting *s, const char *k, const char *lb, const char *ds) {
   set_s(s, k, lb, ds, NULL, 0, "");
@@ -588,8 +603,8 @@ static int recs_opts(void) {
   int n = 0;
   char st[200];
   recs_status(st, sizeof st);
-  set_s(&recsS[n++], "recsOn", "Recommendations", st, OO, 2, "true");
-  recsS[0].raw = 1;
+  set_s(&recsS[n++], "recsOn", T("Recommendations"), st, OO, 2, "true");
+  recsS[0].raw = 1; /* (the line under it is made of counts and times) */
   if (!tmdb_builtin()) { /* the key the picks need: pasted on a computer, from the phone on a TV, or from the Nuvio
                             account by itself */
     int ck = tmdb_key_check_state() == TK_CHECKING, has = tmdb_has_key(), nv = tmdb_key_from_nuvio();
@@ -608,11 +623,6 @@ static int recs_opts(void) {
 #endif
     set_act(&recsS[n++], "__tmdbKey", "TMDB key", d);
   }
-  set_s(&recsS[n++], "homeLayout", "Home layout", "Cinematic: a billboard and cards that open, as on Netflix", HLAY, 2,
-        "cinematic");
-  if (strcmp(store_get("homeLayout", "cinematic"), "classic"))
-    set_s(&recsS[n++], "cardDelay", "Card opens after", "How long a card waits once you stop on it", CDLY,
-          (int)(sizeof CDLY / sizeof CDLY[0]), "250");
   {
     Setting *s = &recsS[n++];
     set_s(s, "recsRegion", "Region", "Top 10 rows and where titles stream", NULL, 0, "");
@@ -659,17 +669,26 @@ static int recs_opts(void) {
         break;
     }
   }
+  set_s(&recsS[n++], "recsHideCinema", "Hide films still in cinemas", "Leaves out films released in the last 30 days", OO,
+        2, "false");
+  set_s(&recsS[n++], "recsPaused", "Pause history", "What you watch from now on is not used for picks", OO, 2, "false");
+  set_act(&recsS[n++], "__recsNow", "Refresh picks now", "Ask TMDB again with your latest watching");
+  int picks = n;
+  set_s(&recsS[n++], "homeLayout", "Home layout", "Cinematic: a billboard and cards that open, as on Netflix", HLAY, 2,
+        "cinematic");
+  if (strcmp(store_get("homeLayout", "cinematic"), "classic"))
+    set_s(&recsS[n++], "cardDelay", "Card opens after", "How long a card waits once you stop on it", CDLY,
+          (int)(sizeof CDLY / sizeof CDLY[0]), "250");
   set_s(
       &recsS[n++], "bgPreview", "Preview on focus",
       "Short clips and trailers come from IMDb and work with any addons. The title itself needs a self-hosted AIOStreams or another provider with no rate limit",
       PREV, 4, strcmp(store_get("bgTrailer", bgt_default_on()), "false") ? "imdb" : "off");
-  set_s(&recsS[n++], "recsHideCinema", "Hide films still in cinemas", "Leaves out films out less than 30 days ago", OO,
-        2, "false");
-  set_s(&recsS[n++], "recsPaused", "Pause history", "What you watch from now on is not used for picks", OO, 2, "false");
-  set_act(&recsS[n++], "__recsNow", "Refresh picks now", "Ask TMDB again with your latest watching");
+  group(recsS, 0, picks, G_PICKS);
+  group(recsS, picks, n, G_HOME);
   return n;
 }
 static void recs_rows_again(void);
+static void cat_rows(int i, int n);
 static int keys_opts(void) {
   int n = 0;
   tmdbOn = tmdb_has_key();
@@ -680,17 +699,19 @@ static int keys_opts(void) {
   if (!tmdb_builtin()) { /* where the key comes from, said plainly, with each choice its own row: keep the Nuvio
        account's key, remove it and add your own, or go back to the account's */
     int nv = tmdbOn && tmdb_key_from_nuvio(), nvHas = acct_is_nuvio() && nv_has_tmdb_key();
-#if SB_WINDOWED
-#define ADD_HOW "paste"
-#else
-#define ADD_HOW "add from your phone"
-#endif
     set_act(&keyS[n++], "__tmdb", "TMDB key",
-            nv ? "Using the key from your Nuvio account, for For You picks and titles in your language. OK to " ADD_HOW
-                 " your own key instead"
+#if SB_WINDOWED
+            nv ? "Using the key from your Nuvio account, for For You picks and titles in your language. OK to paste your own "
+                 "key instead"
             : tmdbOn ? "Using your own key, for For You picks and titles in your language. OK to change it"
-                     : "None. For You picks and titles in your language need one. OK to " ADD_HOW " your key");
-#undef ADD_HOW
+                     : "None. For You picks and titles in your language need one. OK to paste your key"
+#else
+            nv ? "Using the key from your Nuvio account, for For You picks and titles in your language. OK to add your own "
+                 "key from your phone instead"
+            : tmdbOn ? "Using your own key, for For You picks and titles in your language. OK to change it"
+                     : "None. For You picks and titles in your language need one. OK to add it from your phone"
+#endif
+    );
     if (nv)
       set_act(
           &keyS[n++], "__tmdbOff", "Stop using the Nuvio key",
@@ -713,11 +734,8 @@ static int keys_opts(void) {
 }
 static void recs_rows_again(void) {
   for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == recsS) {
-      cats[i].n = recs_opts();
-      if (S.cat == i && S.idx >= cats[i].n)
-        S.idx = cats[i].n - 1;
-    }
+    if (cats[i].opts == recsS)
+      cat_rows(i, recs_opts());
   S.dirty = 1;
 }
 static int cat_of(const Setting *o) { /* where a page of settings is among the categories (they come and go) */
@@ -728,17 +746,11 @@ static int cat_of(const Setting *o) { /* where a page of settings is among the c
 }
 static void relang(void) {
   int lc = cat_of(langS);
-  if (lc >= 0) {
-    cats[lc].n = lang_opts();
-    if (S.cat == lc && S.idx >= cats[lc].n)
-      S.idx = cats[lc].n - 1;
-  }
+  if (lc >= 0)
+    cat_rows(lc, lang_opts());
   for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == keyS) {
-      cats[i].n = keys_opts();
-      if (S.cat == i && S.idx >= cats[i].n)
-        S.idx = cats[i].n - 1;
-    }
+    if (cats[i].opts == keyS)
+      cat_rows(i, keys_opts());
   S.dirty = 1;
 }
 static unsigned collGen0;
@@ -816,11 +828,13 @@ static int about_opts(void) {
             : st == UPD_ERROR  ? T("Could not check for updates")
             : av               ? T1("Version {v} is available", "v", av)
             : st == UPD_NONE   ? T("You have the latest version")
-                               : "");
+                               : T("Looks for a newer version now"));
     s->raw = 1;
   }
   set_s(&supS[n++], "updAuto", "Check for updates automatically",
         "When the app starts and every 6 hours. Off: only when you choose Check for updates", OO, 2, "true");
+  group(supS, 0, n, G_UPDATES);
+  int help = n;
   set_act(&supS[n++], "__logs", "Share logs", "Open recent logs on your phone over Wi-Fi");
 #if SB_WEBOS || SB_PREVIEW
   aboutDiag = diag_left() > 0;
@@ -828,6 +842,8 @@ static int about_opts(void) {
 #endif
   set_act(&supS[n++], "__report", "Report a problem", "Open this project's GitHub issues");
   set_act(&supS[n++], "__tvreport", "This TV", "Display, sound and system capabilities");
+  group(supS, help, n, G_HELP);
+  int advanced = n;
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
         "false"); /* under it: the list scrolls to it */
 #if SB_WEBOS
@@ -837,6 +853,7 @@ static int about_opts(void) {
   set_s(&supS[n++], "atmosDeclaration", "Atmos declaration", "Compare what the app tells the TV about DD+ Atmos",
         ATMOS_DECLARATIONS, sizeof ATMOS_DECLARATIONS / sizeof *ATMOS_DECLARATIONS, "auto");
 #endif
+  group(supS, advanced, n, G_ADVANCED);
   return n;
 }
 /* Check for updates automatically: update_tick reads it when a check is due; on Windows the setup shows the same
@@ -994,7 +1011,7 @@ static int rank_lang_wanted(void) { /* a language is wanted: the auto audio trac
   return !strcmp(store_get("enableDefaultAudioTrack", "true"), "true") && *store_get("defaultAudioTrack", "eng");
 }
 static int rank_orig(void) {
-  return !strcmp(store_get("forceOrigAudio", "false"), "true");
+  return audiolang_force();
 }
 static int rank_by_lang(void) { /* the plain ranking is picture first: the language rows follow the other two */
   return strcmp(store_get("autoBestRank", "picture"), "picture") != 0;
@@ -1060,7 +1077,7 @@ static int rank_refresh(void) {
   snprintf(sig, sizeof sig, "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%u", store_get("autoBestRank", "picture"),
            store_get("autoBestOrder", ""), store_get("autoBestNoLang", "play"),
            store_get("enableDefaultAudioTrack", "true"), store_get("defaultAudioTrack", "eng"),
-           store_get("forceOrigAudio", "false"), store_get("autoBestMode", "best"), store_get("prefRes", "auto"),
+           store_get("forceOrigAudio", AUDIO_ORIGINAL_DEFAULT), store_get("autoBestMode", "best"), store_get("prefRes", "auto"),
            store_get("prefQuality", QUAL_ALL), store_get("prefStreamType", "both"), i18n_gen());
   if (!strcmp(sig, rankSig))
     return 0;
@@ -1068,11 +1085,13 @@ static int rank_refresh(void) {
   char nm[96], a[200], b[200], c[200], sum[672], rest[240];
   rank_name(nm, sizeof nm);
   int orig = rank_orig();
-  snprintf(a, sizeof a, "%s", orig ? T("Prefer the original language") : T1("Prefer {lang} audio", "lang", nm));
+  snprintf(a, sizeof a, "%s", orig ? T("Language over resolution") : T1("Prefer {lang} audio", "lang", nm));
   snprintf(b, sizeof b, "%s",
-           orig ? T1("Then {lang}, over a higher resolution", "lang", val_text(&prefBase[PB_LANG], c, sizeof c))
+           orig ? T1("Prefer the original language, then {lang}", "lang", val_text(&prefBase[PB_LANG], c, sizeof c))
                 : T("Over a higher resolution"));
   rank_set(&prefBase[PB_BEST], a, b);
+  snprintf(prefBase[PB_LANG].ds, sizeof prefBase[PB_LANG].ds, "%s",
+           orig ? "Your second choice, when the original language is missing" : "The language films and shows start in");
   snprintf(a, sizeof a, "%s", orig ? T("No stream in the original language") : T1("No stream in {lang}", "lang", nm));
   rank_set(&autoBase[AB_NOLANG], a, "");
   /* the live summary under Pick */
@@ -1109,10 +1128,14 @@ static int rank_refresh(void) {
 static void play_layout(void) {
   int on = strcmp(bgt_preference(), "off") != 0, n = 0;
   char held[sizeof playS[0].k] = ""; /* (the row the focus is on, kept when a row above it goes or comes back) */
-  if (ncat > 0 && S.cat >= 0 && S.cat < ncat && cats[S.cat].opts == playS && S.idx >= 0 && S.idx < cats[S.cat].n)
-    snprintf(held, sizeof held, "%s", playS[S.idx].k);
+  if (ncat > 0 && S.cat >= 0 && S.cat < ncat && S.idx >= 0 && S.idx < cats[S.cat].n)
+    snprintf(held, sizeof held, "%s", cats[S.cat].opts[S.idx].k);
   rank_refresh();
   for (int i = 0; i < 4; i++) {
+#if SB_WEBOS && SB_STARFISH
+    if (i == 3)
+      playS[n++] = playBase[19];
+#endif
     playS[n++] = playBase[i];
 #if SB_SEEK_PREVIEW
     if (i == 0 && seek_preview_available())
@@ -1129,28 +1152,23 @@ static void play_layout(void) {
     playS[n++] = playBase[6];
   const TvCaps *tc = best_caps();
   if (tc && tc->dv) {
+    playS[n++] = playBase[12];
     if (!best_dv_prefer())
       playS[n++] = playBase[7]; /* (Prefer HDR10 leaves Blu-ray copies as they are: the switch would do nothing) */
     playS[n++] = playBase[11];
-    playS[n++] = playBase[12];
   }
   playS[n++] = playBase[14];
-#if SB_WEBOS && SB_STARFISH
-  playS[n++] = playBase[19];
-#endif
-  if (!form_touch())
-    for (int i = 15; i < 19; i++)
-      playS[n++] = playBase[i];
 #if SB_HAS_USB
   iUsb = n;
   playS[n++] = playBase[5];
 #endif
+  if (!form_touch())
+    for (int i = 15; i < 19; i++)
+      playS[n++] = playBase[i];
   int lw = rank_lang_wanted(), np = 0, na = 0;
-  prefS[np++] = prefBase[PB_AUTO];
-  prefS[np++] = prefBase[PB_LANG];
-  if (lw && !rank_custom())
-    prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
-  for (int i = PB_ORIG; i < PB_N; i++) {
+  for (int i = 0; i < PB_N; i++) {
+    if (i == PB_BEST && (!lw || rank_custom())) /* (Custom has its own order: the Advanced ranking row says so) */
+      continue;
     if (i == PB_EDITION && rank_by_lang())
       continue;
     if (i == PB_FORGET && !cJSON_GetArraySize(store_node("seriesTrackPrefs")))
@@ -1170,21 +1188,20 @@ static void play_layout(void) {
   for (int i = 0; i < ncat; i++) {
     int *cnt = cats[i].opts == playS ? &n : cats[i].opts == prefS ? &np : cats[i].opts == autoS ? &na : NULL;
     if (cnt) {
-      cats[i].n = *cnt;
-      if (S.cat == i && cats[i].opts == playS && *held)
-        for (int j = 0; j < *cnt; j++)
-          if (!strcmp(playS[j].k, held)) {
+      cat_rows(i, *cnt);
+      if (S.cat == i && *held)
+        for (int j = 0; j < cats[i].n; j++)
+          if (!strcmp(cats[i].opts[j].k, held)) {
             S.idx = j;
             break;
           }
-      if (S.cat == i && S.idx >= *cnt)
-        S.idx = *cnt - 1;
     }
   }
 }
 static void usb_row(void) {
   Setting *s = &playBase[5];
   UsbDrive d;
+  const char *grp = s->grp;
   usbSeen = usb_serial();
   if (usb_drive(&d)) {
     char k[128], gb[16];
@@ -1202,6 +1219,7 @@ static void usb_row(void) {
     s->raw = 1;
     s->off = 1;
   }
+  s->grp = grp;
 }
 static void caps_known(const TvCaps *c, void *ud) {
   (void)c;
@@ -1220,9 +1238,13 @@ static void nv_sync_words(char *out, size_t cap) {
   snprintf(last, sizeof last, "%s", T("No completed sync yet"));
   struct tm local;
   if (status.last > 0 && localtime_r(&status.last, &local)) {
-    char date[32];
-    if (strftime(date, sizeof date, "%b %d, %H:%M", &local))
-      snprintf(last, sizeof last, "%s %s", T("Last synced"), date);
+    char at[16], date[32] = "";
+    time_t now = time(NULL);
+    struct tm today;
+    sb_fmt_clock(&local, !strcmp(i18n_lang(), "en"), at, sizeof at);
+    if (!localtime_r(&now, &today) || today.tm_yday != local.tm_yday || today.tm_year != local.tm_year)
+      strftime(date, sizeof date, "%Y-%m-%d ", &local);
+    snprintf(last, sizeof last, "%s %s%s", T("Last synced"), date, at);
   }
   char count[16];
   snprintf(count, sizeof count, "%d", status.pending);
@@ -1238,6 +1260,7 @@ static int prof_opts(void) {
     const char *svc = acct_is_nuvio() ? "Nuvio" : "Stremio",
                *other = acct_is_nuvio() ? "Stremio" : "Nuvio"; /* which account is in use, and the way to the other */
     set_act(&profS[nprof], "__acctinfo", T1("Using {s}", "s", svc), S.acct);
+    profS[nprof].info = 1; /* (read only) */
     profS[nprof++].raw = 1;
     if (nv_configured()) {
       int kept = acct_other_kept();
@@ -1295,9 +1318,7 @@ static void prof_refresh(void) { /* the profiles changed: the Account page's row
   int pc = cat_of(profS);
   if (pc < 0)
     return;
-  cats[pc].n = prof_opts();
-  if (S.cat == pc && S.idx >= cats[pc].n)
-    S.idx = cats[pc].n - 1;
+  cat_rows(pc, prof_opts());
   S.dirty = 1;
 }
 static void prof_remove_asked(int yes, void *ud) {
@@ -1331,21 +1352,21 @@ static void build(void) {
   for (int i = 0; i < 4; i++)
     set_s(&playBase[15 + i], play_key_name(i), colours[i], "", shortcuts, 7, play_key_default(i));
   set_s(&playBase[14], "preserveAddonOrder", "Preserve addon order",
-        "Browse sources in addon order. Autoplay still uses your ranking.", OO, 2, "false");
+        "Browse sources in addon order. Autoplay still uses your ranking", OO, 2, "false");
   set_s(&playBase[0], "seekStep", "Seek step", "How far Left / Right jumps in the player", SEEK, 5, "10");
 #if SB_SEEK_PREVIEW
   set_s(&playBase[13], "seekPreviews", "Seek previews",
-        "Show a thumbnail while seeking. Uses extra data on supported streams.", OO, 2, "false");
+        "Show a thumbnail while seeking. Uses extra data on supported streams", OO, 2, "false");
 #endif
 #if SB_WEBOS && SB_STARFISH
   set_s(&playBase[19], "starfishPlayback", "Starfish playback (experimental)",
-        "Try a different player for compatible SDR files. Takes effect the next time you play.", OO, 2,
+        "Try a different player for compatible SDR files. Takes effect the next time you play", OO, 2,
         STARFISH_PLAYBACK_DEFAULT);
 #endif
   set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
         "true");
   set_s(&playBase[8], "autoSkipIntro", "Skip intros by themselves",
-        "Intro and recap: the button fills up and skips. Off, press it to skip", OO, 2, "false");
+        "Skips intros and recaps after a short countdown", OO, 2, "false");
   set_s(&playBase[9], "bufferAhead", "Buffer ahead",
         "How much of the film is loaded ahead. Longer uses up to 1 or 2 GB of memory", BUFA, 3, "0");
   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
@@ -1355,9 +1376,9 @@ static void build(void) {
   set_s(&autoBase[AB_MODE], "autoBestMode", "Pick", BEST_FIRST_DS, BESTM, 2, "best");
   autoBase[AB_MODE].sub = 1; /* (right under the best stream's switch while it is on: play_layout) */
   set_s(&autoBase[AB_WAIT], "autoBestWaitAll", "Wait for all addons",
-        "Wait up to 30 seconds for every addon before choosing a stream.", OO, 2, "false");
+        "Wait up to 30 seconds for every addon before choosing a stream", OO, 2, "false");
   autoBase[AB_WAIT].sub = 1;
-  set_s(&autoBase[AB_NOLANG], "autoBestNoLang", "No stream in the language", "", NOLANGM, 2, "play");
+  set_s(&autoBase[AB_NOLANG], "autoBestNoLang", "No stream in the original language", "", NOLANGM, 2, "play");
   autoBase[AB_NOLANG].sub = 1;
   set_s(&autoBase[AB_ORDER], "autoBestOrder", "Advanced ranking", "Choose what matters most, in order", ORDC_OPTS, 1,
         ORD_DEFAULT);
@@ -1375,41 +1396,48 @@ static void build(void) {
         SVOL, sizeof SVOL / sizeof SVOL[0], BGT_VOLUME_DEFAULT);
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
-  set_s(&subsS[0], "subsProvider", "Preferred subtitle add-on",
-        "A matching track from this add-on takes priority over subtitles in the file", subProviderOpts, 1, "");
+  group(playBase, 0, 20, G_WATCH);
+  playBase[3].grp = playBase[6].grp = G_BROWSE;
+  playBase[7].grp = playBase[11].grp = playBase[12].grp = G_DV;
+  playBase[14].grp = playBase[5].grp = G_SOURCES;
+  group(playBase, 15, 19, G_BUTTONS);
+  set_s(&subsS[0], "subsProvider", "Preferred subtitle addon",
+        "A matching track from this addon comes before subtitles in the file", subProviderOpts, 1, "");
   subs_provider_opts();
-  set_s(&subsS[1], "subsOpenSubtitles", "OpenSubtitles v3",
-        "Include Origin's built-in subtitle results and sync references", OO, 2, "true");
-  set_s(&subsS[2], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
-        sizeof SIZES / sizeof *SIZES, "2");
-  set_s(&subsS[3], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
-  set_s(&subsS[4], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
-  set_s(&subsS[5], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
-  set_s(&subsS[6], "subsBgStyle", "Background", "How dark the box behind the words is", BGS, sizeof BGS / sizeof *BGS,
-        "0");
-  set_s(&subsS[7], "subsPos", "Position",
-        "Moves the subtitles up or down. Also in the player. Not for a track the TV draws itself", SUBPOS,
-        sizeof SUBPOS / sizeof *SUBPOS, "0");
-  set_s(&subsS[8], "subsAssStyle", "Styled subtitles",
-        "Signs, fonts and effects as the film\xe2\x80\x99s own ASS / SSA subtitles draw them", ASSO, 2, "styled");
-  set_s(&subsS[9], "subsAutoSync", "Sync subtitles automatically",
-        "Lines up a downloaded subtitle that is out of time with the film. Off keeps the timing it comes with, for "
-        "add-ons that already sync theirs. You can still sync by hand in the player",
-        OO, 2, "true");
-  set_s(&subsS[10], "subsShown", "Subtitles shown",
+  int nsubs = 1;
+  set_s(&subsS[nsubs++], "subsFileFirst", "Subtitles in the file first",
+        "Use the file\xe2\x80\x99s own track in your language before the preferred addon\xe2\x80\x99s", OO, 2,
+        "false");
+  set_s(&subsS[nsubs++], "subsOpenSubtitles", "OpenSubtitles v3",
+        "Adds results from OpenSubtitles, and uses them to help fix timing", OO, 2, "true");
+  set_s(&subsS[nsubs++], "subsShown", "Subtitles shown",
         "Choose My languages or tick the languages to show. The one playing is always listed",
         SHOWO, 2, "all");
-  set_s(&subsS[11], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
-        sizeof EDGE / sizeof *EDGE, "outline");
-  set_s(&subsS[12], "subsFileFirst", "Subtitles in the file first",
-        "Use the file\xe2\x80\x99s own track in your language before the preferred add-on\xe2\x80\x99s", OO, 2,
-        "false");
-  set_s(&subsS[13], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
-  int nsubs = 14;
+  set_s(&subsS[nsubs++], "subsAutoSync", "Sync subtitles automatically",
+        "Lines up a downloaded subtitle that is out of time with the film", OO, 2, "true");
+  group(subsS, 0, nsubs, G_FIND);
+  int looks = nsubs;
+  set_s(&subsS[nsubs++], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
+        sizeof SIZES / sizeof *SIZES, "2");
+  set_s(&subsS[nsubs++], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
+  set_s(&subsS[nsubs++], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
+  set_s(&subsS[nsubs++], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
 #if SB_WEBOS
-  set_s(&subsS[nsubs++], "subsHdrOpacity", "HDR subtitle opacity", "",
-        HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
+  set_s(&subsS[nsubs++], "subsHdrOpacity", "HDR subtitle opacity",
+        "Softer words in HDR and Dolby Vision, where white can be too bright", HDRSUBOP,
+        sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
 #endif
+  set_s(&subsS[nsubs++], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
+        sizeof EDGE / sizeof *EDGE, "outline");
+  set_s(&subsS[nsubs++], "subsOutlineColor", "Outline", "The colour around the words", OUTL, 2, "#000000");
+  set_s(&subsS[nsubs++], "subsBgStyle", "Background", "How dark the box behind the words is", BGS,
+        sizeof BGS / sizeof *BGS, "0");
+  set_s(&subsS[nsubs++], "subsPos", "Position",
+        "Moves the subtitles up or down. Also in the player. Not for a track the TV draws itself", SUBPOS,
+        sizeof SUBPOS / sizeof *SUBPOS, "0");
+  set_s(&subsS[nsubs++], "subsAssStyle", "Styled subtitles",
+        "Signs, fonts and effects as the film\xe2\x80\x99s own ASS / SSA subtitles draw them", ASSO, 2, "styled");
+  group(subsS, looks, nsubs, G_LOOKS);
   int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
 #if SB_WEBOS
   set_s(&audS[naud++], "soundSystem", "Sound system", "Use the TV’s sound settings or choose how it sends audio",
@@ -1423,18 +1451,20 @@ static void build(void) {
           "fails. Off leaves DTS to the TV",
           DTSM, 3, "auto");
   set_s(&prefBase[PB_AUTO], "enableDefaultAudioTrack", "Auto audio track",
-        "Pick the audio language below when a film has several", OO, 2, "true");
-  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language", "Preferred language for audio tracks",
+        "Choose a track automatically. You can switch tracks in Audio", OO, 2, "true");
+  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language",
+        "The language films and shows start in", /* (rank_refresh: what it means beside the row above) */
         COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "eng");
-  set_s(&prefBase[PB_BEST], "__bestLang", "Prefer audio", "Over a higher resolution", OO, 2,
+  set_s(&prefBase[PB_BEST], "__bestLang", "Language over resolution", "Over a higher resolution", OO, 2,
         "false"); /* (no stored key: it is autoBestRank lang / picture) */
   prefBase[PB_BEST].sub = 1;
-  set_s(&prefBase[PB_ORIG], "forceOrigAudio", "Force original language",
-        "A title in the language it was made in when a stream has it. Otherwise the default language", OO, 2, "false");
-  set_s(&prefBase[PB_SUBS], "subsLang", "Subtitles", "Chosen by itself when a film starts", COMMON_LANGUAGES,
+  set_s(&prefBase[PB_ORIG], "forceOrigAudio", "Prefer original language",
+        "Start movies and shows in their original language when available", OO, 2,
+        AUDIO_ORIGINAL_DEFAULT);
+  set_s(&prefBase[PB_SUBS], "subsLang", "Subtitles", "The subtitles that come on when a film starts", COMMON_LANGUAGES,
         sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
   set_s(&prefBase[PB_SERIES], "rememberSeriesTracks", "Remember tracks by series",
-        "Use your audio and subtitle choices for the next episode.", OO, 2, "true");
+        "Use your audio and subtitle choices for the next episode", OO, 2, "true");
   set_act(&prefBase[PB_FORGET], "__forgetSeriesTracks", "Clear saved tracks",
           "Forget audio and subtitle choices for all series in this profile.");
   set_s(&prefBase[PB_RES], "prefRes", "Resolution", "The highest picture autoplay picks", RESO, 4, "auto");
@@ -1444,48 +1474,57 @@ static void build(void) {
     if (best_editions[i].bit != EDITION_ENCORE)
       editions[editionCount++] = (Opt){ best_editions[i].id, best_editions[i].label };
   set_s(&prefBase[PB_EDITION], "prefEdition", "Preferred edition",
-        "At the same resolution, prefer this edition when it plays smoothly.", editions, editionCount, "none");
+        "At the same resolution, prefer this edition when it plays smoothly", editions, editionCount, "none");
   set_s(&prefBase[PB_QUAL], "prefQuality", "Source quality",
         "Unticked types are only played when nothing else is found", QUALO, 4, QUAL_ALL);
   set_s(&prefBase[PB_TYPE], "prefStreamType", "Stream type",
         "Debrid only blocks P2P playback", STYPEO, 3, "both");
   set_s(&prefBase[PB_ONLY], "streamOnly", "Sources in these languages only",
         "Tick the languages to list and play. Sources that name no language, or are multi-audio, stay", ONLYO, 1, "all");
+  group(prefBase, 0, PB_RES, G_TRACKS);
+  group(prefBase, PB_RES, PB_N, G_PICTURE);
   /* Appearance, row by row: Screensaver only where there is one (a TV), Interface size only on a desktop */
   int nlook = 0;
   set_s(&lookS[nlook++], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20,
         "logo");
-#if SB_WEBOS || SB_PREVIEW
-  static const Opt pointer[] = { { "steady", "Steady" }, { "click", "Click only" },
-                                 { "off", "Off" }, { "direct", "Immediate" } };
-  if (!form_touch())
-    set_s(&lookS[nlook++], "magicPointer", "Magic Remote pointer",
-          "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel.",
-          pointer, 4, "steady");
-#endif
   set_s(&lookS[nlook++], "posterCards", "Poster cards",
         "The posters your addons give, or each title\xe2\x80\x99s wide picture cut to fit the card", POSC, 2,
         "original");
   set_s(&lookS[nlook++], "posterRatings", "Poster ratings", "Show IMDb or TMDB scores supplied with posters",
         OO, 2, "true");
   set_s(&lookS[nlook++], "posterShine", "Card shine", "The light that sweeps across a focused card", OO, 2, "true");
+#if SB_WINDOWED
+  set_s(&lookS[nlook++], "uiScale", "Interface size", "Smaller fits more on the screen", UISC, 4, "100");
+#endif
+  group(lookS, 0, nlook, G_CARDS);
+  int tabs = nlook;
   set_s(&lookS[nlook++], "catalogueTab", "Catalogue tab",
         "Collections and your addons\xe2\x80\x99 catalogues in their own tab", OO, 2, "true");
-  set_s(&lookS[nlook++], "animeTab", "Anime tab", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2,
+  set_s(&lookS[nlook++], "animeTab", "Anime tab", "Anime in its own tab. Uses Anime Kitsu on this device", OO, 2,
         "false");
-  set_s(&lookS[nlook++], "oledDim", "OLED idle dim", "Dims the interface after inactivity. Any input wakes it.",
+  if (!form_touch()) {
+    set_act(&lookS[nlook++], "__homeRows", "Home rows", "Pin collections and arrange catalogues on this TV");
+    if (sb_live_available())
+      set_act(&lookS[nlook++], "__liveRows", "Live TV", "Live TV addon");
+  }
+  group(lookS, tabs, nlook, G_TABS);
+  int idle = nlook;
+  set_s(&lookS[nlook++], "oledDim", "OLED idle dim", "Dims the interface after inactivity. Any input wakes it",
         OLED_DIM, sizeof OLED_DIM / sizeof *OLED_DIM, "3");
   if (saver_allowed())
     set_s(&lookS[nlook++], "ssDelay", "Screensaver",
           "After a while without a key, the titles of the moment fill the screen", SS_OPTS, 5, "5");
-#if SB_WINDOWED
-  set_s(&lookS[nlook++], "uiScale", "Interface size", "Smaller fits more on the screen", UISC, 4, "100");
+  group(lookS, idle, nlook, G_IDLE);
+  int remote = nlook;
+#if SB_WEBOS || SB_PREVIEW
+  static const Opt pointer[] = { { "steady", "Steady" }, { "click", "Click only" },
+                                 { "off", "Off" }, { "direct", "Immediate" } };
+  if (!form_touch())
+    set_s(&lookS[nlook++], "magicPointer", "Magic Remote pointer",
+          "Steady ignores small movements. Click only turns off hover. Off keeps OK and the wheel",
+          pointer, 4, "steady");
 #endif
-  if (!form_touch()) {
-    set_act(&lookS[nlook++], "__homeRows", "Home rows", "Pin collections and arrange catalogues on this TV.");
-    if (sb_live_available())
-      set_act(&lookS[nlook++], "__liveRows", "Live TV", "Live TV addon");
-  }
+  group(lookS, remote, nlook, G_REMOTE);
   /* language names are shown in their own language, never translated */
   set_s(&langS[0], "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
   {
@@ -1514,7 +1553,7 @@ static void build(void) {
     s->nopts = n;
   }
   int nl = lang_opts(), nk = keys_opts(), na = addon_opts(), nr = recs_opts();
-  set_act(&acctS[0], "__logout", "Log out", S.acct);
+  set_act(&acctS[0], "__logout", T("Log out"), S.acct);
   acctS[0].raw = 1;
   int nprof = prof_opts();
   int nab = about_opts();
@@ -1647,7 +1686,7 @@ static void enter(const void *p) {
       time_t t = timegm(&tm);
       if (t > time(NULL)) {
         char d[64];
-        strftime(d, sizeof d, "%a %b %d %Y", &tm);
+        strftime(d, sizeof d, "%Y-%m-%d", &tm);
         snprintf(prem, sizeof prem, "%s", T1("Premium until {d}", "d", d));
       }
     }
@@ -1720,7 +1759,7 @@ static void on_sync_addons(int changed, void *ud) {
     board_invalidate();
   int ac = cat_of(addonS);
   if (ac >= 0) {
-    cats[ac].n = addon_opts();
+    cat_rows(ac, addon_opts());
     if (S.cat == ac && S.idx >= cats[ac].n)
       S.idx = cats[ac].n - 1;
   }
@@ -1998,7 +2037,7 @@ static void set_val(Setting *o, const char *v, int dir) {
     board_invalidate();
     int ac = cat_of(addonS);
     if (ac >= 0)
-      cats[ac].n = addon_opts();
+      cat_rows(ac, addon_opts());
     subs_provider_opts();
     return;
   } /* an addon on/off here: rows, metadata and streams follow */
@@ -2023,8 +2062,114 @@ static void set_val(Setting *o, const char *v, int dir) {
     play_layout(); /* last, the rows move: the Blu-ray copies switch goes with Prefer HDR10 and comes back with Auto */
 }
 
+/* ---- what the viewer changed, and Reset this section ---- */
+static int has_reset(const Setting *rows) { /* the sections that are only settings: not accounts, addons or keys */
+  return rows == prefS || rows == autoS || rows == playS || rows == subsS || rows == audS || rows == recsS ||
+         rows == lookS || rows == supS;
+}
+static const char *default_val(const Setting *o) {
+  if (!strcmp(o->k, "subsLang") || !strcmp(o->k, "defaultAudioTrack"))
+    return i18n_track_default(o->k); /* (the TV's own language) */
+  if (!strcmp(o->k, "bgTrailer"))
+    return bgt_default_on();
+  if (!strcmp(o->k, "bgPreview"))
+    return strcmp(bgt_default_on(), "false") ? "imdb" : "off";
+  return o->d;
+}
+static int row_changed(const Setting *o) {
+  if (!o->k[0] || o->action || o->info || o->off)
+    return 0;
+  if (!strcmp(o->k, "autoBestOrder"))
+    return rank_custom();
+  if (!strcmp(o->k, "__bestLang"))
+    return !strcmp(store_get("autoBestRank", "picture"), "lang");
+  const char *v = cur_val(o), *d = default_val(o);
+  if (!strcmp(o->k, "prefQuality"))
+    return qual_mask(v) != qual_mask(d);
+  if (is_track_language(o) && !is_lang_filter(o)) /* (never chosen: nothing changed) */
+    return store_get(o->k, NULL) && strcmp(v, d) && !(*v && *d && subs_lang_match(v, d));
+  return strcmp(v, d) != 0;
+}
+/* a section's rows as built: the ones another setting hides now are part of it too */
+static Setting *section_rows(const Cat *c, int *n) {
+  if (c->opts == prefS)
+    return *n = PB_N, prefBase;
+  if (c->opts == autoS)
+    return *n = AB_N, autoBase;
+  if (c->opts == playS)
+    return *n = (int)(sizeof playBase / sizeof *playBase), playBase;
+  return *n = c->n - c->resets, c->opts;
+}
+static int section_changed(const Cat *c) {
+  int n, changed = 0;
+  const Setting *rows = section_rows(c, &n);
+  for (int i = 0; i < n; i++)
+    changed += row_changed(&rows[i]);
+  return changed;
+}
+/* how many rows section i shows now; the focus stays inside it */
+static void cat_rows(int i, int n) {
+  Cat *c = &cats[i];
+  c->n = n;
+  c->resets = 0;
+  int changed = has_reset(c->opts) ? section_changed(c) : 0;
+  if (changed) {
+    char count[16];
+    snprintf(count, sizeof count, "%d", changed);
+    set_act(&c->opts[n], "__resetSection", T("Reset this section"), T1("Puts every setting here back to how it came. Changed now: {n}", "n", count));
+    c->opts[n].raw = 1;
+    c->resets = 1;
+    c->n++;
+  }
+  if (S.cat == i && S.idx >= c->n)
+    S.idx = c->n - 1;
+}
+static void row_reset(Setting *o) {
+  if (!row_changed(o))
+    return;
+  if (is_lang_filter(o)) {
+    store_set_node(filter_list_key(o), cJSON_CreateArray());
+    save_pref(o->k, o->d);
+  } else if (!strcmp(o->k, "autoBestOrder")) {
+    store_set("autoBestRank", "picture");
+    store_set("autoBestOrder", ORD_DEFAULT);
+  } else
+    set_val(o, default_val(o), 0);
+}
+static struct {
+  Setting *rows;
+  unsigned scope;
+} resetAsk;
+static void on_reset_asked(int yes, void *ud) {
+  (void)ud;
+  int i = cat_of(resetAsk.rows);
+  if (!yes || i < 0 || resetAsk.scope != store_scope_serial()) /* (another profile's settings by now) */
+    return;
+  int n;
+  Setting *rows = section_rows(&cats[i], &n);
+  for (int j = n - 1; j >= 0; j--) /* from the end: the extra languages go before the ones they follow */
+    row_reset(&rows[j]);
+  play_layout();
+  cat_rows(i, cats[i].n - cats[i].resets);
+  S.dirty = 1;
+  toast(T("This section is back to its defaults"), 2000, NULL);
+}
+static void ask_reset(void) {
+  resetAsk.rows = cats[S.cat].opts;
+  resetAsk.scope = store_scope_serial();
+  confirm_show(T1("Reset {section}?", "section", T(cats[S.cat].lb)),
+               T("Its settings go back to how they came. Your account, addons and history stay as they are."), T("Reset"),
+               T("Cancel"), on_reset_asked, NULL);
+}
+
 /* ---- layout ---- */
 static float about_h(void);
+/* a row whose values are not flicked through: Right opens its list, Left goes back to the sections */
+static int opens_list(const Setting *o) {
+  return !strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "uiLang") ||
+         is_track_language(o);
+}
+#define CHEV_GAP 8.0f /* between a value and the arrows beside it */
 static float right_w(const Setting *o,
                      int focused) { /* what sits right of the words: a switch, a value with its arrows */
   if (ab_busy(o))
@@ -2035,25 +2180,13 @@ static float right_w(const Setting *o,
     return 0;
   char vb[128];
   const char *vt = val_text(o, vb, sizeof vb);
-  return 24 + text_width(vt, 26, 600, 0) + text_width(" \xe2\x80\xba", 26, 600, 0) +
-         (focused ? text_width("\xe2\x80\xb9 ", 26, 600, 0) : 0);
+  return 24 + text_width(vt, 26, 600, 0) + CHEV_GAP + text_width("\xe2\x80\xba", 26, 600, 0) +
+         (focused && !opens_list(o) ? CHEV_GAP + text_width("\xe2\x80\xb9", 26, 600, 0) : 0);
 }
 #define DS_PX 24 /* a setting's description: 24 px on 32 px lines, at most 3 lines */
 #define DS_LH 32.0f
-/* Rows that need their status or explanation visible on a TV. */
-static int keep_ds(const Setting *o) {
-  return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
-         !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
-         !strcmp(o->k, "prefEdition") || !strcmp(o->k, "autoBestWaitAll") || !strcmp(o->k, "seekPreviews") ||
-         !strcmp(o->k, "starfishPlayback") || !strcmp(o->k, "preserveAddonOrder") ||
-         !strcmp(o->k, "__homeRows") || !strcmp(o->k, "__episodeGuide") ||
-         !strcmp(o->k, "magicPointer") || !strcmp(o->k, "rememberSeriesTracks") || !strcmp(o->k, "__forgetSeriesTracks") ||
-         !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
-         !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") || !strcmp(o->k, "__nvSync") ||
-         !strncmp(o->k, "__tmdb", 6);
-} /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it) */
 static int ds_lines(const Setting *o) {
-  if (!o->ds[0] || !keep_ds(o))
+  if (!o->ds[0])
     return 0;
   int n = text_wrap_count(o->raw ? o->ds : T(o->ds), CLW - 48 - right_w(o, 0), 3, DS_PX, 400, 0);
   return n < 1 ? 1 : n;
@@ -2068,9 +2201,9 @@ static unsigned hash_s(const char *s, unsigned h) {
 typedef struct {
   const Setting *o;
   unsigned lay, lg;
-  int busy, nl;
+  int busy, nl, chg;
   char v[256], vt[128];
-  float rw[2], aw, bw, vw;
+  float rw[2], aw, vw, lw;
 } RowC;
 static RowC rowC[MAXROWS];
 static unsigned layVer;
@@ -2090,9 +2223,10 @@ static const RowC *row_c(const Setting *o, int i) {
   c->nl = ds_lines(o);
   char vb[128];
   snprintf(c->vt, sizeof c->vt, "%s", val_text(o, vb, sizeof vb));
-  c->aw = text_width(" \xe2\x80\xba", 26, 600, 0);
-  c->bw = text_width("\xe2\x80\xb9 ", 26, 600, 0);
+  c->aw = CHEV_GAP + text_width("\xe2\x80\xba", 26, 600, 0);
   c->vw = text_width(c->vt, 26, 600, 0);
+  c->chg = has_reset(cats[S.shown].opts) && row_changed(o);
+  c->lw = c->chg ? text_width(o->raw ? o->lb : T(o->lb), o->sub ? 26 : 30, 500, -0.2f) : 0;
   return c;
 }
 static void layout(void) {
@@ -2134,6 +2268,7 @@ static void layout(void) {
             : !strcmp(c->prev, "keys")  ? KEYS_H + 14
                                         : 210 + 14;
   y = HEADH + 18 + S.prevH;
+  cat_rows(S.shown, c->n - c->resets); /* (a value changed: the reset row comes, counts or goes) */
   S.optN = c->n < MAXROWS ? c->n : MAXROWS;
   int same = S.raShown == S.shown;
   static RowA old[MAXROWS];
@@ -2147,6 +2282,14 @@ static void layout(void) {
     float h = 16 + 34 + (nl ? 4 + nl * DS_LH : 0) + 16;
     if (h < 68)
       h = 68;
+    S.headY[i] = -1;
+    if (i == c->n - c->resets) /* Reset this section stands apart from the settings */
+      y += 22;
+    if (o->grp && (!i || o->grp != c->opts[i - 1].grp)) {
+      y += i ? 22 : S.prevH > 0 ? 8 : 0;
+      S.headY[i] = y;
+      y += 28 + 8;
+    }
     S.optY[i] = y;
     S.optH[i] = h;
     y += h + ROWGAP;
@@ -2543,7 +2686,7 @@ static int key(int k) {
   } else if (k == K_BACK) {
     S.zone = 0;
     return 1;
-  } else if ((k == K_LEFT || k == K_RIGHT) && op && (!strcmp(op->k, "autoBestOrder") || !strcmp(op->k, "prefQuality"))) {
+  } else if ((k == K_LEFT || k == K_RIGHT) && op && opens_list(op)) {
     if (k == K_RIGHT)
       open_pick();
     else
@@ -2558,10 +2701,6 @@ static int key(int k) {
     nudge_start(&S.nudge, k);
   else if ((k == K_LEFT || k == K_RIGHT) && op && !op->action &&
            op->nopts > 0) { /* flick through the values: applied at once */
-    if (!strcmp(op->k, "uiLang") || is_track_language(op)) {
-      open_pick();
-      return 1;
-    } /* language preferences use the full picker */
     if (is_switch(op)) {
       set_val(op, k == K_RIGHT ? "true" : "false", 0);
       return 1;
@@ -2580,6 +2719,10 @@ static int key(int k) {
     if (op->info)
       return 1;
     if (op->action) {
+      if (!strcmp(op->k, "__resetSection")) {
+        ask_reset();
+        return 1;
+      }
       if (!strcmp(op->k, "__episodeGuide")) {
         guide_settings();
         return 1;
@@ -2773,11 +2916,8 @@ static void tick(float dt) {
 #endif
   ) {
     for (int i = 0; i < ncat; i++)
-      if (cats[i].opts == supS) {
-        cats[i].n = about_opts();
-        if (S.cat == i && S.idx >= cats[i].n)
-          S.idx = cats[i].n - 1;
-      }
+      if (cats[i].opts == supS)
+        cat_rows(i, about_opts());
     S.dirty = 1;
   } /* the update moved on: its rows follow */
   if (acct_is_nuvio() && S.cat >= 0 && S.cat < ncat && cats[S.cat].opts == profS) {
@@ -3113,10 +3253,11 @@ static void preview_keys(float x, float y, float w, float h) {
                         1);
   {
     const char *pv = T("Preview");
-    float tw2 = text_width(pv, 16, 700, 1.2f) + 22, tx2 = rtl ? x + 12 : x + w - 12 - tw2;
-    gfx_rrect(tx2, y + 8, tw2, 26, 13, BLACK_A(130));
-    gfx_ring(tx2, y + 8, tw2, 26, 13, 1, WHITE_A(50));
-    text_draw(pv, tx2 + tw2 / 2, y + 21 - text_line_height(16) / 2.0f, 16, 700, WHITE_A(220), 1.2f, 0, ALIGN_CENTER);
+    /* In the free corner under Trakt's comment: at the top it met the longer headings. */
+    float tw2 = text_width(pv, 22, 600, 0) + 24, tx2 = rtl ? x + 12 : x + w - 12 - tw2, ty2 = y + h - 40;
+    gfx_rrect(tx2, ty2, tw2, 32, 16, BLACK_A(130));
+    gfx_ring(tx2, ty2, tw2, 32, 16, 1, WHITE_A(50));
+    text_draw(pv, tx2 + tw2 / 2, ty2 + 16 - text_line_height(22) / 2.0f, 22, 600, WHITE_A(220), 0, 0, ALIGN_CENTER);
   }
   gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(42));
 }
@@ -3461,7 +3602,15 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     tw -= SUBIN;
   }
   line(o->raw ? o->lb : T(o->lb), L, y + 16, 34, o->sub ? 26 : 30, o->sub ? 500 : 500, lc, -0.2f, tw, al);
-  if (o->ds[0] && keep_ds(o)) {
+  if (rc->chg && rc->lw + 34 < tw) { /* not as it came: a dot, and the word where there is room */
+    float d = rtl ? -1 : 1, mx = L + d * (rc->lw + 22), room = tw - rc->lw - 40;
+    uint32_t mc = light ? RGB(0x1c, 0x4f, 0xb8) : ACC3;
+    const char *word = T("Changed");
+    gfx_circle(mx, y + 34, 5, mc);
+    if (text_width(word, 22, 600, 0) <= room)
+      line(word, mx + d * 14, y + 17, 34, 22, 600, mc, 0, 0, al);
+  }
+  if (o->ds[0]) {
     text_draw_wrapped(o->raw ? o->ds : T(o->ds), L, y + 16 + 34 + 4 + (DS_LH - text_line_height(DS_PX)) / 2, tw, 3,
                       DS_PX, 400, dc, 0, al, DS_LH);
   }
@@ -3514,14 +3663,14 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
           kc = r->swC.v;
     if (light && kc < 0.99f)
       gfx_rrect(sx, sy, 68, 38, 19, col_alpha(NOIR_INK, 0.24f * (1 - kc)));
-    lglass_switch(sx, sy, 68, 38, kk, kc, 0);
+    lglass_switch(sx, sy, 68, 38, rtl ? 1 - kk : kk, kc, 0); /* on: the knob at the reading direction's end */
   } else if (!o->action && !o->info) { /* the value; one changed with Left / Right slides in from that side */
     const char *vt = rc->vt;
     float vy = y + h / 2 - 17, ve = since(r->vAt);
-    float aw = rc->aw, bw = f ? rc->bw : 0, vw = rc->vw;
+    float aw = rc->aw, vw = rc->vw;
     uint32_t vc = light ? col_alpha(SET_FOCUS_TEXT, 0.7f) : SET_VALUE, cc = light ? col_alpha(SET_FOCUS_TEXT, 0.7f) : SET_VALUE;
     if (!o->off)
-      line(" \xe2\x80\xba", R, vy, 34, 26, 600, cc, 0, 0, ar);
+      line(rtl ? "\xe2\x80\xb9" : "\xe2\x80\xba", R, vy, 34, 26, 600, cc, 0, 0, ar); /* pointing outwards */
     float vx = rtl ? R + aw : R - aw;
     float va = 1, vd = 0;
     if (r->vDir && ve < 0.18f) {
@@ -3535,9 +3684,8 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     line(vt, vx + vd, vy, 34, 26, 600, vc, 0, 0, ar);
     if (va < 1)
       gfx_opacity_pop();
-    if (light)
-      line("\xe2\x80\xb9 ", rtl ? vx + vw : vx - vw, vy, 34, 26, 600, cc, 0, 0, ar);
-    (void)bw;
+    if (light && !opens_list(o))
+      line(rtl ? "\xe2\x80\xba" : "\xe2\x80\xb9", rtl ? vx + vw + CHEV_GAP : vx - vw - CHEV_GAP, vy, 34, 26, 600, cc, 0, 0, ar);
   }
   if (o->off)
     gfx_opacity_pop();
@@ -3835,7 +3983,7 @@ static void draw(void) {
         if (S.gap[i])
           noir_divider(cx + 20, S.grpY[i] + 10 * (1 - e), CATW - 40, 0.85f);
         else
-          line(T(c->g), rtl ? cx + CATW - 20 : cx + 20, S.grpY[i] + 10 * (1 - e), 28, 21, 700, SET_GROUP, 0.6f,
+          line(T(c->g), rtl ? cx + CATW - 20 : cx + 20, S.grpY[i] + 10 * (1 - e), 28, 22, 700, SET_GROUP, 0.6f,
                CATW - 40, al);
         gfx_opacity_pop();
       }
@@ -3909,12 +4057,18 @@ static void draw(void) {
       else
         preview_look(clx, y, CLW, cur_val(&lookS[0]));
     }
-    float vis0 = -S.optsY.v - 120, vis1 = -S.optsY.v + CLH + 20;
+    float vis0 = -S.optsY.v - 160, vis1 = -S.optsY.v + CLH + 20;
     int topFade = S.optsY.v < -0.5f, botFade = S.optTot + S.optsY.v > CLH + 2;
     for (int i = 0; i < S.optN; i++) {
       if (S.optY[i] + S.optH[i] < vis0 || S.optY[i] > vis1)
         continue; /* only what can be seen */
       float ry = S.optY[i] + S.ra[i].dy.v;
+      if (S.headY[i] >= 0) {
+        float hy = S.headY[i] + S.ra[i].dy.v, ha = row_edge_alpha(hy, 28, S.optsY.v, CLH, topFade, botFade);
+        gfx_opacity_push(ha);
+        line(T(c->opts[i].grp), rtl ? clx + CLW - 24 : clx + 24, hy, 28, 22, 700, SET_GROUP, 0.6f, CLW - 48, al);
+        gfx_opacity_pop();
+      }
       int f = inZ && i == S.idx;
       if (S.zone != 2 && S.cat == S.shown)
 #if SB_PRECISE_POINTER_NAV
@@ -4039,13 +4193,19 @@ static void draw(void) {
       ks[n].k = K_BACK;
       ks[n].k2 = 0;
       ks[n++].l = T("Stop the test");
-    } else if (S.zone == 1) {
-      ks[n].k = K_LEFT;
-      ks[n].k2 = K_RIGHT;
-      ks[n++].l = T("Change");
-      ks[n].k = K_OK;
-      ks[n].k2 = 0;
-      ks[n++].l = T("All choices");
+    } else if (S.zone == 1) { /* what the row in focus does */
+      const Setting *o = S.idx < cats[S.cat].n && !wnBtn ? &cats[S.cat].opts[S.idx] : NULL;
+      int acts = !o || (o->action && !o->info && !o->off), sw = o && is_switch(o), list = o && !o->action && !o->info && !sw;
+      if (list && !opens_list(o)) {
+        ks[n].k = rtl ? K_RIGHT : K_LEFT; /* (drawn in the reading direction) */
+        ks[n].k2 = rtl ? K_LEFT : K_RIGHT;
+        ks[n++].l = T("Change");
+      }
+      if ((acts || sw || list) && !(o && o->off)) {
+        ks[n].k = K_OK;
+        ks[n].k2 = 0;
+        ks[n++].l = acts ? T("Select") : sw ? T("Change") : T("All choices");
+      }
       ks[n].k = K_BACK;
       ks[n].k2 = 0;
       ks[n++].l = T("Go to the categories");

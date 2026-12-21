@@ -13,8 +13,8 @@ static double bootAt, idleAt;
 static int libBoot, addonBoot;
 static volatile int resumed; /* set from SDL's event watch, read once a frame */
 static volatile int purgeWanted; /* sent away on another thread: webOS lets pictures go after the grace period */
-static double awayAt; /* when it left (main-thread time) */
-#define PURGE_AFTER_S 10.0
+static volatile Uint32 awayAt; /* when it left, in SDL's ticks: app_now() stands still while no frame runs */
+#define PURGE_AFTER_MS 10000u
 static int rebuildWanted, homeSettingsWanted;
 static double rebuildSince;
 
@@ -27,8 +27,8 @@ static int SDLCALL on_event(void *ud, SDL_Event *e) {
     resumed = 1;
   } else if (l < 0) {
     if (!app_away()) { /* the app thread releases GL and media resources; event watches may run elsewhere */
+      awayAt = SDL_GetTicks();
       purgeWanted = 1;
-      awayAt = app_now();
     }
     app_away_set(1);
   }
@@ -87,7 +87,7 @@ void sync_tick(void) {
   if (acct_is_nuvio()) {
     nv_tick(); /* (a Stremio account never comes here) */
     static int gone;
-    if (nv_session_lost() && !gone && SCR != SCR_LOGIN && !player_open()) {
+    if (nv_session_lost() && !gone && SCR != SCR_LOGIN && !player_open() && !app_overlay) {
       gone = 1; /* the server ended the session: sign in again, said, not a silent empty app */
       nv_logout();
       board_invalidate_all();
@@ -111,7 +111,7 @@ void sync_tick(void) {
     addonBoot = 1;
     sb_sync_addons(on_addons, NULL);
   }
-  if (purgeWanted && (!app_away() || app_now() - awayAt >= PURGE_AFTER_S)) {
+  if (purgeWanted && (!app_away() || SDL_GetTicks() - awayAt >= PURGE_AFTER_MS)) {
     purgeWanted = 0;
     if (app_away()) /* (not when it is back already: that would empty the screen it just came back to) */
       img_background();
@@ -141,7 +141,7 @@ void sync_tick(void) {
 }
 void sync_away_tick(void) {
 #if SB_WEBOS
-  if (purgeWanted && app_away() && app_now() - awayAt >= PURGE_AFTER_S) {
+  if (purgeWanted && app_away() && SDL_GetTicks() - awayAt >= PURGE_AFTER_MS) {
     purgeWanted = 0;
     img_background();
   }

@@ -27,6 +27,44 @@ int sb_video_release_at(const cJSON *v, time_t *out) {
   return found;
 }
 
+int sb_place_done(double at, double dur, int watched) {
+  return at > 0 && dur > 0 &&
+         (at > dur * 0.96 || (dur > 60000 && at >= dur - 30000) || (watched && at > dur * 0.95));
+}
+/* a whole field of digits, up to the next ':' or the end */
+static int vid_number(const char **p) {
+  char *end;
+  if (**p < '0' || **p > '9')
+    return -1;
+  long n = strtol(*p, &end, 10);
+  if ((*end && *end != ':') || n > INT_MAX)
+    return -1;
+  *p = *end ? end + 1 : end;
+  return (int)n;
+}
+int sb_vid_episode(const char *id, const char *vid, int *season, int *episode) {
+  size_t n = strlen(id);
+  const char *p = NULL;
+  *season = *episode = -1;
+  if (n && !strncmp(vid, id, n) && vid[n] == ':')
+    p = vid + n + 1;
+  else {
+    /* another provider's id: an IMDb one is one field ("tt1"), the others a name and a number ("tmdb:1") */
+    p = strchr(vid, ':');
+    if (p && strncmp(vid, "tt", 2))
+      p = strchr(p + 1, ':');
+    if (!p)
+      return 0;
+    p++;
+  }
+  int a = *p ? vid_number(&p) : -1, b = a >= 0 && *p ? vid_number(&p) : -1;
+  if (a < 0 || *p || (b < 0 && p[-1] == ':'))
+    return 0;
+  *season = b >= 0 ? a : -1;
+  *episode = b >= 0 ? b : a;
+  return 1;
+}
+
 #define MAX_ORDERED 1024
 typedef struct {
   double s, e;
@@ -88,7 +126,10 @@ typedef struct {
   const cJSON *vn, *en; /* the video being read and the entry it is compared with */
   int k, j, mid;
   double cs, ce, bs, be;
-  int curDone, haveBest;
+  double ms, me; /* the furthest regular episode watched */
+  double as, ae; /* the finished episode as the list numbers it when its id is another provider's */
+  int savedS, savedE; /* what the library says its numbers are (-1: nothing) */
+  int curDone, haveBest, aliasDone;
   char bestId[80];
 } Scan;
 
@@ -271,16 +312,35 @@ static int scan_run(Scan *s, long *work, time_t now) {
     return r;
   if (s->phase == PH_CUR) {
     double to = js_num(st, "timeOffset", 0), d = js_num(st, "duration", 0);
+    int over = sb_place_done(to, d, 0);
     while (s->cur[0] && s->vn) {
       if (!spend(work, 1))
         return 0;
+      double se = js_num(s->vn, "season", -1), ep = js_num(s->vn, "episode", 0);
       if (!strcmp(js_str(s->vn, "id", ""), s->cur)) {
-        s->cs = js_num(s->vn, "season", -1);
-        s->ce = js_num(s->vn, "episode", 0);
-        s->curDone = s->flags[s->k] || (to > 0 && d > 0 && to > d * 0.96);
+        s->cs = se;
+        s->ce = ep;
+        s->curDone = s->flags[s->k] || over;
+      } else if (s->savedS >= 0 && se == s->savedS && ep == s->savedE) {
+        s->as = se;
+        s->ae = ep;
+        s->aliasDone = s->flags[s->k] || over;
+      }
+      if (se > 0 && s->flags[s->k] && (se > s->ms || (se == s->ms && ep > s->me))) {
+        s->ms = se;
+        s->me = ep;
       }
       s->vn = s->vn->next;
       s->k++;
+    }
+    if (s->cs < 0 && s->as >= 0) {
+      s->cs = s->as;
+      s->ce = s->ae;
+      s->curDone = s->aliasDone;
+    }
+    if (s->cs == 0 && s->curDone) { /* a special seen: the story goes on where it had got to */
+      s->cs = s->ms;
+      s->ce = s->me;
     }
     s->phase = PH_BEST;
     rewind_videos(s);
@@ -355,7 +415,14 @@ static Scan *scan_new(const cJSON *l, const cJSON *videos, unsigned lv, unsigned
   s->l = l;
   s->videos = videos;
   s->nv = nv;
-  s->cs = -1;
+  s->cs = s->as = -1;
+  const cJSON *st = js_obj(l, "state"), *se = cJSON_GetObjectItemCaseSensitive(st, "nvSeason"),
+              *ep = cJSON_GetObjectItemCaseSensitive(st, "nvEpisode");
+  if (sb_episode_coordinates(se, ep)) {
+    s->savedS = se->valueint;
+    s->savedE = ep->valueint;
+  } else
+    sb_vid_episode(id, cur, &s->savedS, &s->savedE);
   rewind_videos(s);
   return s;
 }

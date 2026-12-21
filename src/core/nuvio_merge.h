@@ -21,6 +21,9 @@ int nm_status_activity(cJSON *item, double at, int finished);
 #define NM_PROGRESS_WRITE_LIMIT 50
 #define NM_WATCHED_EDITS "nvWatchedEdits"
 #define NM_WATCHED_TITLE "title"
+/* When the account's latest watched mark for the title was made (ms). For ordering on this TV only: "lastWatched" is
+   the progress merge's clock and stays its own. */
+#define NM_SEEN_AT "nvSeenAt"
 
 typedef struct NmEdit {
   struct NmEdit *next;

@@ -1,5 +1,6 @@
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include "core/anime_map.h"
 #include "core/stremio.h"
 #include "core/streamid.h"
@@ -230,6 +231,7 @@ void sb_forget_local(void) {
   store_remove("addons");
   store_remove("lib");
   store_remove("cwDismissed");
+  store_remove("historyHidden");
   store_remove("searchHistory");
   store_remove("searchHistoryOff");
   store_remove("seriesTrackPrefs");
@@ -241,6 +243,8 @@ void sb_forget_local(void) {
   store_remove("homeRows");
   store_remove("savedCollections");
   store_remove("liveRows");
+  store_remove("recentChannels");
+  store_remove("tvReminders");
   store_remove("sceneMarks");
   store_remove("remoteRed");
   store_remove("remoteGreen");
@@ -1129,6 +1133,7 @@ static ItemList *list_from_metas(const cJSON *metas, const char *type, int max, 
 typedef struct {
   char url[ADDON_URL_MAX + 256], type[16], key[ADDON_URL_MAX + 270];
   int n, nocache, noAnime;
+  int partial; /* the saved copy holds fewer titles than this page shows (kept by a shorter row) and there are more */
   void (*cb)(ItemList *, int, void *);
   void *ud;
   char *cachedJson;
@@ -1193,7 +1198,7 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     }
     int same = r->cachedJson && !strcmp(r->cachedJson, txt);
     char cp[1200];
-    int fresh = r->cachedJson && cache_file(r->key, 43200, cp, sizeof cp);
+    int fresh = r->cachedJson && !r->partial && cache_file(r->key, 43200, cp, sizeof cp);
     /* A channel lineup can change within hours. Save it for the next visit
        without moving the channel currently under the viewer's pointer. */
     if (!fresh || (!same && !strcmp(r->type, "tv")))
@@ -1258,21 +1263,26 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
       double total = js_num(c, "total", l->total);
       if (total > l->total && total <= INT_MAX)
         l->total = (int)total;
+      r->partial = l->n < n && l->n < l->total;
       r->cachedJson = (char *)t;
       cat_answer(r, l, 1);
     } else
       free(t);
     cJSON_Delete(c);
   }
-  /* the addon's own cacheMaxAge: a copy younger than that is the answer (no request) */
-  if (r->cachedJson) {
+  /* the addon's own cacheMaxAge: a copy younger than that is the answer (no request). So is one the addon answered for
+     in the last ten minutes (its hint is saved with every answer) while it is under 12 h old, as on_catalog would throw
+     the new list away: Home, Shows, Movies and the Catalogue share rows and each asks as the app starts, and a page
+     asks again whenever it is made anew */
+  if (r->cachedJson && !r->partial) {
     char hk[ADDON_URL_MAX + 270], cp[1200];
     snprintf(hk, sizeof hk, "cah:%s", url);
     size_t hl;
     unsigned char *h = cache_read(hk, 0, &hl);
     long age = h ? atol((const char *)h) : 0;
     free(h);
-    if (age > 0 && cache_file(r->key, age, cp, sizeof cp)) {
+    if ((age > 0 && cache_file(r->key, age, cp, sizeof cp)) ||
+        (cache_file(hk, 600, cp, sizeof cp) && cache_file(r->key, 43200, cp, sizeof cp))) {
       free(r->cachedJson);
       free(r);
       return;
@@ -1370,33 +1380,43 @@ void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, 
 unsigned sb_catalog_grid_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, void *), void *ud) {
   return ask_page(d, skip, 1, cb, ud);
 }
-/* every catalog that takes a search (and needs nothing else), in addon order */
+/* Every catalog that takes a search (and needs nothing else): each addon's first, then each one's second and so on.
+   A cap then never leaves a whole addon out. */
 int sb_search_defs(const char *q, CatalogDef *out, int max) {
-  int n = 0;
+  int n = 0, found = 1;
   cJSON *a = sb_addons();
   const cJSON *ad;
   if (!a)
     return 0;
   static const char *const SN[1] = { "search" };
-  cJSON_ArrayForEach(ad, a) {
-    if (!sb_addon_on(ad))
-      continue;
-    const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
-    char base[ADDON_URL_MAX];
-    addon_base(ad, base, sizeof base);
-    if (cats)
-      cJSON_ArrayForEach(cat, cats) {
-        const char *ctype = js_str(cat, "type", NULL), *cid = js_str(cat, "id", NULL);
-        if (!ctype || !cid || !addon_cat_accepts(cat, SN, 1) || n >= max)
-          continue;
-        char path[ADDON_URL_MAX], te[96], ie[300], t[420], ex[300] = "";
-        addon_urlenc(ctype, te, sizeof te);
-        addon_urlenc(cid, ie, sizeof ie);
-        snprintf(t, sizeof t, "/catalog/%s/%s", te, ie);
-        addon_join(path, sizeof path, base, t);
-        addon_extra_add(ex, sizeof ex, "search", q);
-        def_set(&out[n++], js_str(cat, "name", ""), ctype, path, ex, 0, "");
-      }
+  for (int turn = 0; found && n < max; turn++) {
+    found = 0;
+    cJSON_ArrayForEach(ad, a) {
+      if (n >= max)
+        break;
+      if (!sb_addon_on(ad))
+        continue;
+      const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat = cats ? cats->child : NULL;
+      for (int k = 0; cat; cat = cat->next)
+        if (js_str(cat, "type", NULL) && js_str(cat, "id", NULL) && addon_cat_accepts(cat, SN, 1) && k++ == turn)
+          break;
+      if (!cat)
+        continue;
+      found = 1;
+      const char *ctype = js_str(cat, "type", ""), *cid = js_str(cat, "id", "");
+      char base[ADDON_URL_MAX], path[ADDON_URL_MAX], te[96], ie[300], t[420], ex[300] = "";
+      addon_base(ad, base, sizeof base);
+      addon_urlenc(ctype, te, sizeof te);
+      addon_urlenc(cid, ie, sizeof ie);
+      snprintf(t, sizeof t, "/catalog/%s/%s", te, ie);
+      addon_join(path, sizeof path, base, t);
+      addon_extra_add(ex, sizeof ex, "search", q);
+      def_set(&out[n], js_str(cat, "name", ""), ctype, path, ex, 0, "");
+      int twice = 0;
+      for (int i = 0; i < n && !twice; i++)
+        twice = !strcmp(out[i].url, out[n].url); /* the same addon installed twice */
+      n += !twice;
+    }
   }
   return n;
 }
@@ -1947,6 +1967,92 @@ cJSON *lib_new_item(const Item *it) {
   cJSON_AddItemToObject(lib_arr(), it->id, o);
   return o;
 }
+/* ---- the viewing history: titles played, or marked watched, that were never saved ---------------------------------
+   They are in the library already (removed + temp: kept for their place and marks), so My List only has to show them.
+   One taken out of the history is remembered on this TV, for this profile; nothing is told to the account, and only
+   the viewer's own play, mark or save here brings it back. */
+#define HISTORY_HIDDEN_MAX 2000
+static void history_show(const char *id) {
+  cJSON *hidden = store_node("historyHidden");
+  if (!cJSON_GetObjectItemCaseSensitive(hidden, id))
+    return;
+  cJSON_DeleteItemFromObjectCaseSensitive(hidden, id);
+  store_set_node("historyHidden", hidden);
+}
+/* some episode of it is marked watched, as far as the item alone tells */
+static int episodes_marked(const cJSON *s) {
+  return cJSON_GetArraySize(js_arr(s, "nvEps")) || cJSON_GetArraySize(js_arr(s, NV_LOCAL_WATCHED)) ||
+         cJSON_GetArraySize(js_arr(s, "watchedEpisodes")) || sb_watched_bits_any(js_str(s, "watched", ""));
+}
+static int history_item(const cJSON *l) {
+  const char *ty = js_str(l, "type", "");
+  const cJSON *s = js_obj(l, "state");
+  return js_bool(l, "removed", 0) && js_bool(l, "temp", 0) && js_str(l, "name", "")[0] && js_str(l, "_id", "")[0] &&
+         (!strcmp(ty, "movie") || !strcmp(ty, "series") || !strcmp(ty, "anime")) &&
+         (js_num(s, "timeOffset", 0) > 0 || js_num(s, "timesWatched", 0) > 0 || episodes_marked(s));
+}
+int lib_in_history(const char *id) {
+  return history_item(lib_get(id)) && !cJSON_GetObjectItemCaseSensitive(store_node("historyHidden"), id);
+}
+double lib_seen_at(const cJSON *l) {
+  const cJSON *s = js_obj(l, "state");
+  return fmax(tms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched")), js_num(s, NM_SEEN_AT, 0));
+}
+static int cmp_id(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+static int cmp_later(const void *a, const void *b) {
+  double x = *(const double *)a, y = *(const double *)b;
+  return x < y ? 1 : x > y ? -1 : 0;
+}
+int lib_history(const cJSON **out, int max) {
+  const cJSON *hidden = store_node("historyHidden"), *it;
+  int nh = 0, n = 0, size = cJSON_GetArraySize(lib_arr());
+  const char **ids = malloc(sizeof *ids * (size_t)(cJSON_GetArraySize(hidden) + 1));
+  const cJSON **all = malloc(sizeof *all * (size_t)(size + 1));
+  double *when = malloc(sizeof *when * (size_t)(size + 1));
+  if (ids && all && when) {
+    cJSON_ArrayForEach(it, hidden) ids[nh++] = it->string;
+    qsort(ids, nh, sizeof *ids, cmp_id);
+    cJSON_ArrayForEach(it, lib_arr()) {
+      const char *id = js_str(it, "_id", "");
+      if (history_item(it) && !(nh && bsearch(&id, ids, nh, sizeof *ids, cmp_id)))
+        all[n++] = it;
+    }
+    double from = 0;
+    if (n > max) { /* the ones seen last */
+      for (int i = 0; i < n; i++)
+        when[i] = lib_seen_at(all[i]);
+      qsort(when, n, sizeof *when, cmp_later);
+      from = when[max - 1];
+    }
+    int kept = 0;
+    for (int i = 0; i < n && kept < max; i++)
+      if (n <= max || lib_seen_at(all[i]) >= from)
+        out[kept++] = all[i];
+    n = kept;
+  } else
+    n = 0;
+  free(ids);
+  free(all);
+  free(when);
+  return n;
+}
+int lib_history_remove(const char *id) {
+  if (!lib_in_history(id))
+    return 0;
+  cJSON *hidden = store_branch("historyHidden", 0), *mark = cJSON_CreateNumber((double)time(NULL) * 1000);
+  if (!mark || !cJSON_AddItemToObject(hidden, id, mark)) {
+    cJSON_Delete(mark);
+    return 0;
+  }
+  while (cJSON_GetArraySize(hidden) > HISTORY_HIDDEN_MAX)
+    cJSON_Delete(cJSON_DetachItemFromArray(hidden, 0)); /* (in the order they were taken out) */
+  store_set_node("historyHidden", hidden);
+  lib_cw_remove(id); /* no card for it on Home either */
+  lib_invalidate();
+  return 1;
+}
 void lib_toggle(const Item *it) {
   cJSON *l = lib_get(it->id);
   const cJSON *rm = cJSON_GetObjectItemCaseSensitive(l, "removed");
@@ -1959,6 +2065,7 @@ void lib_toggle(const Item *it) {
   } /* removing leaves temp as it was */
   if (!l)
     l = lib_new_item(it);
+  history_show(it->id);
   set_bool(l, "removed", 0);
   set_bool(l, "temp", 0);
   /* what the title page knows wins over what the item had */
@@ -2025,6 +2132,7 @@ typedef struct {
   double watched;
   char next[80]; /* up next: the episode to open (the library item's episode is finished); empty: as it stands */
   int up, se, ep;
+  unsigned name, video; /* its name's and its video's hash, to find a title kept twice */
 } CwPick;
 static int cmp_cw(const void *a, const void *b) {
   const CwPick *x = a, *y = b;
@@ -2159,6 +2267,7 @@ int sb_video_unreleased(const cJSON *v) {
 static struct {
   char id[64], cur[80], next[80];
   unsigned lv, mrev;
+  unsigned scope;
   time_t at;
   int se, ep;
 } nextMemo[256];
@@ -2190,7 +2299,7 @@ static void on_up_meta(cJSON *m, void *ud) {
   }
   up_settle();
 }
-static void up_ask(const char *id, time_t gap) {
+static void up_ask(const char *type, const char *id, time_t gap) {
   if (!id[0])
     return;
   time_t now = time(NULL);
@@ -2214,48 +2323,81 @@ static void up_ask(const char *id, time_t gap) {
   upBudget--;
   upPending++;
   upSync = 1;
-  meta_ask("series", id, on_up_meta, NULL, 1);
+  meta_ask(type, id, on_up_meta, NULL, 1);
   upSync = 0;
+}
+/* an episode is marked watched, from what the library item alone says (no episode list is read) */
+static int ep_marked(const cJSON *l, const char *vid, int season, int episode) {
+  const cJSON *s = js_obj(l, "state"), *e;
+  const char *bits = js_str(s, "watched", "");
+  size_t n = strlen(vid);
+  if (!n)
+    return 0;
+  if (nv_local_watched_entry(s, vid))
+    return 1;
+  if (season >= 0) {
+    char key[32];
+    snprintf(key, sizeof key, "%d:%d", season, episode);
+    cJSON_ArrayForEach(e, js_arr(s, "nvEps"))
+      if (cJSON_IsString(e) && !strcmp(e->valuestring, key))
+        return 1;
+  }
+  return !strncmp(bits, vid, n) && bits[n] == ':' && sb_watched_bits_any(bits); /* (Stremio's: the last one marked) */
+}
+static int next_from_memo(const cJSON *l, CwPick *pick, int i) {
+  copy_str(pick->next, sizeof pick->next, nextMemo[i].next);
+  pick->se = nextMemo[i].se;
+  pick->ep = nextMemo[i].ep;
+  if (!pick->next[0])
+    return 0;
+  if (nextMemo[i].lv != libVer && ep_marked(l, pick->next, pick->se, pick->ep)) {
+    pick->next[0] = 0; /* (an older answer, and that one has been seen since) */
+    return 0;
+  }
+  return 1;
 }
 static int next_episode(const cJSON *l, CwPick *pick) {
   const cJSON *s = js_obj(l, "state");
-  const char *id = js_str(l, "_id", ""), *cur = js_str(s, "video_id", "");
+  const char *id = js_str(l, "_id", ""), *cur = js_str(s, "video_id", ""), *type = js_str(l, "type", "series");
   pick->next[0] = 0;
   pick->se = pick->ep = 0;
-  const cJSON *meta = sb_meta_cached("series", id);
-  unsigned mrev = meta ? meta_rev("series", id) : 0, lv = libVer;
-  if (meta && meta_age("series", id) >= META_REFRESH_S)
-    up_ask(id, UP_REFRESH_GAP);
+  const cJSON *meta = sb_meta_cached(type, id);
+  unsigned mrev = meta ? meta_rev(type, id) : 0, lv = libVer, scope = store_stream_scope();
+  if (meta && meta_age(type, id) >= META_REFRESH_S)
+    up_ask(type, id, UP_REFRESH_GAP);
   time_t now = time(NULL);
-  int slot = 0;
+  int slot = 0, last = -1; /* last: what this title's row said before the library or its list moved on */
   for (int i = 0; i < 256; i++) {
-    if (nextMemo[i].at && now - nextMemo[i].at < 600 && nextMemo[i].lv == lv && (!meta || nextMemo[i].mrev == mrev) &&
-        !strcmp(nextMemo[i].id, id) && !strcmp(nextMemo[i].cur, cur)) {
-      copy_str(pick->next, sizeof pick->next, nextMemo[i].next);
-      pick->se = nextMemo[i].se;
-      pick->ep = nextMemo[i].ep;
-      return pick->next[0] != 0;
+    if (nextMemo[i].at && nextMemo[i].scope == scope && !strcmp(nextMemo[i].id, id) && !strcmp(nextMemo[i].cur, cur)) {
+      if (now - nextMemo[i].at < 600 && nextMemo[i].lv == lv && (!meta || nextMemo[i].mrev == mrev))
+        return next_from_memo(l, pick, i);
+      last = i;
     }
     if (nextMemo[i].at < nextMemo[slot].at)
       slot = i;
   }
+  /* Until the new answer is in, the card stays as it was: every save moves the library, and a row that drops its
+     finished shows while their lists are read again takes the focus with it. */
   if (!meta) {
     sb_next_scan_forget(id);
-    up_ask(id, UP_ASK_GAP);
-    return 0;
+    up_ask(type, id, UP_ASK_GAP);
+    return last >= 0 && next_from_memo(l, pick, last);
   }
   UpNextPick found;
   int done = sb_next_scan_step(l, js_arr(meta, "videos"), lv, mrev, &upWork, now, &found);
   if (done <= 0) {
     if (done == 0)
       upMore = 1;
-    return 0;
+    return last >= 0 && next_from_memo(l, pick, last);
   }
+  if (last >= 0)
+    slot = last;
   copy_str(pick->next, sizeof pick->next, found.next);
   pick->se = found.se;
   pick->ep = found.ep;
   nextMemo[slot].lv = lv;
   nextMemo[slot].mrev = mrev;
+  nextMemo[slot].scope = scope;
   nextMemo[slot].at = now;
   nextMemo[slot].se = pick->se;
   nextMemo[slot].ep = pick->ep;
@@ -2263,6 +2405,70 @@ static int next_episode(const cJSON *l, CwPick *pick) {
   copy_str(nextMemo[slot].cur, sizeof nextMemo[slot].cur, cur);
   copy_str(nextMemo[slot].next, sizeof nextMemo[slot].next, pick->next);
   return pick->next[0] != 0;
+}
+/* the episode the saved place is in: Nuvio's own numbers when it gave them, else what the video id says */
+static int saved_episode(const cJSON *l, int *season, int *episode) {
+  const cJSON *s = js_obj(l, "state"), *se = cJSON_GetObjectItemCaseSensitive(s, "nvSeason"),
+              *ep = cJSON_GetObjectItemCaseSensitive(s, "nvEpisode");
+  if (sb_episode_coordinates(se, ep)) {
+    *season = se->valueint;
+    *episode = ep->valueint;
+    return 1;
+  }
+  return sb_vid_episode(js_str(l, "_id", ""), js_str(s, "video_id", ""), season, episode);
+}
+/* the saved video itself is marked watched, from what the item alone says */
+static int saved_marked(const cJSON *l) {
+  const cJSON *s = js_obj(l, "state");
+  int se, ep;
+  if (!strcmp(js_str(l, "type", ""), "movie"))
+    return lib_movie_watched(l);
+  saved_episode(l, &se, &ep);
+  return ep_marked(l, js_str(s, "video_id", ""), se, ep);
+}
+static int saved_done(const cJSON *l) {
+  const cJSON *s = js_obj(l, "state");
+  double to = js_num(s, "timeOffset", 0), d = js_num(s, "duration", 0);
+  return sb_place_done(to, d, d > 0 && to > d * 0.95 && saved_marked(l));
+}
+/* The same title kept twice, under two providers' ids (the phone's and an addon's): the one watched last stays. Told by
+   the video in progress, else by name, provider and the episode (a film: its length), so a remake is never taken for
+   the original. */
+static unsigned cw_hash(const char *p) {
+  unsigned h = 2166136261u;
+  for (; *p; p++)
+    h = (h ^ (unsigned)tolower((unsigned char)*p)) * 16777619u;
+  return h;
+}
+static int cw_same(const cJSON *a, const cJSON *b) {
+  const cJSON *x = js_obj(a, "state"), *y = js_obj(b, "state");
+  const char *ia = js_str(a, "_id", ""), *ib = js_str(b, "_id", ""), *v = js_str(x, "video_id", "");
+  if (*v && !strcmp(v, js_str(y, "video_id", "")))
+    return 1;
+  int s1, e1, s2, e2;
+  if (sb_is_imdb(ia) == sb_is_imdb(ib) || strcmp(js_str(a, "type", ""), js_str(b, "type", "")) ||
+      strcasecmp(js_str(a, "name", ""), js_str(b, "name", "")))
+    return 0;
+  if (!strcmp(js_str(a, "type", ""), "movie")) {
+    double d = js_num(x, "duration", 0), f = js_num(y, "duration", 0);
+    return d > 0 && f > 0 && fabs(d - f) < d * 0.02;
+  }
+  return saved_episode(a, &s1, &e1) && saved_episode(b, &s2, &e2) && e1 == e2 && (s1 == s2 || s1 < 0 || s2 < 0);
+}
+static int cw_once(CwPick *p, int n) {
+  int kept = 0;
+  for (int i = 0; i < n; i++) {
+    p[i].name = cw_hash(js_str(p[i].item, "name", ""));
+    p[i].video = cw_hash(js_str(js_obj(p[i].item, "state"), "video_id", ""));
+  }
+  for (int i = 0; i < n; i++) {
+    int dup = 0;
+    for (int j = 0; j < kept && !dup; j++)
+      dup = (p[j].name == p[i].name || p[j].video == p[i].video) && cw_same(p[j].item, p[i].item);
+    if (!dup)
+      p[kept++] = p[i];
+  }
+  return kept;
 }
 int lib_cw_items_k(ItemList *out, int kind) {
   const cJSON *lib = lib_arr(), *dismissed = store_node("cwDismissed");
@@ -2275,9 +2481,9 @@ int lib_cw_items_k(ItemList *out, int kind) {
     const char *ty = js_str(it, "type", "");
     if (!strcmp(ty, "other") || (js_bool(it, "removed", 0) && !js_bool(it, "temp", 0)))
       continue;
-    double to = js_num(s, "timeOffset", 0), d = js_num(s, "duration", 0);
-    int up = to <= 0 || (d > 0 && to > d * 0.96); /* finished: a series may still have its next episode to show */
-    if (up && (strcmp(ty, "series") || !js_str(s, "video_id", "")[0]))
+    double to = js_num(s, "timeOffset", 0);
+    int up = to <= 0 || saved_done(it); /* finished: a series may still have its next episode to show */
+    if (up && ((strcmp(ty, "series") && strcmp(ty, "anime")) || !js_str(s, "video_id", "")[0]))
       continue;
     if (!js_str(it, "name", "")[0])
       continue;
@@ -2287,7 +2493,8 @@ int lib_cw_items_k(ItemList *out, int kind) {
     const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, js_str(it, "_id", ""));
     if (mark) {
       const char *vid = js_str(s, "video_id", "");
-      if (watched <= js_num(mark, "at", 0) ||
+      /* (no place at all: nothing was played since, only marked watched) */
+      if (to <= 0 || watched <= js_num(mark, "at", 0) ||
           (to == js_num(mark, "offset", 0) && !strcmp(vid, js_str(mark, "vid", ""))))
         continue;
     }
@@ -2316,6 +2523,7 @@ int lib_cw_items_k(ItemList *out, int kind) {
   }
   if (n)
     qsort(picks, n, sizeof *picks, cmp_cw);
+  n = cw_once(picks, n);
   /* the finished episodes' next ones, newest first (two asked for and UP_WORK of list reading per build, the rest on
      the next one); those without one are left out */
   int kept = 0;
@@ -2374,6 +2582,13 @@ int lib_cw_remove(const char *id) {
     cJSON_Delete(mark);
     return 0;
   }
+  while (cJSON_GetArraySize(dismissed) > 500) { /* (the oldest go: past the row's sixty days for the most part) */
+    cJSON *old = dismissed->child, *m;
+    cJSON_ArrayForEach(m, dismissed)
+      if (js_num(m, "at", 0) < js_num(old, "at", 0))
+        old = m;
+    cJSON_Delete(cJSON_DetachItemViaPointer(dismissed, old));
+  }
   store_set_node("cwDismissed", dismissed);
   lib_invalidate();
   return 1;
@@ -2421,13 +2636,57 @@ int lib_watch_again_items(ItemList *out, int noAnime, int max) {
   free(picks);
   return out->n;
 }
-int lib_cw_info(const Item *it, CwInfo *out) {
-  cJSON *l = lib_get(it->id);
+int lib_resume_at(const char *id, const char *vid, double *at, double *dur) {
+  const cJSON *l = lib_get(id), *s = js_obj(l, "state");
+  *at = *dur = 0;
+  if (!s)
+    return 0;
+  const char *saved = js_str(s, "video_id", "");
+  double to = js_num(s, "timeOffset", 0), d = js_num(s, "duration", 0);
+  /* (a film's place may come without a video id: it is the film's own) */
+  if (strcmp(*saved ? saved : id, vid) || !isfinite(to) || !(to > 5000) || to > 7 * 86400000.0 || saved_done(l))
+    return 0;
+  *at = to;
+  *dur = isfinite(d) && d > to ? d : 0;
+  return 1;
+}
+int lib_saved_episode(const char *id, int *season, int *episode) {
+  return saved_episode(lib_get(id), season, episode);
+}
+void sb_episode_words(int season, int episode, char *out, size_t cap) {
+  char n[16];
+  snprintf(n, sizeof n, "%d", episode);
+  if (episode < 0 || (!episode && season <= 0))
+    out[0] = 0;
+  else if (!season)
+    copy_str(out, cap, T1("Special {n}", "n", n));
+  else if (season < 0)
+    snprintf(out, cap, "E%d", episode);
+  else
+    snprintf(out, cap, "S%d E%d", season, episode);
+}
+void lib_play_label(const char *id, const char *vid, int season, int episode, char *out, size_t cap) {
+  double at, dur;
+  char e[64], left[64];
+  int resume = lib_resume_at(id, vid, &at, &dur);
+  sb_episode_words(season, episode, e, sizeof e);
+  if (!e[0])
+    copy_str(out, cap, T(resume ? "Resume" : "Play"));
+  else
+    copy_str(out, cap, resume ? T1("Resume {e}", "e", e) : T1("Play {e}", "e", e));
+  if (!resume || !(dur > 0))
+    return;
+  /* whole minutes, never "0": the last one counts as one */
+  sb_fmt_runtime((int)ceil((dur - at) / 60000), left, sizeof left);
+  size_t n = strlen(out);
+  snprintf(out + n, cap - n, " \xC2\xB7 %s", T1("{t} left", "t", left));
+}
+static int cw_info_of(const cJSON *l, const Item *it, CwInfo *out) {
   const cJSON *s = js_obj(l, "state");
   if (!s)
     return 0;
   double to = js_num(s, "timeOffset", 0), d = js_num(s, "duration", 0);
-  if (!(to > 0) || !(d > 0) || to > d * 0.96)
+  if (!(to > 0) || !(d > 0) || saved_done(l))
     return 0;
   const char *vid = js_str(s, "video_id", "");
   if (!strcmp(it->type, "series") && !*vid)
@@ -2436,6 +2695,9 @@ int lib_cw_info(const Item *it, CwInfo *out) {
   out->pct = (float)(to / d);
   out->leftMin = (float)((d - to) / 60000.0);
   return 1;
+}
+int lib_cw_info(const Item *it, CwInfo *out) {
+  return cw_info_of(lib_get(it->id), it, out);
 }
 static char progId[64];
 static Uint32 progPushT;
@@ -2488,6 +2750,8 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
   cJSON_AddStringToObject(s, "video_id", vid ? vid : "");
   cJSON_DeleteItemFromObjectCaseSensitive(s, "lastWatched");
   cJSON_AddStringToObject(s, "lastWatched", iso);
+  if (to > 0)
+    history_show(id);
   cJSON *dismissed = store_node("cwDismissed");
   if (to > 0 && cJSON_GetObjectItemCaseSensitive(dismissed, id)) {
     cJSON_DeleteItemFromObjectCaseSensitive(dismissed, id);
@@ -2676,6 +2940,7 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
   if (on) {
     char iso[40];
     now_iso(iso, sizeof iso);
+    history_show(title);
     cJSON_DeleteItemFromObjectCaseSensitive(s, "lastWatched");
     cJSON_AddStringToObject(s, "lastWatched", iso);
     for (int i = 0; i < n; i++)
@@ -2711,6 +2976,7 @@ void lib_set_movie_watched(cJSON *lit, int on) {
     double tw = js_num(s, "timesWatched", 0) + 1;
     char iso[40];
     now_iso(iso, sizeof iso);
+    history_show(js_str(lit, "_id", ""));
     cJSON_DeleteItemFromObjectCaseSensitive(s, "timesWatched");
     cJSON_AddNumberToObject(s, "timesWatched", tw);
     cJSON_DeleteItemFromObjectCaseSensitive(s, "lastWatched");
@@ -2933,7 +3199,7 @@ static SKeep *skeep_at(const char *id) {
   }
   return &sKeep[h & 2047];
 }
-static WMemo *lib_item_memo(const Item *it) {
+static WMemo *lib_item_memo(const Item *it, const cJSON *l) { /* l: its library item when at hand, else looked up */
   int series = !strcmp(it->type, "series");
   long mn = series ? (long)(time(NULL) / 60) : 0;
   unsigned h = 2166136261u;
@@ -2954,7 +3220,8 @@ static WMemo *lib_item_memo(const Item *it) {
       metaMem[w->slot].use = ++metaUse;
     return w;
   }
-  cJSON *l = lib_get(it->id);
+  if (!l)
+    l = lib_get(it->id);
   int on = 0, caught = 0, slot = -1;
   SKeep *kp = series ? skeep_at(it->id) : NULL;
   if (l && kp && !strcmp(kp->id, it->id) && kp->stamp == lib_stamp(l) && meta_slot("series", it->id) < 0 &&
@@ -3013,10 +3280,24 @@ static WMemo *lib_item_memo(const Item *it) {
   return w;
 }
 int lib_item_watched(const Item *it) {
-  return lib_item_memo(it)->on;
+  return lib_item_memo(it, NULL)->on;
 }
 int lib_item_caught_up(const Item *it) {
-  return lib_item_memo(it)->caught;
+  return lib_item_memo(it, NULL)->caught;
+}
+int lib_standing(const cJSON *l, const Item *it, CwInfo *place) {
+  const WMemo *w = lib_item_memo(it, l);
+  const cJSON *s = js_obj(l, "state");
+  double to = js_num(s, "timeOffset", 0), times = js_num(s, "timesWatched", 0);
+  int film = !strcmp(it->type, "movie"), out = cw_info_of(l, it, place) ? LIB_PLACE : 0;
+  if (w->on || (film && saved_done(l))) /* (a film left in its credits was seen, marked or not) */
+    return out | LIB_WATCHED;
+  if (w->caught)
+    return out | LIB_CAUGHT_UP;
+  int marked = !film && episodes_marked(s);
+  if (!film && acct_is_nuvio() && times > 0 && !marked && !(to > 0))
+    return out | LIB_WATCHED; /* the phone's mark on the show as a whole */
+  return to > 0 || marked || (!film && times > 0) ? out | LIB_BEGUN : out;
 }
 /* a series' "Mark as watched" / "unwatched": every episode that has aired (not the specials) */
 void lib_set_series_aired(cJSON *lit, const cJSON *videos, int on) {
@@ -4639,6 +4920,11 @@ static void on_sug(int st, const unsigned char *b, size_t n, void *ud) {
       double y = js_num(x, "y", 0);
       if (y)
         snprintf(it->metaLine, sizeof it->metaLine, "%d", (int)y);
+      double rank = js_num(x, "rank", 0); /* 1 is the most looked up. On the scale of TMDB's popularity, as addons use */
+      if (rank >= 1) {
+        it->catalog.popularity = 3000 / sqrt(rank);
+        it->catalog.hasPopularity = 1;
+      }
       if (nn < 6) {
         int dup = 0;
         for (int i = 0; i < nn; i++)
@@ -4664,7 +4950,13 @@ unsigned sb_suggest(const char *q, void (*cb)(ItemList *, char[6][128], int, voi
   char enc[400];
   urlenc(s, enc, sizeof enc);
   char url[600];
-  snprintf(url, sizeof url, "https://v3.sg.media-imdb.com/suggestion/%c/%s.json", first, enc);
+  const char *host = "https://v3.sg.media-imdb.com";
+#if SB_PREVIEW
+  const char *fixture = getenv("SB_IMDB"); /* screenshots: tools/shot-noir.py */
+  if (fixture && getenv("SB_CLEAN_SHOT") && !strncmp(fixture, "http://127.0.0.1:", 17))
+    host = fixture;
+#endif
+  snprintf(url, sizeof url, "%.80s/suggestion/%c/%s.json", host, first, enc);
   SugReq *r = malloc(sizeof *r);
   if (r) {
     r->cb = cb;

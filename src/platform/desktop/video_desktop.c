@@ -1,19 +1,24 @@
 /* The Mac preview has no TV pipeline: playback is simulated (a clock that runs) so the player's
    screens can be worked on. For testing: a URL with "fail" in it errors 1.2 s after loading; SB_VID_SIZE=1920x1080
-   sets the picture's size (1920x800 otherwise), SB_VID_DUR its length in seconds, SB_VID_START where the first load
-   starts, SB_VID_HDR simulates a TV picture-mode report, and SB_VID_SUBS=1 adds two subtitle tracks. */
+   sets the picture's size (1920x800 otherwise), SB_VID_DUR its length in seconds (0: a live stream with no end),
+   SB_VID_START where the first load starts, SB_VID_HDR simulates a TV picture-mode report, and SB_VID_SUBS=1 adds two
+   subtitle tracks. SB_VID_DROP="<seconds>[:error|end|stall][:<loads>]" breaks the first loads (all of them without a
+   count) after that much picture; "0" means before any. The player itself draws SB_VID_STILL behind its screens. */
 #include "core/video.h"
 #include <SDL2/SDL.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 static VidState st = VID_IDLE;
-static double t0, pos, dur = 5400, pausedAt;
+static double t0, pos, from, dur = 5400, pausedAt;
 static int live;
 static char url[4096];
 static int cur = 0;
 static int fails;
 static int vw = 1920, vh = 800;
+static double dropAt = -1;
+static char dropHow[8] = "error";
+static int dropLeft = 1 << 30;
 int video_init(const char *appId) {
   (void)appId;
   const char *e = getenv("SB_VID_SIZE");
@@ -21,6 +26,8 @@ int video_init(const char *appId) {
     sscanf(e, "%dx%d", &vw, &vh);
   if (getenv("SB_VID_DUR"))
     dur = atof(getenv("SB_VID_DUR"));
+  if (getenv("SB_VID_DROP"))
+    sscanf(getenv("SB_VID_DROP"), "%lf:%7[a-z]:%d", &dropAt, dropHow, &dropLeft);
   return 1;
 }
 void video_buffer_ahead(int secs) { /* (this player buffers on its own) */
@@ -74,7 +81,7 @@ void video_pause(void) {
   }
 }
 void video_seek(double s) {
-  pos = s < 0 ? 0 : s > dur ? dur : s;
+  pos = s < 0 ? 0 : dur > 0 && s > dur ? dur : s;
   t0 = SDL_GetTicks() / 1000.0 - pos;
 }
 void video_seek_now(double s) {
@@ -98,7 +105,7 @@ double video_duration(void) {
   return st == VID_IDLE || st == VID_LOADING ? 0 : dur;
 }
 double video_buffered_end(void) {
-  return pos + 90 > dur ? dur : pos + 90;
+  return dur > 0 && pos + 90 > dur ? dur : pos + 90;
 }
 VidState video_state(void) {
   return st;
@@ -224,10 +231,17 @@ void video_pump(void) {
     live = 1;
     t0 = now - s0;
     pos = s0;
+    from = s0;
   }
   if (st == VID_PLAYING) {
+    int drop = dropAt >= 0 && dropLeft > 0 && now - t0 - from >= dropAt;
+    if (drop && !strcmp(dropHow, "stall"))
+      return; /* the clock stands still from here on */
     pos = now - t0;
-    if (pos >= dur) {
+    if (drop) {
+      dropLeft--;
+      st = !strcmp(dropHow, "end") ? VID_ENDED : VID_ERROR;
+    } else if (dur > 0 && pos >= dur) {
       pos = dur;
       st = VID_ENDED;
     }

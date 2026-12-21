@@ -67,6 +67,11 @@ The TV looks for a newer position greater than zero, either on a different video
 The title stays out of Library, the profile's Continue Watching dismissal rules still apply and the TV sends
 no edit to Nuvio.
 
+My List shows titles you played or marked watched but never saved under In progress and Watched. It only reads what
+the TV already keeps for them, so opening My List sends nothing. Remove from history hides the title on this TV for
+the current profile. Its watched marks and position stay where they are, on the TV and in Nuvio. A sync never brings
+it back: it returns when you play it, mark it watched or save it on this TV.
+
 Starting in 0.5.0, saved titles also carry `status` and `status_updated_at` (milliseconds). Movies can be
 Plan to Watch, Completed or Dropped. Series and anime can also be Watching or On Hold.
 Playback can update a saved title’s status. For example, a series can move to Watching when you start

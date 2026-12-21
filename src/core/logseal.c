@@ -239,6 +239,37 @@ static char *pass_email(const char *s, const char *rep) {
   return b_done(&b);
 }
 
+/* A title's id tells what was watched as plainly as its name: tt0111161, tmdb:603, kitsu:1376 -> [title] */
+static size_t title_id(const char *s) {
+  static const char *const kinds[] = { "tmdb:", "tvdb:", "trakt:", "kitsu:", "mal:", "anilist:", "anidb:" };
+  size_t n = 0, need = 1;
+  if (s[0] == 't' && s[1] == 't') {
+    n = 2;
+    need = 5;
+  } else
+    for (size_t i = 0; !n && i < sizeof kinds / sizeof *kinds; i++)
+      if (!strncmp(s, kinds[i], strlen(kinds[i])))
+        n = strlen(kinds[i]);
+  if (!n)
+    return 0;
+  size_t d = n;
+  while (is_digit((unsigned char)s[d]))
+    d++;
+  return d - n >= need && !is_alnum((unsigned char)s[d]) ? d : 0;
+}
+static char *pass_titles(const char *s) {
+  Buf b = { 0 };
+  for (size_t i = 0; s[i];) {
+    size_t n = !i || !is_alnum((unsigned char)s[i - 1]) ? title_id(s + i) : 0;
+    if (n)
+      b_str(&b, "[title]");
+    else
+      b_put(&b, s + i, n = 1);
+    i += n;
+  }
+  return b_done(&b);
+}
+
 static char *pass_keys(const char *s);
 
 /* ---- the app log line (kept on the TV) ---- */
@@ -319,7 +350,8 @@ char *logscrub_line(const char *line) {
   {
     char *t = pass_email(s, "<email>");
     free(s);
-    s = t;
+    s = pass_titles(t);
+    free(t);
   }
   for (char *p = s; *p; p++) {
     unsigned char c = (unsigned char)*p;
@@ -562,7 +594,7 @@ static char *pass_service_lines(const char *text) {
     "[nuvio] addon waiting for its manifest:", "[nuvio] manifest failed ", "[addon] streams from ",
     "[btr] rate limit from ", "[subs] addon ", "[best] first in the addon's list:", "[video] ev {", "[video] reply {",
     "[video] load {", "[video] volume 0 {", "[video] screen saver request not answered:",
-    "[video] screen saver request refused"
+    "[video] screen saver request refused", "[cast] play \"", "[anime] taste: "
   };
   Buf b = { 0 };
   for (const char *p = text; *p;) {
@@ -577,6 +609,9 @@ static char *pass_service_lines(const char *text) {
       if (!strncmp(tag, "[best] ", 7)) {
         const char *summary = strstr(tag, " | ");
         redact |= summary && summary < end;
+      } else if (!strncmp(tag, "[trailer] ", 10) || !strncmp(tag, "[clips] ", 8) || !strncmp(tag, "[yt] ", 5)) {
+        const char *named = strstr(tag, " -> "), *video = strstr(tag, " unresolved"); /* (a title, a video's name or id) */
+        redact |= (named && named < end) || (video && video < end);
       } else if (!strncmp(tag, "[luna] ", 7)) {
         const char *failure = strstr(tag, " failed: "), *refusal = strstr(tag, " refused");
         redact |= (failure && failure < end) || (refusal && refusal < end);
@@ -594,7 +629,8 @@ static char *pass_service_lines(const char *text) {
   return b_done(&b);
 }
 char *logscrub_share(const char *text) {
-  char *(*passes[])(const char *) = { pass_service_lines, pass_keys, pass_links, NULL, pass_ip, pass_hash, pass_tokens };
+  char *(*passes[])(const char *) = { pass_service_lines, pass_keys, pass_links, NULL, pass_ip, pass_hash, pass_tokens,
+                                     pass_titles };
   char *s = unescape_log(text);
   for (size_t p = 0; p < sizeof passes / sizeof passes[0]; p++) {
     char *t = passes[p] ? passes[p](s) : pass_email(s, "[email]");

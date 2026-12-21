@@ -106,8 +106,8 @@ static const char *PK[] = {
   "Checking\xe2\x80\xa6",
   "Saved. You can close this page.",
   "TMDB didn\xe2\x80\x99t accept this key.",
-  ("TMDB didn\xe2\x80\x99t answer the TV. Its internet provider may block TMDB: try again in a moment, or set Private "
-   "DNS to dns.google in the TV\xe2\x80\x99s network settings."),
+  ("TMDB didn\xe2\x80\x99t answer the TV. Some internet providers block it: try again in a moment, or change the DNS "
+   "server in the TV\xe2\x80\x99s network settings."),
   "Ratings and reviews",
   "Ratings and reviews from Trakt",
   "Paste your Trakt Client ID. To get one:",
@@ -124,7 +124,13 @@ static const char *PK[] = {
   "Send to TV",
   "Sent. Confirm on your TV.",
   "Scan a new code on the TV and try again.",
-  "Check the key and try again."
+  "Check the key and try again.",
+  "Collections",
+  "Pick a Nuvio collections export, or paste it. It stays on your TV.",
+  "Import",
+  "Remove",
+  "Removed",
+  "That is not a collections export"
 };
 #define NPK (int)(sizeof PK / sizeof PK[0])
 static struct {
@@ -370,8 +376,8 @@ static void tmdb_page(Buf *b) {
       "x.open(\"POST\",location.pathname+\"/set\");x.onload=function(){s.textContent=x.status===204?");
   js(b, pt("Saved. You can close this page."));
   b_s(b, ":x.status===503?");
-  js(b, pt("TMDB didn\xe2\x80\x99t answer the TV. Its internet provider may block TMDB: try again in a moment, or set "
-           "Private DNS to dns.google in the TV\xe2\x80\x99s network settings."));
+  js(b, pt("TMDB didn\xe2\x80\x99t answer the TV. Some internet providers block it: try again in a moment, or change "
+           "the DNS server in the TV\xe2\x80\x99s network settings."));
   b_s(b, ":");
   js(b, pt("TMDB didn\xe2\x80\x99t accept this key."));
   b_s(b, ";};"

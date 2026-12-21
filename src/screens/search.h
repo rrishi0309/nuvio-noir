@@ -29,4 +29,8 @@ const ItemList *search_results(void);
 int search_busy(void);
 int search_sug_list(const char **out, int max);
 void search_now(void); /* Enter: ask at once, without waiting for the typing to pause */
+void search_shown(int n); /* scrolled so far that the first n results were on screen: they keep their place */
+int search_failed(void); /* nothing was found and some sources did not answer */
+void search_retry(void);
+void search_open_item(const Item *it); /* a title's page, or a channel tuned in */
 #endif

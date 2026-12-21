@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
     getchar();
     return 0;
   }
-  int flags = HC_COPYAUDIO | HC_FMP4;
+  int flags = HC_COPYAUDIO | HC_FMP4, ord = 0;
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "dv81"))
       flags |= HC_DV81;
@@ -112,10 +112,14 @@ int main(int argc, char **argv) {
       flags = 0;
     else if (!strcmp(argv[i], "ts-copy"))
       flags = HC_COPYAUDIO;
+    else if (!strcmp(argv[i], "ts-second")) {
+      flags = HC_COPYAUDIO;
+      ord = 1;
+    }
     else
       return 2;
   }
-  hls_conv_start(argv[1], 0, flags);
+  hls_conv_start(argv[1], ord, flags);
   char url[256], err[160];
   int s = 0;
   for (int i = 0; !s && i < 500; i++) {

@@ -18,6 +18,24 @@ void video_seek(double at) {
   sought = at;
   seeks++;
 }
+/* (a place past the file's end loads it again: no such place here) */
+int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char *out, size_t cap) { return 0; }
+void video_buffer_ahead(int secs) { assert(0); }
+void video_load(const char *url) { assert(0); }
+/* GCC keeps the rejected-load branch of the player's seek recovery. A stall
+   must preserve the session and must never reach this teardown path. */
+VidState video_state(void) { return VID_PLAYING; }
+int video_error_code(void) { return 0; }
+void video_unload(void) { assert(0); }
+void p2p_player_closed(void) { assert(0); }
+void hls_conv_stop(void) { assert(0); }
+void mkv_close(MkvSession *s) { assert(0); }
+void best_skip(const char *url) { assert(0); }
+void best_unskip(const char *url) { assert(0); }
+void sb_streams_warm_clear(void) { assert(0); }
+void sb_forget_rejected_stream(const char *id, const char *vid, const char *url) { assert(0); }
+int form_touch(void) { return 0; }
+const char *T(const char *text) { return text; }
 int video_settling(void) { return settling; }
 int video_pause_intent(void) { return pauseIntent; }
 int video_live(void) { return live; }
@@ -36,6 +54,8 @@ int video_audio_tracks(VidTrack *out, int max) {
 int best_dts_mode(void) { return mode; }
 const TvCaps *best_caps(void) { return &caps; }
 unsigned best_audio_passthrough(void) { return caps.pass; }
+int audiolang_pending(const char *type, const char *id) { return 0; }
+unsigned audiolang_version(void) { return 1; }
 void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   strcpy(pri, "eng");
   fb[0] = 0;

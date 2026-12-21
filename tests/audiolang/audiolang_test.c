@@ -108,13 +108,6 @@ double app_now(void) {
 const char *anime_map_imdb(int alid) {
   return alid == 16498 ? "tt2560140" : NULL;
 }
-const char *subs_lang_canon(const char *code, char *out, size_t cap) {
-  snprintf(out, cap, "%s", !strcmp(code, "ja") ? "jpn" : !strcmp(code, "ko") ? "kor" : !strcmp(code, "en") ? "eng" : code);
-  return out;
-}
-int best_lang_known(const char *code) {
-  return !strcmp(code, "jpn") || !strcmp(code, "kor") || !strcmp(code, "eng");
-}
 unsigned tmdb_request(const char *path, NetCb cb, void *ud) {
   snprintf(lastPath, sizeof lastPath, "%s", path);
   asked++;
@@ -184,14 +177,44 @@ static void test_metadata(void) {
   CHECK(result == 1);
   CHECK(!strcmp(audiolang_original("series", "mal:123:1"), "jpn"));
   CHECK(metaCb == NULL);
+  /* An addon can identify the original language without supplying an IMDb ID.
+     Do not infer it from the translated title or the dubbed language. */
+  set_setting("forceOrigAudio", "true");
+  int prior = asked;
+  char primary[4], fallback[4];
+  sb_meta("series", "kitsu:900", got_meta, &result);
+  finish_meta("{\"meta\":{\"id\":\"kitsu:900\",\"language\":\"en\",\"original_language\":\"ja\"}}");
+  audiolang_for("series", "kitsu:900:2", primary, fallback);
+  CHECK(!strcmp(primary, "jpn") && !strcmp(fallback, "eng") && asked == prior);
+  scope++;
+  audiolang_for("series", "kitsu:900:2", primary, fallback);
+  CHECK(!strcmp(primary, "eng") && !fallback[0]);
 }
 
 int main(void) {
   root = cJSON_CreateObject();
-  set_setting("enableDefaultAudioTrack", "true");
-  set_setting("forceOrigAudio", "true");
-  set_setting("defaultAudioTrack", "eng");
   char pri[4], fb[4];
+  CHECK(audiolang_auto() && audiolang_force());
+  audiolang_for("movie", "tt100", pri, fb);
+  CHECK(asked == 1 && !strcmp(pri, "eng"));
+  CHECK(audiolang_pending("movie", "tt100") && !audiolang_pending("series", "tt101"));
+  if (pendCb)
+    answer("{\"movie_results\":[{\"original_language\":\"ko\"}]}");
+  audiolang_for("movie", "tt100", pri, fb);
+  CHECK(!audiolang_pending("movie", "tt100") && !strcmp(pri, "kor") && !strcmp(fb, "eng"));
+  set_setting("defaultAudioTrack", "spa");
+  audiolang_for("movie", "tt100", pri, fb);
+  CHECK(!strcmp(pri, "kor") && !strcmp(fb, "spa"));
+  set_setting("defaultAudioTrack", "eng");
+  audiolang_for("series", "tt101:1:1", pri, fb);
+  if (pendCb)
+    answer("{\"tv_results\":[{\"original_language\":\"is\"}]}");
+  audiolang_for("series", "tt101:1:2", pri, fb);
+  CHECK(!strcmp(pri, "ice") && !strcmp(fb, "eng"));
+  asked = 0;
+  audiolang_prefetch("tv", "tt999");
+  audiolang_for("tv", "tt999", pri, fb);
+  CHECK(!asked && !strcmp(pri, "eng"));
 
   /* an IMDb id is asked for as it is, an episode's id cut to the title's */
   CHECK(!strcmp(audiolang_original("series", "tt0944947:1:2"), ""));
@@ -217,6 +240,12 @@ int main(void) {
   CHECK(!strcmp(audiolang_original("series", "kitsu:7442:25"), "jpn"));
   audiolang_for("series", "kitsu:7442:1", pri, fb);
   CHECK(!strcmp(pri, "jpn") && !strcmp(fb, "eng"));
+  audiolang_for("anime", "tt2560140:1:2", pri, fb);
+  CHECK(!strcmp(pri, "jpn") && !strcmp(fb, "eng"));
+  set_setting("enableDefaultAudioTrack", "false");
+  audiolang_for("series", "tt2560140:1:2", pri, fb);
+  CHECK(!*pri && !*fb);
+  set_setting("enableDefaultAudioTrack", "true");
   CHECK(asked == 1); /* (kept: no second request) */
 
   /* another title whose id only starts the same way is not that title */

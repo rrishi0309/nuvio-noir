@@ -224,6 +224,7 @@ typedef struct Img {
   double askAt;
   int fails;
   double failAt; /* failed loads so far, and when the last one failed: asked again, it tries once more after a wait */
+  int unanswered; /* the last one failed for want of an answer (no network, a server's fault), not for what came */
   struct Img *next;
 } Img;
 /* development: per fill-test phase (img_phase_*): evictions by cause, uploads, bytes uploaded per frame, picture memory peak */
@@ -704,13 +705,15 @@ static void load_(Img *im) {
     int st = 0;
     data = net_fetch_sync(im->src, &len, &st, 20000);
     fromNet = 1;
+    im->unanswered = !data && (st <= 0 || st == 429 || st >= 500);
     if (!data && (st == 404 || st == 410)) {
       cache_write(nk, (const unsigned char *)"1", 1);
       im->gone = 1;
     }
   }
   if (!data || len < 64) {
-    fprintf(stderr, "[img] artwork load failed\n");
+    if (im->fails < 6) /* (then every half minute: the log is not filled with it) */
+      fprintf(stderr, "[img] artwork load failed\n");
     free(data);
     im->fails++;
     im->failAt = mono_s();
@@ -931,8 +934,10 @@ static void *worker(void *a) {
     pthread_mutex_lock(&mu);
     if (wid < 8)
       busy[wid] = NULL;
-    if (im->state != 3)
+    if (im->state != 3) {
       im->state = 2;
+      im->fails = 0; /* (a later outage starts its waits again) */
+    }
     if (im->state != 3 && (stale_job(im) || !im->px))
       skip_job(im, 4);
     else
@@ -1096,10 +1101,14 @@ static Img *request_as(const char *key, const char *src, int w, int h, int fit, 
       pthread_cond_signal(&cv);
     if (im->state == 5)
       enqueue_locked(im);
-    if (im->state == 3 && !im->gone && im->fails > 0 && im->fails < 6 && mono_s() - im->failAt > 1.5 * (1 << (im->fails - 1))) {
-      fprintf(stderr, "[img] retry %d\n", im->fails);
-      enqueue_locked(im);
-    } /* failed (a network blip): asked for again, it tries again after 1.5, 3, 6, 12, 24 s */
+    if (im->state == 3 && !im->gone) { /* failed (a network blip): asked for again, it tries again after a wait */
+      double wait = img_policy_retry(im->fails, im->unanswered);
+      if (wait >= 0 && mono_s() - im->failAt > wait) {
+        if (im->fails < 6)
+          fprintf(stderr, "[img] retry %d\n", im->fails);
+        enqueue_locked(im);
+      }
+    }
     if (!im->wantTex) {
       im->wantTex = 1;
       if (im->state == 2 && !im->tex && !im->px)

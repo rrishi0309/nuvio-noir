@@ -9,7 +9,7 @@
   "Optical": "Оптический",
   "Bluetooth": "Bluetooth",
   "Starfish playback (experimental)": "Воспроизведение через Starfish (экспериментально)",
-  "Try a different player for compatible SDR files. Takes effect the next time you play.": "Попробуйте другой плеер для совместимых файлов SDR. Изменение вступит в силу при следующем запуске воспроизведения.",
+  "Try a different player for compatible SDR files. Takes effect the next time you play": "Попробуйте другой плеер для совместимых файлов SDR. Изменение вступит в силу при следующем запуске воспроизведения",
   "Use your phone": "Использовать телефон",
   "Scan with a phone on the same trusted Wi-Fi. Paste your Google AI Studio key, then confirm on the TV.": "Отсканируйте код телефоном, подключённым к той же доверенной сети Wi-Fi. Вставьте ключ из Google AI Studio и подтвердите на телевизоре.",
   "This code expires in 5 minutes.": "Срок действия кода истекает через 5 минут.",

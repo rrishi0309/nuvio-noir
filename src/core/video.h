@@ -49,8 +49,10 @@ int video_hdr(char *out, int cap); /* the HDR type the TV reports for the stream
                                       "none"...); 0 while unknown */
 int video_audio_tracks(VidTrack *out, int max);
 int video_audio_current(void);
+#if !SB_WEBOS
 void video_select_audio(int idx);
-#if SB_WEBOS
+#else
+int video_select_audio(int idx); /* Whether LG accepted the service request for dispatch. */
 void video_audio_output_changed(void); /* invalidate the previous output's track report */
 int video_restart_here(double at); /* reopen the active source while keeping the selected tracks and pause intent */
 enum { VID_ATMOS_UNPROVEN, VID_ATMOS_NAME, VID_ATMOS_LABEL, VID_ATMOS_PACKET };

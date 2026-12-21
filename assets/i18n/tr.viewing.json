@@ -6,13 +6,13 @@
  "Some release dates may be missing.": "Bazı yayın tarihleri eksik olabilir.",
  "Scroll": "Kaydır",
  "Seek previews": "Sararken önizleme",
- "Show a thumbnail while seeking. Uses extra data on supported streams.": "İleri veya geri sararken küçük bir resim gösterir. Desteklenen yayınlarda ek veri kullanır.",
+ "Show a thumbnail while seeking. Uses extra data on supported streams": "İleri veya geri sararken küçük bir resim gösterir. Desteklenen yayınlarda ek veri kullanır",
  "Remember tracks by series": "Ses ve altyazı seçimlerini diziye göre hatırla",
- "Use your audio and subtitle choices for the next episode.": "Sonraki bölümde aynı ses ve altyazı seçimlerini kullanır.",
+ "Use your audio and subtitle choices for the next episode": "Sonraki bölümde aynı ses ve altyazı seçimlerini kullanır",
  "Clear saved tracks": "Kayıtlı seçimleri temizle",
  "Forget audio and subtitle choices for all series in this profile.": "Bu profildeki tüm dizilerin ses ve altyazı seçimlerini temizler.",
  "Clear saved tracks?": "Kayıtlı seçimler temizlensin mi?",
  "Saved tracks cleared": "Kayıtlı seçimler temizlendi",
  "Wait for all addons": "Tüm eklentileri bekle",
- "Wait up to 30 seconds for every addon before choosing a stream.": "Yayın seçmeden önce tüm eklentilerin yanıt vermesi için en fazla 30 saniye bekler."
+ "Wait up to 30 seconds for every addon before choosing a stream": "Yayın seçmeden önce tüm eklentilerin yanıt vermesi için en fazla 30 saniye bekler"
 }

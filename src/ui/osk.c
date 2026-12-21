@@ -56,7 +56,8 @@ float osk_height(void) {
 int osk_key(Osk *k, int key, char *buf, size_t cap) {
   if (!k->open)
     return 0;
-  int r0 = k->r, c0 = k->c;
+  int r0 = k->r, c0 = k->c, pressed = key;
+  key = app_mirror_key(key); /* the keys keep their order in every language: the arrows go where they point */
   if (key == K_LEFT) {
     if (k->c > 0)
       k->c--;
@@ -123,7 +124,7 @@ int osk_key(Osk *k, int key, char *buf, size_t cap) {
   } else
     return 0;
   if (key != K_OK && key != K_BACK && r0 == k->r && c0 == k->c)
-    nudge_start(&k->nudge, key);
+    nudge_start(&k->nudge, pressed);
   return 1;
 }
 void osk_tick(Osk *k, float dt) {

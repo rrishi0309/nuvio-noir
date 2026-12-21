@@ -1,7 +1,7 @@
 {
-  "Pin collections and arrange catalogues on this TV.": "Fija colecciones y organiza los catálogos en este televisor.",
+  "Pin collections and arrange catalogues on this TV": "Fija colecciones y organiza los catálogos en este televisor",
   "Preserve addon order": "Mantener el orden de los complementos",
-  "Browse sources in addon order. Autoplay still uses your ranking.": "Muestra las fuentes en el orden de los complementos. La reproducción automática sigue usando tus prioridades.",
+  "Browse sources in addon order. Autoplay still uses your ranking": "Muestra las fuentes en el orden de los complementos. La reproducción automática sigue usando tus prioridades",
   "Home rows": "Filas de inicio",
   "Reset Home rows": "Restablecer las filas de inicio",
   "Collections": "Colecciones",
@@ -32,7 +32,7 @@
   "Channels": "Canales",
   "Cached": "En caché",
   "Preferred audio": "Audio preferido",
-  "Addon health": "Estado de los addons",
+  "Addon health": "Estado de los complementos",
   "This session": "Esta sesión",
   "Manifest": "Manifiesto",
   "Last success": "Último éxito",

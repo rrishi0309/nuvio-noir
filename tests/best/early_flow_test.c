@@ -77,10 +77,16 @@ static int p2pOk;
 int p2p_available(void) {
   return p2pOk;
 }
+static unsigned languageVersion;
+unsigned audiolang_version(void) { return languageVersion; }
 void audiolang_langs(const char *type, const char *id, BestLangs *out) {
   (void)type;
   (void)id;
   memset(out, 0, sizeof *out);
+  if (languageVersion) {
+    strcpy(out->pri, "jpn");
+    strcpy(out->fb, "eng");
+  }
 }
 unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, StreamDoneCb done, StreamAnsCb ans,
                        void *ud) {
@@ -438,6 +444,20 @@ static void release_group_flow(void) {
 }
 
 int main(void) {
+  /* A lookup can finish after the first ranking pass but before the final provider reply. */
+  start("100");
+  strcpy(F.type, "movie");
+  want_order("lang", "");
+  want_lang("eng", 0);
+  offer_as("Movie English 720p WEB-DL 4 GB", 0);
+  offer_as("Movie Japanese 720p WEB-DL 4 GB", 1);
+  now = 2;
+  tick();
+  assert(!calls && F.ranked == 2 && F.winner == 0);
+  languageVersion++;
+  on_done(2, (void *)(uintptr_t)1);
+  assert(calls == 1 && strstr(lastTitle, "Japanese"));
+  languageVersion = 0;
   live_channels();
   release_group_flow();
   edition_flow();

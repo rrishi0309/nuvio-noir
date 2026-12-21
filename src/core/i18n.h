@@ -9,6 +9,7 @@ const char *i18n_lang(void);
 const char *i18n_tv_lang(void); /* the platform UI language, with the region for supported variants */
 int i18n_refresh_tv_lang(void); /* main thread: 1 if Auto needs a new UI dictionary */
 void i18n_track_chosen(const char *key); /* a track preference is no longer a first-run default */
+const char *i18n_track_default(const char *key); /* what subsLang or defaultAudioTrack starts as on this TV */
 int i18n_rtl(void);
 unsigned i18n_gen(void); /* bumps with every language change: strings kept by screens are made again */
 const char *T(const char *en);

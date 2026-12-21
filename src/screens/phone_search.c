@@ -60,8 +60,13 @@ static void res_tap(int i, int b) {
   const ItemList *l = search_results();
   if (i < l->n) {
     kb(0);
-    app_open_item(&l->items[i]);
+    search_open_item(&l->items[i]);
   }
+}
+static void retry_act(int a, int b) {
+  (void)a;
+  (void)b;
+  search_retry();
 }
 static void res_hold(int i, int b) {
   (void)b;
@@ -182,10 +187,20 @@ static void draw(void) {
   }
   float end = gy + ((l->n + cols - 1) / cols) * rowH;
   if (!l->n) {
-    const char *m = !*q ? T("Search your addons and IMDb") : search_busy() ? T("Searching…") : T("Nothing found.");
+    int failed = search_failed();
+    const char *m = !*q             ? T("Search your addons and IMDb")
+                    : search_busy() ? T("Searching…")
+                    : failed        ? T("Some addons didn’t answer.")
+                                    : T("Nothing found.");
     text_draw(m, SB_W / 2, top + 40, PH_TX_BODY, 600, PH_TXT2, 0, SB_W - 32, ALIGN_CENTER);
+    if (failed) {
+      float w = text_width(T("Try again"), PH_TX_BODY, 700, 0) + 48;
+      phone_button(T("Try again"), NULL, (SB_W - w) / 2, top + 76, w, PH_TOUCH, 0, retry_act, 0, 0);
+    }
   } else if (search_busy())
     text_draw(T("Searching…"), SB_W / 2, end + 8, PH_TX_SMALL, 600, PH_TXT2, 0, 0, ALIGN_CENTER);
+  if (l->n && Q.page.off > 24)
+    search_shown(((int)((bottom - gy) / rowH) + 1) * cols);
   gfx_clip_pop();
   scroller_limits(&Q.page, 0, end + Q.page.off - top + 30 - (bottom - top));
 }

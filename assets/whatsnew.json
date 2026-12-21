@@ -1,23 +1,53 @@
 {
-  "version": "0.7.1",
+  "version": "0.8.0",
   "items": [
     {
-      "icon": "p_src",
-      "title": "Open Sources more reliably",
-      "text": "Sources gets priority over background requests. If an addon stops responding, you can still choose a link from the others or retry."
+      "icon": "g_spark",
+      "title": "Plan your race weekend",
+      "text": "Open Live TV → Sport for Formula 1 session times. Choose a session or upcoming programme and select Remind me. Keep Noir open for the reminder."
     },
     {
-      "icon": "wn_av",
-      "title": "Try another live link sooner",
-      "text": "If a channel fails to start, Noir can try another link from the list you just opened without waiting for the addon again."
+      "icon": "nav_search",
+      "title": "Find a live channel",
+      "text": "Search for a channel or programme by name. Choose a match above the posters and press OK to watch the channel live."
     },
     {
       "icon": "g_stack",
-      "title": "Recover from a broken redirect",
-      "text": "When a video server redirects Noir to an unreachable address, the player can ask for a fresh link and retry the same part of the file."
+      "title": "Find what you watched",
+      "text": "Open My List → In progress or Watched to find titles you played without saving. Resume shows the episode and time left when available."
+    },
+    {
+      "icon": "wn_av",
+      "title": "Hear the original audio",
+      "text": "Noir now prefers original audio when it can identify it. A language you saved for a series still comes first."
+    },
+    {
+      "icon": "info",
+      "title": "Change subtitles without losing a line",
+      "text": "Your current subtitles stay on screen while Noir loads another track. If the new track has no lines, the old one stays selected."
     }
   ],
   "releases": [
+    {
+      "version": "0.7.1",
+      "items": [
+        {
+          "icon": "p_src",
+          "title": "Open Sources more reliably",
+          "text": "Sources gets priority over background requests. If an addon stops responding, you can still choose a link from the others or retry."
+        },
+        {
+          "icon": "wn_av",
+          "title": "Try another live link sooner",
+          "text": "If a channel fails to start, Noir can try another link from the list you just opened without waiting for the addon again."
+        },
+        {
+          "icon": "g_stack",
+          "title": "Recover from a broken redirect",
+          "text": "When a video server redirects Noir to an unreachable address, the player can ask for a fresh link and retry the same part of the file."
+        }
+      ]
+    },
     {
       "version": "0.7.0",
       "items": [

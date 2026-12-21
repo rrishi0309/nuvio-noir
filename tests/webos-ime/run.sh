@@ -16,5 +16,5 @@ esac
   -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Wno-deprecated-declarations \
   -ffunction-sections -fdata-sections ${SB_ASAN:+-fsanitize=address,undefined} \
   -I"$ROOT/src" -I"$ROOT/third_party/cjson" "${sdl_flags[@]}" -I"$(sdl2-config --prefix)/include" \
-  "$ROOT/tests/webos-ime/search_test.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$OUT/webos_search_test"
+  "$ROOT/tests/webos-ime/search_test.c" "$ROOT/src/core/searchrank.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$OUT/webos_search_test"
 "$OUT/webos_search_test"

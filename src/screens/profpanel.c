@@ -37,6 +37,7 @@
 enum { R_SET, R_LOGS, R_EXIT };
 static struct {
   int open, idx; /* idx: the focusable rows, top to bottom */
+  int np; /* the profile rows idx was chosen among */
   Tween a; /* 0 closed .. 1 open */
   Tween pillY, pillH;
   Nudge nudge;
@@ -66,6 +67,17 @@ static int profile_rows(int *at) {
 static int count(void) {
   int at[MAXP];
   return profile_rows(at) + 3;
+}
+/* the account's profiles can change under the open menu (one made or removed on the phone): the focus stays on its row */
+static void keep_row(void) {
+  int at[MAXP], np = profile_rows(at);
+  if (np == PP.np)
+    return;
+  if (PP.idx >= PP.np)
+    PP.idx += np - PP.np; /* Settings, Share logs, Exit */
+  else if (PP.idx >= np)
+    PP.idx = np ? np - 1 : 0;
+  PP.np = np;
 }
 static int live(void) {
   return PP.open && app_overlay == &ov;
@@ -139,6 +151,7 @@ static void step(int d) {
 static int key(int k) {
   if (!live())
     return 1;
+  keep_row();
   if (k == K_UP || k == K_DOWN)
     step(k == K_UP ? -1 : 1);
   else if (k == K_OK)
@@ -159,6 +172,8 @@ static void tick(float dt) {
     tween_set(&PP.a, 0);
     topnav_leave();
   } /* a profile chosen through its PIN: the menu goes with the pad, the focus to the new Home */
+  if (PP.open)
+    keep_row();
   tween_tick(&PP.a, dt);
   tween_tick(&PP.pillY, dt);
   tween_tick(&PP.pillH, dt);
@@ -324,6 +339,8 @@ int profpanel_open(void) {
   if (app_overlay || SCR == SCR_LOGIN || !sb_signed_in())
     return 0;
   PP.open = 1;
+  int at[MAXP];
+  PP.np = profile_rows(at);
   PP.idx = 0; /* the profile in use ("Switch profiles"); a Stremio account: Settings */
   tween_set(&PP.pillH, 0);
   tween_to(&PP.a, 1, 0.24f, GLIDE_EASE);

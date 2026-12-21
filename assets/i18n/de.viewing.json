@@ -6,13 +6,13 @@
  "Some release dates may be missing.": "Einige Termine fehlen möglicherweise.",
  "Scroll": "Scrollen",
  "Seek previews": "Vorschau beim Spulen",
- "Show a thumbnail while seeking. Uses extra data on supported streams.": "Zeigt beim Spulen ein Vorschaubild. Bei Streams mit dieser Funktion steigt der Datenverbrauch.",
+ "Show a thumbnail while seeking. Uses extra data on supported streams": "Zeigt beim Spulen ein Vorschaubild. Bei Streams mit dieser Funktion steigt der Datenverbrauch",
  "Remember tracks by series": "Ton und Untertitel pro Serie merken",
- "Use your audio and subtitle choices for the next episode.": "Übernimmt die gewählte Tonspur und die Untertitel für die nächste Folge.",
+ "Use your audio and subtitle choices for the next episode": "Übernimmt die gewählte Tonspur und die Untertitel für die nächste Folge",
  "Clear saved tracks": "Gespeicherte Auswahl löschen",
  "Forget audio and subtitle choices for all series in this profile.": "Setzt die Ton- und Untertitelauswahl für alle Serien in diesem Profil zurück.",
  "Clear saved tracks?": "Gespeicherte Auswahl löschen?",
  "Saved tracks cleared": "Gespeicherte Auswahl gelöscht",
  "Wait for all addons": "Auf alle Add-ons warten",
- "Wait up to 30 seconds for every addon before choosing a stream.": "Wartet vor der Streamauswahl bis zu 30 Sekunden auf die Antwort aller Add-ons."
+ "Wait up to 30 seconds for every addon before choosing a stream": "Wartet vor der Streamauswahl bis zu 30 Sekunden auf die Antwort aller Add-ons"
 }

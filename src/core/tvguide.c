@@ -27,39 +27,59 @@ static struct {
 } guide;
 static unsigned serial;
 
+static void copy_title(char *out, size_t cap, const char *title) {
+  size_t n = strlen(title);
+  if (n >= cap) {
+    n = cap - 1;
+    while (n && ((unsigned char)title[n] & 0xc0) == 0x80)
+      n--;
+  }
+  memcpy(out, title, n);
+  out[n] = 0;
+}
+int tvguide_show(const cJSON *video, time_t now, TvShow *out) {
+  const char *title = js_str(video, "title", js_str(video, "name", ""));
+  if (!*title || !sb_parse_programme_time(js_str(video, "endTime", ""), &out->end) || out->end <= now ||
+      !sb_parse_programme_time(js_str(video, "startTime", ""), &out->start) || out->end <= out->start)
+    return 0;
+  copy_title(out->title, sizeof out->title, title);
+  return 1;
+}
+int tvguide_url(const char *path, const char *extra, time_t day, int skip, char *out, size_t cap) {
+  char params[CATALOG_EXTRA_CAP], date[16], page[16], tail[CATALOG_EXTRA_CAP + 8];
+  struct tm utc;
+  snprintf(params, sizeof params, "%s", extra);
+  snprintf(page, sizeof page, "%d", skip);
+  if ((day && (!gmtime_r(&day, &utc) || !strftime(date, sizeof date, "%Y-%m-%d", &utc) ||
+               !catalog_extra_replace(params, "date", date))) ||
+      (skip && !catalog_extra_replace(params, "skip", page)))
+    return 0;
+  snprintf(tail, sizeof tail, "%s%s.json", *params ? "/" : "", params);
+  addon_join(out, cap, path, tail);
+  return 1;
+}
+
 /* Keep the current show and a few successors, even when the provider sends
    the day in reverse order or repeats a show crossing UTC midnight. */
 static void collect(TvShow *shows, const cJSON *meta, time_t now) {
   const cJSON *v;
+  TvShow show;
   cJSON_ArrayForEach(v, js_arr(meta, "videos")) {
-    const char *title = js_str(v, "title", js_str(v, "name", ""));
-    const char *a = js_str(v, "startTime", ""), *b = js_str(v, "endTime", "");
-    time_t start, end;
-    if (!*title || !sb_parse_programme_time(b, &end) || end <= now ||
-        !sb_parse_programme_time(a, &start) || end <= start)
+    if (!tvguide_show(v, now, &show))
       continue;
     int i = 0;
-    if (shows[0].end && shows[0].start <= now && start <= now) {
-      if (start < shows[0].start)
+    if (shows[0].end && shows[0].start <= now && show.start <= now) {
+      if (show.start < shows[0].start)
         continue;
     } else {
-      while (i < UPCOMING && shows[i].end && shows[i].start < start)
+      while (i < UPCOMING && shows[i].end && shows[i].start < show.start)
         i++;
       if (i == UPCOMING)
         continue;
-      if (shows[i].start != start)
+      if (shows[i].start != show.start)
         memmove(&shows[i + 1], &shows[i], (UPCOMING - i - 1) * sizeof *shows);
     }
-    shows[i].start = start;
-    shows[i].end = end;
-    size_t n = strlen(title);
-    if (n >= sizeof shows[i].title) {
-      n = sizeof shows[i].title - 1;
-      while (n && ((unsigned char)title[n] & 0xc0) == 0x80)
-        n--;
-    }
-    memcpy(shows[i].title, title, n);
-    shows[i].title[n] = 0;
+    shows[i] = show;
   }
 }
 
@@ -169,19 +189,11 @@ int tvguide_tick(const CatalogDef *def, const char *extra, int wanted, time_t no
     Day *day = &guide.days[d];
     if (day->done || day->skip >= wanted)
       continue;
-    char params[CATALOG_EXTRA_CAP], date[16], skip[16], tail[CATALOG_EXTRA_CAP + 8], url[ADDON_URL_MAX + 256];
-    struct tm utc;
-    time_t when = now + d * 86400;
-    snprintf(params, sizeof params, "%s", extra);
-    snprintf(skip, sizeof skip, "%d", day->skip);
-    if (!gmtime_r(&when, &utc) || !strftime(date, sizeof date, "%Y-%m-%d", &utc) ||
-        !catalog_extra_replace(params, "date", date) ||
-        (day->skip && !catalog_extra_replace(params, "skip", skip))) {
+    char url[ADDON_URL_MAX + 256];
+    if (!tvguide_url(def->path, extra, now + d * 86400, day->skip, url, sizeof url)) {
       day->done = 1;
       continue;
     }
-    snprintf(tail, sizeof tail, "/%s.json", params);
-    addon_join(url, sizeof url, def->path, tail);
     guide.active = d;
     guide.request = net_addon_get(url, 15000, 1, 4u * 1024 * 1024, received, (void *)(uintptr_t)++serial);
     if (!guide.request || !def->skip)

@@ -905,7 +905,7 @@ static void sheet(float sel, float hp, int upTo, float cur, float bestK) {
            T1("{n} seeds", "n", "1412"));
   static char w2[96];
   snprintf(w2, sizeof w2, "%s", T1("Above your TV\xe2\x80\x99s {r}", "r", tvl));
-  SRow R[6] = { { T("Best fit for this TV"), d0, NULL, -1 },
+  SRow R[6] = { { T("Best for this TV"), d0, NULL, -1 },
                 { "4K  \xc2\xb7  DV", "Film.2024.2160p.BluRay.REMUX.DV.TrueHD.7.1\n58.2 GB  \xc2\xb7  212 seeds",
                   T("Too heavy for your internet speed"), 0 },
                 { "4K  \xc2\xb7  HDR10", "Film.2024.2160p.WEB-DL.HDR10.HEVC\n18.4 GB  \xc2\xb7  640 seeds", w2, 1 },

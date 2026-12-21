@@ -158,6 +158,8 @@ static void on_page(ItemList *page, int lastPage, void *ud) {
   if (added < 0) {
     G.failed = 1;
     G.loading = 0;
+    if (!G.nview && G.header < 0)
+      G.header = HEADER_MORE;
     itemlist_free(page);
     return;
   }
@@ -180,7 +182,7 @@ static void on_page(ItemList *page, int lastPage, void *ud) {
     G.more = 0;
   if (!G.more)
     G.restore.id[0] = 0;
-  if (!G.more && G.header == HEADER_MORE)
+  if (G.header == HEADER_MORE && (!G.more || (!oldCount && G.nview)))
     G.header = G.nview ? -1 : HEADER_FILTERS;
   if (G.loading)
     timer_start(&G.fade, 0.24f);
@@ -219,6 +221,12 @@ static void ask_page(void) {
   }
 }
 
+const Item *catgrid_channel(const char *id) {
+  for (int i = 0; catgrid_is_channels() && channel_scope_current() && i < G.nview; i++)
+    if (!strcmp(at(i)->id, id))
+      return at(i);
+  return NULL;
+}
 int catgrid_channel_step(const char *id, int step, Item *out) {
   if (!catgrid_is_channels() || !channel_scope_current() || !id || !*id || !out || (step != 1 && step != -1))
     return 0;

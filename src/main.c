@@ -318,6 +318,7 @@ static int vsyncOn
 #include "screens/cwmenu.h"
 #include "screens/search.h"
 #include "screens/settings.h"
+#include "screens/sports.h"
 #include "screens/splash.h"
 #include "screens/player.h"
 #include "screens/guide.h"
@@ -739,7 +740,7 @@ static void diagnostics_tick(void) {
   static const char *const screens[] = {
     [SCR_LOGIN] = "sign-in", [SCR_HOME] = "home", [SCR_DISC] = "discover", [SCR_LIB] = "library",
     [SCR_DETAIL] = "title", [SCR_SIM] = "similar", [SCR_SEARCH] = "search", [SCR_SET] = "settings",
-    [SCR_CAT] = "category", [SCR_COL] = "collection"
+    [SCR_CAT] = "category", [SCR_COL] = "collection", [SCR_SPORT] = "sport"
   };
   TvProbeIdentity id;
   tvprobe_identity(&id);
@@ -1030,6 +1031,7 @@ int main(int argc, char **argv) {
   app_register(SCR_SIM, &simScreen);
   app_register(SCR_CAT, &catScreen);
   app_register(SCR_COL, &colScreen);
+  app_register(SCR_SPORT, &sportScreen);
   app_register(SCR_SEARCH, &searchScreen);
   app_register(SCR_SET, &setScreen);
   app_card_menu_hook = cwmenu_show;

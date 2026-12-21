@@ -49,9 +49,10 @@ int main(void) {
   arrow(K_RIGHT, 0, 1, "only");
   assert(!D.epHold && D.ver != ver && D.epsX.v == 0 && D.epRingX.v == 0);
   rsEp = D.epIdx;
+  rsEps = D.eps;
   arrow(K_RIGHT, 1, 0, "only");
   arrow(K_RIGHT, 0, 1, "special");
-  assert(rsEp != D.epIdx);
+  assert(rsEp == D.epIdx && rsEps != D.eps); /* the restart target changes between two one-episode seasons */
   arrow(K_RIGHT, 0, 0, "special");
   arrow(K_LEFT, 0, 1, "only");
   arrow(K_LEFT, 1, 0, "only");

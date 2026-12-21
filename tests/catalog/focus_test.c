@@ -92,6 +92,12 @@ static void live_shelf(void) {
   b->winRow = -1;
   Row *r = &b->rows[0];
   r->hasDef = r->def.skip = 1;
+  strcpy(r->def.type, "movie");
+  ItemList *home = calloc(1, sizeof *home);
+  cards(home, 16, "film");
+  home->total = 100;
+  on_catalog(home, 1, tok(b, 0));
+  assert(r->more && r->skipAt == 16);
   strcpy(r->def.type, "tv");
   ItemList *l = calloc(1, sizeof *l);
   cards(l, 20, "ch");
@@ -133,8 +139,140 @@ static void live_shelf(void) {
   SCR = SCR_HOME;
   row_clear(r);
 }
+/* The Live TV tab: its buttons come first, then the channels last watched. */
+static int sport, finding, choices, playing, nrecent;
+static unsigned saved = 1;
+static char recent[3][8], added[4][64];
+static void live_tab(void) {
+  Board *b = &boards[B_LIVE];
+  memset(b, 0, sizeof *b);
+  b->kind = 1;
+  b->dtype = 5;
+  b->winRow = -1;
+  discBoard = B_LIVE;
+  SCR = SCR_DISC;
+  strcpy(recent[0], "one");
+  strcpy(recent[1], "two");
+  nrecent = 2;
+  load_catalog_rows(b, 1, 0);
+  assert(b->n == 2 && b->rows[0].strip && b->rows[1].recent && b->rows[1].items.n == 2);
+  assert(!b->rowIdx && !focused_of(b)); /* no channel, so OK cannot open one by accident */
+  board_key(b, K_OK);
+  board_key(b, K_RIGHT);
+  board_key(b, K_OK);
+  board_key(b, K_RIGHT);
+  board_key(b, K_OK);
+  assert(sport == 1 && finding == 1 && choices == 1);
+  board_key(b, K_RIGHT); /* the last one */
+  assert(!b->rowIdx && b->rows[0].col == 2);
+  board_key(b, K_DOWN);
+  assert(b->rowIdx == 1 && !strcmp(focused_of(b)->id, "one"));
+  board_key(b, K_RIGHT);
+  assert(!strcmp(focused_of(b)->id, "two"));
+  /* It is watched: the row waits for the player to close, and the highlight goes with the channel. */
+  strcpy(recent[0], "two");
+  strcpy(recent[1], "one");
+  saved++;
+  playing = 1;
+  live_recent_tick(b);
+  assert(!strcmp(b->rows[1].items.items[0].id, "one"));
+  playing = 0;
+  live_recent_tick(b);
+  assert(!strcmp(b->rows[1].items.items[0].id, "two") && !strcmp(focused_of(b)->id, "two") && !b->rows[1].col);
+  /* The same page built again keeps the highlight; cleared, the row goes. */
+  load_catalog_rows(b, 1, 0);
+  assert(b->rowIdx == 1 && !strcmp(focused_of(b)->id, "two"));
+  /* What the player does not know comes from the card. */
+  strcpy(b->rows[1].items.items[0].name, "Card name");
+  strcpy(b->rows[1].items.items[0].logo, "card.png");
+  b->built = 1;
+  board_channel_watched("two", "", "", "");
+  assert(!strcmp(added[0], "two") && !strcmp(added[1], "Card name") && !strcmp(added[2], "card.png") && !*added[3]);
+  board_channel_watched("two", "Own name", "own.png", "own.jpg");
+  assert(!strcmp(added[1], "Own name") && !strcmp(added[2], "own.png") && !strcmp(added[3], "own.jpg"));
+  b->rowScope++; /* another profile's rows are never read */
+  board_channel_watched("two", "", "", "");
+  assert(!*added[1] && !*added[2]);
+  b->rowScope--;
+  nrecent = 0;
+  saved++;
+  live_recent_tick(b);
+  assert(b->rows[1].hidden && first_visible_row(b, 1, 1) < 0);
+  for (int i = 0; i < b->n; i++)
+    row_clear(&b->rows[i]);
+  memset(b, 0, sizeof *b);
+  discBoard = 1;
+  SCR = SCR_HOME;
+}
+/* Continue Watching changes under the focus: "a b c" is what it holds, newest first */
+static const char *watching = "";
+static void now_watching(Board *b, const char *ids, int whole) {
+  watching = ids;
+  if (whole)
+    refresh(b);
+  else
+    board_cw_refresh(b);
+}
+static const char *resting(Board *b) {
+  Row *r = board_cw_find(b);
+  assert(r->off.to == r->col * step_of(r) && r->pos.to == (float)r->col);
+  return r->items.n ? r->items.items[r->col].id : "";
+}
+static void continue_watching(void) {
+  for (int whole = 0; whole < 2; whole++) { /* in place, and with every row of the page made again */
+    Board *b = &boards[0];
+    scope++;
+    cw = 2;
+    billboard = 0;
+    picks = 1;
+    topNav.active = 0;
+    now_watching(b, "a b c d e", 1);
+    assert(b->rows[0].isCw && !b->rows[0].hidden && b->rowIdx == 0 && !spotOn(b));
+    /* nothing pressed yet: the phone's newest title comes first and the page opens on it */
+    now_watching(b, "p a b c d e", whole);
+    assert(!strcmp(resting(b), "p"));
+    now_watching(b, "a b c d e", whole);
+    assert(key_home(K_RIGHT) && key_home(K_RIGHT) && !strcmp(resting(b), "c"));
+    b->expRow = 0;
+    b->expCol = 2;
+    /* played: it goes first and keeps the focus, its card neither popping nor shutting */
+    now_watching(b, "c a b d e", whole);
+    assert(!strcmp(resting(b), "c") && b->rows[0].col == 0 && b->rowIdx == 0);
+    assert(b->rows[0].popCol == 0 && b->expRow == 0 && b->expCol == 0);
+    /* another device plays two others */
+    now_watching(b, "e x c a b d", whole);
+    assert(!strcmp(resting(b), "c") && b->rows[0].col == 2);
+    /* gone: the one that followed it; the last one gone: the one before */
+    now_watching(b, "e x a b d", whole);
+    assert(!strcmp(resting(b), "a"));
+    now_watching(b, "d e x b", whole);
+    assert(!strcmp(resting(b), "b"));
+    now_watching(b, "d e x", whole);
+    assert(!strcmp(resting(b), "x"));
+    now_watching(b, "q r", whole);
+    assert(!strcmp(resting(b), "q")); /* none of them left */
+    /* the focus further down: the row at its start stays there, one moved along keeps its title */
+    assert(key_home(K_DOWN) && b->rowIdx > 0);
+    now_watching(b, "n q r", whole);
+    assert(!strcmp(resting(b), "n") && b->rowIdx > 0);
+    b->rows[0].col = 1;
+    tween_set(&b->rows[0].off, step_of(&b->rows[0]));
+    tween_set(&b->rows[0].pos, 1);
+    now_watching(b, "r n q", whole);
+    assert(!strcmp(resting(b), "q") && b->rows[0].col == 2);
+    for (int i = 0; i < b->n; ++i)
+      row_clear(&b->rows[i]);
+    b->n = 0;
+  }
+  cw = 0;
+  puts("Continue Watching holds the focus");
+}
 int main(void) {
   live_shelf();
+  live_tab();
+  continue_watching();
+  scope++;
+  billboard = 1;
   Board *b = &boards[0];
   refresh(b);
   assert(spotOn(b));
@@ -197,8 +335,14 @@ void itemlist_clear(ItemList *l) { free(l->items); *l = (ItemList){ 0 }; }
 void itemlist_free(ItemList *l) { itemlist_clear(l); free(l); }
 int lib_cw_items_k(ItemList *out, int kind) {
   *out = (ItemList){ 0 };
-  if (cw)
+  if (cw == 1)
     cards(out, 1, "cw");
+  else if (cw) {
+    int n = ((int)strlen(watching) + 1) / 2;
+    cards(out, n, "");
+    for (int i = 0; i < n; i++)
+      snprintf(out->items[i].id, sizeof out->items[i].id, "%c", watching[2 * i]);
+  }
   return out->n;
 }
 const char *T(const char *en) { return en; }
@@ -232,7 +376,27 @@ void app_go(Scr s, const void *p, int clear) {
   opened++;
 }
 void app_open_item(const Item *it) { assert(0); }
-void board_live_options(void) { assert(0); }
+void board_live_options(void) { choices++; }
+void sports_open(void) { sport++; }
+void live_find_open(void) { finding++; }
+int player_open(void) { return playing; }
+unsigned store_serial(void) { return saved; }
+int recent_channels(Item *out, int max) {
+  assert(max >= nrecent);
+  for (int i = 0; i < nrecent; i++) {
+    out[i] = (Item){ .type = "tv", .name = "Channel" };
+    strcpy(out[i].id, recent[i]);
+  }
+  return nrecent;
+}
+void recent_channel_add(const char *id, const char *name, const char *logo, const char *poster) {
+  const char *all[] = { id, name, logo, poster };
+  for (int i = 0; i < 4; i++)
+    snprintf(added[i], sizeof added[i], "%s", all[i]);
+}
+int livefind_find(const char *id) { return -1; }
+int livefind_item(int channel, Item *out) { return 0; }
+const Item *catgrid_channel(const char *id) { return NULL; }
 int app_anime_on(void) { return 0; }
 int anilist_request_count(void) { return 0; }
 void anime_meta_ask(const char *type, const char *id) { assert(0); }

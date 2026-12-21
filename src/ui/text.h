@@ -30,11 +30,12 @@ enum { TEXT_ATKINSON_SEMIBOLD = 1600 };
 
 typedef struct {
   GLuint tex; /* alpha texture of the whole line (0 while it is being made) */
-  int w, h; /* texture size in layout units (the line box: ascent + descent) */
+  int w, h; /* the line box in layout units (ascent + descent); the texture is `above` and `below` taller */
   float width; /* advance width of the text in layout units */
   int baseline; /* baseline offset from the top of the box */
   int ellipsis; /* 1 when the text was cut to fit */
   float u0, v0, u1, v1; /* where the line sits in its texture */
+  float above, below; /* what the letters draw outside the box, in layout units (Arabic tails, stacked accents) */
 } SbLine;
 
 int text_init(const char *assetDir, float surfaceScale);

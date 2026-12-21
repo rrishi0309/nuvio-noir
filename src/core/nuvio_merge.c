@@ -1064,6 +1064,11 @@ static void merge_watched(Cx *c) {
       mark(c, l);
     }
     w_set(c, l, isEp, sn, en, 1);
+    cJSON *state = state_of(l);
+    if (watched > js_num(state, NM_SEEN_AT, 0)) {
+      set_n(state, NM_SEEN_AT, watched);
+      mark(c, l);
+    }
   }
   cJSON_ArrayForEach(row, in->prevW) {
     if (!cJSON_IsString(row) || map_get(&remote, row->valuestring))

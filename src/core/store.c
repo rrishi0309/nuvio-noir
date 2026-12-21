@@ -435,6 +435,10 @@ typedef struct CW {
   struct CW *next;
 } CW;
 static CW *cwHead, *cwTail;
+/* the copies waiting to be written. The TV's flash can stop for seconds while a fast scroll keeps bringing pictures:
+   past this, a copy is not kept (it is fetched again another day) rather than the memory filled */
+#define CW_WAIT_MAX (32u * 1024 * 1024)
+static size_t cwWait; /* under cwMu */
 static pthread_mutex_t cwMu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cwCv = PTHREAD_COND_INITIALIZER;
 static int cwThread;
@@ -533,6 +537,7 @@ static void *cw_run(void *a) {
     cwHead = w->next;
     if (!cwHead)
       cwTail = NULL;
+    cwWait -= w->len;
     pthread_mutex_unlock(&cwMu);
     if (w->ix < 0) { /* cache_room_start: every cache file goes (here, so that no write runs beside it) */
       long total = prune_dir(0, 0);
@@ -566,10 +571,16 @@ static void cw_enqueue(CW *w) { /* under cwMu */
   else
     cwHead = w;
   cwTail = w;
+  cwWait += w->len;
   pthread_cond_signal(&cwCv);
 }
 static void cache_path(const char *key, char *out, size_t cap);
 void cache_write(const char *key, const unsigned char *data, size_t len) {
+  pthread_mutex_lock(&cwMu);
+  int full = cwWait && cwWait + len > CW_WAIT_MAX;
+  pthread_mutex_unlock(&cwMu);
+  if (full)
+    return;
   CW *w = calloc(1, sizeof *w);
   if (!w)
     return;

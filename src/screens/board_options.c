@@ -6,6 +6,7 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/keys.h"
+#include "core/livekept.h"
 #include "core/nuvio_home.h"
 #include "core/saved_collections.h"
 #include "core/store.h"
@@ -23,7 +24,7 @@
 #define ROW_H 82
 static struct {
   BoardChoice rows[OPTIONS_MAX];
-  int live, split, shortcuts, n, index, first;
+  int live, split, shortcuts, clear, n, index, first; /* clear: the row that forgets recent channels, or -1 */
   unsigned scope;
 } O;
 
@@ -35,11 +36,18 @@ static void collection_choice(char kind, const char *id, const char *title) {
 }
 static void load(void) {
   O.n = 0;
+  O.clear = -1;
   if (O.live) {
     O.n = sb_live_choices(O.rows, OPTIONS_MAX, &O.split);
     O.shortcuts = O.n;
     if (O.n)
       O.n += board_live_shortcuts(O.rows + O.n, OPTIONS_MAX - O.n);
+    Item last;
+    if (O.n && O.n < OPTIONS_MAX && recent_channels(&last, 1)) {
+      O.clear = O.n++;
+      O.rows[O.clear] = (BoardChoice){0};
+      snprintf(O.rows[O.clear].title, sizeof O.rows[0].title, "%s", T("Clear recent channels"));
+    }
   } else {
     const cJSON *saved;
     cJSON_ArrayForEach(saved, saved_collections()) {
@@ -144,6 +152,13 @@ static int key(int k) {
     int move = k == K_LEFT ? -1 : k == K_RIGHT;
     if (move && !(catalogue(O.index) && catalogue(O.index + move)))
       return 1;
+    if (O.index == O.clear) {
+      recent_channels_clear();
+      board_live_changed();
+      toast(T("Recent channels cleared"), 2500, NULL);
+      load();
+      return 1;
+    }
     if (O.live && O.index >= O.shortcuts) {
       app_overlay = NULL;
       board_live_open(O.rows[O.index].key);
@@ -220,7 +235,7 @@ static void draw(void) {
   for (int i = O.first; i < O.n && i < O.first + VISIBLE; i++) {
     BoardChoice *r = &O.rows[i];
     float cy = y + 105 + ROW_H * (i - O.first + .5f);
-    int on = i == O.index, reset = !O.live && i == O.n - 1;
+    int on = i == O.index, reset = O.live ? i == O.clear : i == O.n - 1;
     uint32_t fg = on ? NOIR_INK : WHITE_A(248), dim = on ? NOIR_INK_SUB : WHITE_A(178);
     noir_pill(x + 30, cy - 39, WIDTH - 60, 78, 18, on, r->selected && !reset);
     hit_add(x + 30, cy - 39, WIDTH - 60, 78, focus, click, i, K_OK);
@@ -249,7 +264,7 @@ static void draw(void) {
   noir_divider(x + 36, y + HEIGHT - 88, WIDTH - 72, 0.85f);
   float hy = y + HEIGHT - 50;
   int selected = O.rows[O.index].selected;
-  const char *action = O.live ? (O.index >= O.shortcuts ? T("Open") : T("Select")) : O.index == O.n - 1 ? T("Reset")
+  const char *action = O.index == O.clear ? T("Clear") : O.live ? (O.index >= O.shortcuts ? T("Open") : T("Select")) : O.index == O.n - 1 ? T("Reset")
                        : O.index < O.split ? (selected ? T("Unpin") : T("Pin"))
                                             : (selected ? T("Hide") : T("Show"));
   start += hint(start, hy, K_OK, action, rtl);

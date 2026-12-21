@@ -22,6 +22,8 @@ unsigned best_audio_passthrough(void) {
 int best_learned(const char *what) {
   return 0;
 }
+int audiolang_pending(const char *type, const char *id) { return 0; }
+unsigned audiolang_version(void) { return 1; }
 void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   strcpy(pri, "eng");
   fb[0] = 0;
@@ -32,6 +34,7 @@ int mkv_state(MkvSession *s) {
 int mkv_listed(MkvSession *s) {
   return 0;
 }
+void mkv_select_pair(MkvSession *s, int n, int second) {}
 int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
   return 0;
 }
@@ -45,8 +48,9 @@ int video_audio_tracks(VidTrack *out, int max) {
 }
 void video_audio_atmos_hint(int idx, int eac3, int evidence) {}
 void video_play(void) {}
-void video_select_audio(int i) {
+int video_select_audio(int i) {
   selected = i;
+  return 1;
 }
 
 static void episode(const char *id, const char *vid) {
