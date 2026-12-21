@@ -22,6 +22,20 @@ void video_seek(double at) {
 int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char *out, size_t cap) { return 0; }
 void video_buffer_ahead(int secs) { assert(0); }
 void video_load(const char *url) { assert(0); }
+/* GCC keeps the rejected-load branch of the player's seek recovery. A stall
+   must preserve the session and must never reach this teardown path. */
+VidState video_state(void) { return VID_PLAYING; }
+int video_error_code(void) { return 0; }
+void video_unload(void) { assert(0); }
+void p2p_player_closed(void) { assert(0); }
+void hls_conv_stop(void) { assert(0); }
+void mkv_close(MkvSession *s) { assert(0); }
+void best_skip(const char *url) { assert(0); }
+void best_unskip(const char *url) { assert(0); }
+void sb_streams_warm_clear(void) { assert(0); }
+void sb_forget_rejected_stream(const char *id, const char *vid, const char *url) { assert(0); }
+int form_touch(void) { return 0; }
+const char *T(const char *text) { return text; }
 int video_settling(void) { return settling; }
 int video_pause_intent(void) { return pauseIntent; }
 int video_live(void) { return live; }

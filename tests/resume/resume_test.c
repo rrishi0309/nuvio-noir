@@ -29,6 +29,17 @@ int store_set_node(const char *key, cJSON *node) {
   return 1;
 }
 void nv_push_soon(void) {}
+/* GCC can retain the Stremio fallback alongside this fixture's Nuvio profile. */
+int sp_current(void) { return 0; }
+int sp_local_only(void) { return 0; }
+void sp_scope(int id, char *out, size_t cap) {
+  if (cap)
+    out[0] = 0;
+}
+unsigned net_post_json(const char *url, const char *body, NetCb cb, void *ud) {
+  assert(0 && "The resume fixture must not post to the network");
+  return 0;
+}
 void app_cw_stale(void) {}
 Uint32 SDL_GetTicks(void) { return 1000; }
 double app_now(void) { return now; }

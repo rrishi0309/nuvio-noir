@@ -2,6 +2,24 @@
 #define SB_LIB_TEST 1
 #include "screens/lib.c"
 #include "resume.h"
+/* The sanitizer can retain the status chooser's screen callbacks even though this
+   fixture only opens the list. Supply their drawing and pointer dependencies. */
+uint32_t ACC, ACC2;
+void toast(const char *msg, int ms, const char *key) {}
+void hit_act(float x, float y, float w, float h, HitFn act, int a, int b) {}
+void hit_add(float x, float y, float w, float h, HitFn focus, HitFn act, int a, int b) {}
+void hit_shield(float x, float y, float w, float h) {}
+void gfx_rect(float x, float y, float w, float h, uint32_t color) {}
+void gfx_rrect_h(float x, float y, float w, float h, float r, uint32_t left, uint32_t right) {}
+void gfx_rrect_v(float x, float y, float w, float h, float r, uint32_t top, uint32_t bottom) {}
+void gfx_ring(float x, float y, float w, float h, float r, float thickness, uint32_t color) {}
+void gfx_shadow(float x, float y, float w, float h, float r, float blur, uint32_t color) {}
+void lglass_rim(float x, float y, float w, float h, float r, float a0, float a1, int topLeft) {}
+void icon_draw(const char *name, float x, float y, float size, uint32_t color) {}
+float text_draw(const char *s, float x, float y, int px, int weight, uint32_t color, float track, float maxw, int align) {
+  return 0;
+}
+
 void list_open(int tab) {
   L.tab = L.ri = tab;
   L.idx = 0;
