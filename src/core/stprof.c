@@ -9,7 +9,7 @@
 #include <string.h>
 #include <strings.h>
 
-static const char *const KEYS[] = { "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
+static const char *const KEYS[] = { "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "historyHidden", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
   "episodeOrders", "releaseGroups", "tvMix",
   "episodeGuide", "homeRows", "liveRows", "recentChannels", "tvReminders", "savedCollections", "sceneMarks",

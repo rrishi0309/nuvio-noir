@@ -41,6 +41,9 @@ static NmStatus saved_status(const cJSON *row) {
 
 int tonight_saved(const cJSON *row) {
   NmStatus status = saved_status(row);
+  const cJSON *state = js_obj(row, "state");
+  if (sb_place_done(js_num(state, "timeOffset", 0), js_num(state, "duration", 0), 0))
+    return 0; /* left in its credits: seen */
   return status != NM_UNSET && status != NM_COMPLETED && status != NM_DROPPED &&
          *js_str(row, "name", "") && !lib_movie_watched(row);
 }

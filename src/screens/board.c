@@ -136,6 +136,7 @@ typedef struct {
   unsigned rowScope;
   unsigned gen, libVer, animeLibVer, kindsSeen;
   int cwStale;
+  int pressed; /* a key was pressed on it: from then on its places are the viewer's, not the newest title's */
   int errOn; /* the focus is on the offline card's Try again */
   double retryAt; /* when Try again was last pressed (the card says so for a few seconds) */
   /* Discover's spotlight: this year's films and the trending series, alternating; it moves on every 4 s */
@@ -535,20 +536,67 @@ static Row *board_cw_find(Board *b) {
       return &b->rows[i];
   return NULL;
 }
+/* Continue Watching reorders itself: what was just played goes first, a finished episode becomes the next one, the
+   phone's places come in. The row rests on the title it was on, wherever that went; when it is gone, on the one that
+   followed it, else the one before. At its start with the focus elsewhere (or nothing pressed on the page yet) it
+   stays at its start, on whatever is newest. */
+typedef struct {
+  char (*ids)[64];
+  int n, col, hold;
+} CwPlace;
+static CwPlace cw_place(Board *b, int row) {
+  const Row *r = &b->rows[row];
+  CwPlace p = { .col = r->col, .hold = r->col > 0 || (b->pressed && row == b->rowIdx && focusOn(b)) };
+  if (!p.hold || !r->items.n || !(p.ids = malloc((size_t)r->items.n * sizeof *p.ids)))
+    return p;
+  p.n = r->items.n;
+  for (int i = 0; i < p.n; i++)
+    snprintf(p.ids[i], sizeof p.ids[i], "%s", r->items.items[i].id);
+  return p;
+}
+static int cw_col(CwPlace *p, const ItemList *now, int *same) {
+  int at = -1;
+  *same = 0;
+  for (int k = 0; k < p->n && at < 0; k++) {
+    int i = p->col + k < p->n ? p->col + k : p->n - 1 - k; /* on from the title, then back from it */
+    for (int j = 0; j < now->n && at < 0; j++)
+      if (!strcmp(now->items[j].id, p->ids[i])) {
+        at = j;
+        *same = i == p->col;
+      }
+  }
+  free(p->ids);
+  *p = (CwPlace){ 0 };
+  return at < 0 ? 0 : at;
+}
+/* the row stands on card col at once; the title that kept the focus neither pops nor shuts its open card */
+static void cw_rest(Board *b, Row *r, int from, int col, int same) {
+  int row = (int)(r - b->rows);
+  if (same) {
+    if (r->popCol == from)
+      r->popCol = col;
+    if (b->expRow == row && b->expCol == from)
+      b->expCol = col;
+  }
+  /* (a row the pointer is on need not stand on its card: it moves only as far as the title did) */
+  float at = same ? r->pos.to + col - from : (float)col, off = same ? r->off.to + (col - from) * step_of(r) : col * step_of(r);
+  r->col = col;
+  tween_set(&r->off, off > 0 ? off : 0);
+  tween_set(&r->pos, at > 0 ? at : 0);
+}
 static void board_cw_fill(Board *b, Row *r, int kind) {
   ItemList cw;
-  int noAnime = b->kind != 0 && kind != LIB_CW_ANIME && app_anime_on();
+  int noAnime = b->kind != 0 && kind != LIB_CW_ANIME && app_anime_on(), from = r->col, same;
   b->cwStale = 0; /* a lookup may schedule another pass */
   lib_cw_items_k(&cw, kind | (noAnime ? LIB_CW_NO_ANIME : 0));
-  int col = cw.n && r->items.n && !strcmp(cw.items[0].id, r->items.items[0].id) ? r->col : 0;
+  CwPlace was = cw_place(b, (int)(r - b->rows));
   row_clear(r);
   r->isCw = 1;
   r->items = cw;
   r->hidden = !cw.n;
   r->closing = 0;
-  r->col = col < cw.n ? col : cw.n ? cw.n - 1 : 0;
-  tween_set(&r->off, r->col * step_of(r));
-  tween_set(&r->pos, (float)r->col);
+  int col = cw_col(&was, &cw, &same);
+  cw_rest(b, r, from, col, same);
 }
 static void board_cw_refresh(Board *b) {
   Row *r = board_cw_find(b);
@@ -1446,13 +1494,15 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
   int n = b->rowScope == scope ? b->n : 0;
   if (!n) {
     keep = 0;
+    b->pressed = 0;
     if (!b->kind)
       b->featIdx = b->billBtn = 0;
   }
   b->rowScope = scope;
   static char titles[MAXROWS][96];
   int cols[MAXROWS], wasCw[MAXROWS], focused = b->rowIdx, hadRecs = 0, wheel = -1;
-  char first[64] = "";
+  CwPlace cwWas = { 0 };
+  int cwRow = -1;
   int browsing = !b->kind && app_splash_done && focused >= 0 && focused < n && !form_touch() && focusOn(b) &&
                  !b->rows[focused].hidden && !b->rows[focused].closing;
   /* A lazy catalogue otherwise starts hidden again. Keep its loaded pages
@@ -1482,8 +1532,10 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
     snprintf(titles[i], sizeof titles[i], "%s", r->title);
     cols[i] = r->col;
     wasCw[i] = r->isCw;
-    if (r->items.n && r->isCw)
-      snprintf(first, sizeof first, "%s", r->items.items[0].id);
+    if (r->isCw && cwRow < 0) {
+      cwWas = cw_place(b, i);
+      cwRow = i;
+    }
   }
   int openHero = !n || (!b->bill && (!app_splash_done || first_visible_row(b, 0, 1) < 0));
   build_catalog_rows(b, disc, keep, openHero);
@@ -1529,7 +1581,13 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
           r->hidden = 0;
         if (i == wheel)
           b->winRow = j;
-        if (!r->isCw || (r->items.n && !strcmp(first, r->items.items[0].id))) {
+        if (r->isCw && i == cwRow) {
+          int same, col = cw_col(&cwWas, &r->items, &same);
+          if (same && b->expRow == i)
+            b->expRow = j;
+          r->popCol = same ? cols[i] : r->popCol;
+          cw_rest(b, r, cols[i], col, same);
+        } else {
           r->col = cols[i];
           int count = r->ntiles ? r->ntiles : row_n(r);
           if (count && r->col >= count)
@@ -1542,6 +1600,7 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
     tween_set(&r->pos, (float)r->col);
   }
   itemlist_clear(&pages);
+  free(cwWas.ids);
   if (wheel >= 0 && b->winRow >= 0) {
     tween_set(&b->hostY, b->hostY.v + above - height_above(b, b->winRow));
     rows_window(b);
@@ -3054,6 +3113,7 @@ static void offline_draw(Board *b, float y) {
             ALIGN_CENTER);
 }
 static int board_key(Board *b, int k) {
+  b->pressed = 1;
   if (b->dtype == 5 && k == K_YELLOW) {
     board_live_options();
     return 1;

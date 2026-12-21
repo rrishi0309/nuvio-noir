@@ -16,10 +16,12 @@
 #include "screens/revpanel.h"
 #include "screens/sheet.h"
 #include "core/app.h"
+#include "core/best.h"
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/trailer.h"
+#include "core/upnext.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
 #include "ui/img.h"
@@ -37,14 +39,14 @@
 #define MENU_ACTIONS 12
 #define COLLECTION_PAGE 6
 enum {
-  A_STREAMS, A_PLAY, A_RESTART, A_DETAILS, A_WATCHED, A_TRAILER, A_SIMILAR, A_REVIEWS, A_LIB, A_REMOVE_CW, A_LIST_STATUS,
+  A_STREAMS, A_PLAY, A_RESTART, A_DETAILS, A_WATCHED, A_TRAILER, A_SIMILAR, A_REVIEWS, A_LIB, A_REMOVE_CW, A_REMOVE_HISTORY, A_LIST_STATUS,
   A_COLLECTIONS, A_COLLECTION_NEW, A_COLLECTION_PREV, A_COLLECTION_NEXT, A_COLLECTION_ENTRY
 };
 static Screen menu;
 static struct {
   int open, closing, idx, n;
   int acts[MENU_ACTIONS], collectionPage, editing;
-  char labels[MENU_ACTIONS][96], collectionName[96];
+  char labels[MENU_ACTIONS][PLAY_LABEL_CAP], collectionName[96];
   const char *icons[MENU_ACTIONS];
   Osk keyboard;
   Item it;
@@ -83,6 +85,67 @@ static void add(int a, const char *icon, const char *label) {
   M.icons[M.n] = icon;
   snprintf(M.labels[M.n], sizeof M.labels[M.n], "%s", label);
   M.n++;
+}
+/* the video Play would start from here; 0 when only the title page can tell (a series with no place kept) */
+static int play_video(const Item *it, char *vid, size_t cap) {
+  double at, dur;
+  const char *v = it->videoId[0] && strcmp(it->videoId, it->id) ? it->videoId : NULL;
+  vid[0] = 0;
+  if (!v || !it->cw) { /* a card that is not from Continue Watching: the place kept, wherever the card came from */
+    const char *saved = js_str(js_obj(lib_get(it->id), "state"), "video_id", "");
+    if (*saved && lib_resume_at(it->id, saved, &at, &dur))
+      v = saved;
+  }
+  if (!v && !strcmp(it->type, "movie"))
+    v = it->id;
+  if (v)
+    snprintf(vid, cap, "%s", v);
+  return vid[0] != 0;
+}
+/* the episode of it, for the words: Up next brings its own numbers, a kept place has Nuvio's or its id's */
+static void play_episode(const Item *it, const char *vid, int *se, int *ep) {
+  double at, dur;
+  *se = *ep = -1;
+  if (!strcmp(it->type, "movie"))
+    return;
+  if (it->up && it->upEp > 0 && !strcmp(vid, it->videoId)) {
+    *se = it->upSe;
+    *ep = it->upEp;
+  } else if (!lib_resume_at(it->id, vid, &at, &dur) || !lib_saved_episode(it->id, se, ep))
+    sb_vid_episode(it->id, vid, se, ep);
+  int s, e;
+  if (*se == 1 && sb_vid_episode(it->id, vid, &s, &e) && s < 0 && e == *ep)
+    *se = -1; /* a show numbered without seasons */
+}
+void cwmenu_play_label(const Item *it, char *out, size_t cap) {
+  char vid[80];
+  int se, ep;
+  if (!play_video(it, vid, sizeof vid)) {
+    snprintf(out, cap, "%s", T("Play"));
+    return;
+  }
+  play_episode(it, vid, &se, &ep);
+  lib_play_label(it->id, vid, se, ep, out, cap);
+}
+void cwmenu_play(const Item *it) {
+  char vid[80];
+  double at, dur;
+  DetailParams p = { .it = *it };
+  if (!play_video(it, vid, sizeof vid)) {
+    p.play = 1;
+    app_go(SCR_DETAIL, &p, 0);
+    return;
+  }
+  Stream st;
+  if (lib_resume_at(it->id, vid, &at, &dur) && at > 60000 && sb_resume_stream(it->id, vid, &st))
+    app_play_auto(&st, it->type, it->id, vid, 0);
+  else if (best_on())
+    player_choose_best(it->type, it->id, vid);
+  else {
+    snprintf(p.it.videoId, sizeof p.it.videoId, "%s", vid);
+    p.openStreams = p.reopenStreams = 1;
+    app_go(SCR_DETAIL, &p, 0);
+  }
 }
 static void on_meta_toggle(cJSON *m, void *ud) {
   (void)ud;
@@ -454,7 +517,7 @@ static void act(int a) {
     if (!strcmp(it.type, "tv"))
       player_choose_best("tv", it.id, it.id);
     else
-      app_open_item(&it);
+      cwmenu_play(&it);
     break;
   case A_RESTART:
     menu_close();
@@ -465,6 +528,12 @@ static void act(int a) {
     if (lib_cw_remove(it.id)) {
       app_refresh_boards();
     }
+    break;
+  case A_REMOVE_HISTORY:
+    fx_start(4, "minus", T("Removed from history"));
+    menu_close();
+    if (lib_history_remove(it.id))
+      app_refresh_boards();
     break;
   case A_DETAILS: {
     menu_close();
@@ -687,7 +756,9 @@ static void draw_menu(void) {
   gfx_offset_pop();
   gfx_opacity_pop();
 }
+#ifndef SB_CWMENU_TEST
 static Screen menu = { NULL, NULL, key, tick, draw, NULL, NULL, NULL };
+#endif
 /* the same chip for an action taken elsewhere (the title page's Library button): added flies to the Library tab,
    removed comes down from it, from the focused element */
 void cwmenu_fx_lib(int added, const Item *it) {
@@ -718,32 +789,28 @@ void cwmenu_show(const Item *it) {
   int channel = !strcmp(it->type, "tv");
   snprintf(M.kind, sizeof M.kind, "%s", channel ? T("Live TV") : T(!strcmp(it->type, "series") ? "Series" : "Movie"));
   M.sub[0] = 0;
-  const char *c = strrchr(it->videoId, ':');
-  int se = -1, ep = 0;
-  if (it->up && it->upEp > 0) {
-    se = it->upSe;
-    ep = it->upEp;
-  } else if (c) {
-    const char *p = c - 1;
-    while (p > it->videoId && *p != ':')
-      p--;
-    if (*p == ':') {
-      se = atoi(p + 1);
-      ep = atoi(c + 1);
-    }
-  }
-  if (!channel && se >= 0) {
-    char s[8], e[8];
+  int se = -1, ep = -1;
+  char label[PLAY_LABEL_CAP];
+  if (!channel) {
+    if (it->videoId[0] && strcmp(it->videoId, it->id))
+      play_episode(it, it->videoId, &se, &ep);
+    char s[16], e[16];
     snprintf(s, sizeof s, "%d", se);
     snprintf(e, sizeof e, "%d", ep);
-    snprintf(M.sub, sizeof M.sub, "%s", T2("Season {s} · Episode {e}", "s", s, "e", e));
+    if (ep > 0 && se > 0)
+      snprintf(M.sub, sizeof M.sub, "%s", T2("Season {s} · Episode {e}", "s", s, "e", e));
+    else if (ep > 0)
+      snprintf(M.sub, sizeof M.sub, "%s", se ? T1("Episode {n}", "n", e) : T1("Special {n}", "n", e));
     if (it->epName[0]) {
       size_t l = strlen(M.sub);
-      snprintf(M.sub + l, sizeof M.sub - l, "  ·  %s", it->epName);
+      snprintf(M.sub + l, sizeof M.sub - l, "%s%s", l ? "  ·  " : "", it->epName);
     }
   }
-  if (!it->ep && !it->up)
-    add(A_PLAY, "play", T(it->cw && !channel ? "Resume" : "Play"));
+  if (channel)
+    snprintf(label, sizeof label, "%s", T("Play"));
+  else
+    cwmenu_play_label(it, label, sizeof label);
+  add(A_PLAY, "play", label);
   if (channel || it->ep || !strcmp(it->type, "movie") || (it->cw && !it->up && it->videoId[0]))
     add(A_STREAMS, "p_src", T("Choose source"));
   Uint32 tm0 = SDL_GetTicks();
@@ -770,6 +837,8 @@ void cwmenu_show(const Item *it) {
       (!strcmp(it->type, "movie") || !strcmp(it->type, "series") || !strcmp(it->type, "anime")))
     add(A_LIST_STATUS, "check", T("List status"));
   add(A_LIB, inL ? "minus" : "plus", T(inL ? "Remove from Library" : "Add to Library"));
+  if (SCR == SCR_LIB && !inL && lib_in_history(it->id))
+    add(A_REMOVE_HISTORY, "minus", T("Remove from history"));
   if (!it->ep && (!strcmp(it->type, "movie") || !strcmp(it->type, "series") || it->anime))
     add(A_COLLECTIONS, "similar", T("Collections"));
   if (getenv("SB_SLOWLOG"))

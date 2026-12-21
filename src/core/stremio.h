@@ -141,8 +141,28 @@ typedef struct {
   float pct, leftMin;
 } CwInfo;
 int lib_cw_info(const Item *it, CwInfo *out);
+/* Whether playing this very video carries on from the saved place, and where (ms; dur 0: length unknown). The one rule
+   behind the player, the title page's Play button, the card menu and Continue Watching. */
+int lib_resume_at(const char *id, const char *vid, double *at, double *dur);
+/* the episode the saved place is in; 0 when it is not known */
+int lib_saved_episode(const char *id, int *season, int *episode);
+/* "S2 E4", "E5" (season below 0), "Special 3" (season 0), "" without an episode */
+void sb_episode_words(int season, int episode, char *out, size_t cap);
+/* what Play does with one video, in words: "Resume S2 E4 · 23min left", "Play S2 E5", "Resume · 1h 12min left", "Play" */
+#define PLAY_LABEL_CAP 160
+void lib_play_label(const char *id, const char *vid, int season, int episode, char *out, size_t cap);
 int lib_item_watched(const Item *it); /* the badge: a film seen, a series seen to the end of one that has ended */
 int lib_item_caught_up(const Item *it); /* a series still going (or not known to have ended), every aired episode seen */
+/* How far the viewer got with library item l (it: the same title), without looking it up: nothing seen is 0. Place: one
+   to come back to, given in *place. Watched, caught up and begun (something seen, more to come) exclude each other. */
+enum { LIB_PLACE = 1, LIB_WATCHED = 2, LIB_CAUGHT_UP = 4, LIB_BEGUN = 8 };
+int lib_standing(const cJSON *l, const Item *it, CwInfo *place);
+double lib_seen_at(const cJSON *l); /* when it was last watched, here or on the phone (ms; 0: not known) */
+/* The history: titles played or marked watched that were never saved, less those the viewer took out of it. lib_history
+   gives the `max` seen last, in the library's own order (they belong to the store). */
+int lib_history(const cJSON **out, int max);
+int lib_in_history(const char *id);
+int lib_history_remove(const char *id); /* out of the history and Continue Watching, on this TV; its place stays */
 void sb_meta_warm(const char *type, const char *id); /* the title's metadata into memory, nothing called back */
 unsigned sb_meta_version(void); /* bumps when a title's metadata comes into (or leaves) memory */
 int sb_series_ended(const cJSON *meta); /* 1 ended, 0 still going, -1 can't tell */

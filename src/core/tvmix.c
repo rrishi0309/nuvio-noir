@@ -80,8 +80,8 @@ static int playable(const cJSON *video, const char *title_id, time_t now) {
 
 static const char *finished_video(const cJSON *item) {
   const cJSON *state = js_obj(item, "state");
-  double duration = js_num(state, "duration", 0);
-  return duration > 0 && js_num(state, "timeOffset", 0) > duration * 0.96 ? js_str(state, "video_id", "") : "";
+  return sb_place_done(js_num(state, "timeOffset", 0), js_num(state, "duration", 0), 0) ? js_str(state, "video_id", "")
+                                                                                        : "";
 }
 
 int tvmix_still_eligible(const TvMixTitle *title, const cJSON *item, const cJSON *videos, const char *id, time_t now) {

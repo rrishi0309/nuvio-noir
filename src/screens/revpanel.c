@@ -5,6 +5,7 @@
    the comments (Up / Down through them, OK opens a long one whole or shows a spoiler). */
 #include "screens/revpanel.h"
 #include "screens/detail.h"
+#include "screens/cwmenu.h"
 #include "screens/sheet.h"
 #include "core/app.h"
 #include "core/keys.h"
@@ -103,7 +104,7 @@ static struct {
   int ns, seasonList[MAXSW - 1];
   QT swX; /* the seasons the switch steps through, its scroll */ /* the comments' places as they slide, the chips' focus
                                                                     as it fades */
-  char optLbl[MAXOPT][64];
+  char optLbl[MAXOPT][PLAY_LABEL_CAP];
   const char *optIcon[MAXOPT];
   float optW[MAXOPT];
   float ttlW;
@@ -217,13 +218,10 @@ static int ep_watched(void) {
 }
 static void opt_label(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {
-  case O_PLAY: {
-    cJSON *lb = lib_get(R.it.id);
-    int rs = R.it.cw || js_num(js_obj(lb, "state"), "timeOffset", 0) > 60000;
+  case O_PLAY:
     *icon = "play";
-    snprintf(out, cap, "%s", T(rs ? "Resume" : "Play"));
+    cwmenu_play_label(&R.it, out, cap);
     break;
-  }
   case O_STREAMS:
     *icon = "play";
     snprintf(out, cap, "%s", T("Streams"));
@@ -304,7 +302,7 @@ static void act(int kind) {
   switch (kind) {
   case O_PLAY:
     close_panel();
-    app_open_item(&it);
+    cwmenu_play(&it);
     break;
   case O_STREAMS:
     close_panel();

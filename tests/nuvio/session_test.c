@@ -292,6 +292,7 @@ static void profile_credentials(void) {
   store_set("releaseGroups", "+studio");
   store_set_node("tvMix", cJSON_Parse("[{}]"));
   store_set_node("episodeOrders", cJSON_Parse("{\"tt1\":\"air\"}"));
+  store_set_node("historyHidden", cJSON_Parse("{\"tt1\":1}"));
   store_set("episodeGuide", "fixture");
   store_set("sceneMarks", "my scenes");
   store_set("homeRows", "my home");
@@ -305,7 +306,7 @@ static void profile_credentials(void) {
   nv_profile_select(2);
   assert(!store_node("seriesTrackPrefs") && !store_node("rememberSeriesTracks"));
   assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
-  assert(!store_node("savedCollections") && !store_node("remoteGreen"));
+  assert(!store_node("savedCollections") && !store_node("remoteGreen") && !store_node("historyHidden"));
   assert(!store_node("episodeGuide") && !store_node("sceneMarks") && !store_node("homeRows") && !store_node("liveRows"));
   assert(!store_node("recentChannels") && !store_node("tvReminders"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvTmdbValidated", NULL));
@@ -326,7 +327,7 @@ static void profile_credentials(void) {
   assert(!nv_has_tmdb_key() && !imported);
   nv_profile_select(1);
   assert(!strcmp(store_get("nvTmdbValidated", ""), "profile-one") && !imported);
-  assert(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1);
+  assert(cJSON_GetArraySize(store_node("seriesTrackPrefs")) == 1 && store_node("historyHidden"));
   assert(!strcmp(store_get("rememberSeriesTracks", ""), "false"));
   assert(cJSON_IsObject(store_node("episodeOrders")) && cJSON_IsArray(store_node("tvMix")));
   assert(!strcmp(store_get("releaseGroups", ""), "+studio"));

@@ -21,6 +21,14 @@ static inline int sb_episode_coordinates(const cJSON *season, const cJSON *episo
          episode->valueint == episode->valuedouble && season->valueint >= 0 && episode->valueint >= 0;
 }
 
+/* A saved place (ms) that is over, not one to come back to: past 96 percent, within the last 30 seconds, or past 95
+   once the video is marked watched (the player marks there and goes on saving the place until it is closed). One rule
+   for the player, the title page, the card menu, Continue Watching and Up next. No length known: never over. */
+int sb_place_done(double at, double dur, int watched);
+/* The episode a video id names: "tt1:2:4" is season 2 episode 4; "kitsu:7442:5" has no season (-1), episode 5. The
+   title's own id is taken off first. 0, and both left at -1, when it names none. */
+int sb_vid_episode(const char *id, const char *vid, int *season, int *episode);
+
 /* the videos in (season, episode) order, those without both first, stable; at most max and 1024 of them */
 int sb_ordered_videos(const cJSON *videos, const cJSON **out, int max);
 /* flags[i] (zeroed here) for videos[i]: watched per the library item's bitfield, "nvEps" and "watchedEpisodes" */

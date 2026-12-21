@@ -42,13 +42,15 @@
 #include "core/hit.h"
 #include "core/reltime.h"
 #include "core/tvguide.h"
+#include "core/upnext.h"
 
 #define EP_W 617.0f /* episode card 589 + gap */
 #define MAXBTN 11
-#define MAXSEASON 64
+#define MAXSEASON 128 /* a talk show can have over seventy */
 #define MAXPPL 9
 #define PP_STEP 154.0f /* a face's column 140 + 14 */
 #define BD 76.0f /* a round button */
+#define EPS_TOP 412.0f /* the lowest the seasons may start for a focused episode's text to end on the screen */
 #define BG 16.0f /* between them */
 #define TITLE_INSET 84.0f
 #define TITLE_WIDTH (SB_W - 2 * TITLE_INSET)
@@ -96,9 +98,15 @@ static struct {
   int nseasons, seasonIdx, epIdx;
   const cJSON **eps;
   int neps;
-  int *watched;
+  int *watched; /* by place in the details' list, as the guide reads it */
+  const cJSON **seen; /* the watched ones of it, sorted by address: asked for every episode of a long show */
+  int nseen;
   char resVid[80];
   float resPct;
+  char savedVid[80]; /* the library's place when the page last looked: it moves when something was played */
+  double savedAt;
+  int playWait; /* OK on Play before the episodes were known: it plays as they come */
+  double playWaitAt;
   double sT;
   int sPending;
   QT seasonsX;
@@ -184,10 +192,20 @@ static const char *mname(void) {
 }
 
 /* ---- watched ---- */
+static int cmp_seen(const void *a, const void *b) {
+  uintptr_t x = (uintptr_t)*(const cJSON *const *)a, y = (uintptr_t)*(const cJSON *const *)b;
+  return x < y ? -1 : x > y;
+}
+static void free_watched(void) {
+  free(D.watched);
+  free(D.seen);
+  D.watched = NULL;
+  D.seen = NULL;
+  D.nseen = 0;
+}
 static void load_watched(void) {
   D.ver++;
-  free(D.watched);
-  D.watched = NULL;
+  free_watched();
   D.resVid[0] = 0;
   D.resPct = 0;
   if (!is_series())
@@ -198,30 +216,26 @@ static void load_watched(void) {
   int n = videos ? cJSON_GetArraySize(videos) : 0;
   if (lib && n) {
     D.watched = calloc(n, sizeof(int));
-    if (D.watched)
+    D.seen = malloc(n * sizeof *D.seen);
+    if (D.watched && D.seen) {
       lib_ep_watched_map(lib, videos, D.watched);
-  }
-  if (st) {
-    const char *v = js_str(st, "video_id", "");
-    double d = js_num(st, "duration", 0);
-    if (*v && d > 0) {
-      snprintf(D.resVid, sizeof D.resVid, "%s", v);
-      D.resPct = (float)(js_num(st, "timeOffset", 0) / d);
+      const cJSON *v;
+      int i = 0;
+      cJSON_ArrayForEach(v, videos)
+        if (D.watched[i++])
+          D.seen[D.nseen++] = v;
+      qsort(D.seen, (size_t)D.nseen, sizeof *D.seen, cmp_seen);
     }
+  }
+  const char *v = js_str(st, "video_id", "");
+  double at, dur;
+  if (*v && lib_resume_at(ID(), v, &at, &dur) && dur > 0) {
+    snprintf(D.resVid, sizeof D.resVid, "%s", v);
+    D.resPct = (float)(at / dur);
   }
 }
 static int ep_watched(const cJSON *v) {
-  if (!D.watched)
-    return 0;
-  const cJSON *videos = js_arr(D.meta, "videos");
-  int i = 0;
-  const cJSON *x;
-  cJSON_ArrayForEach(x, videos) {
-    if (x == v)
-      return D.watched[i];
-    i++;
-  }
-  return 0;
+  return D.nseen && bsearch(&v, D.seen, (size_t)D.nseen, sizeof *D.seen, cmp_seen) != NULL;
 }
 static int watched_now(void) {
   cJSON *it = lib_get(ID());
@@ -229,15 +243,34 @@ static int watched_now(void) {
     return 0;
   return is_series() ? lib_series_marked_all(it, js_arr(D.meta, "videos")) : lib_movie_watched(it);
 }
-static const char *first_unwatched(void) {
+/* The episode to carry on with: the first not seen after the one just finished, or after the furthest one seen, so a
+   show joined in its third season does not go back to its first. Nothing left after it: the first not seen, else the
+   first. Specials neither lead anywhere nor are offered. */
+static const char *next_unwatched(void) {
+  const cJSON *st = js_obj(lib_get(ID()), "state");
+  const char *cur = js_str(st, "video_id", ""), *first = NULL, *after = NULL;
+  int done = sb_place_done(js_num(st, "timeOffset", 0), js_num(st, "duration", 0), 0), fixed = 0;
   for (int s = 0; s < D.nseasons; s++) {
     if (D.seasons[s].n == 0)
       continue;
-    for (int e = 0; e < D.seasons[s].neps; e++)
-      if (!ep_watched(D.seasons[s].eps[e]) && *js_str(D.seasons[s].eps[e], "id", ""))
-        return js_str(D.seasons[s].eps[e], "id", NULL);
+    for (int e = 0; e < D.seasons[s].neps; e++) {
+      const cJSON *v = D.seasons[s].eps[e];
+      const char *id = js_str(v, "id", "");
+      int here = *cur && !strcmp(id, cur), seen = ep_watched(v) || (here && done);
+      if (seen && !fixed) {
+        after = NULL; /* the furthest so far: what follows it is looked for again */
+        fixed = here;
+      } else if (!seen && *id) {
+        if (!first)
+          first = id;
+        if (!after)
+          after = id;
+      }
+    }
   }
-  return D.nseasons && D.seasons[0].neps ? js_str(D.seasons[0].eps[0], "id", NULL) : NULL;
+  return after   ? after
+         : first ? first
+                 : D.nseasons && D.seasons[0].neps ? js_str(D.seasons[0].eps[0], "id", NULL) : NULL;
 }
 
 /* ---- seasons / episodes ---- */
@@ -323,6 +356,15 @@ static void build_ordered(EpisodeOrder order) {
   D.seasonIdx = 0;
   build_eps();
 }
+/* the episode with this video id, or with these numbers (vid NULL), in the page's list; NULL: not there */
+static const cJSON *episode_at(const char *vid, int season, int episode) {
+  const cJSON *v;
+  cJSON_ArrayForEach(v, js_arr(D.meta, "videos"))
+    if (vid ? !strcmp(js_str(v, "id", ""), vid)
+            : js_num(v, "season", -1) == season && js_num(v, "episode", js_num(v, "number", -1)) == episode)
+      return v;
+  return NULL;
+}
 static int select_episode(const char *vid, int season, int episode, int focus) {
   /* The calendar and the title page can receive different providers' video IDs. */
   for (int s = 0; s < D.nseasons; s++) {
@@ -345,6 +387,47 @@ static int select_episode(const char *vid, int season, int episode, int focus) {
     }
   }
   return 0;
+}
+/* where the library's place stands now: detail_refresh_watched compares it to tell that something was played */
+static void saved_note(void) {
+  const cJSON *st = js_obj(lib_get(ID()), "state");
+  snprintf(D.savedVid, sizeof D.savedVid, "%s", js_str(st, "video_id", ""));
+  D.savedAt = js_num(st, "timeOffset", 0);
+}
+/* the episode with the library's place in it when that carries on, else the next one to watch */
+static void resting_video(char *out, size_t cap) {
+  const char *v = js_str(js_obj(lib_get(ID()), "state"), "video_id", "");
+  double at, dur;
+  int s, e;
+  out[0] = 0;
+  if (*v && lib_resume_at(ID(), v, &at, &dur)) {
+    if (episode_at(v, -1, -1))
+      snprintf(out, cap, "%s", v);
+    else if (lib_saved_episode(ID(), &s, &e) && s >= 0) { /* saved under another addon's id: the same episode here */
+      const cJSON *ep = episode_at(NULL, s, e);
+      snprintf(out, cap, "%s", js_str(ep, "id", ""));
+    }
+  }
+  if (!out[0]) {
+    v = next_unwatched();
+    snprintf(out, cap, "%s", v ? v : "");
+  }
+}
+/* the episode the page opens on: the one asked for, else where the viewer is */
+static void opening_video(char *out, size_t cap) {
+  const char *v = D.p.it.videoId;
+  int s, e;
+  out[0] = 0;
+  if (*v && strcmp(v, ID())) {
+    if (episode_at(v, -1, -1))
+      snprintf(out, cap, "%s", v);
+    else if (D.p.it.up && D.p.it.upEp > 0)
+      snprintf(out, cap, "%s", js_str(episode_at(NULL, D.p.it.upSe, D.p.it.upEp), "id", ""));
+    else if (sb_vid_episode(ID(), v, &s, &e) && s >= 0)
+      snprintf(out, cap, "%s", js_str(episode_at(NULL, s, e), "id", ""));
+  }
+  if (!out[0])
+    resting_video(out, cap);
 }
 static int unreleased(const cJSON *v) {
   return sb_video_unreleased(v);
@@ -446,23 +529,56 @@ void detail_trailer(const char *type, const char *id, const char *name) {
 static void play_best_vid(const char *vid) {
   player_choose_best(D.p.it.type, ID(), vid);
 }
-/* Play: a film, or the episode in view (else where you left off / the first unwatched); a title being resumed keeps
-   the exact stream it was playing */
-/* what Play plays: the film, or the episode in view, the one being watched, the first not yet seen; 0 none */
+/* what Play plays: the film, or the episode in view; before the episodes are here the one the page was opened for, or
+   the one being watched; 0 when none is known yet */
 static int play_target(char *vid, size_t cap) {
   snprintf(vid, cap, "%s", film_vid());
-  if (!is_series())
-    return 1;
-  const cJSON *st = js_obj(lib_get(ID()), "state");
+  if (!is_series()) /* (an addon's own kind may turn out to have episodes: known with its details) */
+    return D.meta || !strcmp(D.p.it.type, "movie") || !strcmp(D.p.it.type, "tv");
   const char *v = D.eps && D.epIdx < D.neps ? js_str(D.eps[D.epIdx], "id", NULL) : NULL;
+  double at, dur;
+  if ((!v || !*v) && D.p.it.videoId[0] && strcmp(D.p.it.videoId, ID()))
+    v = D.p.it.videoId;
+  if (!v || !*v) {
+    v = js_str(js_obj(lib_get(ID()), "state"), "video_id", "");
+    if (!*v || !lib_resume_at(ID(), v, &at, &dur))
+      v = next_unwatched();
+  }
   if (!v || !*v)
-    v = js_str(st, "video_id", NULL);
-  if (!v || !*v)
-    v = first_unwatched();
-  if (!v)
     return 0;
   snprintf(vid, cap, "%s", v);
   return 1;
+}
+/* What Play does now: the one answer behind the button's words, OK on it and "Watch from the beginning", so they
+   cannot disagree. */
+typedef struct {
+  char vid[80];
+  int ok, resume, soon, season, episode; /* soon: an episode still to air */
+  double at;
+} PlayPlan;
+static PlayPlan play_plan(void) {
+  PlayPlan p = { .season = -1, .episode = -1 };
+  double dur;
+  if (!(p.ok = play_target(p.vid, sizeof p.vid)) || !strcmp(D.p.it.type, "tv"))
+    return p;
+  p.resume = lib_resume_at(ID(), p.vid, &p.at, &dur);
+  if (!is_series())
+    return p;
+  const cJSON *v = D.eps && D.epIdx < D.neps ? D.eps[D.epIdx] : NULL;
+  int s, e;
+  if (v && !strcmp(js_str(v, "id", ""), p.vid)) { /* its own numbers, whichever order the page shows */
+    p.season = episode_number(js_num(v, "season", -1), -1);
+    p.episode = episode_number(js_num(v, "episode", js_num(v, "number", -1)), -1);
+    p.soon = !p.resume && unreleased(v);
+    /* a show numbered without seasons (an anime's own id): "E5", as on its card */
+    if (p.season == 1 && !D.orderVideos && sb_vid_episode(ID(), p.vid, &s, &e) && s < 0 && e == p.episode)
+      p.season = -1;
+  } else if (D.p.it.up && D.p.it.upEp > 0 && !strcmp(p.vid, D.p.it.videoId)) {
+    p.season = D.p.it.upSe;
+    p.episode = D.p.it.upEp;
+  } else if (!(p.resume && lib_saved_episode(ID(), &p.season, &p.episode)))
+    sb_vid_episode(ID(), p.vid, &p.season, &p.episode);
+  return p;
 }
 static struct {
   char vid[80], badges[220];
@@ -518,23 +634,27 @@ static float hold_w(void) {
   }
   return w;
 }
-static void play_best(void) {
-  if (!strcmp(D.p.it.type, "tv")) {
-    play_best_vid(ID());
-    return;
-  }
-  char vid[80];
-  cJSON *lb = lib_get(ID());
-  const cJSON *st = js_obj(lb, "state");
-  if (!play_target(vid, sizeof vid))
-    return;
+/* a title being resumed keeps the exact stream it was playing */
+static void play_best(const PlayPlan *p) {
   Stream r;
-  if (st && js_num(st, "timeOffset", 0) > 60000 && (!is_series() || !strcmp(js_str(st, "video_id", ""), vid)) &&
-      sb_resume_stream(ID(), vid, &r)) {
-    app_play_auto(&r, D.p.it.type, ID(), vid, 0);
-    return;
-  }
-  play_best_vid(vid);
+  if (p->resume && p->at > 60000 && sb_resume_stream(ID(), p->vid, &r))
+    app_play_auto(&r, D.p.it.type, ID(), p->vid, 0);
+  else
+    play_best_vid(p->vid);
+}
+static void not_aired(const char *vid);
+/* OK on Play */
+static void play_press(void) {
+  PlayPlan p = play_plan();
+  if (!p.ok) { /* episodes still on their way: it plays as they come (see tick) */
+    D.playWait = 1;
+    D.playWaitAt = app_now();
+  } else if (p.soon)
+    not_aired(p.vid);
+  else if (best_on())
+    play_best(&p);
+  else
+    detail_open_streams(p.vid);
 }
 
 /* ---- buttons: Play (best stream on), Trailer, Similar, Library, Reviews, the watched eye ---- */
@@ -545,10 +665,17 @@ static void show_episode_orders(void);
 static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {
   case B_PLAY: {
-    cJSON *lb = lib_get(ID());
-    int rs = strcmp(D.p.it.type, "tv") && js_num(js_obj(lb, "state"), "timeOffset", 0) > 60000;
+    PlayPlan p = play_plan();
     *icon = "play";
-    snprintf(out, cap, "%s", T(rs ? "Resume" : "Play"));
+    if (!p.ok || !strcmp(D.p.it.type, "tv"))
+      snprintf(out, cap, "%s", T("Play"));
+    else if (p.soon) {
+      char e[64], d[64];
+      sb_episode_words(p.season, p.episode, e, sizeof e);
+      rel_date(D.eps[D.epIdx], d, sizeof d);
+      snprintf(out, cap, "%s%s%s", e, *e ? " · " : "", *d ? T1("Upcoming · {d}", "d", d) : T("Upcoming"));
+    } else
+      lib_play_label(ID(), p.vid, p.season, p.episode, out, cap);
     break;
   }
   case B_GUIDE:
@@ -619,15 +746,15 @@ static const char *imdb_of(char *buf, size_t cap) {
 /* "Watch from the beginning" (#28): what Play would resume, when there is a place to resume from and the stream it was
    playing is remembered (it plays that one from 0; without it the choice of stream would resume again) */
 static int restart_target(char *vid, size_t cap, Stream *st) {
-  const cJSON *ls = js_obj(lib_get(ID()), "state");
-  if (!ls || js_num(ls, "timeOffset", 0) <= 60000 || !play_target(vid, cap))
+  PlayPlan p = play_plan();
+  if (!p.ok || !p.resume || p.at <= 60000)
     return 0;
-  if (is_series() && strcmp(js_str(ls, "video_id", ""), vid))
-    return 0;
+  snprintf(vid, cap, "%s", p.vid);
   return sb_resume_stream(ID(), vid, st);
 }
 static unsigned rsLib = ~0u;
 static int rsEp = -1;
+static const cJSON **rsEps;
 static float rsW;
 static unsigned rsGen = ~0u; /* what the buttons were last worked out for: library, episode, width, language */
 static void make_btns(void) {
@@ -636,6 +763,7 @@ static void make_btns(void) {
   Stream rst;
   rsLib = lib_version();
   rsEp = D.epIdx;
+  rsEps = D.eps;
   rsW = SB_W;
   rsGen = i18n_gen();
   kinds[n++] = B_PLAY; /* always: the best stream on, it plays it (held: all of them); off, it opens the list */
@@ -761,15 +889,9 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
   return 1;
 }
 static void btn_act(int kind) {
-  if (kind == B_PLAY) {
-    if (best_on())
-      play_best();
-    else {
-      char vid[80];
-      if (play_target(vid, sizeof vid))
-        detail_open_streams(vid);
-    }
-  } else if (kind == B_GUIDE) {
+  if (kind == B_PLAY)
+    play_press();
+  else if (kind == B_GUIDE) {
     if (D.eps && D.epIdx < D.neps) {
       revpanel_page_close();
       load_watched();
@@ -819,12 +941,6 @@ static void btn_act(int kind) {
     info_show(mname(), desc_text(), T("Close"));
 }
 void detail_paint_lib(void) {}
-void detail_refresh_watched(void) {
-  if (!D.meta)
-    return;
-  load_watched();
-}
-
 /* ---- the people: a strip of faces (directors, writers, then the cast in billing order); the names show at once,
    the faces and IMDb ids arrive one by one ---- */
 static void ppl_add(const char *n) {
@@ -1071,7 +1187,9 @@ static struct {
   int ok;
   unsigned ver, lv, lg, frame;
   long mn, mnNow;
-  char btnLbl[NB_KIND][64];
+  char btnLbl[NB_KIND][PLAY_LABEL_CAP];
+  int playEp; /* the episode Play's words are for */
+  const cJSON **playEps;
   const char *btnIcon[NB_KIND];
   float btnW[NB_KIND];
   int wNow; /* the buttons by kind */
@@ -1087,23 +1205,32 @@ static struct {
   int nep;
   const cJSON **eps; /* the season's episodes, made as they show */
 } DC;
+static void dc_btn(int k) {
+  btn_label_now(k, DC.btnLbl[k], sizeof DC.btnLbl[k], &DC.btnIcon[k]);
+  DC.btnW[k] = text_width(DC.btnLbl[k], 26, 600, 0);
+  if (k == B_PLAY) {
+    DC.playEp = D.epIdx;
+    DC.playEps = D.eps;
+  }
+}
 static void dc_check(void) {
   unsigned f = app_frame();
   if (f != DC.frame || !DC.ok) {
     DC.frame = f;
     DC.mnNow = (long)(time(NULL) / 60);
   }
-  if (DC.ok && DC.ver == D.ver && DC.lv == lib_version() && DC.lg == i18n_gen() && DC.mn == DC.mnNow)
+  if (DC.ok && DC.ver == D.ver && DC.lv == lib_version() && DC.lg == i18n_gen() && DC.mn == DC.mnNow) {
+    if (DC.playEp != D.epIdx || DC.playEps != D.eps) /* another episode in view: only Play's words change */
+      dc_btn(B_PLAY);
     return;
+  }
   DC.ok = 1;
   DC.ver = D.ver;
   DC.lv = lib_version();
   DC.lg = i18n_gen();
   DC.mn = DC.mnNow;
-  for (int k = 0; k < NB_KIND; k++) {
-    btn_label_now(k, DC.btnLbl[k], sizeof DC.btnLbl[k], &DC.btnIcon[k]);
-    DC.btnW[k] = text_width(DC.btnLbl[k], 26, 600, 0);
-  }
+  for (int k = 0; k < NB_KIND; k++)
+    dc_btn(k);
   DC.wNow = watched_now();
   {
     Item *it = malloc(sizeof *it);
@@ -1217,6 +1344,11 @@ static void dc_check(void) {
   } else if (DC.epOk)
     memset(DC.epOk, 0, (size_t)DC.nep);
 }
+/* a button's words, never so wide that the row leaves the page */
+static float btn_words(int kind) {
+  float room = TITLE_WIDTH - D.nbtn * (BD + BG) + BG - 26;
+  return fminf(DC.btnW[kind], room > 200 ? room : 200);
+}
 static float desc_h(void) {
   dc_check();
   return DC.descH;
@@ -1313,6 +1445,15 @@ static float more_h(void) {
  * over */
 static float more_after(void) {
   return D.nppl ? 8 : 16;
+}
+/* On the episodes, a tall head (a name on two lines, the formats, the awards) would push the end of the focused one's
+   text off the screen: the seasons and episodes rise over the rows under the facts line, which make way. y: where
+   those rows start, then their heights; the rise, and how much of each row still shows */
+static float eps_rise(float y, float formats, float facts, float *formatsA, float *factsA) {
+  float over = y + formats + facts + more_after() + 34 - EPS_TOP;
+  *formatsA = over > facts ? D.btnsA.v : 1;
+  *factsA = over > 0 ? D.btnsA.v : 1;
+  return clampf(over, 0, formats + facts) * (1 - D.btnsA.v);
 }
 
 /* ---- the page ---- */
@@ -1417,7 +1558,7 @@ static void order_apply(EpisodeOrder order, const char *choice, int initial) {
   const cJSON *selected = NULL;
   if (!initial && D.eps && D.epIdx < D.neps && !D.sPending) {
     const cJSON *ep = D.eps[D.epIdx];
-    const char *id = js_str(ep, "id", ""), *first = first_unwatched();
+    const char *id = js_str(ep, "id", ""), *first = next_unwatched();
     if (D.zone == 2 || *D.resVid || !first || strcmp(id, first))
       selected = ep;
   }
@@ -1441,7 +1582,7 @@ static void order_apply(EpisodeOrder order, const char *choice, int initial) {
         }
   }
   if (!found) {
-    const char *id = first_unwatched();
+    const char *id = next_unwatched();
     if (id && *id)
       select_episode(id, 0, 0, 0);
   }
@@ -1685,10 +1826,49 @@ static void logo_pick(void) {
     }
   }
 }
+/* Back from the player: the page rests on the episode the viewer is in now, or on the next one once that is finished
+   (several may have played one after another). A watched mark made here moves nothing: only a new place does. */
+static void follow_played(void) {
+  const cJSON *st = js_obj(lib_get(ID()), "state");
+  double at = js_num(st, "timeOffset", 0), dur;
+  const char *v = js_str(st, "video_id", "");
+  int other = strcmp(v, D.savedVid), played = *v && (other || (at > 0 && at != D.savedAt));
+  char vid[80];
+  saved_note();
+  if (!played || !is_series() || !D.eps)
+    return;
+  /* a few seconds of it are neither a place to resume nor the end of it: the page stays on that episode */
+  if (at > 0 && at <= 5000 && !lib_resume_at(ID(), v, &at, &dur))
+    snprintf(vid, sizeof vid, "%s", v);
+  else
+    resting_video(vid, sizeof vid);
+  int season = D.seasonIdx;
+  const cJSON **eps = D.eps;
+  D.sPending = 0;
+  if (!vid[0] || !select_episode(vid, 0, 0, 0))
+    return;
+  if (D.seasonIdx != season || D.eps != eps)
+    D.sPillOn = 0;
+  D.epHold = 0;
+  D.epK = 0;
+  tween_set(&D.epsX, episode_offset());
+  tween_set(&D.epRingX, D.epIdx * EP_W);
+  make_btns();
+  paint();
+}
+
+void detail_refresh_watched(void) {
+  if (!D.meta)
+    return;
+  load_watched();
+  follow_played();
+}
+
 static void render(void) {
   D.ver++;
   int hadPpl = D.nppl;
   load_watched();
+  saved_note();
   ppl_build();
   facts_build();
   logo_pick();
@@ -1714,19 +1894,9 @@ static void render(void) {
         return;
       }
     }
-    const char *av = D.p.it.videoId[0] && strcmp(D.p.it.videoId, ID()) ? D.p.it.videoId : NULL;
-    if (!av) {
-      cJSON *lib = lib_get(ID());
-      const cJSON *st = js_obj(lib, "state");
-      if (st && js_num(st, "timeOffset", 0) > 60000 && *js_str(st, "video_id", ""))
-        av = js_str(st, "video_id", "");
-    }
-    if (!av)
-      av = first_unwatched();
     char avb[80] = "";
-    if (av)
-      snprintf(avb, sizeof avb, "%s", av);
-    av = avb[0] ? avb : NULL; /* av may point into the params cleared next */
+    opening_video(avb, sizeof avb);
+    const char *av = avb[0] ? avb : NULL;
     int oe = D.p.openStreams;
     D.p.openStreams = 0;
     D.p.it.videoId[0] = 0;
@@ -1781,8 +1951,10 @@ static void on_meta(cJSON *m, void *ud) {
   if ((unsigned)(uintptr_t)ud != D.gen || SCR != SCR_DETAIL)
     return;
   if (!m) {
-    if (!D.meta)
+    if (!D.meta) {
+      D.playWait = 0;
       toast(T("Could not load title"), 2000, NULL);
+    }
     return;
   }
   if (m == D.src && (D.meta || D.pend))
@@ -1808,7 +1980,9 @@ static void enter(const void *pp) {
   } /* (the viewer notice's data, ahead of Play) */
   D.gen++;
   D.ver++;
-  D.openAt = app_now();
+  D.openAt = D.playWaitAt = app_now();
+  D.playWait = D.p.play;
+  D.p.play = 0;
   D.zone = 0;
   D.btnIdx = 0;
   D.nbtn = 0;
@@ -1823,8 +1997,7 @@ static void enter(const void *pp) {
   if (D.pend)
     cJSON_Delete(D.pend);
   D.pend = NULL;
-  free(D.watched);
-  D.watched = NULL;
+  free_watched();
   memset(&D.tw, 0, sizeof D.tw);
   D.tgen = tmdb_generation();
   D.locDone = 0;
@@ -1887,7 +2060,7 @@ static void enter(const void *pp) {
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
 }
 static void leave(void) {
-  D.orderOpening = 0;
+  D.orderOpening = D.playWait = 0;
   order_close(0, 0);
   detail_warm_clear();
   streams_close(1);
@@ -1903,21 +2076,20 @@ static void ep_label(const char *vid, char *out, size_t cap) {
     snprintf(out, cap, "%s%s%s", y, *y && *rt ? "  " : "", rt);
     return;
   }
-  const char *c = strrchr(vid, ':');
+  int ids, ide; /* what the id says: an anime's own id has no season */
   out[0] = 0;
-  if (c) {
-    const char *p = c - 1;
-    while (p > vid && *p != ':')
-      p--;
-    if (*p == ':')
-      snprintf(out, cap, "S%d · E%d", atoi(p + 1), atoi(c + 1));
-  }
+  if (sb_vid_episode(ID(), vid, &ids, &ide) && ids < 0)
+    snprintf(out, cap, "E%d", ide);
+  else if (ide >= 0)
+    snprintf(out, cap, "S%d · E%d", ids, ide);
   const cJSON *episode;
   cJSON_ArrayForEach(episode, js_arr(D.meta, "videos"))
     if (!strcmp(js_str(episode, "id", ""), vid)) {
       int s = episode_number(js_num(episode, "season", -1), -1);
       int e = episode_number(js_num(episode, "episode", js_num(episode, "number", -1)), -1);
-      if (s >= 0 && e > 0)
+      if (s == 1 && ids < 0 && ide == e)
+        snprintf(out, cap, "E%d", e);
+      else if (s >= 0 && e > 0)
         snprintf(out, cap, "S%d · E%d", s, e);
       const char *n = js_str(episode, "name", js_str(episode, "title", ""));
       if (*n) {
@@ -1946,7 +2118,6 @@ static const Item *focused(void) {
   it->cw = 0; /* (its kind stays the title's: an anime's episode is asked as one) */
   return it;
 }
-static void not_aired(const char *vid);
 static void open_ep(const Item *it) { /* a short OK on an episode (the app's press path): as the key does */
   for (int i = 0; i < D.neps; i++)
     if (!strcmp(js_str(D.eps[i], "id", ""), it->videoId) && unreleased(D.eps[i])) {
@@ -2005,7 +2176,6 @@ static int step_episode(int k) {
   D.epK = 0;
   D.seasonIdx = s;
   build_eps();
-  rsEp = -1; /* the restart target changes even between two one-episode seasons */
   if (dir < 0) {
     D.epIdx = D.neps - 1;
     tween_set(&D.epsX, episode_offset());
@@ -2187,9 +2357,18 @@ static void tick(float dt) {
     show_episode_orders();
   }
   detail_warm_tick();
+  if (D.playWait) { /* only while Play is still what the viewer is on */
+    if (D.zone != 0 || D.btnIdx >= D.nbtn || D.btn[D.btnIdx].kind != B_PLAY || app_overlay ||
+        app_now() - D.playWaitAt > 12)
+      D.playWait = 0;
+    else if (D.meta && play_plan().ok) {
+      D.playWait = 0;
+      play_press();
+    }
+  }
   if (D.meta && !strcmp(D.p.it.type, "tv") && time(NULL) >= D.liveFactsAt)
     facts_build();
-  if (D.meta && (rsLib != lib_version() || rsEp != D.epIdx || rsW != SB_W || rsGen != i18n_gen()))
+  if (D.meta && (rsLib != lib_version() || rsEp != D.epIdx || rsEps != D.eps || rsW != SB_W || rsGen != i18n_gen()))
     make_btns(); /* a place to resume from came or went (back from playing, another episode): the restart button */
   nudge_tick(&D.nudge, dt);
   fpill_tick(&D.pill, dt);
@@ -2276,7 +2455,7 @@ static void tick(float dt) {
       D.playHold = 0;
       if (k < 0.35f) {
         fpill_press(&D.pill);
-        play_best();
+        play_press();
       }
     } /* let go early: Play; past a third: let go, nothing */
     else if (k >= 1) {
@@ -2307,7 +2486,7 @@ static void tick(float dt) {
         b->f = f;
         b->fAt = now;
       }
-      float lw = DC.btnW[b->kind];
+      float lw = btn_words(b->kind);
       {
         const char *l_, *i_;
         float w_;
@@ -2473,7 +2652,7 @@ static void draw_btns(float lx, int rtl) {
   for (int i = 0; i < D.nbtn; i++) {
     const Btn *b = &D.btn[i];
     const char *lbl = DC.btnLbl[b->kind], *icon = DC.btnIcon[b->kind];
-    float x = bx_of(i, rtl, lx), fo = b->f ? nx : 0, fy = b->f ? ny : 0, lw = DC.btnW[b->kind];
+    float x = bx_of(i, rtl, lx), fo = b->f ? nx : 0, fy = b->f ? ny : 0, lw = btn_words(b->kind);
     if (b->kind == B_EYE) {
       float w_;
       if (eye_ep(&lbl, &icon, &w_))
@@ -2508,11 +2687,13 @@ static void draw_btns(float lx, int rtl) {
       }
     }
     uint32_t fg = b->f ? ACC_FG : WHITE_A(255);
+    if (b->kind == B_PLAY && D.playWait) /* waiting for the episodes: its icon breathes */
+      fg = col_alpha(fg, 0.62f + 0.38f * cosf((float)(app_now() - D.playWaitAt) * 5.2f));
     icon_draw(icon, rtl ? x + BD - 21 - 34 + fo : x + 21 + fo, 21 + fy, 34, fg);
     if (b->la.v > 0.001f) {
       float hk = b->kind == B_PLAY ? D.lblA.v : 0;
       gfx_opacity_push(b->la.v * (1 - hk));
-      text_draw(lbl, rtl ? x + BD - 66 + fo : x + 66 + fo, (BD - text_line_height(26)) / 2 + fy, 26, 600, fg, 0, 0,
+      text_draw(lbl, rtl ? x + BD - 66 + fo : x + 66 + fo, (BD - text_line_height(26)) / 2 + fy, 26, 600, fg, 0, lw + 1,
                 rtl ? ALIGN_RIGHT : ALIGN_LEFT);
       gfx_opacity_pop();
       if (hk > 0.001f) {
@@ -2530,9 +2711,10 @@ static void draw_btns(float lx, int rtl) {
              app_now() - D.btn[D.btnIdx].fAt > 1.2;
     tween_to(&D.hintA, on ? 1 : 0, on ? 0.4f : 0.2f, EASE_IN_OUT);
     tween_tick(&D.hintA, app_dt()); /* in slowly, away quickly, never cut */
-    if (D.hintA.v > 0.002f) {
-      const Btn *lb = &D.btn[D.nbtn - 1];
-      float end = lb->x.v + (lb->f ? BD + DC.btnW[lb->kind] + 26 : BD) + 28;
+    const Btn *lb = &D.btn[D.nbtn ? D.nbtn - 1 : 0];
+    float end = lb->x.v + (lb->f ? BD + btn_words(lb->kind) + 26 : BD) + 28;
+    /* long words on Play may leave no room for it: left out then, not cut */
+    if (D.hintA.v > 0.002f && end + 50 + hold_w() * 22 / 26 <= TITLE_WIDTH) {
       gfx_opacity_push(D.hintA.v);
       gfx_offset_push((rtl ? 1 : -1) * 10 * (1 - D.hintA.v), 0);
       key_hint(rtl ? lx - end : lx + end, BD / 2, K_OK, T(HOLD_STREAMS), WHITE_A(170), rtl);
@@ -2602,7 +2784,12 @@ static void draw_ep(int i, float x, float y) {
     GLuint bt = *bu ? img_get_shaped(bu, (int)TW, (int)TH, 18, 1) : 0;
     if (bt)
       gfx_image(bt, x, y, TW, TH, 0, WHITE_A(107), 0, 0, 1, 1);
-  } /* the show's backdrop, dimmed */
+    else if (r->epNum > 0 && (!*bu || img_shaped_failed(bu, (int)TW, (int)TH, 18, 1))) { /* no picture at all */
+      char n[16];
+      snprintf(n, sizeof n, "%d", r->epNum);
+      text_draw(n, x + TW / 2, y + (TH - text_line_height(120)) / 2, 120, TEXT_DISPLAY, WHITE_A(58), 0, 0, ALIGN_CENTER);
+    }
+  } /* the show's backdrop, dimmed; its number when it has none either */
   if (shade > 0.001f)
     gfx_rrect_v(x, y + TH * 0.45f, TW, TH * 0.55f, 18, RGBA(6, 8, 14, 0), RGBA(6, 8, 14, (int)(185 * shade)));
   if (unrel) {
@@ -2839,8 +3026,10 @@ static void draw(void) {
     y += n * 78 * 1.04f;
   }
   y += 22;
-  meta_draw_p(&DC.mp[drewLogo ? 1 : 0], lx, y, WHITE_A(230), al);
-  y += text_line_height(27);
+  const MetaParts *facts = &DC.mp[drewLogo ? 1 : 0];
+  meta_draw_p(facts, lx, y, WHITE_A(230), al);
+  if (facts->w > 0 || !D.meta) /* (its place is kept until the details say there is nothing for it) */
+    y += text_line_height(27);
   char vid[80];
   const char *formats = play_target(vid, sizeof vid) ? streams_title_badges(D.p.it.type, vid) : "";
   if (!*formats && !strcmp(vid, detailWarm.vid))
@@ -2850,7 +3039,10 @@ static void draw(void) {
     const char *imdb = js_str(D.meta, "imdb_id", "");
     alert = tmdb_stinger_label(tmdb_stingers(tmdb_imdb_id(imdb) ? imdb : ID()));
   }
-  if (*formats || *alert) {
+  float rowF = *formats || *alert ? 22 + text_line_height(24) : 0, rowA = D.nfacts ? 12 + text_line_height(24) : 0;
+  float formatsA = 1, factsA = 1, up = is_series() && D.nseasons ? eps_rise(y, rowF, rowA, &formatsA, &factsA) : 0;
+  if (rowF) {
+    gfx_opacity_push(formatsA);
     y += 16;
     float x = lx, room = W * 0.74f;
     const char *badges[] = { alert, formats };
@@ -2868,21 +3060,27 @@ static void draw(void) {
     }
     y += 6;
     y += text_line_height(24);
+    gfx_opacity_pop();
   }
   /* the facts: the awards in gold, the country */
   if (D.nfacts) {
+    gfx_opacity_push(factsA);
     y += 12;
-    float fx = lx, fy = y, flh = text_line_height(24);
+    float fx = lx, fy = y, flh = text_line_height(24), room = W;
     for (int i = 0; i < 2; i++) {
       if (!D.facts[i][0])
         continue;
       uint32_t c = i == 0 ? RGB(0xf5, 0xc5, 0x18) : WHITE_A(204);
       float iw = 24 + 8;
+      if (room < iw + 120)
+        break;
       icon_draw(i == 0 ? "d_award" : "d_country", rtl ? fx - 24 : fx, fy + flh / 2 - 12, 24, i == 0 ? c : WHITE_A(166));
-      float tw = text_draw(D.facts[i], rtl ? fx - iw : fx + iw, fy, 24, i == 0 ? 600 : 500, c, 0, 0, al);
+      float tw = text_draw(D.facts[i], rtl ? fx - iw : fx + iw, fy, 24, i == 0 ? 600 : 500, c, 0, room - iw, al);
       fx += (rtl ? -1 : 1) * (iw + tw + 30);
+      room -= iw + tw + 30;
     }
     y += flh;
+    gfx_opacity_pop();
   }
   /* more: the synopsis, then the people; they wait for the details and fade up together */
   float moreTop = y;
@@ -2970,7 +3168,7 @@ static void draw(void) {
     gfx_opacity_pop();
   }
   /* the lower block: buttons, seasons, episodes; it slides up over the synopsis */
-  float ly = moreTop + more_h() + more_after() + 34 + D.lowerY.v;
+  float ly = moreTop + more_h() + more_after() + 34 + D.lowerY.v - up;
   D.btnsY0 = ly;
   gfx_offset_push(0, ly);
   pbY = ly + D.btnsY.v - 220 * PK;
@@ -2991,7 +3189,7 @@ static void draw(void) {
       cx += ws[i] + 12;
     }
     tot = cx - 12;
-    float vw = W < 1060 ? W : 1060, want = 0;
+    float vw = W, want = 0;
     if (tot > vw) {
       float c = xs[D.seasonIdx] + ws[D.seasonIdx] / 2 - vw / 2;
       want = c < 0 ? 0 : c > tot - vw ? tot - vw : c;
@@ -3055,18 +3253,15 @@ static void draw(void) {
 #undef EDGE_A
     gfx_offset_pop();
     gfx_clip_pop();
-    /* more seasons that way: arrows at the edges */
-    float ml = D.seasonsX.v > 2 ? 1 : 0, mr = D.seasonsX.v < tot - vw - 2 ? 1 : 0;
-    if (ml)
-      text_draw(rtl ? "\xe2\x80\xba" : "\xe2\x80\xb9", rtl ? X1 - 2 : X0 + 2, sy - 2, 44, 300, WHITE_A(255), 0, 0,
-                rtl ? ALIGN_RIGHT : ALIGN_LEFT);
-    if (mr)
-      text_draw(rtl ? "\xe2\x80\xb9" : "\xe2\x80\xba", rtl ? X1 - vw + 2 : X0 + vw - 2, sy - 2, 44, 300, WHITE_A(255),
-                0, 0, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+    /* more seasons that way: arrows in the margins, clear of the pills */
+    if (rtl ? more1 : more0)
+      icon_draw("k_left", X0 - 48, sy + h / 2 - 17, 34, WHITE_A(235));
+    if (rtl ? more0 : more1)
+      icon_draw("k_right", X1 + 14, sy + h / 2 - 17, 34, WHITE_A(235));
     /* the episodes */
     float ey = sy + sh + 24;
     gfx_clip_push(X0 - 40, ey - 30, W + 80,
-                  604); /* room for the focused still to grow, and for the hold line around it */
+                  620); /* room for the focused still to grow, and for the hold line around it */
     float ia = D.epsIn.on ? 1 - powf(1 - timer_x(&D.epsIn), 3) : 1;
     float ix = 34 * (1 - ia) * (rtl ? -1 : 1);
     gfx_opacity_push(D.epsStale ? 0.25f : ia);
@@ -3154,6 +3349,7 @@ static void out(float k) {
 /* every move on the page taps: the buttons, the faces, the seasons, the episodes (the focus point does not always move)
  */
 static int key(int k) {
+  D.playWait = 0;
   return key_in(k);
 }
 /* a desktop's right button: on Play (best stream on) or an episode, its list of streams, as holding OK does */

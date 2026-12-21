@@ -359,7 +359,7 @@ int nv_session_lost(void) {
 const char *nv_email(void) {
   return js_str(store_node("nvUser"), "email", "");
 }
-static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
+static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "historyHidden", "searchHistory", "searchHistoryOff",
   "partyOn", "nvPartyDev",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
   "episodeOrders", "releaseGroups", "tvMix",
@@ -411,7 +411,7 @@ void nv_logout(void) {
    never comes here */
 static const char *const ACCT_KEYS[] = {
   "authKey",         "user",        "addons",     "lib",        "streams",  "recsDismissed",
-  "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
+  "recsDismissedTT", "cwDismissed", "historyHidden", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV", "nvLastSync", "nvLastSyncError", "nvSyncState", "spProfiles", "spProfile",
   "partyOn", "nvPartyDev",
   "nvTmdbValidated", "seriesTrackPrefs", "rememberSeriesTracks",

@@ -107,6 +107,12 @@ static void cache_meta(const char *id, const char *json) {
   metadata_version++;
 }
 int sb_runtime_min(const char *s) { return atoi(s); }
+static unsigned chance;
+int plat_random(void *buf, int n) {
+  assert(n == (int)sizeof chance);
+  memcpy(buf, &chance, sizeof chance);
+  return 1;
+}
 void addon_extra_add(char *extra, size_t cap, const char *name, const char *value) { assert(0); }
 void sb_fill_item(Item *item, const cJSON *row, const char *type) {
   memset(item, 0, sizeof *item);
@@ -245,6 +251,29 @@ static void facts_and_cutoff(void) {
   cJSON_Delete(meta);
 }
 
+/* another evening, another first pick; and one left in its credits is not offered as unwatched */
+static void first_pick(void) {
+  const char *want[] = { "a", "b", "a" };
+  reset("{" A "," B "," SEEN "}");
+  for (int i = 0; i < 3; i++) {
+    chance = (unsigned)i << 1;
+    tonight_show();
+    pick();
+    assert(!strcmp(C.result, want[i]));
+    pick();
+    assert(!strcmp(C.result, want[i][0] == 'a' ? "b" : "a"));
+    dismiss();
+  }
+  chance = 2; /* it starts at b, which is over in time but was left in its credits */
+  cJSON_AddItemToObject(lib_get("b"), "state", cJSON_Parse("{\"timeOffset\":5160000,\"duration\":5340000}"));
+  tonight_show();
+  pick();
+  assert(C.n == 1 && !strcmp(C.result, "a"));
+  pick();
+  assert(C.notice == NO_OTHER && !strcmp(C.result, "a"));
+  dismiss();
+  chance = 0;
+}
 static void remote_and_pointer(void) {
   reset("{" A "," B "," COLD "," LATE "," SEEN "}");
   tonight_show();
@@ -262,7 +291,7 @@ static void remote_and_pointer(void) {
   press(K_OK);
   assert(!strcmp(C.result, "a"));
   paint();
-  assert(strstr(rendered, "89 min") && strstr(rendered, "Ends at Tomorrow at 12:59 AM") &&
+  assert(strstr(rendered, "89 min") && strstr(rendered, "Ends at 12:59 AM") &&
          strstr(rendered, "Matches Comedy"));
   press(K_OK);
   assert(!strcmp(C.result, "b"));
@@ -528,6 +557,7 @@ static void watched_only(void) {
 
 int main(void) {
   facts_and_cutoff();
+  first_pick();
   remote_and_pointer();
   consent_and_scope();
   guest_revalidation();

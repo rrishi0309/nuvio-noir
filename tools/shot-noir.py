@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import unquote
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -36,6 +37,24 @@ SCENES = {  # remote input, screenshot frame
     "tonight": (TONIGHT + ",450:right,465:right,480:down,505:down,530:down,555:down,580:ok", 695),
     "tonight-guests": (TONIGHT + ",480:down,505:down,530:ok,575:ok", 650),
     "episode-order": ("270:right,305:right,340:ok", 446),
+    # titles with a place kept; -rtl and -de repeat a scene in Arabic and German
+    "resume": ("", 330),
+    "resume-film": ("", 330),
+    "resume-next": ("215:down,232:down,250:right,275:up,292:up", 370),
+    "resume-soon": ("", 330),
+    "resume-anime": ("", 330),
+    "resume-plain": ("", 330),
+    "resume-seasons": ("215:down,232:down", 330),
+    "resume-season-far": ("215:down," + ",".join(f"{f}:right" for f in range(232, 412, 12)), 470),
+    "resume-sources-back": ("215:down,232:down,250:right,275:ok,355:back", 440),
+    "resume-menu": ("170:hold", 290),
+    "resume-menu-next": ("150:right,175:right,200:right,230:hold", 350),
+    # My List with titles that were played but never saved
+    "history": (MY_LIST + ",325:down,340:right,352:right,364:right,376:down,392:down", 460),
+    "history-seen": (MY_LIST + ",325:down,340:right,352:right,364:right,376:right,388:down,404:down", 470),
+    "history-menu": (MY_LIST + ",325:down,340:right,352:right,364:right,376:down,392:down,430:hold", 550),
+    "history-removed": (MY_LIST + ",325:down,340:right,352:right,364:right,376:down,392:down,430:hold,"
+                        + ",".join(f"{f}:down" for f in range(530, 635, 15)) + ",650:ok", 730),
     "streams-groups": ("170:ok,335:up,360:right,385:right,410:right,435:right,460:right,485:right,510:ok,550:ok", 620),
     "calendar": (MY_LIST + ",325:down,350:up,385:ok", 500),
     "calendar-rtl": (MY_LIST.replace("right", "left") + ",325:down,350:yellow", 470),
@@ -256,6 +275,55 @@ def scenery(n, poster):
     return buf.getvalue()
 
 
+def episodes(show, seasons, count, today, still, words=True):
+    """count episodes in each season, a week apart; the last season runs three weeks past today."""
+    total = seasons * count
+    return [dict(id=f"{show}:{s}:{e}" if ":" not in show else f"{show}:{e}", season=s, episode=e,
+                 name=["Crossing", "The Visitors", "Signal Fire", "Long Way Home"][(s + e) % 4], runtime="48 min",
+                 thumbnail=still.format((s + e) % len(TITLES)),
+                 overview=("The crew follows a signal nobody sent, and finds the harbour lights already on."
+                           + (" Somebody has been keeping them lit, and has left a map of the way they came." if e % 2 else ""))
+                 if words else "",
+                 released=(today + datetime.timedelta(weeks=3 - total + (s - 1) * count + e)).isoformat())
+            for s in range(1, seasons + 1) for e in range(1, count + 1)]
+
+
+def resume_state(scene, state, env, server):
+    """A library with places kept: a film, a show in its second season, an anime, a show waiting for its next one."""
+    base = scene.removesuffix("-rtl").removesuffix("-de")
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def kept(item, vid, at, minutes, ago, **more):
+        when = (now - datetime.timedelta(hours=ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        slim = {k: item[k] for k in ("name", "type", "poster", "background") if k in item}
+        return dict(slim, _id=item["id"], removed=False, temp=False, _mtime=when, _ctime=when, state=dict(
+            dict(video_id=vid, timeOffset=at * 60000, duration=minutes * 60000, lastWatched=when), **more))
+    m = server.metas
+    if base.startswith("history"):
+        films = list(server.saved_movies.values())
+        played = dict(removed=True, temp=True)
+        lib = [kept(films[0], "", 0, 0, 200), kept(films[1], "sky1", 40, 118, 50), kept(m["epic"], "epic:2:4", 25, 48, 9),
+               dict(kept(films[2], "sky2", 71, 104, 1), **played), dict(kept(m["long"], "long:1:3", 0, 0, 3,
+                    watchedEpisodes=["long:1:1", "long:1:2"]), **played),
+               dict(kept(films[3], "", 0, 0, 5, timesWatched=1), **played),
+               dict(kept(films[5], "", 0, 0, 30, timesWatched=1), **played), kept(films[6], "", 0, 0, 20, timesWatched=1)]
+    else:
+        lib = [kept(m["epic"], "epic:2:4", 25, 48, 1), kept(m["sky4"], "sky4", 56, 128, 2),
+               kept(m["kitsu:7442"], "kitsu:7442:996", 9, 24, 3),
+               kept(m["waiting"], "waiting:3:5", 47.9, 48, 30, watchedEpisodes=[f"waiting:3:{e}" for e in range(1, 6)]),
+               kept(m["ended"], "ended:1:3", 47.5, 48, 5), kept(m["plain"], "plain:1:2", 0, 0, 90)]
+    state.update(authKey="offline-test", lib={i["_id"]: i for i in lib})
+    for addon in state["addons"]:
+        addon["manifest"]["types"].append("series")
+    title = {"resume": "series/epic", "resume-next": "series/epic", "resume-film": "movie/sky4",
+             "resume-soon": "series/waiting", "resume-anime": "series/kitsu:7442", "resume-plain": "series/plain",
+             "resume-seasons": "series/long",
+             "resume-season-far": "series/long", "resume-sources-back": "series/epic"}.get(base)
+    if title:
+        env["SB_OPEN"] = "stremio:///detail/" + title
+    state["uiLang"] = "ar" if scene.endswith("-rtl") else "de" if scene.endswith("-de") else "en"
+
+
 def serve():
     pictures = {f"/{kind}{i}.jpg": scenery(i, kind == "p") for i in range(len(TITLES)) for kind in ("p", "b")}
     pictures.update({f"/tv{kind}-{c[0]}.png": channel_art(i, c[1], kind == "p") for i, c in enumerate(CHANNELS + PLAIN)
@@ -343,6 +411,8 @@ def serve():
                             ("Meridian TV", 0, "Evening News"), ("Channel Nine", 0, "Cooking")])]}
                 elif "/catalog/" in path:
                     result = {"metas": movies if "origin" in path else movies[4:] + movies[:4]}
+                elif "/meta/series/" in path and unquote(path).split("/")[-1][:-5] in self.server.metas:
+                    result = {"meta": self.server.metas[unquote(path).split("/")[-1][:-5]]}
                 elif "/meta/series/" in path:
                     series = next((s for s in shows if s["id"] in path), shows[0])
                     result = {"meta": series}
@@ -390,6 +460,18 @@ def serve():
     server.library = {s["id"]: dict(s, _id=s["id"], removed=False, temp=False, state={}) for s in shows}
     server.saved_movies = {m["id"]: dict(m, _id=m["id"], removed=False, temp=False, state={}, runtime="85 min")
                            for m in movies[3:]}
+    still = url + "/b{}.jpg"
+    tall = dict(epic=(4, "The Far Harbour", 3, 8), waiting=(5, "Winter Station", 3, 8), ended=(6, "Lacuna", 1, 8),
+                long=(8, "A Second Sun: The Complete Expeditions", 30, 12))
+    server.metas = {k: dict(movies[i], id=k, type="series", name=name, releaseInfo="2019–", runtime="48 min",
+                            videos=episodes(k, seasons, count, today, still))
+                    for k, (i, name, seasons, count) in tall.items()}
+    server.metas["long"].update(awards="Won 3 Oscars. 45 wins total", country="United States of America, United Kingdom")
+    server.metas["kitsu:7442"] = dict(movies[7], id="kitsu:7442", type="series", name="Northern Tide",
+                                      videos=episodes("kitsu:7442", 1, 1000, today, still))
+    server.metas["plain"] = dict(id="plain", type="series", name="Untitled Harbour Project",
+                                 videos=episodes("plain", 1, 6, today, "", words=False))
+    server.metas["sky4"] = movies[4]
     streams = []
     for i, (facts, size) in enumerate([("IMAX.2160p.WEB-DL.DDP5.1.Atmos.DV.H265-LUMEN", 25.4),
                                       ("2160p.BDRemux.DV.P7.TrueHD.Atmos.7.1-EMBER", 72.6),
@@ -434,7 +516,10 @@ def main():
     policy = ('(version 1)(allow default)(deny network-outbound)'
               f'(allow network-outbound (remote ip "localhost:{server.server_port}"))')
     for scene in args.scenes or SCENES:
-        keys, frame = SEEK_SCENE if scene == "seek-preview" else {**LIVE_WORDS, **SCENES}[scene]
+        choices = {**LIVE_WORDS, **SCENES}
+        keys, frame = SEEK_SCENE if scene == "seek-preview" else choices.get(scene) or choices[scene.rsplit("-", 1)[0]]
+        if scene.endswith("-rtl") and scene not in choices:
+            keys = keys.replace("right", "<").replace("left", "right").replace("<", "left")
         server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click", "streams-click-rtl")
         server.stream_calls.clear()
         with tempfile.TemporaryDirectory() as tmp:
@@ -470,8 +555,9 @@ def main():
                     env["SB_OPEN"] = "stremio:///detail/series/series0"
                 for addon in state["addons"]:
                     addon["manifest"]["types"].append("series")
-                if scene.endswith("-rtl"):
-                    state["uiLang"] = "ar"
+                state["uiLang"] = "ar" if scene.endswith("-rtl") else "de" if scene.endswith("-de") else "en"
+            if scene.startswith(("resume", "history")):
+                resume_state(scene, state, env, server)
             if scene in ("discover", "filters", "empty-results", "offline"):
                 env["SB_TMDB"] = f"http://127.0.0.1:{server.server_port}"
                 if scene in ("empty-results", "offline"):

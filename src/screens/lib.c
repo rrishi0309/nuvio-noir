@@ -26,7 +26,10 @@
 #include <stddef.h>
 
 #define NF 7
+#define IN_PROGRESS 3
+#define WATCHED 4
 #define CHANNELS (NF - 1)
+#define HISTORY_MAX 600 /* titles played but never saved: the ones seen last */
 #define SORTS 5
 #define NB (NF + 1) /* the categories, then the sort */
 #define COLS 5
@@ -52,7 +55,8 @@ enum { FILTER_STATUS, FILTER_RUNTIME, TONIGHT, TV_MIX, CALENDAR };
 typedef struct {
   Item it;
   NmStatus status;
-  int year, cw, done, caught; /* caught: a series still going, every aired episode seen (with Continue) */
+  int year, cw, done, begun; /* begun: some of it seen, and more to come (or every episode aired so far) */
+  int hist; /* never saved: it is here for having been played, under In progress and Watched only */
   double added, seen;
   float pct, left;
   char poster[512];
@@ -76,7 +80,7 @@ typedef struct {
 } Head;
 static struct {
   Tween sortDot; /* the lit dot of the sort pill (glides to the order chosen) */
-  int built;
+  int built, visited;
   unsigned ver;
   LibIt *all;
   int nall;
@@ -137,12 +141,25 @@ static void read_metrics(Item *it) {
   CatalogMetrics m;
   const cJSON *meta = sb_meta_cached(it->type, it->id);
   if (meta) {
+    if (!it->poster[0]) /* (a title the phone played comes without one) */
+      snprintf(it->poster, sizeof it->poster, "%s", js_str(meta, "poster", ""));
     catalog_metrics_read(&m, meta);
     if (m.imdbScore > 0)
       it->catalog.imdbScore = m.imdbScore;
     if (m.runtime > 0)
       it->catalog.runtime = m.runtime;
   }
+}
+/* how far the viewer got with it; 1 when that changed */
+static int read_standing(LibIt *o, const cJSON *l) {
+  CwInfo ci = { 0 };
+  int st = lib_standing(l, &o->it, &ci), cw = o->cw, done = o->done, begun = o->begun;
+  o->cw = (st & LIB_PLACE) != 0;
+  o->done = (st & LIB_WATCHED) != 0;
+  o->begun = (st & (LIB_CAUGHT_UP | LIB_BEGUN)) != 0;
+  o->it.progress = o->pct = ci.pct;
+  o->it.left = o->left = ci.leftMin;
+  return cw != o->cw || done != o->done || begun != o->begun;
 }
 static void load(void) {
   L.nuvio = acct_is_nuvio();
@@ -165,11 +182,15 @@ static void load(void) {
   L.all = calloc(cap, sizeof *L.all);
   if (!L.all)
     return;
-  const cJSON *x;
+  const cJSON *x, *played[HISTORY_MAX];
+  int np = lib_history(played, HISTORY_MAX), k = 0; /* (in the library's order: one pass meets them all) */
   cJSON_ArrayForEach(x, lib) {
-    if (js_bool(x, "removed", 0) || js_bool(x, "temp", 0) || !js_str(x, "name", "")[0])
+    int hist = k < np && played[k] == x;
+    k += hist;
+    if (!hist && (js_bool(x, "removed", 0) || js_bool(x, "temp", 0) || !js_str(x, "name", "")[0]))
       continue;
     LibIt *o = &L.all[L.nall++];
+    o->hist = hist;
     Item *it = &o->it;
     const cJSON *st = js_obj(x, "state");
     snprintf(it->id, sizeof it->id, "%s", js_str(x, "_id", ""));
@@ -183,7 +204,7 @@ static void load(void) {
     o->year = atoi(js_str(x, "year", ""));
     if (!o->year)
       o->year = atoi(js_str(x, "releaseInfo", ""));
-    o->status = L.nuvio && nm_status_allowed(it->type, NM_PLAN) ? nm_status(x) : NM_UNSET;
+    o->status = L.nuvio && !hist && nm_status_allowed(it->type, NM_PLAN) ? nm_status(x) : NM_UNSET;
     catalog_metrics_read(&it->catalog, x);
     read_metrics(it);
     double duration = js_num(st, "duration", 0);
@@ -192,17 +213,11 @@ static void load(void) {
     o->added = js_num(x, "nvAddedAt", iso_ms(cJSON_GetObjectItemCaseSensitive(x, "_ctime")));
     if (!o->added)
       o->added = iso_ms(cJSON_GetObjectItemCaseSensitive(x, "_mtime"));
-    o->seen = iso_ms(cJSON_GetObjectItemCaseSensitive(st, "lastWatched"));
-    CwInfo ci;
-    o->cw = lib_cw_info(it, &ci);
-    if (o->cw) {
-      o->pct = ci.pct;
-      o->left = ci.leftMin;
-      it->progress = ci.pct;
-      it->left = ci.leftMin;
-    }
-    o->done = lib_item_watched(it); /* (a series whose list left memory keeps its last answer: lib_item_watched) */
-    o->caught = !o->done && lib_item_caught_up(it);
+    read_standing(o, x); /* (a series whose list left memory keeps its last answer: lib_item_watched) */
+    /* saving a title stamps it as watched too: only one that was has a place in that order */
+    o->seen = o->cw || o->done || o->begun ? lib_seen_at(x) : 0;
+    if (hist)
+      o->added = o->seen;
     if (!strcmp(it->type, "tv"))
       snprintf(o->poster, sizeof o->poster, "%s", it->logo[0] ? it->logo : it->poster);
     else
@@ -212,7 +227,7 @@ static void load(void) {
 static int pass(const LibIt *o, int f) {
   if (!strcmp(o->it.type, "tv") || f == CHANNELS)
     return f == CHANNELS && !strcmp(o->it.type, "tv");
-  if (L.status && o->status != L.status)
+  if ((L.status && o->status != L.status) || (o->hist && f != IN_PROGRESS && f != WATCHED))
     return 0;
   int runtime = o->it.catalog.runtime;
   if (L.limit && (runtime <= 0 || runtime > limits[L.limit]))
@@ -224,27 +239,28 @@ static int pass(const LibIt *o, int f) {
     return !strcmp(o->it.type, "movie");
   case 2:
     return !strcmp(o->it.type, "series") || !strcmp(o->it.type, "anime");
-  case 3:
-    return o->cw || o->caught;
-  case 4:
+  case IN_PROGRESS:
+    return o->cw || o->begun;
+  case WATCHED:
     return o->done;
   default:
-    return !o->done && !o->cw && !o->caught;
+    return !o->done && !o->cw && !o->begun;
   }
 }
 static int sort_key(void) {
-  const char *s = store_get("libSort", "added");
-  for (int i = 0; i < SORTS; i++)
+  const char *s = store_get("libSort", NULL);
+  for (int i = 0; s && i < SORTS; i++)
     if (!strcmp(s, S_KEY[i]))
       return i;
-  return 0;
+  return L.tab == IN_PROGRESS || L.tab == WATCHED; /* never chosen: what was played, by when; the rest, by when saved */
 }
 static int g_sk;
 static int cmp(const void *a, const void *b) {
   const LibIt *x = &L.all[*(const int *)a], *y = &L.all[*(const int *)b];
   double d;
-  if (g_sk == 2)
-    return strcasecmp(x->it.name, y->it.name);
+  int az = g_sk == 2 ? strcasecmp(x->it.name, y->it.name) : 0;
+  if (az)
+    return az;
   if (g_sk == 4 && x->it.catalog.imdbScore != y->it.catalog.imdbScore)
     return x->it.catalog.imdbScore > y->it.catalog.imdbScore ? -1 : 1;
   if (g_sk == 3 && y->year != x->year)
@@ -252,7 +268,7 @@ static int cmp(const void *a, const void *b) {
   if (g_sk == 1 && (d = y->seen - x->seen) != 0)
     return d > 0 ? 1 : -1;
   d = y->added - x->added;
-  return d > 0 ? 1 : d < 0 ? -1 : 0;
+  return d > 0 ? 1 : d < 0 ? -1 : (x > y) - (x < y); /* (even: always in the same order) */
 }
 static void head_want(void);
 static void render(void) {
@@ -285,6 +301,53 @@ static void render(void) {
 }
 static const LibIt *at(int i) {
   return i >= 0 && i < L.n ? &L.all[L.items[i]] : NULL;
+}
+
+/* The grid was made again: the focus stays on the title it was on, wherever that is now; when it left (watched to the
+   end, taken out), on the next one along that is still here, else the one before. was[order[..]]: the grid before. */
+static void keep_focus(const LibIt *was, const int *order, int n, int idx) {
+  for (int k = 0; k < 64; k++) {
+    int i = k < 32 ? idx + k : idx - (k - 31);
+    if (i < 0 || i >= n)
+      continue;
+    const Item *it = &was[order[i]].it;
+    for (int j = 0; j < L.n; j++)
+      if (!strcmp(at(j)->it.id, it->id) && !strcmp(at(j)->it.type, it->type)) {
+        L.idx = j;
+        return;
+      }
+  }
+}
+/* the library moved: read again, the focus kept */
+static void reload(void) {
+  LibIt *was = L.all;
+  int *order = L.items, n = L.n, idx = L.idx;
+  unsigned scope = L.scope;
+  Timer1 rise = L.gridIn;
+  L.all = NULL;
+  L.items = NULL;
+  L.ver = lib_version();
+  load();
+  render();
+  L.gridIn = rise; /* (the cards rise for a new filter or order, not because something was synced) */
+  if (L.scope == scope && n) {
+    if (L.visited && L.zone == 1)
+      keep_focus(was, order, n, idx);
+    if (L.n == n - 1) { /* one taken out and nothing else moved: it fades where it was */
+      int i = 0, j;
+      while (i < L.n && !strcmp(at(i)->it.id, was[order[i]].it.id))
+        i++;
+      for (j = i; j < L.n && !strcmp(at(j)->it.id, was[order[j + 1]].it.id);)
+        j++;
+      if (j == L.n) {
+        L.remIt = was[order[i]];
+        L.remIdx = i;
+        L.remAt = app_now();
+      }
+    }
+  }
+  free(was);
+  free(order);
 }
 
 /* ---- the rail ---- */
@@ -392,10 +455,10 @@ static void enter(const void *p) {
     L.zone = 1; /* the first visit opens on the grid */
   L.built = 1;
   if (!keep) {
-    L.ver = lib_version();
-    load();
-    render();
+    reload();
+    L.remAt = 0;
   }
+  L.visited = 1;
   L.pc.dur = L.ps.dur = L.pf.dur = GLIDE_DUR;
   bg_set(NULL, 0, NULL); /* no backdrop behind My List */
   L.cur.on = L.cur.on && L.shownId[0];
@@ -421,9 +484,7 @@ int lib_warm(void) {
   if (!L.built) {
     L.zone = 1;
     L.built = 1;
-    L.ver = lib_version();
-    load();
-    render();
+    reload();
     return 0;
   }
   int ok = 1;
@@ -688,105 +749,103 @@ static void lib_meta_moved(void) {
   static long minute;
   static double at;
   long mn = (long)(time(NULL) / 60); /* (an episode airing moves a series too: looked at each minute) */
-  if (!L.built || L.scope != store_scope_serial() || (seen == sb_meta_version() && minute == mn) || app_now() - at < 2)
+  if (!L.built || L.scope != store_scope_serial() || L.ver != lib_version() ||
+      (seen == sb_meta_version() && minute == mn) || app_now() - at < 2)
     return;
   seen = sb_meta_version();
   minute = mn;
   at = app_now();
-  int metricsMoved = 0;
-  for (int i = 0; i < L.nall; i++) {
-    LibIt *o = &L.all[i];
+  int moved = 0, i = 0;
+  const cJSON *l;
+  cJSON_ArrayForEach(l, lib_all()) { /* (L.all is in the library's order: one pass, no lookups) */
+    LibIt *o = i < L.nall ? &L.all[i] : NULL;
+    if (!o || strcmp(js_str(l, "_id", ""), o->it.id))
+      continue;
+    i++;
     CatalogMetrics before = o->it.catalog;
+    int bare = !o->it.poster[0];
     read_metrics(&o->it);
+    if (bare && o->it.poster[0] && strcmp(o->it.type, "tv"))
+      sb_poster_of(&o->it, o->poster, sizeof o->poster);
     if (before.runtime != o->it.catalog.runtime || before.imdbScore != o->it.catalog.imdbScore)
-      metricsMoved = 1;
-    if (strcmp(o->it.type, "series"))
-      continue; /* (a series whose list left memory answers as the badges do: lib_item_watched keeps its last state) */
-    int d = lib_item_watched(&o->it), c = !d && lib_item_caught_up(&o->it);
-    if (d != o->done || c != o->caught) {
-      o->done = d;
-      o->caught = c;
-      metricsMoved = 1;
-    }
+      moved = 1;
+    /* (a series whose list left memory answers as the badges do: lib_item_watched keeps its last state) */
+    if (!strcmp(o->it.type, "series") && read_standing(o, l))
+      moved = 1;
   }
-  if (metricsMoved) {
-    int wanted = L.n ? L.items[L.idx] : -1;
+  if (moved) {
+    int *order = L.items, n = L.n, idx = L.idx;
+    Timer1 rise = L.gridIn;
+    L.items = NULL;
     render();
-    for (int i = 0; i < L.n; i++)
-      if (L.items[i] == wanted)
-        L.idx = i;
+    L.gridIn = rise;
+    if (L.visited && L.zone == 1)
+      keep_focus(L.all, order, n, idx);
+    free(order);
     if (!L.n && L.zone == 1)
       L.zone = 0;
     if (SCR == SCR_LIB)
       paint();
   }
 }
-/* a series whose episode list is not in memory (after a start) has no watched answer: its list is fetched, two every
-   2 s, each again after 10 minutes at the soonest; its answer is then kept (lib_item_watched) when the list leaves memory again */
-static void lib_series_warm(void) {
-  static double at;
+/* its metadata is fetched, unless it was less than `again` seconds ago */
+static int warm(const Item *it, double again) {
   static struct {
     char id[64];
     double at;
-  } tried[256]; /* the titles fetched lately (by id): each again after 10 minutes at the soonest */
+  } tried[256]; /* the titles fetched lately (by id) */
   static int nt;
-  static unsigned triedScope;
-  if (triedScope != L.scope) {
+  static unsigned scope;
+  if (scope != L.scope) {
     nt = 0;
-    triedScope = L.scope;
+    scope = L.scope;
   }
-  if (!L.built || L.scope != store_scope_serial() || app_now() - at < 2)
+  int k = -1;
+  for (int j = 0; j < nt && k < 0; j++)
+    if (!strcmp(tried[j].id, it->id))
+      k = j;
+  if (k >= 0 && app_now() - tried[k].at < again)
+    return 0;
+  if (k < 0)
+    k = nt < 256 ? nt++ : (int)(app_now() * 7) % 256; /* (full: one replaced) */
+  snprintf(tried[k].id, sizeof tried[k].id, "%s", it->id);
+  tried[k].at = app_now();
+  sb_meta_warm(it->type, it->id);
+  return 1;
+}
+/* a series whose episode list is not in memory (after a start) has no watched answer: its list is fetched, two every
+   2 s, each again after 10 minutes at the soonest; its answer is then kept (lib_item_watched) when the list leaves memory again */
+static void lib_series_warm(void) {
+  static double last;
+  if (!L.built || L.scope != store_scope_serial() || app_now() - last < 2)
     return;
-  at = app_now();
+  last = app_now();
   int n = 0;
   for (int i = 0; i < L.nall && n < 2; i++) {
     const Item *it = &L.all[i].it;
+    if (L.all[i].hist)
+      continue;
     int movie = !strcmp(it->type, "movie");
     if (movie && !((L.limit && !it->catalog.runtime) || (g_sk == 4 && !it->catalog.imdbScore) ||
                    (L.n && L.items[L.idx] == i && !it->catalog.runtime)))
       continue;
     if ((!movie && strcmp(it->type, "series")) || sb_meta_cached(it->type, it->id))
       continue;
-    int k = -1;
-    for (int j = 0; j < nt && k < 0; j++)
-      if (!strcmp(tried[j].id, it->id))
-        k = j;
-    if (k >= 0 && app_now() - tried[k].at < 600)
-      continue;
-    if (k < 0)
-      k = nt < 256 ? nt++ : (int)(at * 7) % 256; /* (full: one replaced) */
-    snprintf(tried[k].id, sizeof tried[k].id, "%s", it->id);
-    tried[k].at = app_now();
-    sb_meta_warm(it->type, it->id);
-    n++;
+    n += warm(it, 600);
+  }
+  /* a show never saved: only while it is on the screen, and once, to tell the finished ones from those in progress */
+  int row = L.idx / COLS, from = (row - 1) * COLS, to = (row + 2) * COLS;
+  for (int i = from < 0 ? 0 : from; SCR == SCR_LIB && i < to && i < L.n && n < 2; i++) {
+    const LibIt *o = at(i);
+    if (o->hist && !strcmp(o->it.type, "series") && !sb_meta_cached(o->it.type, o->it.id))
+      n += warm(&o->it, 1e9);
   }
 }
 static void tick(float dt) {
   lib_series_warm();
   lib_meta_moved();
   if (L.built && (L.ver != lib_version() || L.scope != store_scope_serial())) {
-    L.ver = lib_version();
-    int nw = L.n;
-    unsigned previousScope = L.scope;
-    LibIt *was = nw && nw <= 200 ? malloc(sizeof(LibIt) * (size_t)nw) : NULL;
-    if (was)
-      for (int i = 0; i < nw; i++)
-        was[i] = *at(i); /* the grid as it was, to find one taken out */
-    load();
-    render();
-    if (was && L.n == nw - 1 && L.scope == previousScope)
-      for (int i = 0; i < nw; i++) {
-        int in = 0;
-        for (int j = 0; j < L.n && !in; j++)
-          in = !strcmp(at(j)->it.id, was[i].it.id);
-        if (!in) {
-          L.remIt = was[i];
-          L.remIdx = i;
-          L.remAt = app_now();
-          break;
-        }
-      }
-    free(was);
+    reload();
     if (!L.n && L.zone == 1) {
       L.zone = 0;
       L.ri = L.tab;
@@ -918,8 +977,13 @@ static void focused_facts(void) {
   if (o->it.catalog.imdbScore > 0)
     snprintf(rating, sizeof rating, "IMDb %.1f", o->it.catalog.imdbScore);
   const char *finish = finish_time(o, time(NULL), end, sizeof end) ? T1("Ends at {t}", "t", end) : "";
-  snprintf(facts, sizeof facts, "%s%s%s%s%s", rating, *rating && (*rt || *finish) ? "  ·  " : "", rt,
-           *rt && *finish ? "  ·  " : "", finish);
+  const char *part[] = { o->hist ? T("Not in Library") : "", rating, rt, finish };
+  /* (right-to-left marks around the dots: a rating's digits must not draw the next fact's number to their side) */
+  const char *dot = rtl ? "  \xe2\x80\x8f·\xe2\x80\x8f  " : "  ·  ";
+  facts[0] = 0;
+  for (size_t i = 0, n = 0; i < sizeof part / sizeof *part; i++)
+    if (part[i][0] && n < sizeof facts)
+      n += (size_t)snprintf(facts + n, sizeof facts - n, "%s%s", n ? dot : "", part[i]);
   gfx_rrect_v(RAIL_X, 284, SB_W - 2 * RAIL_X, 50, 16, RGBA(255, 255, 255, 16), RGBA(255, 255, 255, 7));
   gfx_ring(RAIL_X, 284, SB_W - 2 * RAIL_X, 50, 16, 1.0f, WHITE_A(28));
   float pad = 18;
@@ -1135,7 +1199,9 @@ static int origin(float *x, float *y) {
   *y = ROW0_Y + r * LROWH + L.gridY.v + LH / 2;
   return 1;
 }
+#ifndef SB_LIB_TEST
 Screen libScreen = { enter, NULL, key, tick, draw, focused, NULL, NULL, origin };
+#endif
 
 /* ---- phones (screens/phone_lib.c): the same titles, filters and orders, read as data ---- */
 void lib_ph_refresh(void) {
@@ -1143,9 +1209,7 @@ void lib_ph_refresh(void) {
   lib_meta_moved();
   if (!L.built || L.ver != lib_version() || L.scope != store_scope_serial()) {
     L.built = 1;
-    L.ver = lib_version();
-    load();
-    render();
+    reload();
   }
 }
 int lib_ph_count(void) {

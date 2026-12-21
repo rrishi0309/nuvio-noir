@@ -137,72 +137,65 @@ static void meta_parse(const char *ml, const char *genres, const char *name, Met
     snprintf(p->genres, sizeof p->genres, "%s", genres);
 }
 #define MDOT 38.0f /* 16 + 6 + 16 */
-static float meta_draw_at(const MetaParts *p, float x, float y, int px, uint32_t color, int draw) {
-  float cx = x;
-  int first = 1;
-  float lh = text_line_height(px);
-#define SEP()                                                      \
-  do {                                                             \
-    if (!first) {                                                  \
-      if (draw)                                                    \
-        gfx_circle(cx + 16 + 3, y + lh / 2 - 1.5f, 2.6f, WHITE_A(122)); \
-      cx += MDOT;                                                  \
-    }                                                              \
-    first = 0;                                                     \
+/* draw: the line's own width (0: only measured). Right to left, each part sits as far from the right end as it would
+   from the left one, so the line still begins with its first part */
+static float meta_draw_at(const MetaParts *p, float x, float y, int px, uint32_t color, float draw) {
+  float cx = x, lh = text_line_height(px);
+  int first = 1, rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+#define AT(w) (rtl ? 2 * x + draw - cx - (w) : cx)
+#define SEP()                                                             \
+  do {                                                                    \
+    if (!first) {                                                         \
+      if (draw)                                                           \
+        gfx_circle(AT(MDOT) + 16 + 3, y + lh / 2 - 1.5f, 2.6f, WHITE_A(122)); \
+      cx += MDOT;                                                         \
+    }                                                                     \
+    first = 0;                                                            \
   } while (0)
+#define PART(s, weight, ink, track)                                                 \
+  (cx += draw ? text_draw(s, AT(0), y, px, weight, ink, track, 0, al) : text_width(s, px, weight, track))
   if (p->name[0]) {
     SEP();
-    float w =
-        draw ? text_draw(p->name, cx, y, px, 600, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->name, px, 600, 0);
-    cx += w;
+    PART(p->name, 600, WHITE_A(255), 0);
   }
   if (p->imdb[0]) {
     SEP();
     int bpx = px > 20 ? px - 5 : px - 3;
     float tw = text_width("IMDb", bpx, 800, 0.3f), bw = tw + 16, bh = text_line_height(bpx) + 6;
     if (draw) {
-      float by = y + (lh - bh) / 2;
-      gfx_rrect(cx, by, bw, bh, 6, RGB(245, 197, 24));
-      gfx_rrect_v(cx, by, bw, bh * 0.5f, 6, WHITE_A(44), WHITE_A(0));
-      text_draw("IMDb", cx + bw / 2, by + (bh - text_line_height(bpx)) / 2, bpx, 800, RGB(12, 14, 18), 0.3f, 0,
+      float bx = AT(bw), by = y + (lh - bh) / 2;
+      gfx_rrect(bx, by, bw, bh, 6, RGB(245, 197, 24));
+      gfx_rrect_v(bx, by, bw, bh * 0.5f, 6, WHITE_A(44), WHITE_A(0));
+      text_draw("IMDb", bx + bw / 2, by + (bh - text_line_height(bpx)) / 2, bpx, 800, RGB(12, 14, 18), 0.3f, 0,
                 ALIGN_CENTER);
     }
     cx += bw + 10;
-    float w =
-        draw ? text_draw(p->imdb, cx, y, px, 700, WHITE_A(255), 0, 0, ALIGN_LEFT) : text_width(p->imdb, px, 700, 0);
-    cx += w;
+    PART(p->imdb, 700, WHITE_A(255), 0);
   }
   if (p->year[0]) {
     SEP();
-    float w =
-        draw ? text_draw(p->year, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->year, px, 600, 0.2f);
-    cx += w;
+    PART(p->year, 600, color, 0.2f);
   }
   if (p->rt[0]) {
     SEP();
-    float w = draw ? text_draw(p->rt, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->rt, px, 600, 0.2f);
-    cx += w;
+    PART(p->rt, 600, color, 0.2f);
   }
   if (p->rest[0]) {
     SEP();
-    float w =
-        draw ? text_draw(p->rest, cx, y, px, 600, color, 0.2f, 0, ALIGN_LEFT) : text_width(p->rest, px, 600, 0.2f);
-    cx += w;
+    PART(p->rest, 600, color, 0.2f);
   }
   for (int k = 0; k < 3; k++)
     if (p->more[k][0]) {
       SEP();
-      float w = draw ? text_draw(p->more[k], cx, y, px, 600, k == 0 ? color : WHITE_A(179), 0.2f, 0, ALIGN_LEFT)
-                     : text_width(p->more[k], px, 600, 0.2f);
-      cx += w;
+      PART(p->more[k], 600, k == 0 ? color : WHITE_A(179), 0.2f);
     }
   if (p->genres[0]) {
     SEP();
-    float w = draw ? text_draw(p->genres, cx, y, px, 600, WHITE_A(179), 0.2f, 0, ALIGN_LEFT)
-                   : text_width(p->genres, px, 600, 0.2f);
-    cx += w;
+    PART(p->genres, 600, WHITE_A(179), 0.2f);
   }
+#undef PART
 #undef SEP
+#undef AT
   return cx - x;
 }
 static float meta_place(const MetaParts *p, float w, float x, float y, int px, uint32_t color, int align) {
@@ -211,7 +204,7 @@ static float meta_place(const MetaParts *p, float w, float x, float y, int px, u
   if (align == ALIGN_END)
     align = app_rtl() ? ALIGN_LEFT : ALIGN_RIGHT;
   float x0 = align == ALIGN_CENTER ? x - w / 2 : align == ALIGN_RIGHT ? x - w : x;
-  meta_draw_at(p, x0, y, px, color, 1);
+  meta_draw_at(p, x0, y, px, color, w);
   return w;
 }
 float meta_draw(const char *ml, const char *genres, const char *name, float x, float y, int px, uint32_t color,

@@ -1242,7 +1242,7 @@ static char resumeMsg[80];
    load, try_resume jumps to it at the first picture), so they cannot disagree. 0: from the start. *fromLib is 1 when
    the library's saved place gives it (and the toast says so), 0 when the caller named it (P.startAt: another source,
    the same moment). A negative P.startAt is "Watch from the beginning". A saved place counts when it is of this very
-   video (series: this episode), past 5 s and not within the last 30 s (or the length is unknown). Either way a place
+   video (series: this episode), past 5 s and not over (lib_resume_at, sb_place_done). Either way a place
    that is not a number or is over a week is no place: from the start. */
 static int resume_sane(double sec) {
   return isfinite(sec) && sec > 0 && sec <= 7 * 86400.0;
@@ -1253,18 +1253,11 @@ static double resume_sec(int *fromLib) {
     return 0;
   if (P.startAt != 0)
     return resume_sane(P.startAt) ? P.startAt : 0;
-  cJSON *l = lib_get(P.id);
-  const cJSON *st = js_obj(l, "state");
-  if (!st)
+  double at, length;
+  if (!lib_resume_at(P.id, P.vid, &at, &length)) /* the rule the Play button's words follow */
     return 0;
-  if (!strcmp(js_str(st, "video_id", ""), P.vid) && js_num(st, "timeOffset", 0) > 5000) {
-    double sec = js_num(st, "timeOffset", 0) / 1000, d = js_num(st, "duration", 0) / 1000;
-    if (resume_sane(sec) && (!d || sec < d - 30)) {
-      *fromLib = 1;
-      return sec;
-    }
-  }
-  return 0;
+  *fromLib = 1;
+  return at / 1000;
 }
 /* said as the picture comes up, not while it loads behind the art */
 static void resume_say(double sec) {

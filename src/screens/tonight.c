@@ -9,6 +9,7 @@
 #include "core/reltime.h"
 #include "core/store.h"
 #include "core/tonight.h"
+#include "platform/plat.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
 #include "ui/icon.h"
@@ -36,6 +37,7 @@ static struct {
 static struct {
   unsigned scope, library, metadata, visit;
   int profile, focus, slot, genre, notice;
+  int start; /* where the first pick is looked for: another place in the list every visit */
   int group, guestFocus, guestTop, groupBlocked;
   int guestAction, guestsConfirmed;
   uintptr_t guestRequest;
@@ -308,9 +310,10 @@ static void pick(void) {
   time_t now = time(NULL);
   if (C.result[0] && !current_fits(now))
     clear_result();
-  int last = index_of(C.result);
+  int last = index_of(C.result), from = last >= 0 || !C.n ? last : C.start % C.n;
   while (1) {
-    int i = tonight_choose(C.movies, C.n, last, now, finish(), genre(), C.guestMasks, C.ns);
+    int i = last < 0 && from >= 0 && tonight_fits(C.movies + from, now, finish(), genre(), C.guestMasks, C.ns)
+                ? from : tonight_choose(C.movies, C.n, from, now, finish(), genre(), C.guestMasks, C.ns);
     if (i < 0) {
       C.notice = last >= 0 ? NO_OTHER : NO_MATCH;
       return;
@@ -720,7 +723,8 @@ static void draw(void) {
     gfx_rrect(dbox, 398, dw, 40, 20, col_alpha(ACC2 | 0xff000000u, 0.22f));
     gfx_ring(dbox, 398, dw, 40, 20, 1.0f, col_alpha(ACC2 | 0xff000000u, 0.56f));
     text(duration, x + 16, 418 - text_line_height(24) / 2.0f, dw - 32, 24, 650, WHITE_A(248));
-    const char *ends = clock_label(now, now + 60 * minutes, time);
+    /* the hour alone, though it may be past midnight: "Ends at Tomorrow at…" is no sentence */
+    const char *ends = clock_label(now + 60 * minutes, now + 60 * minutes, time);
     text(T1("Ends at {t}", "t", ends), x, 456, textW, 26, 650, WHITE_A(238));
     noir_divider(x_at(x, textW), 498, textW, 0.65f);
     const char *why = C.ns ? T("Matches a shared genre from each selected profile and fits your finish time.")
@@ -763,6 +767,9 @@ void tonight_show(void) {
   C.firstFinish = tonight_first_finish(time(NULL));
   C.slot = DEFAULT_SLOT;
   C.guestFocus = DONE;
+  unsigned start = 0;
+  plat_random(&start, sizeof start);
+  C.start = (int)(start >> 1);
   C.opened = app_now();
   collect();
   refresh_guests();

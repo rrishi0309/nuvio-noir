@@ -155,9 +155,14 @@ static int eligible(const cJSON *item) {
     return 0;
   if (!js_bool(item, "removed", 1))
     return 1;
+  /* never saved: one in the middle of an episode, or one whose last episode was seen in the last 60 days, as Continue
+     Watching has it: its next one is what the calendar is for */
   const cJSON *state = js_obj(item, "state");
   double offset = js_num(state, "timeOffset", 0), duration = js_num(state, "duration", 0);
-  if (!js_bool(item, "temp", 0) || offset <= 0 || (duration > 0 && offset > duration * 0.96))
+  if (!js_bool(item, "temp", 0))
+    return 0;
+  if ((offset <= 0 || sb_place_done(offset, duration, 0)) &&
+      (lib_seen_at(item) < ((double)time(NULL) - 60.0 * 86400) * 1000 || !lib_in_history(id)))
     return 0;
   const cJSON *mark = js_obj(store_node("cwDismissed"), id);
   return !mark ||
@@ -499,6 +504,7 @@ static void arrow(float x, int k, int enabled) {
     icon_draw(app_mirror_key(k) == K_LEFT ? "k_left" : "k_right", left + 15, 227, 34, WHITE_A(65u));
 }
 static const char *const weekdays[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+static const char *const shortDays[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 static const char *const months[] = { "January", "February", "March",     "April",   "May",      "June",
                                       "July",    "August",   "September", "October", "November", "December" };
 
@@ -510,13 +516,8 @@ static void grid(int first) {
   center(buf, 514, 244, 550, 38, TEXT_DISPLAY, WHITE_A(255u));
   arrow(182, K_LEFT, C->month > C->now - MONTHS);
   arrow(846, K_RIGHT, C->month < C->now + MONTHS);
-  for (int i = 0; i < 7; i++) {
-    const char *wd = T(weekdays[i]);
-    int px = 21;
-    while (px > 15 && text_width(wd, px, 600, 0) > 102)
-      px--;
-    center(wd, 514 + (i - 3) * 106, 323, 102, px, 600, WHITE_A(178u));
-  }
+  for (int i = 0; i < 7; i++)
+    center(T(shortDays[i]), 514 + (i - 3) * 106, 323, 102, 24, 600, WHITE_A(190u));
   int days = days_in(C->month);
   for (int d = 1; d <= days; d++) {
     int i = first + d - 1, dots = C->days[d], sel = d == selected;
@@ -566,8 +567,11 @@ static void draw_agenda(int first) {
     }
     snprintf(buf, sizeof buf, "%02d", e->day);
     center(buf, 1039, cy - 13, 128, 32, 700, sel ? NOIR_INK : ACC3);
-    const char *wd = e->month == C->now && e->day == C->today ? T("Today") : T(weekdays[(first + e->day - 1) % 7]);
-    center(wd, 1039, cy + 19, 138, 20, 500, sel ? NOIR_INK_SUB : WHITE_A(205u));
+    int day = (first + e->day - 1) % 7;
+    const char *wd = e->month == C->now && e->day == C->today ? T("Today") : T(weekdays[day]);
+    if (text_width(wd, 22, 500, 0) > 138)
+      wd = T(shortDays[day]);
+    center(wd, 1039, cy + 19, 138, 22, 500, sel ? NOIR_INK_SUB : WHITE_A(205u));
     gfx_rect(x_at(1114, 1), cy - 25, 1, 50, sel ? RGBA(10, 14, 23, 52u) : WHITE_A(42u));
     label(C->shows[e->show].name, 1138, cy - 16, 580, 28, 700, sel ? NOIR_INK : WHITE_A(255u));
     snprintf(season, sizeof season, "%d", e->season);
