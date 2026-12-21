@@ -24,13 +24,14 @@ Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open N
 
 LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
 
-## What’s new in 0.7.1
+## What’s new in 0.8.0
 
-- **Sources** gets priority when the app is busy. If an addon stalls, you can still use the results that arrived.
-- **Live TV** can try another link from the same channel’s recent list without waiting for the addon again.
-- **Playback** can recover when a provider redirects a video request to an unreachable server and supplies a working address on retry.
+- **Live TV → Sport** shows the next 24 hours of listings and the Formula 1 weekend. Set a reminder and keep Noir open to see it.
+- **Search** finds channels and programmes alongside movies and shows. Press **OK** on a live result to tune in.
+- **My List → In progress** and **Watched** include titles you played without saving. Resume shows the episode and time left when available.
+- **Audio** prefers the original language when known. Your saved choice for a series still comes first.
 
-[Read the release notes](docs/releases/0.7.1.md) · [TV Mix, Pick for tonight and other 0.7.0 features](docs/releases/0.7.0.md)
+[Read the release notes](docs/releases/0.8.0.md) · [Previous releases](CHANGELOG.md)
 
 ## Phone setup and playback
 
@@ -139,6 +140,7 @@ Services you use can see your IP address. Most requests, including update checks
 | `v3-cinemeta.strem.io`, `images.metahub.space`, `episodes.metahub.space` | Catalogues, title and episode details, artwork and trailer links. |
 | `api.themoviedb.org`, `image.tmdb.org`, `www.themoviedb.org` | With a TMDB key, Noir checks the key and requests metadata, art, ratings and recommendations. The website has instructions for getting a key. |
 | `api.trakt.tv`, `trakt.tv` | Client ID validation, ratings and reviews if you provide an ID. The website opens when you choose to get one. |
+| `api.jolpi.ca` | Formula 1 schedules when you open **Live TV → Sport → Formula 1**. |
 | `v3.sg.media-imdb.com`, `api.graphql.imdb.com` | Search suggestions, artwork and trailers. IMDb can also supply other image URLs. |
 | `query.wikidata.org`, `en.wikipedia.org`, `upload.wikimedia.org` | Ratings, cast details and photos. |
 | `graphql.anilist.co`, `kitsu.io`, `anime-kitsu.strem.fun`, `arm.haglund.dev` | Anime catalogues, metadata and matching IDs across services. |

@@ -6,6 +6,8 @@ Noir saves your session, logs and crash reports on your device. The [README](../
 
 Noir keeps audio and subtitle choices for up to 100 series per profile on this device. **Settings → Preferences → Clear saved tracks** removes those choices. To stop saving new choices, turn off **Remember tracks by series**.
 
+Each profile keeps its recent channels, programme reminders, titles hidden from viewing history and the times you marked titles watched on the phone locally on this device.
+
 Opening the release calendar can ask your metadata providers for missing episode lists. The calendar uses the same providers as the series page.
 
 Seek previews are off by default. If you turn them on, seeking or pointing at the timeline can request additional parts of the video from the stream host. The TV decodes each thumbnail locally and keeps it in memory.
@@ -41,6 +43,10 @@ Each time you choose an **Ask Gemini** action, Noir sends Google the key, the in
 **Turn off Gemini requests** keeps the key on the TV. **Remove Gemini API key** deletes it from this profile and turns requests off.
 
 ## Search on the TV
+
+Title searches can send your query to up to 64 eligible addon catalogues in batches. Live TV search and Sport request channel lists and programme times from your configured addons. Noir matches those listings on your device.
+
+When you open **Live TV → Sport → Formula 1**, Noir can fetch the current season’s schedule from `api.jolpi.ca`. After the final race it can also request the next season. These requests omit your search terms, profile and viewing history.
 
 When you open the LG keyboard, Noir shares the current query with it and receives text as you type. If the keyboard offers dictation, the TV handles voice input. Noir has no access to microphone audio through this feature. Your search addons receive the query as they do when you type.
 
