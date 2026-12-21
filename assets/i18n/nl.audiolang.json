@@ -1,10 +1,10 @@
 {
 "Prefer original language": "Oorspronkelijke taal verkiezen",
-"Start movies and shows in their original language when available.": "Films en series starten indien mogelijk in de oorspronkelijke taal.",
-"Choose a track automatically. You can switch tracks in Audio.": "Kies automatisch een audiospoor. Je kunt het wijzigen via Audio.",
+"Start movies and shows in their original language when available": "Films en series starten indien mogelijk in de oorspronkelijke taal",
+"Choose a track automatically. You can switch tracks in Audio": "Kies automatisch een audiospoor. Je kunt het wijzigen via Audio",
 "If you prefer the original language, this is your second choice.": "Als je de oorspronkelijke taal verkiest, is dit je tweede keuze.",
 "Language over resolution": "Taal boven resolutie",
-"Prefer the original language, then {lang}.": "Eerst de oorspronkelijke taal, daarna {lang}.",
+"Prefer the original language, then {lang}": "Eerst de oorspronkelijke taal, daarna {lang}",
 "Streams in this language come first, and the player picks its track": "Streams in deze taal komen eerst, en de speler kiest dat audiospoor",
 "Tamil": "Tamil", "Telugu": "Telugu", "Malayalam": "Malayalam", "Kannada": "Kannada", "Bengali": "Bengaals", "Marathi": "Marathi", "Punjabi": "Punjabi"
 }

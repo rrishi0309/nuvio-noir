@@ -98,6 +98,7 @@ static unsigned locksGeneration;
 static cJSON *verifiedPins, *pinDeadlines;
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
+static void keep_late_tokens(const NvReq *r, const unsigned char *b, size_t n);
 static void finish(NvReq *r, int st, const cJSON *j) {
   if (r->bcb)
     r->bcb(st, NULL, 0, r->ud);
@@ -109,8 +110,11 @@ static void finish(NvReq *r, int st, const cJSON *j) {
 static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
   NvReq *r = ud;
   if (r->authGen && r->authGen != authGen) {
-    if (r->refresh)
+    if (r->refresh) {
       r->cb = NULL;
+      if (st == 200)
+        keep_late_tokens(r, b, n);
+    }
     finish(r, -1, NULL);
     return;
   }
@@ -256,13 +260,30 @@ static void keep_tokens(const cJSON *j) {
   }
   store_flush();
 }
+/* A renewal answered after the viewer opened the other service. The server retired the old refresh token when it
+   answered, so the kept session takes the new one (a session signed out or replaced meanwhile does not). */
+static void keep_late_tokens(const NvReq *r, const unsigned char *b, size_t n) {
+  cJSON *sent = cJSON_Parse(r->body);
+  if (!strcmp(js_str(sent, "refresh_token", ""), store_get("nvRefresh", "-"))) {
+    cJSON *j = b && n ? cJSON_ParseWithLength((const char *)b, n) : NULL;
+    keep_tokens(j);
+    cJSON_Delete(j);
+  }
+  cJSON_Delete(sent);
+}
+/* The account server names the reason it ends a session. A proxy's or a firewall's page with the same status does not,
+   and must not sign the viewer out: that erases the profile's data from this TV. */
+static int session_refused(int st, const cJSON *j) {
+  return (st == 400 || st == 401 || st == 403) &&
+         (cJSON_HasObjectItem(j, "error") || cJSON_HasObjectItem(j, "error_code") || cJSON_HasObjectItem(j, "code"));
+}
 static void on_refresh(int st, const cJSON *j, void *ud) {
   (void)ud;
   refreshing = 0;
   int ok = st == 200 && js_str(j, "access_token", NULL);
   if (ok)
     keep_tokens(j);
-  else if (st == 400 || st == 401 || st == 403) {
+  else if (session_refused(st, j)) {
     lost = 1;
     invalidate_profile();
     fprintf(stderr, "[nuvio] the session was refused (HTTP %d): signed out\n", st);

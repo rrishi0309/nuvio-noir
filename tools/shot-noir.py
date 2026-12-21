@@ -92,6 +92,7 @@ SCENES = {  # remote input, screenshot frame
     "streams-info-back": ("170:ok,335:hold,421:back", 479),
     "streams-rtl": ("170:ok,335:down", 420),
     "streams-encore": ("170:ok,335:blue,370:blue", 440),
+    "streams-filters": ("170:ok,335:blue,370:blue,400:up,410:right,420:right,430:right,440:right,450:right", 490),
     "streams-dolby": ("170:ok,325:red,350:red,375:red", 450),
     "streams-date": ("170:ok,325:yellow,350:yellow,375:yellow", 450),
     "sources-back": ("190:down,210:right,230:right,250:ok,325:back", 398),
@@ -102,7 +103,9 @@ SCENES = {  # remote input, screenshot frame
     "streams-click": ("170:ok,350:move 970 464,365:click 970 464", 510),
     "streams-click-rtl": ("170:ok,350:move 950 464,365:click 950 464", 510),
     "settings": ("150:red", 220),
-    "pointer-settings": ("150:red,205:down,222:down,239:down,256:down,273:down,290:down,325:right,354:down,391:ok", 474),
+    "settings-reset": ("150:red,220:right," + ",".join(f"{240 + 8 * i}:down" for i in range(14)) + ",375:ok", 415),
+    "pointer-settings": ("150:red,205:down,222:down,239:down,256:down,273:down,290:down,325:right,"
+                         + ",".join(f"{340 + 8 * i}:down" for i in range(9)) + ",436:ok", 520),
     "streams-pointer": ("170:ok,300:move 1030 544,306:move 1032 542,312:move 1033 543", 395),
     "streams-click-only": ("170:ok,300:move 1030 544,340:click 1030 240", 420),
     "streams-off": ("170:ok,300:move 1030 544,342:wheel -1,375:press 1190 401,429:release 1190 401", 492),
@@ -256,6 +259,7 @@ def channel_art(i, name, poster):
 
 # Optional, since it needs a host decoder and ffmpeg.
 SEEK_SCENE = ("192:right", 211)
+PLAYER_SCENES = {"player", "sources", "sources-back", "sources-switch", "subtitles", "audio", "seek-preview"}
 
 
 def scenery(n, poster):
@@ -562,11 +566,25 @@ def serve():
     return server, addons
 
 
+def mirrored(keys):
+    """The same journey in a right-to-left layout: arrows and pointer positions swap sides."""
+    swap = {"left": "right", "right": "left"}
+    out = []
+    for step in filter(None, keys.split(",")):
+        at, action = step.split(":", 1)
+        word, *rest = action.split(" ")
+        if word in ("move", "click", "press", "release") and rest:
+            rest[0] = str(1920 - int(rest[0]))
+        out.append(f"{at}:{' '.join([swap.get(word, word), *rest])}")
+    return ",".join(out)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenes", nargs="*")
     parser.add_argument("--out", type=Path, default=ROOT / "docs/design/0.4.0")
     parser.add_argument("--build", type=Path, default=ROOT / "build")
+    parser.add_argument("--lang", help="interface language for every scene, for example ar or de; saves <scene>-<lang>.png")
     parser.add_argument("--version", default=(ROOT / "VERSION").read_text().strip())
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -581,6 +599,9 @@ def main():
         keys, frame = SEEK_SCENE if scene == "seek-preview" else FILM[film_what][:2] if still else choices.get(scene) or choices[scene.rsplit("-", 1)[0]]
         if scene.endswith("-rtl") and scene not in choices and not still:
             keys = keys.replace("right", "<").replace("left", "right").replace("<", "left")
+        # the player keeps its layout in every language
+        if args.lang == "ar" and not scene.endswith("-rtl") and scene not in PLAYER_SCENES and not still:
+            keys = mirrored(keys)
         server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click", "streams-click-rtl")
         server.stream_calls.clear()
         with tempfile.TemporaryDirectory() as tmp:
@@ -712,8 +733,10 @@ def main():
                 server.clip = clip.read_bytes()
             if scene == "profiles":
                 state.update(askProfile="true", authKey="")
+            if args.lang:
+                state["uiLang"] = args.lang
             Path(tmp, "state.json").write_text(json.dumps(state))
-            target = Path(tmp, scene + ".png")
+            target = Path(tmp, scene + (f"-{args.lang}" if args.lang else "") + ".png")
             subprocess.run(["/usr/bin/sandbox-exec", "-p", policy, "bash", "tools/shot.sh",
                             keys, str(frame), str(target)], env=env, cwd=ROOT, check=True)
             (args.out / target.name).write_bytes(target.read_bytes())

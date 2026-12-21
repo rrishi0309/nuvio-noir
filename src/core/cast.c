@@ -381,7 +381,7 @@ static void on_msg(Client *c, const char *s) {
                      js(m, "poster"),      js(m, "background"),   js(m, "logo"), jn(j, "pos"),
                      (int)jn(m, "season"), (int)jn(m, "episode"), subs,          ns };
       if (*p.url && H.play) {
-        fprintf(stderr, "[cast] play \"%s\" at %.0f s, %d subtitles\n", p.title, p.pos, ns);
+        fprintf(stderr, "[cast] play at %.0f s, %d subtitles\n", p.pos, ns);
         H.play(&p);
       } else
         send_err(c, "no url");

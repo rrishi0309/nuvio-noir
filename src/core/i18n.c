@@ -112,19 +112,29 @@ static void seed_track(const char *key, const char *value, TrackDefault *seed) {
   store_set(key, value);
   seed->written = value;
 }
-static void track_defaults(const char *ui) {
-  if (!seedSub.eligible && !seedAudio.eligible)
-    return;
+static const char *tv_track(void) { /* the TV's language as a track language, or NULL */
   static const char *M[][2] = { { "en", "eng" }, { "ar", "ara" }, { "fr", "fre" }, { "es", "spa" }, { "de", "ger" },
                                 { "it", "ita" }, { "pt", "por" }, { "ru", "rus" }, { "tr", "tur" }, { "pl", "pol" },
                                 { "nl", "dut" }, { "sv", "swe" }, { "he", "heb" }, { "hi", "hin" }, { "ja", "jpn" },
                                 { "ko", "kor" }, { "zh", "chi" } };
-  const char *tv = i18n_tv_lang(), *c = NULL;
+  const char *tv = i18n_tv_lang();
   for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
     if (!strncmp(M[i][0], tv, 2))
-      c = M[i][1];
-  seed_track("subsLang", !strcmp(ui, "pt-BR") || !strcmp(tv, "pt-BR") ? "pob" : c, &seedSub);
-  seed_track("defaultAudioTrack", c, &seedAudio);
+      return M[i][1];
+  return NULL;
+}
+static const char *sub_default(const char *ui) {
+  return !strcmp(ui, "pt-BR") || !strcmp(i18n_tv_lang(), "pt-BR") ? "pob" : tv_track();
+}
+const char *i18n_track_default(const char *key) {
+  const char *c = !strcmp(key, "subsLang") ? sub_default(lang) : tv_track();
+  return c ? c : "eng";
+}
+static void track_defaults(const char *ui) {
+  if (!seedSub.eligible && !seedAudio.eligible)
+    return;
+  seed_track("subsLang", sub_default(ui), &seedSub);
+  seed_track("defaultAudioTrack", tv_track(), &seedAudio);
 }
 static void migrate_subtitles(const char *ui) {
 #if SB_WEBOS

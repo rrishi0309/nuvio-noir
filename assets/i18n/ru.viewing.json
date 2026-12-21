@@ -6,13 +6,13 @@
  "Some release dates may be missing.": "Некоторые даты выхода могут отсутствовать.",
  "Scroll": "Прокрутка",
  "Seek previews": "Предпросмотр при перемотке",
- "Show a thumbnail while seeking. Uses extra data on supported streams.": "Показывает миниатюру при перемотке. В потоках с этой функцией расходуется больше трафика.",
+ "Show a thumbnail while seeking. Uses extra data on supported streams": "Показывает миниатюру при перемотке. В потоках с этой функцией расходуется больше трафика",
  "Remember tracks by series": "Запоминать звук и субтитры для каждого сериала",
- "Use your audio and subtitle choices for the next episode.": "Сохраняет выбор аудиодорожки и субтитров для следующей серии.",
+ "Use your audio and subtitle choices for the next episode": "Сохраняет выбор аудиодорожки и субтитров для следующей серии",
  "Clear saved tracks": "Сбросить выбор дорожек",
  "Forget audio and subtitle choices for all series in this profile.": "Сбрасывает выбор звуковых дорожек и субтитров для всех сериалов в этом профиле.",
  "Clear saved tracks?": "Сбросить выбор дорожек?",
  "Saved tracks cleared": "Выбор дорожек сброшен",
  "Wait for all addons": "Ждать ответа всех аддонов",
- "Wait up to 30 seconds for every addon before choosing a stream.": "Перед выбором потока ждёт до 30 секунд, пока ответят все аддоны."
+ "Wait up to 30 seconds for every addon before choosing a stream": "Перед выбором потока ждёт до 30 секунд, пока ответят все аддоны"
 }

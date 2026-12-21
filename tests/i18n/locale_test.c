@@ -194,6 +194,12 @@ int main(int argc, char **argv) {
       }
     }
   }
+  /* Settings marks a language as changed against the same defaults a first start writes. */
+  if (!migrate && !CASE("saved") && !CASE("switch"))
+    for (int i = 0; i < 2; i++) {
+      const char *k = i ? "subsLang" : "defaultAudioTrack";
+      assert(!strcmp(i18n_track_default(k), store_get(k, "eng")));
+    }
   cJSON_Delete(prefs);
   printf("Locale %s passed\n", argv[2]);
   return 0;

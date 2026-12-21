@@ -251,8 +251,7 @@ static void send(Job *j, cJSON *o) {
   j->sent = 1;
   if (*js_str(o, "url", ""))
     memo_put(trCache, j->key, cJSON_Duplicate(o, 1)); /* pressing Trailer again is instant */
-  fprintf(stderr, "[trailer] %s -> %s %s\n", j->imdb[0] ? j->imdb : (j->nyt ? j->yt[0] : "?"),
-          js_str(o, "source", js_str(o, "err", "")), js_str(o, "name", ""));
+  fprintf(stderr, "[trailer] found: %s\n", js_str(o, "source", js_str(o, "err", "none")));
   j->out = o;
   j->deliver = 1;
   j->refs++; /* delivered on the next tick: never inside trailer_find */
@@ -537,7 +536,7 @@ static void yt_res_done(YtRes *r, cJSON *res) {
     r->cb(r->j, u, *u ? "" : "no format");
   } else {
     memo_put(ytFail, r->vid, cJSON_CreateTrue());
-    fprintf(stderr, "[yt] %s unresolved\n", r->vid);
+    fprintf(stderr, "[yt] no address for a video\n");
     r->cb(r->j, "", "unavailable");
   }
   job_unref(r->j);
@@ -695,8 +694,7 @@ static void on_imdb(int st, const unsigned char *body, size_t len, void *ud) {
     memo_del(imdbFail, j->imdb);
   } else if (js_obj(js_obj(r, "data"), "title"))
     memo_put(imdbFail, j->imdb, cJSON_CreateTrue()); /* a real "no videos", not a failed request */
-  fprintf(stderr, "[trailer] imdb %s -> %d video(s)%s%s\n", j->imdb, n, n ? " best=" : "",
-          n ? js_str(cJSON_GetArrayItem(list, 0), "name", "") : "");
+  fprintf(stderr, "[trailer] imdb: %d video(s)\n", n);
   cJSON_Delete(r);
   if (!n) {
     cJSON_Delete(list);
@@ -1101,7 +1099,7 @@ static void cl_pick(ClipE *e, const cJSON *title) {
   }
   e->st = best ? CL_PICKED : CL_NONE;
   e->at = now_s();
-  fprintf(stderr, "[clips] %s -> %s\n", e->id, best ? e->name : "nothing to preview");
+  fprintf(stderr, "[clips] %s\n", best ? "one to preview" : "nothing to preview");
 }
 static void cl_done_all(int from, int answered) {
   double t = now_s();
@@ -1305,7 +1303,7 @@ unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, Tr
         cJSON_AddStringToObject(o, "name", js_str(t, "title", js_str(t, "name", "Trailer")));
         cJSON_AddStringToObject(o, "source", "addon");
         j->out = o;
-        fprintf(stderr, "[trailer] %s -> the addon's own address\n", id ? id : "");
+        fprintf(stderr, "[trailer] the addon's own address\n");
         return j->tok;
       }
   }

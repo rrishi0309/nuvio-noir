@@ -890,7 +890,8 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col, int a
   int isColor = key == K_RED || key == K_GREEN || key == K_YELLOW || key == K_BLUE;
   float kw = isColor ? 42 : 38, kh = isColor ? 24 : 38,
         lw = label && *label ? 12 + text_width(label, 22, 600, 0) : 0, tot = kw + lw;
-  float kx = alignRight ? x - tot : x, ky = y - kh / 2, a = ((col >> 24) & 255) / 255.0f;
+  int rtl = app_rtl(); /* the key comes first in the reading direction, whichever edge x is */
+  float left = alignRight ? x - tot : x, kx = rtl ? left + lw : left, ky = y - kh / 2, a = ((col >> 24) & 255) / 255.0f;
   if (isColor) {
     uint32_t c = key == K_RED      ? RGB(0xf0, 0x44, 0x4c)
                  : key == K_GREEN  ? RGB(0x2e, 0xd8, 0x76)
@@ -916,7 +917,8 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col, int a
     icon_draw(ic, kx + kw / 2 - is / 2, y - is / 2, is, col);
   }
   if (lw > 0)
-    text_draw(label, kx + kw + 12, y - text_line_height(22) / 2.0f, 22, 600, col, 0, 0, ALIGN_LEFT);
+    text_draw(label, rtl ? kx - 12 : kx + kw + 12, y - text_line_height(22) / 2.0f, 22, 600, col, 0, 0,
+              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   return tot;
 }
 int focus_pops(double *last) {

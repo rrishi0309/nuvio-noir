@@ -6,13 +6,13 @@
  "Some release dates may be missing.": "قد لا تظهر بعض مواعيد العرض.",
  "Scroll": "تمرير",
  "Seek previews": "المعاينة عند التقديم والترجيع",
- "Show a thumbnail while seeking. Uses extra data on supported streams.": "عرض صورة مصغّرة عند التقديم أو الترجيع. تستهلك هذه الميزة بيانات إضافية في البث الذي يدعمها.",
+ "Show a thumbnail while seeking. Uses extra data on supported streams": "عرض صورة مصغّرة عند التقديم أو الترجيع. تستهلك هذه الميزة بيانات إضافية في البث الذي يدعمها",
  "Remember tracks by series": "تذكّر اختيارات الصوت والترجمة لكل مسلسل",
- "Use your audio and subtitle choices for the next episode.": "استخدام نفس إعدادات الصوت والترجمة في الحلقة التالية.",
+ "Use your audio and subtitle choices for the next episode": "استخدام نفس إعدادات الصوت والترجمة في الحلقة التالية",
  "Clear saved tracks": "مسح الاختيارات المحفوظة",
  "Forget audio and subtitle choices for all series in this profile.": "مسح اختيارات الصوت والترجمة لكل المسلسلات في هذا الملف الشخصي.",
  "Clear saved tracks?": "مسح الاختيارات المحفوظة؟",
  "Saved tracks cleared": "تم مسح الاختيارات المحفوظة",
  "Wait for all addons": "انتظار جميع الإضافات",
- "Wait up to 30 seconds for every addon before choosing a stream.": "انتظار ردّ جميع الإضافات لمدة تصل إلى 30 ثانية قبل اختيار البث."
+ "Wait up to 30 seconds for every addon before choosing a stream": "انتظار ردّ جميع الإضافات لمدة تصل إلى 30 ثانية قبل اختيار البث"
 }

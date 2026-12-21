@@ -29,4 +29,11 @@ static inline int img_policy_stale(int upgrade, unsigned age, int speculative, i
     return age > 2;
   return (age > 90 && !near) || (speculative && constrained && (age > 2 || !near));
 }
+/* A picture that failed and is still asked for: the seconds until its next try (1.5, 3, 6, 12, 24), -1 for no more. One
+   the network did not bring goes on every half minute: a TV can wake long before its network does. */
+static inline double img_policy_retry(int fails, int unanswered) {
+  if (fails <= 0)
+    return -1;
+  return fails < 6 ? 1.5 * (1 << (fails - 1)) : unanswered ? 30 : -1;
+}
 #endif

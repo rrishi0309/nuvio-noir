@@ -1133,6 +1133,7 @@ static ItemList *list_from_metas(const cJSON *metas, const char *type, int max, 
 typedef struct {
   char url[ADDON_URL_MAX + 256], type[16], key[ADDON_URL_MAX + 270];
   int n, nocache, noAnime;
+  int partial; /* the saved copy holds fewer titles than this page shows (kept by a shorter row) and there are more */
   void (*cb)(ItemList *, int, void *);
   void *ud;
   char *cachedJson;
@@ -1197,7 +1198,7 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
     }
     int same = r->cachedJson && !strcmp(r->cachedJson, txt);
     char cp[1200];
-    int fresh = r->cachedJson && cache_file(r->key, 43200, cp, sizeof cp);
+    int fresh = r->cachedJson && !r->partial && cache_file(r->key, 43200, cp, sizeof cp);
     /* A channel lineup can change within hours. Save it for the next visit
        without moving the channel currently under the viewer's pointer. */
     if (!fresh || (!same && !strcmp(r->type, "tv")))
@@ -1262,21 +1263,26 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
       double total = js_num(c, "total", l->total);
       if (total > l->total && total <= INT_MAX)
         l->total = (int)total;
+      r->partial = l->n < n && l->n < l->total;
       r->cachedJson = (char *)t;
       cat_answer(r, l, 1);
     } else
       free(t);
     cJSON_Delete(c);
   }
-  /* the addon's own cacheMaxAge: a copy younger than that is the answer (no request) */
-  if (r->cachedJson) {
+  /* the addon's own cacheMaxAge: a copy younger than that is the answer (no request). So is one the addon answered for
+     in the last ten minutes (its hint is saved with every answer) while it is under 12 h old, as on_catalog would throw
+     the new list away: Home, Shows, Movies and the Catalogue share rows and each asks as the app starts, and a page
+     asks again whenever it is made anew */
+  if (r->cachedJson && !r->partial) {
     char hk[ADDON_URL_MAX + 270], cp[1200];
     snprintf(hk, sizeof hk, "cah:%s", url);
     size_t hl;
     unsigned char *h = cache_read(hk, 0, &hl);
     long age = h ? atol((const char *)h) : 0;
     free(h);
-    if (age > 0 && cache_file(r->key, age, cp, sizeof cp)) {
+    if ((age > 0 && cache_file(r->key, age, cp, sizeof cp)) ||
+        (cache_file(hk, 600, cp, sizeof cp) && cache_file(r->key, 43200, cp, sizeof cp))) {
       free(r->cachedJson);
       free(r);
       return;

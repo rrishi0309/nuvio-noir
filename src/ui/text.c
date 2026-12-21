@@ -777,6 +777,8 @@ static void shaped_free(Shaped *s) {
    bold: a fallback face drawn for a heavy weight (it has one weight only): its outlines are thickened */
 static float shape_run(Shaped *out, Font *f, const uint32_t *cps, int a, int b, int rtl, int px, float tracking,
                        float penX, hb_script_t sc, int bold) {
+  if (f->fam == FAM_ARABIC || sc == HB_SCRIPT_ARABIC)
+    tracking = 0; /* space between joined letters pulls the word apart */
   font_size(f, px);
   hb_buffer_t *buf = hb_buffer_create();
   hb_buffer_add_codepoints(buf, cps, b, a, b - a);
@@ -1182,9 +1184,18 @@ static void raster_box(unsigned char *bmp, int w, int hgt, const Box *b, float x
     }
   }
 }
-static unsigned char *raster_bitmap(Shaped *s, int px, int *ow, int *oh,
-                                    int *oasc) { /* any thread: glyphs into an alpha bitmap */
-  int asc = (int)(px * 0.97f + 0.5f), hgt = (int)(px * 1.21f + 0.999f);
+/* A line's bitmap: the box every font shares, and the rows of letters that reach outside it. */
+typedef struct {
+  int w, h, asc, above, below;
+} Raster;
+static int row_inked(const unsigned char *row, int w) {
+  for (int x = 0; x < w; x++)
+    if (row[x])
+      return 1;
+  return 0;
+}
+static unsigned char *raster_bitmap(Shaped *s, int px, Raster *out) { /* any thread: glyphs into an alpha bitmap */
+  int box = (int)(px * 1.21f + 0.999f), pad = (px + 1) / 2, asc = (int)(px * 0.97f + 0.5f) + pad, hgt = box + 2 * pad;
   int w = (int)ceilf(s->width) + 4;
   if (w < 1)
     w = 1;
@@ -1228,13 +1239,19 @@ static unsigned char *raster_bitmap(Shaped *s, int px, int *ow, int *oh,
       }
     }
   }
-  *ow = w;
-  *oh = hgt;
-  *oasc = asc;
+  /* keep the box, and beyond it only the rows a letter reaches */
+  int top = 0, bottom = hgt;
+  while (top < pad && !row_inked(bmp + (size_t)top * w, w))
+    top++;
+  while (bottom > pad + box && !row_inked(bmp + (size_t)(bottom - 1) * w, w))
+    bottom--;
+  memmove(bmp, bmp + (size_t)top * w, (size_t)(bottom - top) * w);
+  *out = (Raster){ w, box, asc - pad, pad - top, bottom - pad - box };
   return bmp;
 }
-static void upload_line(unsigned char *bmp, int w, int hgt, int asc, SbLine *out,
-                        AtlasSlot *slot) { /* the drawing thread: into the shared pages */
+/* the drawing thread: into the shared pages; scale: surface pixels per layout unit */
+static void upload_line(unsigned char *bmp, const Raster *r, float scale, SbLine *out, AtlasSlot *slot) {
+  int w = r->w, hgt = r->above + r->h + r->below;
   if (atlas_put(bmp, w, hgt, -1, 1, slot)) {
     out->tex = atlas_tex(slot->page);
     atlas_uv(slot, &out->u0, &out->v0, &out->u1, &out->v1);
@@ -1244,16 +1261,18 @@ static void upload_line(unsigned char *bmp, int w, int hgt, int asc, SbLine *out
     out->u0 = out->v0 = 0;
     out->u1 = out->v1 = 1;
   }
-  out->w = w;
-  out->h = hgt;
-  out->baseline = asc;
+  out->w = (int)ceilf(w / scale);
+  out->h = (int)ceilf(r->h / scale);
+  out->baseline = (int)(r->asc / scale + 0.5f);
+  float row = (float)out->h / r->h; /* the overhang keeps the box's own scale */
+  out->above = r->above * row;
+  out->below = r->below * row;
 }
-static int rasterise(Shaped *s, int px, SbLine *out, AtlasSlot *slot) {
-  int w, h, asc;
-  unsigned char *bmp = raster_bitmap(s, px, &w, &h, &asc);
-  upload_line(bmp, w, h, asc, out, slot);
+static void rasterise(Shaped *s, int px, SbLine *out, AtlasSlot *slot) {
+  Raster r;
+  unsigned char *bmp = raster_bitmap(s, px, &r);
+  upload_line(bmp, &r, sscale, out, slot);
   free(bmp);
-  return 1;
 }
 
 /* cut with an ellipsis so the shaped width fits maxW (surface px); returns the new cps count */
@@ -1303,7 +1322,8 @@ typedef struct {
   char *key;
   unsigned hash;
   unsigned char *bmp;
-  int w, h, asc, cut;
+  Raster box;
+  int cut;
   float width, scale;
 } TRes;
 static TReq tq[TQ];
@@ -1368,7 +1388,7 @@ static void *text_worker(void *a) {
     r.cut = cut;
     r.width = sh.width;
     r.scale = sc;
-    r.bmp = raster_bitmap(&sh, spx, &r.w, &r.h, &r.asc);
+    r.bmp = raster_bitmap(&sh, spx, &r.box);
     shaped_free(&sh);
     free(cps);
     free(q.utf8);
@@ -1425,12 +1445,9 @@ static void text_take(void) { /* the thread's finished lines into the cache (upl
         !(cacheCount >= CACHE_N - 8 || slot < 0 ? (cache_evict(), cache_find(r->key, r->hash, &slot), slot < 0) : 0)) {
       SbLine line = { 0 };
       AtlasSlot aslot;
-      upload_line(r->bmp, r->w, r->h, r->asc, &line, &aslot);
       float sc = r->scale > 0 ? r->scale : sscale;
+      upload_line(r->bmp, &r->box, sc, &line, &aslot);
       line.width = r->width / sc;
-      line.w = (int)ceilf(line.w / sc);
-      line.h = (int)ceilf(line.h / sc);
-      line.baseline = (int)(line.baseline / sc + 0.5f);
       line.ellipsis = r->cut;
       Entry *e = &cache[slot];
       e->key = r->key;
@@ -1543,9 +1560,6 @@ static const SbLine *text_line_(const char *utf8, int px, int weight, float trac
   AtlasSlot aslot;
   rasterise(&s, spx, &line, &aslot);
   line.width = s.width / sscale;
-  line.w = (int)ceilf(line.w / sscale);
-  line.h = (int)ceilf(line.h / sscale);
-  line.baseline = (int)(line.baseline / sscale + 0.5f);
   line.ellipsis = cut;
   shaped_free(&s);
   free(cps);
@@ -1613,7 +1627,8 @@ float text_draw(const char *utf8, float x, float y, int px, int weight, uint32_t
   } /* (mirrored: laid out left to right, the mirror turns it) */
   float dx = align == ALIGN_CENTER ? -l->width / 2 : align == ALIGN_RIGHT ? -l->width : 0;
   /* the bitmap is 2 px wider on the left (glyph overhang) */
-  gfx_alpha_tex_uv(l->tex, x + dx - 2.0f / sscale, y, (float)l->w, (float)l->h, color, l->u0, l->v0, l->u1, l->v1);
+  gfx_alpha_tex_uv(l->tex, x + dx - 2.0f / sscale, y - l->above, (float)l->w, l->h + l->above + l->below, color, l->u0,
+                   l->v0, l->u1, l->v1);
   return l->width;
 }
 
@@ -1637,6 +1652,9 @@ static int no_brk_before(uint32_t c) {
 static int no_brk_after(uint32_t c) {
   return c == 0x300C || c == 0x300E || c == 0xFF08 || c == 0x3010 || c == 0x3008 || c == 0x300A || c == 0x3014 ||
          c == '(';
+}
+static int is_name_break(uint32_t c) {
+  return c == '.' || c == '-' || c == '_' || c == '/';
 }
 static int brk_cjk(const uint32_t *c, int at, int p) { /* a break between c[p-1] and c[p] inside CJK text */
   return p > at && (is_cjk_brk(c[p - 1]) || is_cjk_brk(c[p])) && c[p] != ' ' && !no_brk_before(c[p]) &&
@@ -1708,6 +1726,11 @@ static int wrap_lines(const char *utf8, float maxW, int maxLines, int px, int we
           hi = mid;
       }
       fitEnd = lo;
+      int part = lo; /* a file name reads better cut after one of its dots or dashes than inside a word */
+      while (part > at + (lo - at) / 2 && !is_name_break(cps[part - 1]))
+        part--;
+      if (part > at + (lo - at) / 2)
+        fitEnd = part;
     }
     while (fitEnd > at + 1 && fitEnd < n && cluster_cont(cps, fitEnd))
       fitEnd--;

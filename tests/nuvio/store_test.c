@@ -416,6 +416,49 @@ static void retry_save(const char *base) {
   drain_writer();
   CHECK(has(d, "state.json", "{\"uiLang\":\"es\"}"), "retry delay is capped at one minute");
 }
+/* the disk under the store: slowDisk holds every write until it is let go */
+static int slowDisk;
+int fsync(int fd) {
+  (void)fd;
+  while (__atomic_load_n(&slowDisk, __ATOMIC_SEQ_CST))
+    usleep(1000);
+  return 0;
+}
+/* flash that stops for seconds while pictures keep coming: what waits to be written is bounded, and a copy that was not
+   taken is not said to be there */
+static void slow_flash(const char *base) {
+  char d[1200], k[32];
+  fresh_dir(base, "slow", d, sizeof d);
+  snprintf(k, sizeof k, "%s/cache", d);
+  store_init(d);
+  mkdir(k, 0755);
+  cache_prune_start(500);
+  for (int i = 0; i < 3000 && cache_kept_bytes() < 0; i++)
+    usleep(1000);
+  usleep(20000); /* (the index is ready just after) */
+  drain_writer();
+  static unsigned char pic[1024 * 1024];
+  __atomic_store_n(&slowDisk, 1, __ATOMIC_SEQ_CST);
+  int kept = 0;
+  for (int i = 0; i < 100; i++) {
+    snprintf(k, sizeof k, "sm:%d", i);
+    cache_write(k, pic, sizeof pic);
+    kept += cache_known(k, 0);
+  }
+  CHECK(kept >= 16 && kept <= 40, "a stopped disk holds back a bounded amount");
+  __atomic_store_n(&slowDisk, 0, __ATOMIC_SEQ_CST);
+  drain_writer();
+  cache_write("sm:99", pic, sizeof pic);
+  size_t n = 0;
+  unsigned char *b = NULL;
+  for (int i = 0; i < 3000 && !(b = cache_read("sm:99", 0, &n)); i++) {
+    usleep(1000);
+    if (!cache_known("sm:99", 0)) /* (a read ahead of the write takes it out of the index) */
+      cache_write("sm:99", pic, sizeof pic);
+  }
+  CHECK(b && n == sizeof pic, "once the disk answers, copies are kept again");
+  free(b);
+}
 static const char *const K[] = { "lib", "addons", "nvLastSync" };
 int main(int argc, char **argv) {
   if (argc < 2)
@@ -472,6 +515,7 @@ int main(int argc, char **argv) {
   failed_print(argv[1]);
   queued_flush(argv[1]);
   retry_save(argv[1]);
+  slow_flash(argv[1]);
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;
 }

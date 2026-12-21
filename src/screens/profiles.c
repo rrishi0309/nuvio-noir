@@ -299,6 +299,7 @@ static int key(int k) {
       return 1;
     }
     int c = P.pad % 3, r = P.pad / 3;
+    k = app_mirror_key(k); /* (digits run left to right in every language) */
     if (k == K_LEFT && c > 0)
       P.pad--;
     else if (k == K_RIGHT && c < 2)
@@ -429,8 +430,9 @@ static void add_tile(float x, float y, float D, float foc) {
   gfx_rrect(cx - l / 2, cy - t / 2, l, t, t / 2, WHITE_A((int)(175 + 80 * foc)));
   gfx_rrect(cx - t / 2, cy - l / 2, t, l, t / 2, WHITE_A((int)(175 + 80 * foc))); /* a drawn plus, not a glyph */
   gfx_scale_pop();
-  text_draw(T("Add profile"), cx, y + D + (form_touch() ? 10 : 34) + 8 * foc, form_touch() ? 15 : 32,
-            foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 168), 0, D + 40, ALIGN_CENTER);
+  /* Two words in most languages, and longer than the tile in some. */
+  text_draw_wrapped(T("Add profile"), cx, y + D + (form_touch() ? 10 : 34) + 8 * foc, D + 40, form_touch() ? 1 : 2,
+                    form_touch() ? 15 : 32, foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 168), 0, ALIGN_CENTER, 0);
 }
 static void draw(void) {
   if (!P.was)

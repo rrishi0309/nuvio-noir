@@ -511,9 +511,10 @@ static int key(int k) {
   }
 #endif
   if (L.zone == 3) {
-    if (k == K_LEFT)
+    int to = app_mirror_key(k); /* (Nuvio | Stremio: the same order in every language) */
+    if (to == K_LEFT)
       set_service(1);
-    else if (k == K_RIGHT)
+    else if (to == K_RIGHT)
       set_service(0);
     else if (k == K_OK)
       set_service(!L.svc);
@@ -839,7 +840,7 @@ static void draw(void) {
   const char *browser = T("Sign in with your browser");
   qrW = fmaxf(qrW, text_width(browser, 26, 600, 0) + 48);
 #endif
-  float boxW = qrW + 90 + 1 + 90 + fW, boxH = qrH > fH ? qrH : fH, bx = rtl ? SB_W / 2 - fW - 90 : SB_W / 2 - qrW - 90, by = SB_H / 2 - boxH / 2;
+  float boxW = qrW + 90 + 1 + 90 + fW, boxH = qrH > fH ? qrH : fH, bx = (SB_W - boxW) / 2, by = SB_H / 2 - boxH / 2;
   by -= L.osk.a.v * (osk_height() + 30) / 2; /* the keyboard below: the box moves up to share the screen */
   float doneK =
       L.done ? ease_apply(EASE_OUT, timer_x(&L.doneT) * 0.6f / 0.45f > 1 ? 1 : timer_x(&L.doneT) * 0.6f / 0.45f) : 0;

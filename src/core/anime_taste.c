@@ -99,16 +99,10 @@ static void settle(void) {
   if (pending > 0)
     return;
   rebuild_weights();
-  char gs[160] = "";
-  int shown = 0, withInfo = 0;
-  for (int i = 0; i < ngk && shown < 3; i++)
-    if (!gk[i].tag) {
-      snprintf(gs + strlen(gs), sizeof gs - strlen(gs), "%s%s", shown ? ", " : "", gk[i].k);
-      shown++;
-    }
+  int withInfo = 0;
   for (int i = 0; i < nseeds; i++)
     withInfo += seeds[i].st == S_INFO;
-  fprintf(stderr, "[anime] taste: %d seeds, top genres %s\n", withInfo, gs[0] ? gs : "(none)");
+  fprintf(stderr, "[anime] taste from %d titles, %d genres and tags\n", withInfo, ngk);
 }
 static void on_info(const AlInfo *in, int cached, void *ud) {
   (void)cached;

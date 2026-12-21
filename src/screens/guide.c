@@ -247,7 +247,7 @@ static int key(int k) {
   else if (G.page == INPUT) {
     if (k == K_PASTE)
       tedit_cmd(&G.edit, G.draft, sizeof G.draft - 1, TE_PASTE, 1);
-    else if (osk_key(&G.osk, app_mirror_key(k), G.draft, sizeof G.draft) == 2) {
+    else if (osk_key(&G.osk, k, G.draft, sizeof G.draft) == 2) {
       if (guide_valid_key(G.draft))
         save_key();
       else

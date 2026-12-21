@@ -261,12 +261,35 @@ static void invalid_restore(int reboot) {
   snprintf(file, sizeof file, "%s/remote-diagnostics", dataDir);
   assert(access(file, F_OK) != 0);
 }
+/* what was watched never reaches a log: a title's id counts as its name */
+static void titles_left_out(void) {
+  char *line = logscrub_line("[btr] load tt0111161 (video/mp4), 412 MB free; series tt0944947:3:9, tmdb:603 kitsu:1376:4");
+  assert(!strstr(line, "0111161") && !strstr(line, "0944947") && !strstr(line, "603") && !strstr(line, "1376"));
+  assert(strstr(line, "[btr] load [title] (video/mp4), 412 MB free; series [title]"));
+  free(line);
+  const char *same = "[http] attempt 12 port:11470 http: 12 matted:77 tt12 mitt0111161 at=74368048960";
+  line = logscrub_line(same);
+  assert(!strcmp(line, same));
+  free(line);
+  /* lines an older version kept on the TV */
+  char *shared = logscrub_share("2026-01-02T03:04:05.000Z [cast] play \"A Private Film\" at 12 s, 2 subtitles\n"
+                                "2026-01-02T03:04:06.000Z [trailer] tt0111161 -> addon A Private Film | Trailer\n"
+                                "2026-01-02T03:04:06.000Z [trailer] imdb tt0111161 -> 2 video(s) best=A Private Film\n"
+                                "2026-01-02T03:04:07.000Z [clips] tt0111161 -> A Private Film opening\n"
+                                "2026-01-02T03:04:08.000Z [parental] tt0111161: status 200, 5 categories\n"
+                                "2026-01-02T03:04:09.000Z [anime] taste: 9 seeds, top genres Private Genre\n");
+  assert(!strstr(shared, "Private Film") && !strstr(shared, "0111161") && !strstr(shared, "Private Genre"));
+  assert(strstr(shared, "[parental] [title]: status 200, 5 categories"));
+  free(shared);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 3);
   dataDir = argv[1];
-  if (!strcmp(argv[2], "first"))
+  if (!strcmp(argv[2], "first")) {
+    titles_left_out();
     routes();
-  else if (!strcmp(argv[2], "restart"))
+  } else if (!strcmp(argv[2], "restart"))
     restored();
   else
     invalid_restore(!strcmp(argv[2], "reboot"));
