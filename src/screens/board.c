@@ -669,10 +669,9 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
   r->items = *l;
   free(l);
   r->locAt = 0;
-  /* The first TV reply is trimmed to the shelf budget. Resume at the last card
-     actually kept, even when the addon returned a hundred channels. */
-  int tv = r->hasDef && !strcmp(r->def.type, "tv");
-  r->skipAt = !tv && r->items.total > r->items.n ? r->items.total : r->items.n;
+  /* Cached and fresh first replies are trimmed to the shelf budget. Resume
+     after the retained cards. on_page deduplicates any overlap from filtering. */
+  r->skipAt = r->items.n;
   r->more = r->hasDef && r->def.skip && r->items.n > 0;
   r->paging = 0;
   r->resolved = 1;

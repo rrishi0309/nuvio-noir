@@ -8,6 +8,8 @@ unsigned store_stream_scope(void) { return 1; }
 const cJSON *sb_catalog_manifest(const CatalogDef *d) { assert(0); return NULL; }
 void topnav_leave(void) {}
 void itemlist_free(ItemList *list) {
+  if (!list)
+    return;
   free(list->items);
   free(list);
 }
@@ -41,6 +43,16 @@ static void start(void) {
 }
 
 int main(void) {
+  G.gen = G.profile = G.scope = 1;
+  G.header = -1;
+  G.p.def.skip = G.more = G.loading = 1;
+  strcpy(G.p.def.type, "tv");
+  on_page(NULL, 0, (void *)(uintptr_t)G.gen);
+  assert(G.failed && !G.loading && G.header == HEADER_MORE);
+  G.failed = 0;
+  page("C");
+  assert(G.nview == 1 && G.header == -1);
+
   start();
   page("C");
   assert(G.nview == 3 && !strcmp(at(G.idx)->id, "C") && !*G.restore.id);

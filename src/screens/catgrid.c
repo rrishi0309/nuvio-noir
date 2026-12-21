@@ -158,6 +158,8 @@ static void on_page(ItemList *page, int lastPage, void *ud) {
   if (added < 0) {
     G.failed = 1;
     G.loading = 0;
+    if (!G.nview && G.header < 0)
+      G.header = HEADER_MORE;
     itemlist_free(page);
     return;
   }
@@ -180,7 +182,7 @@ static void on_page(ItemList *page, int lastPage, void *ud) {
     G.more = 0;
   if (!G.more)
     G.restore.id[0] = 0;
-  if (!G.more && G.header == HEADER_MORE)
+  if (G.header == HEADER_MORE && (!G.more || (!oldCount && G.nview)))
     G.header = G.nview ? -1 : HEADER_FILTERS;
   if (G.loading)
     timer_start(&G.fade, 0.24f);

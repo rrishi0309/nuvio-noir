@@ -92,6 +92,12 @@ static void live_shelf(void) {
   b->winRow = -1;
   Row *r = &b->rows[0];
   r->hasDef = r->def.skip = 1;
+  strcpy(r->def.type, "movie");
+  ItemList *home = calloc(1, sizeof *home);
+  cards(home, 16, "film");
+  home->total = 100;
+  on_catalog(home, 1, tok(b, 0));
+  assert(r->more && r->skipAt == 16);
   strcpy(r->def.type, "tv");
   ItemList *l = calloc(1, sizeof *l);
   cards(l, 20, "ch");
