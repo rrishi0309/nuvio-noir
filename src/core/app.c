@@ -45,6 +45,7 @@
 #include "screens/login.h"
 #include "screens/splash.h"
 #include "screens/settings.h"
+#include "screens/sports.h"
 #include "core/castlink.h"
 #include <SDL2/SDL.h>
 #include "core/form.h"
@@ -830,6 +831,7 @@ static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
                             : board_disc_type() == 5 ? NAV_LIVE
                                                      : NAV_SHOWS)
          : s == SCR_COL  ? NAV_CATALOGUE
+         : s == SCR_SPORT ? NAV_LIVE
          : s == SCR_LIB  ? NAV_LIB
          : s == SCR_SET  ? NAV_SET
                          : -1;
@@ -1697,7 +1699,7 @@ void app_go(Scr s, const void *params, int noStack) {
     backX[nback] = ox;
     backY[nback] = oy;
     backStack[nback++] = SCR;
-    if (navf.kind == NAV_NONE && has && (s == SCR_DETAIL || s == SCR_SIM || s == SCR_CAT || s == SCR_COL)) {
+    if (navf.kind == NAV_NONE && has && (s == SCR_DETAIL || s == SCR_SIM || s == SCR_CAT || s == SCR_COL || s == SCR_SPORT)) {
       navf.kind = NAV_ZOOM;
       navf.x = ox;
       navf.y = oy;
@@ -2971,6 +2973,7 @@ void app_tick(float dt) {
     board_col_tick();
   }
   btr_tick(dt);
+  sports_tick();
   welcome_tick();
   lift_tick(dt);
   tabs_warm_tick();

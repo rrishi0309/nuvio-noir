@@ -363,7 +363,7 @@ static const char *const SCOPED[] = { "addons",     "lib",       "streams",   "r
   "partyOn", "nvPartyDev",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
   "episodeOrders", "releaseGroups", "tvMix",
-  "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
+  "episodeGuide", "homeRows", "liveRows", "recentChannels", "tvReminders", "savedCollections", "sceneMarks",
   "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder",
                                       "nvLastSync", "nvLastSyncError", "nvSyncState", "recsLang1", "recsLang2", "recsLang3",     "recsLang4",
                                       "recsLang5",  "recsLang6", "recsLang7", "recsLang8",     "nvHomeCats", "nvTmdbValidated" };
@@ -416,7 +416,7 @@ static const char *const ACCT_KEYS[] = {
   "partyOn", "nvPartyDev",
   "nvTmdbValidated", "seriesTrackPrefs", "rememberSeriesTracks",
   "episodeOrders", "releaseGroups", "tvMix",
-  "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
+  "episodeGuide", "homeRows", "liveRows", "recentChannels", "tvReminders", "savedCollections", "sceneMarks",
   "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder"
 }; /* (a Stremio account's profiles go with it) */
 #define NACCT ((int)(sizeof ACCT_KEYS / sizeof *ACCT_KEYS))

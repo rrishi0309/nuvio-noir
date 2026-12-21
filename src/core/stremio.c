@@ -241,6 +241,8 @@ void sb_forget_local(void) {
   store_remove("homeRows");
   store_remove("savedCollections");
   store_remove("liveRows");
+  store_remove("recentChannels");
+  store_remove("tvReminders");
   store_remove("sceneMarks");
   store_remove("remoteRed");
   store_remove("remoteGreen");

@@ -17,6 +17,7 @@ typedef enum {
   SCR_SET,
   SCR_CAT,
   SCR_COL,
+  SCR_SPORT,
   SCR_N
 } Scr;
 typedef struct {

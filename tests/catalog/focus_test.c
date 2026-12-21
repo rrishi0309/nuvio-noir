@@ -133,8 +133,74 @@ static void live_shelf(void) {
   SCR = SCR_HOME;
   row_clear(r);
 }
+/* The Live TV tab: its buttons come first, then the channels last watched. */
+static int sport, finding, choices, playing, nrecent;
+static unsigned saved = 1;
+static char recent[3][8], added[4][64];
+static void live_tab(void) {
+  Board *b = &boards[B_LIVE];
+  memset(b, 0, sizeof *b);
+  b->kind = 1;
+  b->dtype = 5;
+  b->winRow = -1;
+  discBoard = B_LIVE;
+  SCR = SCR_DISC;
+  strcpy(recent[0], "one");
+  strcpy(recent[1], "two");
+  nrecent = 2;
+  load_catalog_rows(b, 1, 0);
+  assert(b->n == 2 && b->rows[0].strip && b->rows[1].recent && b->rows[1].items.n == 2);
+  assert(!b->rowIdx && !focused_of(b)); /* no channel, so OK cannot open one by accident */
+  board_key(b, K_OK);
+  board_key(b, K_RIGHT);
+  board_key(b, K_OK);
+  board_key(b, K_RIGHT);
+  board_key(b, K_OK);
+  assert(sport == 1 && finding == 1 && choices == 1);
+  board_key(b, K_RIGHT); /* the last one */
+  assert(!b->rowIdx && b->rows[0].col == 2);
+  board_key(b, K_DOWN);
+  assert(b->rowIdx == 1 && !strcmp(focused_of(b)->id, "one"));
+  board_key(b, K_RIGHT);
+  assert(!strcmp(focused_of(b)->id, "two"));
+  /* It is watched: the row waits for the player to close, and the highlight goes with the channel. */
+  strcpy(recent[0], "two");
+  strcpy(recent[1], "one");
+  saved++;
+  playing = 1;
+  live_recent_tick(b);
+  assert(!strcmp(b->rows[1].items.items[0].id, "one"));
+  playing = 0;
+  live_recent_tick(b);
+  assert(!strcmp(b->rows[1].items.items[0].id, "two") && !strcmp(focused_of(b)->id, "two") && !b->rows[1].col);
+  /* The same page built again keeps the highlight; cleared, the row goes. */
+  load_catalog_rows(b, 1, 0);
+  assert(b->rowIdx == 1 && !strcmp(focused_of(b)->id, "two"));
+  /* What the player does not know comes from the card. */
+  strcpy(b->rows[1].items.items[0].name, "Card name");
+  strcpy(b->rows[1].items.items[0].logo, "card.png");
+  b->built = 1;
+  board_channel_watched("two", "", "", "");
+  assert(!strcmp(added[0], "two") && !strcmp(added[1], "Card name") && !strcmp(added[2], "card.png") && !*added[3]);
+  board_channel_watched("two", "Own name", "own.png", "own.jpg");
+  assert(!strcmp(added[1], "Own name") && !strcmp(added[2], "own.png") && !strcmp(added[3], "own.jpg"));
+  b->rowScope++; /* another profile's rows are never read */
+  board_channel_watched("two", "", "", "");
+  assert(!*added[1] && !*added[2]);
+  b->rowScope--;
+  nrecent = 0;
+  saved++;
+  live_recent_tick(b);
+  assert(b->rows[1].hidden && first_visible_row(b, 1, 1) < 0);
+  for (int i = 0; i < b->n; i++)
+    row_clear(&b->rows[i]);
+  memset(b, 0, sizeof *b);
+  discBoard = 1;
+  SCR = SCR_HOME;
+}
 int main(void) {
   live_shelf();
+  live_tab();
   Board *b = &boards[0];
   refresh(b);
   assert(spotOn(b));
@@ -232,7 +298,27 @@ void app_go(Scr s, const void *p, int clear) {
   opened++;
 }
 void app_open_item(const Item *it) { assert(0); }
-void board_live_options(void) { assert(0); }
+void board_live_options(void) { choices++; }
+void sports_open(void) { sport++; }
+void live_find_open(void) { finding++; }
+int player_open(void) { return playing; }
+unsigned store_serial(void) { return saved; }
+int recent_channels(Item *out, int max) {
+  assert(max >= nrecent);
+  for (int i = 0; i < nrecent; i++) {
+    out[i] = (Item){ .type = "tv", .name = "Channel" };
+    strcpy(out[i].id, recent[i]);
+  }
+  return nrecent;
+}
+void recent_channel_add(const char *id, const char *name, const char *logo, const char *poster) {
+  const char *all[] = { id, name, logo, poster };
+  for (int i = 0; i < 4; i++)
+    snprintf(added[i], sizeof added[i], "%s", all[i]);
+}
+int livefind_find(const char *id) { return -1; }
+int livefind_item(int channel, Item *out) { return 0; }
+const Item *catgrid_channel(const char *id) { return NULL; }
 int app_anime_on(void) { return 0; }
 int anilist_request_count(void) { return 0; }
 void anime_meta_ask(const char *type, const char *id) { assert(0); }

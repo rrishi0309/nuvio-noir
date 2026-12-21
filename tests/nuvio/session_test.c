@@ -298,6 +298,8 @@ static void profile_credentials(void) {
   store_set("savedCollections", "my collections");
   store_set("remoteGreen", "sleep");
   store_set("liveRows", "my channels");
+  store_set_node("recentChannels", cJSON_Parse("[{\"id\":\"tv:one\"}]"));
+  store_set_node("tvReminders", cJSON_Parse("[{\"id\":\"tv:one\"}]"));
   unsigned stale = count;
   nv_use_tmdb_key();
   nv_profile_select(2);
@@ -305,6 +307,7 @@ static void profile_credentials(void) {
   assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
   assert(!store_node("savedCollections") && !store_node("remoteGreen"));
   assert(!store_node("episodeGuide") && !store_node("sceneMarks") && !store_node("homeRows") && !store_node("liveRows"));
+  assert(!store_node("recentChannels") && !store_node("tvReminders"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvTmdbValidated", NULL));
   req = addon_pull(2, 1); /* the new profile gets its own ten-minute throttle */
   reply(stale, 200, credential);
@@ -330,11 +333,13 @@ static void profile_credentials(void) {
   assert(!strcmp(store_get("episodeGuide", ""), "fixture") && !strcmp(store_get("sceneMarks", ""), "my scenes"));
   assert(!strcmp(store_get("savedCollections", ""), "my collections") && !strcmp(store_get("remoteGreen", ""), "sleep"));
   assert(!strcmp(store_get("homeRows", ""), "my home") && !strcmp(store_get("liveRows", ""), "my channels"));
+  assert(cJSON_GetArraySize(store_node("recentChannels")) == 1 && cJSON_GetArraySize(store_node("tvReminders")) == 1);
   reply(addon_pull(1, 1), 200, credential);
   assert(imported);
   acct_begin_add();
   assert(!acct_is_nuvio() && !imported && !nv_has_tmdb_key() && !store_get("nvTmdbValidated", NULL));
   assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
+  assert(!store_node("recentChannels") && !store_node("tvReminders"));
   assert(acct_restore_kept() && !imported);
   assert(cJSON_IsObject(store_node("episodeOrders")) && cJSON_IsArray(store_node("tvMix")));
   assert(!strcmp(store_get("releaseGroups", ""), "+studio"));
@@ -349,6 +354,7 @@ static void profile_credentials(void) {
   nv_logout();
   reply(req, 200, credential);
   assert(!store_node("episodeOrders") && !store_node("releaseGroups") && !store_node("tvMix"));
+  assert(!store_node("recentChannels") && !store_node("tvReminders"));
   assert(!nv_has_tmdb_key() && !imported && !store_get("nvHasTmdb", NULL) && !store_get("nvTmdbValidated", NULL));
 }
 static void profile_locks(void) {

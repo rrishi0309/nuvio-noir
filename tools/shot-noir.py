@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Capture the TV layout on macOS. Requires numpy and Pillow. No account or external network."""
 import argparse
+import colorsys
 import datetime
 import io
 import json
@@ -10,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
 import tempfile
 import threading
+import time
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -85,6 +87,119 @@ SCENES = {  # remote input, screenshot frame
     "subtitles": ("190:down,210:right,230:right,250:right,270:ok", 330),
     "audio": ("190:down,210:right,230:right,250:right,270:right,290:ok", 345),
 }
+LIVE_TAB = "150:up,175:right,195:right,215:right,235:right,255:down"
+SPORT = LIVE_TAB + ",275:ok"
+SCENES.update({
+    "live": (LIVE_TAB, 330),
+    "live-recent": (LIVE_TAB + ",275:down,300:right", 380),
+    "live-options": (LIVE_TAB + ",275:yellow,300:up", 350),
+    "live-sport": (SPORT, 430),
+    "live-sport-list": (SPORT + ",380:down,395:down", 450),
+    "live-sport-card": (SPORT + ",380:down,390:down,400:down,410:down,425:ok", 470),
+    "live-sport-race": (SPORT + ",380:down,395:right,410:down", 450),
+    "live-sport-session": (SPORT + ",380:down,395:right,410:down,425:ok", 470),
+    "live-sport-football": (SPORT + ",380:right,395:down", 450),
+    "live-sport-break": (SPORT, 520),
+    "live-sport-offline": (SPORT, 430),
+    "live-sport-reminders": (SPORT + ",380:up,390:down" + "".join(f",{395 + 8 * i}:right" for i in range(12)) + ",500:down", 540),
+    "live-sport-none": (SPORT, 430),
+    "live-sport-plain": (SPORT + ",380:down", 430),
+    "live-sport-failed": (SPORT + ",400:down", 460),
+    "live-sport-loading": (SPORT, 400),
+    "live-sport-many": (SPORT + ",600:right,620:down,640:chup", 700),
+    "live-reminder": ("999:down", 330),
+    "live-watched": (SPORT + ",380:down,400:ok,480:ok,760:back,800:back,860:back,900:down", 960),
+})
+# Also by name, not in the full run: the same scenes in Arabic (mirrored) and German (long words).
+LIVE_WORDS = {k + "-de": v for k, v in SCENES.items() if k.startswith("live")}
+LIVE_WORDS.update({k + "-rtl": (v[0].replace("right", "_").replace("left", "right").replace("_", "left"), v[1])
+                   for k, v in SCENES.items() if k.startswith("live")})
+SCENES.update({k: LIVE_WORDS[k] for k in ("live-rtl", "live-sport-rtl", "live-sport-card-rtl", "live-reminder-rtl")})
+# Invented channels: id, name, category and the programmes that follow each other from 45 minutes ago (minutes, title).
+CHANNELS = [
+    ("apex", "Apex F1", "Formula 1", [(150, "Formula 1: Australian Grand Prix, Practice 3"), (60, "Paddock Pass"),
+                                      (120, "F1: Australian Grand Prix, Qualifying"), (45, "Grand Prix Legends")]),
+    ("arena1", "Arena Sport 1", "Sports", [(125, "Football: Harbour City v Northgate"), (30, "Full Time"),
+                                           (130, "Basketball: Lakeside v Union"), (60, "Sports Tonight")]),
+    ("arena2", "Arena Sport 2", "Sports", [(90, "Tennis: Winter Open, Second Round"), (150, "Rugby Union: Vale v Kestrels"),
+                                           (60, "Formula 2: Sprint Race"), (90, "Cycling: Coastal Classic")]),
+    ("terrace", "Terrace Football", "Football", [(105, "Match Replay"), (120, "Premier League: Ashford v Riverside"),
+                                                  (60, "The Dugout")]),
+    ("news", "Metro News", "News", [(60, "The Hour"), (30, "Business Today"), (60, "World Report"), (30, "Weather")]),
+    ("film", "Cinema One", "Film", [(118, "The Last Meridian"), (131, "Glass Tides"), (97, "Low Orbit")]),
+    ("city", "City 24", "News", [(180, "City Live"), (60, "Late Edition")]),
+]
+PLAIN = [("nova", "Nova Sport HD"), ("harbour", "Harbour Local"), ("vista", "Vista Sports F1 Extra")]
+NOW = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0)
+NOW -= datetime.timedelta(minutes=NOW.minute % 5)
+
+
+def minutes_on(n):
+    return NOW + datetime.timedelta(minutes=n)
+
+
+def channel_metas(path, url):
+    """The live addon's reply: channels of a category, with the programmes of one UTC day when it is asked for."""
+    extra = dict(p.split("=", 1) for p in path.rsplit("/", 1)[1].removesuffix(".json").split("&") if "=" in p)
+    if "/many/" in path:
+        at = int(extra.get("skip", 0))
+        return {"metasDetailed": [dict(id=f"many:{i}", type="tv", name=f"{'Goal Football' if i % 3 else 'World News'} {i + 1}", videos=[
+            dict(id=f"{i}:0", title=f"Football: Town {i} v City {i + 1}" if i % 3 else "Headlines", startTime=minutes_on(-30).isoformat(),
+                 endTime=minutes_on(75).isoformat())]) for i in range(at, min(at + 200, 3000))]}
+    if int(extra.get("skip", 0)) or "/none/" in path:
+        return {"metas": []}
+    if "/antenna/" in path:
+        return {"metas": [dict(id="antenna:" + i, type="tv", name=n, poster=f"{url}/tvp-{i}.png") for i, n in PLAIN]}
+    genre = extra.get("genre", "").replace("%20", " ")
+    metas = []
+    for i, name, group, shows in CHANNELS:
+        if genre and genre != group and (genre != "Sports" or group in ("News", "Film")):
+            continue
+        meta = dict(id="sofa:" + i, type="tv", name=name, poster=f"{url}/tvp-{i}.png", logo=f"{url}/tv-{i}.png")
+        if "date" in extra:
+            at = -45
+            meta["videos"] = []
+            for k, (length, title) in enumerate(shows + [(120, "Grand Prix Archive" if i == "apex" else "Overnight")] * 20):
+                start, end = minutes_on(at), minutes_on(at + length)
+                if extra["date"] in (start.date().isoformat(), end.date().isoformat()):
+                    meta["videos"].append(dict(id=f"{i}:{k}", title=title, startTime=start.isoformat(), endTime=end.isoformat()))
+                at += length
+        metas.append(meta)
+    return {"metasDetailed" if "date" in extra else "metas": metas}
+
+
+def race_calendar(path):
+    """The season's calendar as the public API sends it: a weekend that is on now, or one that is over."""
+    def day(minutes):
+        at = minutes_on(minutes)
+        return dict(date=at.date().isoformat(), time=at.strftime("%H:%M:%SZ"))
+    races = []
+    if "/current/" in path:
+        off = -40 * 1440 if path.startswith("/f1-break/") else 0
+        races = [dict(season=str(NOW.year), round="1", raceName="Australian Grand Prix", **day(off + 1440 + 200),
+                      Circuit=dict(circuitName="Albert Park Grand Prix Circuit", Location=dict(locality="Melbourne", country="Australia")),
+                      FirstPractice=day(off - 1440 - 60), SecondPractice=day(off - 1440 + 150), ThirdPractice=day(off - 30),
+                      Qualifying=day(off + 180))]
+    return {"MRData": {"total": str(len(races)), "RaceTable": {"season": str(NOW.year + (not races)), "Races": races}}}
+
+
+def channel_art(i, name, poster):
+    """A channel's wide logo, or its upright card."""
+    size = (400, 600) if poster else (400, 240)
+    img = Image.new("RGBA", size)
+    if poster:
+        hue = colorsys.hsv_to_rgb((i * .17 + .58) % 1, .55, .34)
+        ramp = np.linspace(1.25, .5, size[1])[:, None, None] * np.array(hue) * 255
+        img = Image.fromarray(np.broadcast_to(ramp, (size[1], size[0], 3)).astype("uint8")).convert("RGBA")
+    font = ImageFont.truetype(str(ROOT / "assets/fonts/OnestVariable.ttf"), 62)
+    font.set_variation_by_axes([800])
+    ImageDraw.Draw(img).multiline_text((200, size[1] // 2), name.replace(" ", "\n"), fill="white", font=font, anchor="mm",
+                                       align="center")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
 # Optional, since it needs a host decoder and ffmpeg.
 SEEK_SCENE = ("192:right", 211)
 
@@ -128,6 +243,8 @@ def scenery(n, poster):
 
 def serve():
     pictures = {f"/{kind}{i}.jpg": scenery(i, kind == "p") for i in range(len(TITLES)) for kind in ("p", "b")}
+    pictures.update({f"/tv{kind}-{c[0]}.png": channel_art(i, c[1], kind == "p") for i, c in enumerate(CHANNELS + PLAIN)
+                     for kind in ("p", "")})
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -138,6 +255,10 @@ def serve():
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path.startswith(("/failed/", "/loading/")):
+                time.sleep(20 * path.startswith("/loading/"))
+                self.send_error(503)
+                return
             if path == "/movie0.mkv" and self.server.clip:
                 data = self.server.clip
                 header = self.headers.get("Range", "")
@@ -159,7 +280,7 @@ def serve():
                     self.wfile.write(data)
                 return
             data = pictures.get(path)
-            typ = "image/jpeg"
+            typ = "image/png" if path.endswith(".png") else "image/jpeg"
             if not data:
                 typ = "application/json"
                 if path.startswith("/empty-results/discover/"):
@@ -176,6 +297,14 @@ def serve():
                         for i, m in enumerate(movies)]}
                 elif "/catalog/movie/search/" in path:
                     result = {"metas": [dict(m, name=f"Meridian {i + 1} · {m['name']}") for i, m in enumerate(movies)]}
+                elif path.startswith("/f1"):
+                    result = race_calendar(path)
+                elif "/meta/tv/" in path:
+                    channel = next((c for c in CHANNELS if path.endswith(f":{c[0]}.json")), CHANNELS[0])
+                    result = {"meta": dict(id="sofa:" + channel[0], type="tv", name=channel[1], poster=f"{url}/tvp-{channel[0]}.png",
+                                           logo=f"{url}/tv-{channel[0]}.png")}
+                elif "/catalog/tv/" in path:
+                    result = channel_metas(path, url)
                 elif "/catalog/" in path:
                     result = {"metas": movies if "origin" in path else movies[4:] + movies[:4]}
                 elif "/meta/series/" in path:
@@ -242,6 +371,15 @@ def serve():
                            manifest=dict(id="example." + name.lower(), name=name, version="1.0.0",
                                          resources=["catalog", "meta", "stream"] if not i else ["stream"],
                                          types=["movie"], catalogs=catalogs)))
+    server.live = [
+        dict(transportUrl=f"{url}/sofa/manifest.json", flags={}, manifest=dict(
+            id="example.sofa", name="Sofa TV", version="1.0.0", resources=["catalog", "meta", "stream"], types=["tv"],
+            behaviorHints=dict(epgProvider=True), catalogs=[dict(type="tv", id="live", name="Live", extra=[
+                dict(name="genre", options=["Film", "News", "Sports", "Football", "Formula 1"]), dict(name="skip"),
+                dict(name="date")])])),
+        dict(transportUrl=f"{url}/antenna/manifest.json", flags={}, manifest=dict(
+            id="example.antenna", name="Antenna", version="1.0.0", resources=["catalog", "stream"], types=["tv"],
+            catalogs=[dict(type="tv", id="local", name="Local")]))]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, addons
 
@@ -260,7 +398,7 @@ def main():
     policy = ('(version 1)(allow default)(deny network-outbound)'
               f'(allow network-outbound (remote ip "localhost:{server.server_port}"))')
     for scene in args.scenes or SCENES:
-        keys, frame = SEEK_SCENE if scene == "seek-preview" else SCENES[scene]
+        keys, frame = SEEK_SCENE if scene == "seek-preview" else {**LIVE_WORDS, **SCENES}[scene]
         server.retry_scene = scene in ("streams-empty", "streams-retry", "streams-click", "streams-click-rtl")
         server.stream_calls.clear()
         with tempfile.TemporaryDirectory() as tmp:
@@ -324,6 +462,28 @@ def main():
                 env["SB_OPEN"] = "stremio:///detail/movie/sky0"
             if scene.startswith("sources") or scene in ("player", "audio", "subtitles", "seek-preview"):
                 env.update(SB_PLAY_ID="sky0", SB_PLAY_FROM="North")
+            if scene.startswith("live"):
+                live = json.loads(json.dumps(server.live))
+                kind = scene.split("-")[2] if scene.startswith("live-sport-") else ""
+                if kind in ("many", "failed", "loading", "none"):
+                    live = live[:1]
+                    live[0]["transportUrl"] = live[0]["transportUrl"].replace("/sofa/", f"/{kind}/")
+                    live[0]["manifest"]["catalogs"][0]["extra"].pop(0)
+                state["addons"] += live[1:] if kind == "plain" else live
+                state["recsOn"] = "false"
+                state["uiLang"] = {"rtl": "ar", "de": "de"}.get(scene.rsplit("-", 1)[1] if "-" in scene else "", "en")
+                if "offline" not in scene:
+                    env["SB_F1CAL"] = server.live[0]["transportUrl"].rsplit("/", 2)[0] + ("/f1-break" if "break" in scene else "/f1")
+                if "recent" in scene or "options" in scene:
+                    logo = server.live[0]["transportUrl"].rsplit("/", 2)[0]
+                    state["recentChannels"] = [dict(id="sofa:" + c[0], name=c[1], logo=f"{logo}/tv-{c[0]}.png", poster=f"{logo}/tvp-{c[0]}.png")
+                                               for c in CHANNELS[:4]]
+                if "reminder" in scene:
+                    ahead = (4, 180) if "reminders" not in scene else (180, 80)
+                    state["tvReminders"] = [dict(channel="sofa:" + c, name=n, title=t, start=int(minutes_on(m).timestamp()),
+                                                 end=int(minutes_on(m + 120).timestamp()), at=int(minutes_on(m - 5).timestamp()))
+                                            for m, c, n, t in sorted(zip(ahead, ("apex", "arena1"), ("Apex F1", "Arena Sport 1"),
+                                                                        ("F1: Australian Grand Prix, Qualifying", "Basketball: Lakeside v Union")))]
             server.clip = None
             if scene == "seek-preview":
                 if not (args.build / "desktop/libseekpreview.dylib").is_file():

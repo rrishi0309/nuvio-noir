@@ -20,10 +20,13 @@
 #include <string.h>
 #include <time.h>
 #include "core/hit.h"
+#include "core/livefind.h"
+#include "core/livekept.h"
 #include "core/form.h"
 #include "screens/player.h"
 #include "screens/lib.h"
 #include "screens/catgrid.h"
+#include "screens/sports.h"
 #include "core/store.h"
 #include "core/colstore.h"
 #include "core/httpd.h"
@@ -108,7 +111,10 @@ typedef struct {
   float extra; /* rank: a Top 10 row (numerals); extra: the details under the open card (cinematic Home) */
   int isCw; /* the Continue Watching row itself, not a catalogue that has its name */
   int alIdx1, poster; /* the Anime tab: its row's place in the plan (+1; 0 none) and "portrait cover cards, no logo" */
+  int strip, recent; /* the Live TV tab: its row of buttons, and the channels last watched */
 } Row;
+#define STRIP_N 3 /* Sport, find, category */
+#define STRIP_H 92.0f
 #define NFEAT 8
 /* what the hero shows: put in while it is invisible, all together */
 typedef struct {
@@ -260,6 +266,8 @@ static float card_h(const Row *r) {
   return r->wide ? RW_H : RC_H;
 }
 static float row_h(const Row *r) {
+  if (r->strip)
+    return STRIP_H;
   return (18 + text_line_height(31) + 26 + card_h(r) + 34 + r->extra) * (r->closing ? r->hk : 1);
 } /* (a row closing: its height goes as the ones under it move up) */
 /* Keep the focused shelf in place when rows above it arrive or disappear.
@@ -321,7 +329,7 @@ static int see_all(const Row *r) {
   return r->hasDef && r->items.n > 0 && !r->more;
 }
 static int col_last(const Row *r) {
-  return r->ntiles ? r->ntiles - 1 : r->items.n - 1 + see_all(r);
+  return r->strip ? STRIP_N - 1 : r->ntiles ? r->ntiles - 1 : r->items.n - 1 + see_all(r);
 }
 static const ColFolder *tile_cur(const Board *b) {
   if (b->rowIdx < 0 || b->rowIdx >= b->n)
@@ -778,6 +786,69 @@ static void live_favourites(Board *b) {
   r->items = (ItemList){ .items = items, .n = j, .total = j };
   r->hidden = 0;
   r->asked = 1;
+}
+static void live_strip(Board *b) {
+  Row *r = row_add(b, "Sport", 0, 0); /* never drawn: what keeps the focus when the rows are built again */
+  if (r) {
+    r->strip = 1;
+    r->hidden = 0;
+    r->asked = 1;
+  }
+}
+static void strip_open(int i) {
+  if (i == 0)
+    sports_open();
+  else if (i == 1)
+    live_find_open();
+  else
+    board_live_options();
+}
+static void recent_fill(Row *r) {
+  char on[sizeof r->items.items->id] = "";
+  if (r->col < r->items.n)
+    snprintf(on, sizeof on, "%s", r->items.items[r->col].id);
+  row_clear(r);
+  prep_free(r);
+  r->items.items = calloc(LIVEKEPT_RECENT, sizeof(Item));
+  r->items.n = r->items.total = r->items.items ? recent_channels(r->items.items, LIVEKEPT_RECENT) : 0;
+  r->hidden = !r->items.n;
+  r->col = 0;
+  for (int i = 0; i < r->items.n; i++) /* the highlight stays on the channel, wherever it moved to */
+    if (!strcmp(r->items.items[i].id, on))
+      r->col = i;
+  tween_set(&r->off, r->col * step_of(r));
+  tween_set(&r->pos, (float)r->col);
+}
+static void live_recent(Board *b) {
+  Row *r = row_add(b, T("Recent channels"), 0, 0);
+  if (r) {
+    r->recent = 1;
+    r->asked = 1;
+    recent_fill(r);
+  }
+}
+static void hero_soon(Board *b, int ms);
+/* What was watched since the page was built. Read when the player has gone, so Channel up and down still go through the
+   list as it was. */
+static void live_recent_tick(Board *b) {
+  static unsigned seen;
+  if (b->dtype != 5 || player_open() || seen == store_serial())
+    return;
+  seen = store_serial();
+  static Item now[LIVEKEPT_RECENT];
+  int n = recent_channels(now, LIVEKEPT_RECENT);
+  for (int i = 0; i < b->n; i++) {
+    Row *r = &b->rows[i];
+    if (!r->recent)
+      continue;
+    int same = n == r->items.n;
+    for (int k = 0; same && k < n; k++)
+      same = !strcmp(now[k].id, r->items.items[k].id);
+    if (!same) {
+      recent_fill(r);
+      hero_soon(b, 0);
+    }
+  }
 }
 static void collection_rows(Board *b, int home) {
   const cJSON *prefs = home ? store_node("homeRows") : NULL;
@@ -1304,7 +1375,10 @@ static void build_catalog_rows(Board *b, int disc, int keep, int first) {
     ani_rows(b);
     nd = 0;
   } else if (live) {
+    if (!form_touch())
+      live_strip(b);
     live_favourites(b);
+    live_recent(b);
     nd = sb_live_defs(defs, CATDEFS);
   } else if (fy)
     nd = 0;
@@ -1318,6 +1392,7 @@ static void build_catalog_rows(Board *b, int disc, int keep, int first) {
     nd = !disc           ? (lazyHome ? sb_home_defs_all(defs, HOME_CATS) : sb_home_defs(defs, 12))
          : b->dtype == 3 ? sb_all_defs(defs, CATDEFS)
                          : sb_disc_defs(defs, 12, NULL, 0);
+  int askTo = live ? b->n + 6 : 6;
   for (int d = 0; d < nd; d++) {
     Row *r = row_add(b, defs[d].title, 0, 0);
     if (!r)
@@ -1329,7 +1404,7 @@ static void build_catalog_rows(Board *b, int disc, int keep, int first) {
     if (!kb && !live && !phCat && !lazyHome) {
       r->asked = 1;
       sb_catalog(&defs[d], on_catalog, tok(b, ri));
-    } else if (!lazyHome && ri < 6)
+    } else if (!lazyHome && ri < askTo)
       kind_ask(b, ri);
   }
   if (keep) {
@@ -2774,6 +2849,8 @@ int board_channel_step(const char *id, int step, Item *out) {
     return 0;
   if (app_in_catalog() && catgrid_is_channels())
     return catgrid_channel_step(id, step, out);
+  if (SCR == SCR_SPORT)
+    return sports_channel_step(id, step, out);
   Board *origin = cur() ? cur() : lastBoard;
   Board *order[] = { origin, &boards[B_LIVE], &boards[0] };
   for (int i = 0; i < 3; i++) {
@@ -2793,6 +2870,34 @@ int board_channel_step(const char *id, int step, Item *out) {
     }
   }
   return 0;
+}
+/* A channel often starts before its own details arrive, and some addons have none: the card it came from fills them in. */
+static const Item *channel_card(const char *id) {
+  static Item found;
+  int i = livefind_find(id);
+  if (i >= 0 && livefind_item(i, &found))
+    return &found;
+  const Item *grid = catgrid_channel(id);
+  if (grid)
+    return grid;
+  Board *order[] = { cur() ? cur() : lastBoard, &boards[B_LIVE], &boards[0] };
+  for (i = 0; i < 3; i++)
+    for (int ri = 0; order[i] && order[i]->built && order[i]->rowScope == store_scope_serial() && ri < order[i]->n; ri++) {
+      const ItemList *list = &order[i]->rows[ri].items;
+      for (int j = 0; j < list->n; j++)
+        if (channel_at(list, j) && !strcmp(list->items[j].id, id))
+          return &list->items[j];
+    }
+  return NULL;
+}
+void board_channel_watched(const char *id, const char *name, const char *logo, const char *poster) {
+  const Item *card = channel_card(id);
+  if (card) {
+    name = *name ? name : card->name;
+    logo = *logo ? logo : card->logo;
+    poster = *poster ? poster : card->poster;
+  }
+  recent_channel_add(id, name, logo, poster);
 }
 static void move_h(Board *b, int dir) {
   Row *r = &b->rows[b->rowIdx];
@@ -3130,6 +3235,8 @@ static int board_key(Board *b, int k) {
     const Item *it = focused_of(b);
     if (it)
       app_open_item(it);
+    else if (r->strip)
+      strip_open(r->col);
     else if (r->ntiles && r->col < r->ntiles) {
       const ColFolder *f = &r->tiles[r->col];
       app_go(SCR_COL, &f, 0);
@@ -3340,6 +3447,7 @@ static void board_tick(float dt) {
   }
   if (b->kind == 1 && b->dtype == 4)
     ani_tick(b);
+  live_recent_tick(b);
   /* A shelf can empty while we're browsing. Prefer the next one to
      jumping to the very top. */
   if ((!b->kind || kindb(b)) && b->n && b->rows[b->rowIdx].hidden) {
@@ -3539,6 +3647,7 @@ static void board_tick(float dt) {
     tween_tick(&b->hostY, dt);
   }
   int nx = first_visible_row(b, vi + 1, 1);
+  int after = nx >= 0 && b->rows[vi].strip ? first_visible_row(b, nx + 1, 1) : -1; /* the buttons leave room for it */
   for (int i = 0; i < b->n; i++) {
     Row *r = &b->rows[i];
     if (r->closing) {
@@ -3554,7 +3663,7 @@ static void board_tick(float dt) {
     tween_tick(&r->pos, dt);
     focus_tick(&r->pop, dt);
     nudge_tick(&r->nudge, dt);
-    int gone = i < vi, show = i == vi || i == nx;
+    int gone = i < vi, show = i == vi || i == nx || i == after;
     if (r->closing)
       tween_to(&r->a, 0, 0.4f, EASE_CSS_EASEOUT); /* (its last title fades out with it, not in a flash) */
     else if (gone)
@@ -4172,7 +4281,43 @@ static void live_options_click(int unused, int unused2) {
   if (cur() == &boards[B_LIVE] && !app_overlay)
     board_live_options();
 }
+/* The Live TV tab's buttons */
+static void strip_draw(Board *b, Row *r, int ri, float y, float a) {
+  static const char *const ICON[STRIP_N] = { "d_award", "chip_search", NULL };
+  const char *words[STRIP_N] = { T("Sport"), T("Find a channel or programme"), T("Category") };
+  int active = focusOn(b) && ri == b->rowIdx, rtl = app_rtl();
+  float x = 52, h = 60;
+  if (a <= 0.001f)
+    return;
+  gfx_offset_push(nudge_x(&r->nudge), nudge_y(&r->nudge));
+  if (a < 1)
+    gfx_opacity_push(a);
+  for (int i = 0; i < STRIP_N; i++) {
+    int focus = active && r->col == i;
+    float iw = ICON[i] ? 36 : 28, w = text_width(words[i], 26, 650, 0) + 60 + iw, px = rtl ? SB_W - x - w : x;
+    uint32_t color = focus ? NOIR_INK : WHITE_A(240);
+    float mark = rtl ? px + w - 28 - (ICON[i] ? 26 : 22) : px + 28, cy = y + 16 + h / 2;
+    noir_pill(px, y + 16, w, h, h / 2, focus, 0);
+    if (ICON[i])
+      icon_draw(ICON[i], mark, cy - 13, 26, color);
+    else { /* the remote's yellow button does the same */
+      gfx_circle(mark + 11, cy, 10, col_alpha(NOIR_GOLD, focus ? 0.4f : 0.24f));
+      gfx_circle(mark + 11, cy, 6.5f, focus ? RGB(176, 128, 0) : NOIR_GOLD);
+    }
+    text_draw(words[i], rtl ? px + w - 28 - iw : px + 28 + iw, cy - text_line_height(26) / 2.0f, 26, 650, color, 0, 0,
+              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    hit_add(px, y + 16, w, h, card_focus, NULL, ri, i);
+    x += w + 16;
+  }
+  if (a < 1)
+    gfx_opacity_pop();
+  gfx_offset_pop();
+}
 static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
+  if (r->strip) {
+    strip_draw(b, r, ri, y, rowA);
+    return;
+  }
   int rtl = app_rtl();
   float lh = text_line_height(31);
   int active = focusOn(b) && ri == b->rowIdx;
@@ -4593,7 +4738,7 @@ static void board_draw(void) {
           SB_W / 2, SB_H / 2 + 24, 960, 3, 28, 400, WHITE_A(150), 0, ALIGN_CENTER, 40);
     }
   }
-  if (b->kind == 1 && b->dtype == 5 && first_visible_row(b, 0, 1) < 0) {
+  if (b->kind == 1 && b->dtype == 5 && first_visible_row(b, b->n && b->rows[0].strip, 1) < 0) {
     /* the rows stay hidden until they load: say there are none only when there is no row, when every row has
        answered (empty or failed), or a moment after the page was built, as the Catalogue does */
     int pending = 0;

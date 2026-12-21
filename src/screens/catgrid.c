@@ -219,6 +219,12 @@ static void ask_page(void) {
   }
 }
 
+const Item *catgrid_channel(const char *id) {
+  for (int i = 0; catgrid_is_channels() && channel_scope_current() && i < G.nview; i++)
+    if (!strcmp(at(i)->id, id))
+      return at(i);
+  return NULL;
+}
 int catgrid_channel_step(const char *id, int step, Item *out) {
   if (!catgrid_is_channels() || !channel_scope_current() || !id || !*id || !out || (step != 1 && step != -1))
     return 0;

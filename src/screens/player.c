@@ -11158,6 +11158,8 @@ void player_tick(float dt) {
       P.live = 1;
       pg_ask();
       fprintf(stderr, "[player] picture running after %.1f s\n", now_() - P.liveT0);
+      if (live_channel())
+        board_channel_watched(P.id, P.name, P.logo, P.poster);
       say_resume();
     }
   }

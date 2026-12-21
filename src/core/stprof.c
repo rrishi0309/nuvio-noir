@@ -12,7 +12,7 @@
 static const char *const KEYS[] = { "lib",       "streams",   "recsDismissed", "recsDismissedTT", "cwDismissed", "searchHistory", "searchHistoryOff",
   "discoverMovie", "discoverTV", "seriesTrackPrefs", "rememberSeriesTracks",
   "episodeOrders", "releaseGroups", "tvMix",
-  "episodeGuide", "homeRows", "liveRows", "savedCollections", "sceneMarks",
+  "episodeGuide", "homeRows", "liveRows", "recentChannels", "tvReminders", "savedCollections", "sceneMarks",
   "remoteRed", "remoteGreen", "remoteYellow", "remoteBlue", "preserveAddonOrder",
                                     "recsLang1", "recsLang2", "recsLang3",     "recsLang4",       "recsLang5",
                                     "recsLang6", "recsLang7", "recsLang8" };

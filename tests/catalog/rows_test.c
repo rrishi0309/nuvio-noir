@@ -27,7 +27,14 @@ cJSON *anime_addons_merge(cJSON *raw) { return raw; }
 int anime_addon_is_local(const cJSON *ad) { return 0; }
 const ColSet *colstore(void) { return &imported; }
 void board_invalidate(void) {}
-void board_live_changed(void) {}
+static int rebuilt, recents, told;
+void board_live_changed(void) { rebuilt++; }
+int recent_channels(Item *out, int max) {
+  if (recents && max > 0)
+    *out = (Item){ .id = "ch", .type = "tv", .name = "Channel" };
+  return max < recents ? max : recents;
+}
+void recent_channels_clear(void) { recents = 0; }
 static int withChannels, opened;
 int board_live_shortcuts(BoardChoice *out, int cap) {
   if (!withChannels || cap < 1)
@@ -40,7 +47,10 @@ void board_live_open(const char *id) {
   opened++;
 }
 void board_kinds_stale(void) {}
-void toast(const char *msg, int ms, const char *key) { assert(0); }
+void toast(const char *msg, int ms, const char *key) {
+  assert(!strcmp(msg, "Recent channels cleared"));
+  told++;
+}
 
 static void test_home(void) {
   state = cJSON_Parse("{\"acctKind\":\"nuvio\",\"addons\":[{\"transportUrl\":\"https://fixture.invalid/private/manifest.json\","
@@ -118,6 +128,18 @@ static void test_live(void) {
   key(K_OK);
   assert(opened == 1);
   O.scope = scope;
+  /* the last row forgets the recent channels, then goes; the channel shortcuts above it still open */
+  recents = 3;
+  load();
+  assert(O.n == 9 && O.clear == 8 && O.shortcuts == 7 && !strcmp(O.rows[8].title, "Clear recent channels"));
+  app_overlay = &(Screen){0};
+  focus(8, 0);
+  rebuilt = 0;
+  key(K_LEFT);
+  assert(recents == 3);
+  key(K_OK);
+  assert(!recents && told == 1 && rebuilt == 1 && opened == 1 && app_overlay);
+  assert(O.n == 8 && O.clear == -1 && O.index == 7 && !store_node("liveRows"));
   withChannels = 0;
   load();
   focus(4, 0);

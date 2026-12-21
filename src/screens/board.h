@@ -10,6 +10,7 @@ void board_live_changed(void);
 int board_live_shortcuts(BoardChoice *out, int cap);
 void board_live_open(const char *key);
 int board_channel_step(const char *id, int step, Item *out);
+void board_channel_watched(const char *id, const char *name, const char *logo, const char *poster); /* it had a picture */
 int board_home_ready(void);
 int board_home_still(void); /* no pending spotlight slide, hero swap or billboard fade */
 int board_home_rows_ready(void); /* its first two rows have their cards (no billboard needed) */
