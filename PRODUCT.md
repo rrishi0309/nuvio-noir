@@ -6,11 +6,8 @@
 
 web
 
-Recorded as `web` to mean one custom design language, not a web app. Nuvio Noir is native C that draws its own
-interface with OpenGL ES 2 through SDL2, built on Better Stremio / Origin 3.1.0. It ships one ARM package for LG
-webOS TVs, with a Mac preview for development. The base's Android, Windows, macOS and Tizen code stays in the
-tree to keep merges from Better Stremio small, but those packages are not built or published. It does not follow
-Material, Fluent, webOS or Apple conventions.
+Noir draws its interface in C with OpenGL ES 2 and SDL2. It ships one ARM package for LG webOS TVs,
+with a Mac preview for development. Only the LG package is published.
 
 ## Users
 
@@ -21,7 +18,7 @@ to headphones, soundbars and home theatre receivers.
 ## Product Purpose
 
 Nuvio Noir is a fast native client for Nuvio and Stremio accounts and the addons they hold: Home, Discover, Library,
-Search, title pages and a player. It keeps Better Stremio's interface and puts Nuvio sign-in first. It ranks
+Search, title pages and a player. The sign-in screen opens on Nuvio. It ranks
 sources for the current TV and sound system, reports what played and protects newer changes made on the phone.
 It succeeds when a title starts quickly with a picture and soundtrack the viewer’s setup can handle.
 
@@ -58,7 +55,7 @@ settings (the server address and app key Nuvio's own apps ship); every other key
 
 ## Brand Commitments
 
-- Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi, on Better Stremio / Origin.
+- Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi.
 - The launcher and startup screen share a silver and blue N on a dark tile. The master is
   `assets/brand/nuvio-noir-icon.svg`. Run `tools/brand/render-icons.sh` to rebuild the icons and startup artwork.
   See the [artwork guide](docs/design/splash/README.md) for the other screens.
@@ -73,7 +70,7 @@ settings (the server address and app key Nuvio's own apps ship); every other key
 - Dolby Vision and Atmos: `docs/DOLBY.md` (on-TV procedure), `docs/C6-CAPABILITIES.md`,
   `docs/reviews/noir2-dolby-review-by-fable.md`.
 - Research: `docs/research/nuvio-native-vs-noir2.md`, `docs/research/ecosystem-scan.md`. Plan: `docs/ROADMAP.md`.
-- See [compatibility](docs/compatibility.md) for upstream tests and Noir playback reports. The C6 with FlexConnect
+- See [compatibility](docs/compatibility.md) for Noir playback reports. The C6 with FlexConnect
   is one reference setup. Keep hardware claims specific to the model, firmware and output tested.
 - Do not invent testimonials, user counts or press.
 

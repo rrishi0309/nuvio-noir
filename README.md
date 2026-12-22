@@ -2,7 +2,9 @@
 
 # Nuvio Noir
 
-Nuvio Noir is a native LG webOS app for watching movies and shows with your Nuvio or Stremio account. Sign in, pick a profile and open a title to see what your addons find. Noir doesn’t come with any movies or shows, so you’ll need your own addons and sources.
+Nuvio Noir brings your Nuvio or Stremio library to LG webOS TVs. Pick up an episode where you left off, search across your addons or check what’s on live. Noir remembers your audio and subtitle choices for each series.
+
+You’ll need your own addons and sources. Noir doesn’t include any movies, shows or channels.
 
 [Download the latest release](https://github.com/rrishi0309/nuvio-noir/releases/latest) · [Check your TV](docs/compatibility.md) · [What’s new in 0.8.1](docs/releases/0.8.1.md) · [Ask a question](https://github.com/rrishi0309/nuvio-noir/discussions)
 
@@ -14,7 +16,7 @@ Screenshots from the Mac preview, signed in to Nuvio.
 
 ## Install on an LG TV
 
-LG OLED and LCD TVs use the same ARM package. Noir checks the TV’s display and sound settings automatically. [Origin](https://github.com/betterstremio/origin/blob/main/docs/compatibility.md) targets webOS 3 and up. Check the [compatibility guide](docs/compatibility.md) to see which versions people have tried with Noir.
+Use the same ARM package for LG OLED and LCD TVs. Noir checks your display and sound output automatically. See [what Noir detects on your TV](docs/compatibility.md) and how to check the result during playback.
 
 ### Homebrew Channel
 
@@ -80,7 +82,7 @@ You can also [request a feature](https://github.com/rrishi0309/nuvio-noir/issues
 
 ## Building
 
-Rishi built Noir on [Better Stremio / Origin](https://github.com/betterstremio/origin) 3.1.0. The interface is written in C with SDL2 and GLES2. The TV handles playback.
+Noir draws its interface in C with SDL2 and OpenGL ES 2. The TV handles playback.
 
 Release builds include the public server address and app key used by Nuvio’s own apps. You supply any personal TMDB or Trakt keys. [How sign-in is configured](docs/building.md#nuvio-account-configuration)
 
@@ -123,22 +125,8 @@ Services you use can see your IP address. Most requests, including update checks
 
 </details>
 
-## Credits
+## License and credits
 
-[Better Stremio / Origin](https://github.com/betterstremio/origin) is the work of nesgarbo and the [Origin contributors](https://github.com/betterstremio/origin/graphs/contributors). Origin builds on the native [Stremio Origin](https://github.com/stremio-origin/webos) app and the [Samsung backend](https://github.com/stremio-origin/tizen).
+Nuvio Noir is an independent, unofficial project released under [GPL-3.0](LICENSE). Nuvio, Stremio, Dolby Vision, Dolby Atmos and LG are trademarks of their owners.
 
-Watch Together adapts [Better Stremio’s room support](https://github.com/betterstremio/origin/pull/329). The [webOS fork by kbarni05](https://github.com/kbarni05/webos) inspired replay with captions, dialogue search and saved scenes.
-
-[Nuvio Native Legacy](https://github.com/iqui27/nuvio-native-legacy) contributed ideas for webOS playback and the legacy Tizen host. The account and collections design comes from [NuvioTVSmart](https://github.com/NuvioMedia/NuvioTVSmart).
-
-[Nuvio Engine](https://github.com/NuvioMedia/nuvio-engine), libtorrent and Boost handle P2P. FFmpeg and libdovi handle audio conversion, remuxing and Dolby Vision. See the [native library notices](third_party/licenses/README.txt) and the [Rust dependencies included with libdovi](third_party/licenses/dovi).
-
-The interface uses SDL2, FreeType, HarfBuzz, FriBidi, libass, libwebp, zlib, cJSON, stb and qrcodegen. Thanks to the authors of Onest, Atkinson Hyperlegible, Noto Sans Arabic and Unicode CLDR, to Kenney for [Interface Sounds](https://kenney.nl/assets/interface-sounds), and to rdev for [liquid-glass-react](https://github.com/rdev/liquid-glass-react), which the glass effects draw on. [Font notices](assets/fonts)
-
-Networking and cryptography use curl, platform TLS or Mbed TLS and OpenSSL, crypto-algorithms and micro-ecc. Other targets use AndroidX Media3 / ExoPlayer and AndroidX Annotation, mpv, ANGLE, MinGW-w64 and winpthreads, and the Vulkan loader. The Apple TV port also links libplacebo, MoltenVK and their dependencies. [Complete library notices](third_party/licenses/README.txt)
-
-Nuvio Noir is an independent, unofficial project. Nuvio, Stremio, Dolby Vision, Dolby Atmos and LG are trademarks of their owners.
-
-## License
-
-Nuvio Noir is open source under [GPL-3.0](LICENSE). The [third-party notices](third_party/licenses/README.txt) cover the libraries that ship with it.
+Built by Rishi on [Better Stremio / Origin](https://github.com/betterstremio/origin). [Full credits](docs/credits.md) · [Third-party notices](third_party/licenses/README.txt)

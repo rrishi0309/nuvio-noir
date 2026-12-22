@@ -1,21 +1,6 @@
-# Compatibility
+# LG TV compatibility
 
-Noir ships one [ARM IPK for LG webOS TVs](../README.md#install-on-an-lg-tv). You can try it on OLED and LCD models. Check the webOS version installed on your TV, since updates can change it.
-
-[Better Stremio / Origin](https://github.com/betterstremio/origin/blob/cfb30431d25a299e35ae845fe4a1d261755f3687/docs/compatibility.md) lists webOS 3 as its minimum. [Stremio Origin for webOS](https://github.com/stremio-origin/webos/blob/e1e99aaa8f97377f98ad588c192db43072861fc5/docs/compatibility.md) also collects reports from viewers. These upstream results help estimate where Noir might run. Only the last column describes Noir itself.
-
-| Installed webOS | Upstream evidence | Noir playback evidence |
-|---|---|---|
-| 3.x | Origin users report success | Unconfirmed |
-| 4.x | Both projects tested 4.4 | Unconfirmed |
-| 5.x | Origin user reports success | [Brief audio dropouts reported on 5.6.9](https://github.com/rrishi0309/nuvio-noir/issues/14) |
-| 6.x | Better Stremio tested an LG C1 on 6.5 | Unconfirmed |
-| 22 | Origin users report success | Unconfirmed |
-| 23 and 24 | Origin expects these to work | Unconfirmed |
-| 25 | Origin users report success | Unconfirmed |
-| 26 | Origin users report success | [An LG C6 on 11.2.0 played a Dolby Vision 8.1 MKV and reported Atmos](DOLBY.md#direct-observation-on-webos-1120) |
-
-A successful test covers that setup and file. Codec support, HDR and audio passthrough can vary with the model, firmware and connected equipment.
+[Install Nuvio Noir](../README.md#install-on-an-lg-tv) using the same ARM package on LG OLED and LCD TVs. Picture and sound depend on the model, the installed webOS version and what’s connected to the TV.
 
 ## What Noir detects
 
@@ -23,7 +8,16 @@ You don’t need to pick a TV model. **Best for this TV** checks the panel resol
 
 Leave **Settings → Audio → Sound system** on **Auto** to follow the output selected in webOS. Some TVs report built-in speakers even when wireless speakers are paired. Open **Audio** during playback to check the selected track.
 
-On webOS 3 and 4, Noir checks the display size before positioning the picture and passes along complete HDR10 mastering data when available. On newer TVs, it identifies remote HLS playlists for the LG player. These changes follow [Stremio Origin’s webOS player](https://github.com/stremio-origin/webos/blob/e1e99aaa8f97377f98ad588c192db43072861fc5/src/platform/webos/video_webos.c). If the standard system report is missing, Noir checks the [alternate webOS release file used by Nuvio Native Legacy](https://github.com/iqui27/nuvio-native-legacy/blob/cfff24c5f7a6eab4e437e783c0547eec0dd99eef/src/webosver.c).
+On webOS 3 and 4, Noir checks the display size before positioning the picture. For HDR10 films, it passes the mastering data to the player when the full set is available. On webOS 5 and later, Noir tells the player when a link points to an HLS playlist.
+
+## Playback reports
+
+These are the results we have from TVs running Noir. We still need reports from other models and webOS versions.
+
+| TV and software | What happened |
+| --- | --- |
+| LG TV running webOS 5.6.9, model unknown | A viewer reported [brief audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14). The cause is still unknown. |
+| LG C6 running webOS 26, release 11.2.0 | The TV [played a Dolby Vision 8.1 MKV and reported Atmos](DOLBY.md#direct-observation-on-webos-1120) with FlexConnect speakers. |
 
 ## Reporting your setup
 
