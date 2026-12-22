@@ -1,0 +1,38 @@
+name: Build playback libraries
+description: Reuse the seek decoder and Starfish demuxer for the same target and build inputs.
+inputs:
+  target:
+    description: desktop or webos
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      id: seek
+      with:
+        path: build/${{ inputs.target }}/libseekpreview.so
+        key: seek-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ hashFiles('.github/actions/media-libs/action.yml', 'tools/ci/setup.sh', 'tools/paths.sh', 'tools/webos-relocs.ld', 'tools/build-seek-preview.sh', 'tools/seek-decoder.c', 'src/core/seekpreview.h') }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      id: starfish
+      with:
+        path: build/${{ inputs.target }}/libstarfish.so
+        key: starfish-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ hashFiles('.github/actions/media-libs/action.yml', 'tools/ci/setup.sh', 'tools/paths.sh', 'tools/webos-relocs.ld', 'tools/build-starfish.sh', 'src/platform/webos/starfish/demux.c', 'src/platform/webos/starfish/demux.h') }}
+    - name: Build missing libraries and check the results
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        SEEK_HIT: ${{ steps.seek.outputs.cache-hit }}
+        STARFISH_HIT: ${{ steps.starfish.outputs.cache-hit }}
+      run: |
+        out="build/$TARGET"
+        if [[ "$SEEK_HIT" != true || ! -s "$out/libseekpreview.so" ]]; then
+          bash tools/build-seek-preview.sh "$TARGET" "$out"
+        fi
+        if [[ "$STARFISH_HIT" != true || ! -s "$out/libstarfish.so" ]]; then
+          bash tools/build-starfish.sh "$TARGET" "$out"
+        fi
+        test -s "$out/libseekpreview.so"
+        test -s "$out/libstarfish.so"
+        if [[ "$TARGET" == webos ]]; then
+          python3 tools/relocs-check.py "$out/libseekpreview.so" "$out/libstarfish.so"
+        fi
