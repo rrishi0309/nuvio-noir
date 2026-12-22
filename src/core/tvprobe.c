@@ -213,6 +213,10 @@ static int props(Report *r, const cJSON *j, const char *const *keys, size_t n) {
 #define PROPS(r, j, keys) props(r, j, keys, sizeof keys / sizeof *keys)
 
 static void os_files(Report *r, TvProbeIdentity *id) {
+  /* Use the same validated release as the player even when Nyx is unavailable. */
+  const char *device = plat_device_name();
+  if (!strncmp(device, "LG webOS ", 9) && isdigit((unsigned char)device[9]))
+    snprintf(id->release, sizeof id->release, "%s", device + 9);
   char buf[8192];
   FILE *f = fopen("/var/run/nyx/os_info.json", "r");
   if (f) {
@@ -220,7 +224,6 @@ static void os_files(Report *r, TvProbeIdentity *id) {
     fclose(f);
     buf[n] = 0;
     cJSON *j = cJSON_Parse(buf);
-    snprintf(id->release, sizeof id->release, "%s", js_str(j, "webos_release", ""));
     const char *keys[] = { "webos_name",      "webos_release",    "webos_build_id", "webos_build_name", "webos_build",
                            "core_os_release", "core_os_build_id", "build_id",       "build_name" };
     if (!PROPS(r, j, keys))
@@ -307,14 +310,20 @@ static void missing(Report *r, const char *label, const cJSON *reply) {
 }
 
 static void tv_identity(Report *r, TvProbeIdentity *id) {
-  cJSON *j = luna("luna://com.webos.service.tv.systemproperty/getSystemInfo",
-                  "{\"keys\":[\"modelName\",\"firmwareVersion\",\"sdkVersion\",\"UHD\"]}");
-  const char *keys[] = { "modelName", "firmwareVersion", "sdkVersion", "UHD" };
-  const char *model = js_str(j, "modelName", "");
-  if (*model)
+  const char *uri = "luna://com.webos.service.tv.systemproperty/getSystemInfo";
+  cJSON *j = luna(uri, "{\"keys\":[\"modelName\",\"firmwareVersion\",\"sdkVersion\",\"UHD\"]}");
+  /* Older firmware can reject the entire request if it doesn't know one of the keys. */
+  cJSON *extra = *js_str(j, "modelName", "") ? NULL : luna(uri, "{\"keys\":[\"modelName\"]}");
+  const cJSON *source = extra ? extra : j;
+  const char *model = js_str(source, "modelName", "");
+  if (*model) {
     snprintf(id->model, sizeof id->model, "%s", model);
-  if (!PROPS(r, j, keys))
+    prop(r, cJSON_GetObjectItemCaseSensitive(source, "modelName"));
+  }
+  const char *keys[] = { "firmwareVersion", "sdkVersion", "UHD" };
+  if (!PROPS(r, j, keys) && !*model)
     missing(r, "TV system properties", j);
+  cJSON_Delete(extra);
   cJSON_Delete(j);
 }
 

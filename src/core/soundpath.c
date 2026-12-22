@@ -79,8 +79,23 @@ static int speakers(const char *out) {
 }
 const char *sound_output_label(const SoundPath *p) {
   if (p->out == SOUND_OUT_LOCAL) {
-    if (speakers(p->rawOutput))
-      return "TV speakers or FlexConnect";
+    /* These are the TV's reported modes. A label alone cannot establish codec support. */
+    static const struct {
+      const char *mode, *label;
+    } modes[] = {
+      { "tv_speaker", "TV speakers" },
+      { "dolbyAtmosFlexConnect", "LG FlexConnect" },
+      { "tv_speaker_optical", "TV speakers + optical" },
+      { "tv_external_speaker", "TV speakers + optical" },
+      { "tv_speaker_headphone", "TV speakers + headphones" },
+      { "tv_speaker_bluetooth", "TV speakers + Bluetooth" },
+      { "headphone", "Headphones" },
+      { "lineout", "Line out" },
+      { "external_speaker", "External speakers" }
+    };
+    for (size_t i = 0; i < sizeof modes / sizeof *modes; i++)
+      if (!strcasecmp(p->rawOutput, modes[i].mode))
+        return modes[i].label;
     if (bluetooth(p->rawOutput))
       return "Bluetooth";
     if (optical(p->rawOutput))

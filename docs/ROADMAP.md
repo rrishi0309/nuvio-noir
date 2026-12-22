@@ -2,13 +2,13 @@
 
 See the [changelog](../CHANGELOG.md) for the latest release.
 
-Nuvio Noir is based on Better Stremio / Origin 3.1.0 and targets the LG C6 (webOS 26) with LG FlexConnect speakers. The [Dolby review](reviews/noir2-dolby-review-by-fable.md), [nuvio-native comparison](research/nuvio-native-vs-noir2.md) and [ecosystem scan](research/ecosystem-scan.md) explain the choices behind this plan.
+Nuvio Noir is based on Better Stremio / Origin 3.1.0 and targets LG webOS TVs. The [compatibility guide](compatibility.md) tracks playback reports across generations. The [Dolby review](reviews/noir2-dolby-review-by-fable.md), [nuvio-native comparison](research/nuvio-native-vs-noir2.md) and [ecosystem scan](research/ecosystem-scan.md) explain the choices behind this plan.
 
 ## Ways to help
 
 - Check where focus lands as you navigate and press Back with a Magic Remote, especially in Filters, What’s new and the source list.
 - If a translation gets cut off, include the interface language, screen name and a screenshot with personal details removed.
-- Compare direct and converted playback using the [TV checklist](DOLBY.md). Include the TV model, firmware and audio output.
+- Test playback on your LG model and [include the TV and sound details](compatibility.md#reporting-your-setup). Reports from older webOS versions and LCD TVs are especially useful.
 
 See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://github.com/rrishi0309/nuvio-noir/discussions/categories/ideas).
 
@@ -48,12 +48,12 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 
 - **[0.7.0](releases/0.7.0.md)** adds a Live TV guide, shared movie picks, TV Mix, alternate episode orders and release group preferences.
 
-## Next C6 playback test
+## Playback checks across LG TVs
 
-1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.
-2. Use the results to tune Auto. Check whether the TV detects JOC on its own or needs an explicit ATMOS declaration.
+1. Start with an SDR H.264 file with AAC audio. Check startup, seeking, lip sync and resume on TV speakers and any available external output. Note if sound cuts out while the picture continues.
+2. On Dolby Vision and Atmos setups, follow the [Dolby checklist](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Check whether the TV detects JOC on its own or needs an explicit ATMOS declaration.
 3. Measure frame timing and memory use on Home and in the player.
-4. Check whether the TV sustains 60 Hz while browsing and how quickly it responds to the first button press after Home has been idle for 30 seconds. Measure the delay after pressing Play, count TMDB requests and check memory use and FlexConnect output.
+4. Check whether the TV sustains 60 Hz while browsing and how quickly it responds to the first button press after Home has been idle for 30 seconds. Measure the delay after pressing Play, count TMDB requests and check memory use and the active sound output.
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
 6. Compare seeking with thumbnails on and off on a high-bitrate MKV. Check memory use and listen for audio dropouts. Change episodes and confirm the player selects the right languages even if the track order changes.
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.1](docs/releases/0.8.1.md)
+
+- **Best for this TV** handles more LG responses for 4K, HDR and Dolby Vision. Noir checks incomplete results again on the next launch.
+- On webOS 3 and 4, Noir adjusts video placement to the display and forwards complete HDR10 mastering data to the player. On webOS 5 and later, it identifies remote HLS playlists so live channels can start more reliably.
+- Auto now distinguishes more sound outputs. **Settings → About → This TV** retries the model lookup on firmware that rejects the combined request.
+
 ## [0.8.0](docs/releases/0.8.0.md)
 
 - **Live TV → Sport** shows upcoming programmes and Formula 1 session times. Choose **Remind me** and keep Noir open. Each profile has its own reminders and recent channels.

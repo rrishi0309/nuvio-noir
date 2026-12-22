@@ -1,33 +1,58 @@
 {
-  "version": "0.8.0",
+  "version": "0.8.1",
   "items": [
     {
-      "icon": "g_spark",
-      "title": "Plan your race weekend",
-      "text": "Open Live TV → Sport for Formula 1 session times. Choose a session or upcoming programme and select Remind me. Keep Noir open for the reminder."
-    },
-    {
-      "icon": "nav_search",
-      "title": "Find a live channel",
-      "text": "Search for a channel or programme by name. Choose a match above the posters and press OK to watch the channel live."
-    },
-    {
-      "icon": "g_stack",
-      "title": "Find what you watched",
-      "text": "Open My List → In progress or Watched to find titles you played without saving. Resume shows the episode and time left when available."
+      "icon": "p_src",
+      "title": "Better matches for your TV",
+      "text": "Best for this TV now checks more of LG’s display settings before recommending 4K, HDR or Dolby Vision."
     },
     {
       "icon": "wn_av",
-      "title": "Hear the original audio",
-      "text": "Noir now prefers original audio when it can identify it. A language you saved for a series still comes first."
+      "title": "Picture fixes on older LG TVs",
+      "text": "Noir adjusts the picture to the display on webOS 3 and 4 and passes HDR10 colour information to the TV when available."
+    },
+    {
+      "icon": "nav_search",
+      "title": "Live TV on newer models",
+      "text": "Noir tells the LG player when a link points to an HLS playlist. This can help channels that get stuck loading on webOS 5 and later."
     },
     {
       "icon": "info",
-      "title": "Change subtitles without losing a line",
-      "text": "Your current subtitles stay on screen while Noir loads another track. If the new track has no lines, the old one stays selected."
+      "title": "Check your sound output",
+      "text": "With Sound system set to Auto, Noir shows more of the speaker and headphone combinations reported by webOS. Find your model in Settings → About → This TV."
     }
   ],
   "releases": [
+    {
+      "version": "0.8.0",
+      "items": [
+        {
+          "icon": "g_spark",
+          "title": "Plan your race weekend",
+          "text": "Open Live TV → Sport for Formula 1 session times. Choose a session or upcoming programme and select Remind me. Keep Noir open for the reminder."
+        },
+        {
+          "icon": "nav_search",
+          "title": "Find a live channel",
+          "text": "Search for a channel or programme by name. Choose a match above the posters and press OK to watch the channel live."
+        },
+        {
+          "icon": "g_stack",
+          "title": "Find what you watched",
+          "text": "Open My List → In progress or Watched to find titles you played without saving. Resume shows the episode and time left when available."
+        },
+        {
+          "icon": "wn_av",
+          "title": "Hear the original audio",
+          "text": "Noir now prefers original audio when it can identify it. A language you saved for a series still comes first."
+        },
+        {
+          "icon": "info",
+          "title": "Change subtitles without losing a line",
+          "text": "Your current subtitles stay on screen while Noir loads another track. If the new track has no lines, the old one stays selected."
+        }
+      ]
+    },
     {
       "version": "0.7.1",
       "items": [

@@ -12,6 +12,14 @@ static char nativeUrl[256];
 static atomic_int busyNetwork, holdNetwork, networkReads, badRange;
 static atomic_uint advance;
 static int routeDuringEvent;
+int SDL_GetDesktopDisplayMode(int display, SDL_DisplayMode *mode) {
+  (void)display;
+  (void)mode;
+  return -1;
+}
+const char *plat_device_name(void) {
+  return "LG webOS 4.10";
+}
 Uint32 SDL_GetTicks(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);

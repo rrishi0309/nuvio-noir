@@ -1,118 +1,88 @@
-<p align="center"><img src="assets/icon.png" width="128" alt="Nuvio Noir"></p>
+<p align="center"><img src="assets/icon.png" width="96" alt="Nuvio Noir"></p>
 
 # Nuvio Noir
 
-Nuvio Noir is a native LG webOS app for watching movies and shows with your Nuvio or Stremio account. Sign in, pick a profile and open a title to see the streams your addons offer. You'll need your own addons and sources. The app doesn't come with any movies or shows.
+Nuvio Noir is a native LG webOS app for watching movies and shows with your Nuvio or Stremio account. Sign in, pick a profile and open a title to see what your addons find. Noir doesn’t come with any movies or shows, so you’ll need your own addons and sources.
 
-Rishi built Noir on [Better Stremio / Origin](https://github.com/betterstremio/origin) 3.1.0. The interface runs in C with SDL2 and GLES2. The TV handles playback.
+[Download the latest release](https://github.com/rrishi0309/nuvio-noir/releases/latest) · [Check your TV](docs/compatibility.md) · [What’s new in 0.8.1](docs/releases/0.8.1.md) · [Ask a question](https://github.com/rrishi0309/nuvio-noir/discussions)
 
-[Download the latest release](https://github.com/rrishi0309/nuvio-noir/releases) · [Changelog](CHANGELOG.md) · [Ask a question](https://github.com/rrishi0309/nuvio-noir/discussions)
+| Discover | Movie details |
+| :---: | :---: |
+| [![Discover with movie posters and the Filters button selected](docs/shots/noir/discover.png)](docs/shots/noir/discover.png) | [![Ray Gunn details with the cast, audio format and playback controls](docs/shots/noir/movie.png)](docs/shots/noir/movie.png) |
+
+Screenshots from the Mac preview, signed in to Nuvio.
 
 ## Install on an LG TV
 
-In [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel), open **Settings → Repositories** and add `https://rrishi0309.github.io/nuvio-noir/apps.json`. Refresh the list, then choose **Nuvio Noir** and install it.
+LG OLED and LCD TVs use the same ARM package. Noir checks the TV’s display and sound settings automatically. [Origin](https://github.com/betterstremio/origin/blob/main/docs/compatibility.md) targets webOS 3 and up. Check the [compatibility guide](docs/compatibility.md) to see which versions people have tried with Noir.
 
-For **Developer Mode**, download the ARM IPK from [Releases](https://github.com/rrishi0309/nuvio-noir/releases), pair your TV with the webOS CLI and run `ares-install`. The app ID is `io.github.rrishi0309.nuvionoir`. The [Developer Mode guide](docs/building.md#developer-mode) has the commands.
+### Homebrew Channel
 
-On first launch, you can sign in to Nuvio from your phone or scan the QR code. Choose Stremio on the same screen if that's the account you use. Release builds include the public server address and app key used by Nuvio's own apps. No personal TMDB or Trakt keys ship with the app. [How sign-in is configured](docs/building.md#nuvio-account-configuration)
+1. Open **Settings → Repositories** in [Homebrew Channel](https://github.com/webosbrew/webos-homebrew-channel).
+2. Add `https://rrishi0309.github.io/nuvio-noir/apps.json`.
+3. Refresh the list and install **Nuvio Noir**.
 
-### Open the app by voice
+### Developer Mode
 
-From 0.4.4 onward, the tile on your TV says **Nuvio**. Earlier versions show **Nuvio Noir**. In Homebrew Channel, look for **Nuvio Noir**.
+Download the file ending in `_arm.ipk` from [Releases](https://github.com/rrishi0309/nuvio-noir/releases/latest). Follow the [Developer Mode guide](docs/building.md#developer-mode) to pair your TV and install the file with `ares-install`. The app ID is `io.github.rrishi0309.nuvionoir`.
 
-Hold the Magic Remote's voice button and say **“Open Nuvio”** or **“Open Nuvio Noir”** to match the tile. With [hands-free control](https://www.lg.com/us/support/help-library/how-to-change-the-wakeup-word-on-your-lg-tv-CT10000018-20155410111858) enabled, try **“Hi LG, open Nuvio”** for the shorter name.
+### First launch
 
-LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If the TV can't find the app or opens a different one, select the **Nuvio** tile on Home.
+Open **Nuvio** on the TV’s Home screen. Scan the QR code with your phone or sign in with your email and password. If you use Stremio, switch to **Stremio** on the same screen before signing in.
 
-## What’s new in 0.8.0
+<details>
+<summary>Opening Noir by voice</summary>
 
-- **Live TV → Sport** shows the next 24 hours of listings and the Formula 1 weekend. Set a reminder and keep Noir open to see it.
-- **Search** finds channels and programmes alongside movies and shows. Press **OK** on a live result to tune in.
-- **My List → In progress** and **Watched** include titles you played without saving. Resume shows the episode and time left when available.
-- **Audio** prefers the original language when known. Your saved choice for a series still comes first.
+Hold the Magic Remote’s voice button and say **“Open Nuvio”**. With [hands-free control](https://www.lg.com/us/support/help-library/how-to-change-the-wakeup-word-on-your-lg-tv-CT10000018-20155410111858) enabled, try **“Hi LG, open Nuvio”**. For versions before 0.4.4, use **“Open Nuvio Noir”** to match the older tile.
 
-[Read the release notes](docs/releases/0.8.0.md) · [Previous releases](CHANGELOG.md)
+LG handles [voice commands](https://www.lg.com/uk/lg-experience/lg-lab/magic-remote-user-guide/). If it opens a different app, select the tile on Home.
 
-## Phone setup and playback
+</details>
 
-- **Paste your Gemini key from your phone.** Open **Settings → Keys → AI episode guide → Use your phone**, scan the code and tap **Send to TV** after pasting your key. Confirm on the TV, then select **Allow Gemini requests**. Use trusted Wi-Fi. [How the TV stores your key](docs/privacy.md#episode-guide)
-- **If only Noir goes silent**, open **Audio → Restart playback here** during a movie or episode. It keeps your place and track choices.
-- **Look for PGS** in Subtitles on Blu-ray MKVs. Image captions keep their original lettering and colours.
+## Using the remote
 
-The [playback notes](docs/releases/0.6.0.md) cover buffering, the experimental Starfish player and what to look for in a sound report.
+Press **Green** while browsing to search. Hold **OK** on a movie or an episode in Continue Watching and pick **Choose source** to see the files your addons found.
 
-## Useful controls
+These are the default buttons during playback. You can change them in **Settings → Playback**.
 
-See the [0.5.0 guide](docs/releases/0.5.0.md) for watch parties and more shortcuts.
+| Button | Default action |
+| --- | --- |
+| Red | Replay the last ten seconds with captions |
+| Green | Turn subtitles on or off |
+| Yellow | Save the scene |
+| Blue | Open the sleep timer |
 
-- During a movie or episode, **Red** replays ten seconds with captions, **Green** toggles subtitles, **Yellow** saves a scene and **Blue** opens the sleep timer. Change the buttons in **Settings → Playback**.
-- Open **More → Search dialogue** to find a line in the loaded subtitles. Open **More → Saved scenes** to revisit a bookmark.
-- Press **Blue** on a saved Nuvio title in My List to change its status. Above the list, you can filter by status or runtime.
-- Pin collections in **Settings → Appearance → Home rows**.
-- **Watch Together** and Gemini recaps are optional. See [what each one shares](docs/privacy.md#watch-together) before turning them on.
+Missed a line? Open **More → Search dialogue** to find it in the subtitles. **More → Saved scenes** takes you back to your bookmarks.
 
-## Remote shortcuts
-
-- **Check upcoming episodes.** In My List, press Yellow or select **Release calendar** above the filters. Left and Right change the month. Up and Down select an episode. Press OK to open its details or Green to return to this month.
-- **Change the source.** Hold OK on a movie or a Continue Watching episode, then select **Choose source**. During playback, open **Sources** to change files at the current position. Different cuts may put the same scene at different times.
-- **Dictate a search.** Select Search or press Green while browsing. If the LG keyboard offers a microphone, select it to speak. Back keeps your text. Press OK in the search field to reopen the keyboard or Yellow to use Noir’s keys. You can also scan the QR code from a phone on the same network and use the phone keyboard’s microphone.
-- **Adjust the pointer.** Go to **Settings → Appearance → Magic Remote pointer**. **Steady** ignores small movements and waits briefly before moving focus. **Click only** lets you point and click without changing focus as you pass over other titles. **Off** keeps the arrow keys, OK and the wheel. **Immediate** restores the original response.
-- **Browse an addon.** Press Blue on its shelf. Once you're in the catalogue or Discover, Blue opens Filters from any row. Back discards your edits and returns to the poster you were on. Use F4 in the Mac preview.
-- **Change seasons.** At the last episode, press Right again to go to the next season. At the first episode, press Left to go back a season. Holding the arrow stops at the end of the row. The directions reverse in right-to-left layouts.
-- **Read older release notes.** Go to Settings → About and press Up from the first option to reach What’s new. Scroll with Up, Down or the wheel. Channel Up and Channel Down move a page at a time.
-
-## Live TV
-
-The Live TV tab appears when an enabled addon offers channels. Move down to a channel shelf and press **Yellow**. Pick an addon or category, or jump straight to a list such as **Live Formula 1** if your addon offers it. Press **Blue** to open the shelf you’re on.
-
-If the addon supplies a programme guide, you’ll see what’s on now, how far along it is and what’s next. Times follow the TV’s local clock.
-
-- Use **Up** and **Down** to move one channel or **CH+** and **CH−** to move a page. **Blue** opens Filters, where **A–Z** sorts the channels you’ve loaded. You can also sort movie and series addon catalogues this way.
-- In the list, **OK** follows your automatic playback setting. **Play** picks a source straight away. Hold **OK** and select **Choose source** to pick one yourself.
-- During playback, **CH+** and **CH−** change channels in the list you opened. Save a favourite to find it again under **My List → Channels**.
+The [remote guide](docs/using-noir.md) covers voice search, pointer settings, the release calendar and Live TV. See the [changelog](CHANGELOG.md) for earlier releases.
 
 ## Choosing a source
 
-Move through the list to compare file size, picture format and sound. Hold OK to read the original addon description.
+**Best for this TV** uses the formats your TV reports, your sound output and your preferences. **May buffer** means the file’s estimated bitrate is close to your last speed test result. A smaller file can still have the same picture quality if it has fewer soundtracks.
 
-Open **Release groups** to mark a group as **Preferred** or **Avoided**. This breaks ties between comparable files. **Reset release groups** clears all eight slots for the current profile.
+During playback, open **Sources** to switch files at your current position. If you switch to a different cut of the film, the same scene may start a few minutes earlier or later.
 
-**Best for this TV** uses your ranking settings and the formats your setup can play. With picture ranking, a higher bitrate gives a file an edge when the other details are similar. Extra audio tracks can make a file larger without improving the picture. **May buffer** means the estimated bitrate leaves little room for peaks at your last measured connection speed.
-
-The **Dolby Atmos** badge marks a file that could play in Atmos on your setup. **Atmos in file** means the addon lists an Atmos track, but it might be in another language or need conversion. For example, converting TrueHD to AC-3 keeps the picture in Dolby Vision if supported, but drops Atmos. Look for **DD+ Atmos** if you use the TV speakers or FlexConnect. Open **Audio** during playback to see what the TV reports.
-
-- **Yellow** cycles through quality, largest first, smallest first and, when an addon supplies upload dates, newest first. Undated files come last in date order.
-- **Blue** cycles through the editions in the list, such as IMAX, Encore, Director’s cut and Remastered.
-- **Red** filters for Dolby Vision, Dolby Atmos or both. If more files list Atmos, **Atmos in file** shows them alongside the playback candidates. You can combine Red with Blue. To clear a filter, cycle back to **All formats** or **All editions**.
-- **Green** asks your addons for a fresh list.
-
-You can also filter by resolution, cached sources or preferred audio. **Clear filters** returns to all addons and removes the filters you applied to this list. It keeps the sort order and your language settings. Open **Addon health** to check for errors and retry an individual addon. **Settings → Playback → Preserve addon order** changes how you browse while keeping your autoplay ranking.
-
-**Best for this TV** ignores edition labels by default. To favour a particular cut, choose it under **Settings → Preferences → Preferred edition**. You can still find Encore with **Blue** in Sources. A newer upload can break a tie between otherwise similar files.
-
-Noir reads the filename, description and any edition label the addon supplies. For example, a file marked “Director’s Cut Remastered” shows up under both filters. If a cut has its own catalogue entry, open that entry to see its files.
+[Sorting, filtering and release groups](docs/using-noir.md#choosing-a-source)
 
 ## Picture and sound
 
-Noir remembers the audio and subtitles you pick for each series, including when you turn subtitles off. You can turn this off or clear the saved choices under **Settings → Preferences**. Each profile has its own choices on this TV.
+Open **Audio** during playback to see what webOS reports for the current track. A file can have Atmos in one language and stereo in another. [How to check Dolby Vision and Atmos](docs/DOLBY.md)
 
-To see a thumbnail while you move along the timeline, turn on **Settings → Playback → Seek previews**. This uses extra data. On streams that don't support previews, you can still seek as usual.
+If only Noir goes silent, try **Audio → Restart playback here**. It keeps your place and track choices. If an SDR MKV stutters, turn off [Starfish playback](docs/compatibility.md#starfish-playback) under **Settings → Playback** and reopen the file to try the usual LG player.
 
-If your preferred addon often finishes last, turn on **Settings → Autoplay → Play automatically**, then **Wait for all addons**. Noir waits for the last reply or 30 seconds, whichever comes first.
-
-An addon can list Atmos even when the TV plays a different audio track. Open Audio to check what webOS reports. If you switch speakers, give the TV time to send a fresh report. Converting to AC-3 removes Atmos.
-
-Noir tries [Starfish playback](docs/compatibility.md#starfish-playback) first on compatible SDR MKVs. To use the usual LG player for those files, turn off **Starfish playback** under **Settings → Playback** and reopen the video.
-
-Much of the Dolby Vision and Dolby Atmos work targets the LG C6 with LG FlexConnect speakers. Some combinations still need a check on that setup. See [what the C6 reports](docs/C6-CAPABILITIES.md) and [how to test a file](docs/DOLBY.md).
+Noir remembers audio and subtitle choices for each series, including when you turn subtitles off. You can clear those choices under **Settings → Preferences**. [More playback settings](docs/using-noir.md#picture-and-sound)
 
 ## Contribute
 
-Found a bug? [Tell us how to reproduce it](https://github.com/rrishi0309/nuvio-noir/issues/new?template=bug_report.yml). For a remote problem, a few button presses and the name of the screen where you started are often enough.
+Found a bug? [Tell us how to reproduce it](https://github.com/rrishi0309/nuvio-noir/issues/new?template=bug_report.yml). Include the app version, LG model and webOS version. **Settings → About → This TV** can help you [find the model and software details](docs/compatibility.md#reporting-your-setup). For a remote problem, include the screen where you started and the buttons you pressed.
 
 You can also [request a feature](https://github.com/rrishi0309/nuvio-noir/issues/new?template=feature_request.yml), join [Discussions](https://github.com/rrishi0309/nuvio-noir/discussions) or pick something from the [roadmap](docs/ROADMAP.md). The [contributor guide](CONTRIBUTING.md) covers forks, pull requests and tests you can run without a TV or an account.
 
 ## Building
+
+Rishi built Noir on [Better Stremio / Origin](https://github.com/betterstremio/origin) 3.1.0. The interface is written in C with SDL2 and GLES2. The TV handles playback.
+
+Release builds include the public server address and app key used by Nuvio’s own apps. You supply any personal TMDB or Trakt keys. [How sign-in is configured](docs/building.md#nuvio-account-configuration)
 
 The Mac preview uses SDL2 and OpenGL. After [building SDL2](docs/building.md#mac-preview), run `KEYS=/dev/null SB_SHOW=1 tools/build.sh mac --run`.
 

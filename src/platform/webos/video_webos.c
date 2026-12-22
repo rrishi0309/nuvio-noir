@@ -12,10 +12,8 @@
      mediaId as "context" and the stream's real size/rate from videoInfo);
    - AcbAPI_initialize needs a real callback: the first ACB event jumps to it;
    - the plane's rectangle must stay inside the screen (a larger one blanks it): zoom is a source crop;
-   - the rectangle is read in the drawable's pixels, not in 1920x1080 units; on a webOS 4.4 set with a 1920x1080
-     drawable the TV still reports its full-screen window as 1280x720 and a crop to 0,0 1920x809 played sound over
-     black: a partial rectangle is only safe where its space is known (the exported window), so the background
-     trailer takes the whole screen on the ACB path;
+   - the exported window uses drawable pixels. Older ACB sets may use a separate 1280x720 video space
+     even on a 1920x1080 surface. Background trailers still take the whole screen on ACB;
    - "com.webos.pipeline.<id> is not running" (seen about a minute after some seeks) means the
      pipeline died: the same source is loaded again at the same moment with the same tracks;
    - errorCode 200 is "Audio Codec Not Supported": the picture goes on;
@@ -94,6 +92,11 @@ enum { ATMOS_TV = VID_ATMOS_PACKET + 1, ATMOS_FORCED, ATMOS_DISABLED, ATMOS_OMIT
 typedef struct {
   int idx, eac3, evidence;
 } AudioHint;
+typedef struct {
+  int primariesX[3], primariesY[3], whiteX, whiteY;
+  int maxLight, maxAverage, peak, minimum;
+  int colour, matrix, transfer, fullRange;
+} Hdr10Data;
 /* shared with the glib thread (under mu) */
 static struct {
   char mediaId[64];
@@ -109,6 +112,7 @@ static struct {
   int w, h;
   long bits;
   char hdr[24], scan[24], codec[32];
+  Hdr10Data hdr10;
   VidTrack aud[64];
   int naud;
   VidTrack txt[24];
@@ -287,21 +291,59 @@ static SDL_Rect to_surface(int x, int y, int w, int h) {
   SDL_Rect r = { x * surfW / 1920, y * surfH / 1080, w * surfW / 1920, h * surfH / 1080 };
   return r;
 }
-/* the ACB path (webOS 3/4) reads a partial rectangle in the TV's own video space, 1280x720 on the sets measured, not in
-   the drawable's pixels: a 1920-wide rectangle there falls outside it and the picture blanks while the sound plays.
-   A full-screen one is flagged as such and is not affected. SB_PLANE=WxH overrides (development) */
-static SDL_Rect to_plane(int x, int y, int w, int h) {
-  static int pw, ph;
-  if (!pw) {
-    const char *e = getenv("SB_PLANE");
-    if (!e || sscanf(e, "%dx%d", &pw, &ph) != 2 || pw <= 0 || ph <= 0) {
-      pw = 1280;
-      ph = 720;
-    }
-    fprintf(stderr, "[video] partial rectangles in a %dx%d video space\n", pw, ph);
+/* Origin's webOS 3/4 display rule. On some sets ACB reads a 720p rectangle even
+   with a 1080p drawable. Later sets use the drawable and expect a source frame. */
+typedef struct {
+  int w, h, drawable;
+} PlaneSpace;
+static PlaneSpace plane_space(const char *override, SDL_DisplayMode mode, const char *device) {
+  int w, h;
+  if (override && sscanf(override, "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
+    return (PlaneSpace){ w, h, 0 };
+  if (mode.w > 0 && mode.h > 0)
+    return (PlaneSpace){ mode.w, mode.h, mode.w >= 1900 };
+  int major = 0, minor = 0;
+  const char *v = device ? strstr(device, "webOS ") : NULL;
+  if (v)
+    sscanf(v + 6, "%d.%d", &major, &minor);
+  return (PlaneSpace){ 1280, 720, major > 4 || (major == 4 && minor >= 10) };
+}
+static PlaneSpace acb_space(void) {
+  /* Only the UI thread queries SDL. Each worker job keeps its own size. */
+  static PlaneSpace space;
+  if (!space.w) {
+    SDL_DisplayMode mode = { 0 };
+    if (SDL_GetDesktopDisplayMode(0, &mode) != 0)
+      mode.w = mode.h = 0;
+    space = plane_space(getenv("SB_PLANE"), mode, plat_device_name());
+    fprintf(stderr, "[video] ACB display %dx%d, using %s coordinates\n", mode.w, mode.h,
+            space.drawable ? "drawable" : "video");
   }
-  SDL_Rect r = { x * pw / 1920, y * ph / 1080, w * pw / 1920, h * ph / 1080 };
-  return r;
+  return space.drawable ? (PlaneSpace){ surfW, surfH, 1 } : space;
+}
+/* Round both edges, then expand to even pixels for ACB scalers. A one-pixel
+   crop must still fit inside the screen when both edges round together. */
+static void plane_axis(int start, int length, int layout, int limit, int *pos, int *size) {
+  int lo = (int)(((int64_t)start * limit + layout / 2) / layout) & ~1;
+  int hi = (int)(((int64_t)(start + length) * limit + layout / 2) / layout);
+  if ((hi & 1) && hi < limit)
+    hi++;
+  if (hi <= lo) {
+    if (limit - lo >= 2)
+      hi = lo + 2;
+    else {
+      hi = limit;
+      lo = limit >= 2 ? limit - 2 : 0;
+    }
+  }
+  *pos = lo;
+  *size = hi - lo;
+}
+static SDL_Rect to_plane(PlaneSpace space, int x, int y, int w, int h) {
+  SDL_Rect d;
+  plane_axis(x, w, 1920, space.w, &d.x, &d.w);
+  plane_axis(y, h, 1080, space.h, &d.y, &d.h);
+  return d;
 }
 static int screensaverHeld(void) {
   return (S.mediaId[0] || S.starfish) && S.playing && !S.pausedByUs && !S.ended && !S.error;
@@ -323,19 +365,29 @@ static void video_data_json(char *vd, size_t n, const char *mid) {
   h = S.h ? S.h : 1080;
   rate = S.fps > 0 ? S.fps : 24;
   bits = S.bits;
+  Hdr10Data data = S.hdr10;
   snprintf(hdr, sizeof hdr, "%s", S.hdr[0] ? S.hdr : "none");
   snprintf(scan, sizeof scan, "%s", S.scan);
   pthread_mutex_unlock(&mu);
   if (strcasecmp(hdr, "HDR10") && strcasecmp(hdr, "DolbyVision"))
     snprintf(hdr, sizeof hdr, "none"); /* SDR keeps the values that always played */
+  if (strcasecmp(hdr, "HDR10") || !data.peak)
+    data = (Hdr10Data){ .colour = 2, .matrix = 2, .transfer = 2 };
   snprintf(
       vd, n,
       "{\"content\":\"movie\",\"context\":\"%s\",\"video\":{\"adaptive\":false,\"bitRate\":%ld,\"data3D\":{\"currentPattern\":\"2d\",\"originalPattern\":\"2d\",\"typeLR\":\"LR\"},"
       "\"frameRate\":%.3f,\"hdrType\":\"%s\",\"height\":%d,\"width\":%d,"
-      "\"mediaSei\":{\"displayPrimariesX0\":0,\"displayPrimariesX1\":0,\"displayPrimariesX2\":0,\"displayPrimariesY0\":0,\"displayPrimariesY1\":0,\"displayPrimariesY2\":0,\"maxContentLightLevel\":0,\"maxDisplayMasteringLuminance\":0,\"maxPicAverageLightLevel\":0,\"minDisplayMasteringLuminance\":0,\"whitePointX\":0,\"whitePointY\":0},"
-      "\"mediaVui\":{\"colorPrimaries\":2,\"matrixCoeffs\":2,\"transferCharacteristics\":2,\"videoFullRangeFlag\":false},"
+      "\"mediaSei\":{\"displayPrimariesX0\":%d,\"displayPrimariesX1\":%d,\"displayPrimariesX2\":%d,"
+      "\"displayPrimariesY0\":%d,\"displayPrimariesY1\":%d,\"displayPrimariesY2\":%d,"
+      "\"maxContentLightLevel\":%d,\"maxDisplayMasteringLuminance\":%d,\"maxPicAverageLightLevel\":%d,"
+      "\"minDisplayMasteringLuminance\":%d,\"whitePointX\":%d,\"whitePointY\":%d},"
+      "\"mediaVui\":{\"colorPrimaries\":%d,\"matrixCoeffs\":%d,\"transferCharacteristics\":%d,\"videoFullRangeFlag\":%s},"
       "\"hfr\":false,\"path\":\"network\",\"pixelAspectRatio\":{\"height\":1,\"width\":1},\"rotation\":\"0\",\"scanType\":\"%s\",\"specificRendering\":\"none\"}}",
       mid, bits > 0 ? bits : 8000000L, rate, hdr, h, w,
+      data.primariesX[0], data.primariesX[1], data.primariesX[2],
+      data.primariesY[0], data.primariesY[1], data.primariesY[2],
+      data.maxLight, data.peak, data.maxAverage, data.minimum, data.whiteX, data.whiteY,
+      data.colour, data.matrix, data.transfer, data.fullRange ? "true" : "false",
       strstr(scan, "inter") ? "VIDEO_INTERLACED" : "VIDEO_PROGRESSIVE");
 }
 static void sleep_ms(int ms) {
@@ -355,6 +407,7 @@ static void sleep_ms(int ms) {
    film is queued behind whatever was asked for it, so the TV is never told about a film already unloaded */
 typedef struct {
   int wx, wy, ww, wh, crop, sx, sy, sw, sh, dx, dy, dw, dh;
+  PlaneSpace space;
 } PlaneRect;
 typedef enum { ACB_BIND, ACB_WINDOW, ACB_STATE, ACB_AUDIO, ACB_UNLOAD, ACB_LOAD } AcbKind;
 typedef struct AcbJob {
@@ -369,7 +422,7 @@ static bool on_load(LSHandle *h, LSMessage *m, void *ctx);
 static PlaneRect plane_rect(void) { /* the UI thread's rectangle, copied when the job is queued */
   PlaneRect p = { winX,   winY,   winW,   winH,   cropSX >= 0 && acbCustomWindow && !noCrop,
                   cropSX, cropSY, cropSW, cropSH, cropDX,
-                  cropDY, cropDW, cropDH };
+                  cropDY, cropDW, cropDH, acb_space() };
   return p;
 }
 static unsigned acbBound; /* the session whose film is bound; the worker's own: a bind starting makes it stale */
@@ -468,6 +521,7 @@ static void acb_tell_audio(unsigned sess) {
   }
   pthread_mutex_unlock(&mu);
 }
+static void acb_apply_window(unsigned sess, const PlaneRect *p);
 static void bind_plane(unsigned mine, const PlaneRect *p) {
   char mid[64];
   pthread_mutex_lock(&mu);
@@ -499,21 +553,7 @@ static void bind_plane(unsigned mine, const PlaneRect *p) {
   acb_wait(mine, 300);
   if (!ALIVE())
     return;
-  int cropped = 0;
-  if (p->crop) {
-    SDL_Rect d = to_plane(p->dx, p->dy, p->dw, p->dh);
-    int r = acbCustomWindow(acb, p->sx, p->sy, p->sw, p->sh, d.x, d.y, d.w, d.h,
-                            p->dx == 0 && p->dy == 0 && p->dw == 1920 && p->dh == 1080, &task);
-    fprintf(stderr, "[video] bind crop=%d\n", r);
-    cropped = r;
-    if (!r)
-      crop_refused(mine);
-  }
-  if (!cropped) {
-    SDL_Rect d = to_plane(p->wx, p->wy, p->ww, p->wh);
-    fprintf(stderr, "[video] bind window=%d\n",
-            acbWindow(acb, d.x, d.y, d.w, d.h, p->wx == 0 && p->wy == 0 && p->ww == 1920 && p->wh == 1080, &task));
-  }
+  acb_apply_window(mine, p);
   if (!ALIVE())
     return;
   fprintf(stderr, "[video] bind playing=%d\n", acb_tell_state(mine, 1));
@@ -522,7 +562,7 @@ static void bind_plane(unsigned mine, const PlaneRect *p) {
 static void acb_apply_window(unsigned sess, const PlaneRect *p) {
   long task = 0;
   if (p->crop && !noCrop) {
-    SDL_Rect d = to_plane(p->dx, p->dy, p->dw, p->dh);
+    SDL_Rect d = to_plane(p->space, p->dx, p->dy, p->dw, p->dh);
     int r = acbCustomWindow(acb, p->sx, p->sy, p->sw, p->sh, d.x, d.y, d.w, d.h,
                             p->dx == 0 && p->dy == 0 && p->dw == 1920 && p->dh == 1080, &task);
     fprintf(stderr, "[video] plane crop %d,%d %dx%d -> %d,%d %dx%d: %d\n", p->sx, p->sy, p->sw, p->sh, d.x, d.y, d.w,
@@ -531,8 +571,16 @@ static void acb_apply_window(unsigned sess, const PlaneRect *p) {
       return;
     crop_refused(sess);
   }
-  SDL_Rect d = to_plane(p->wx, p->wy, p->ww, p->wh);
-  int r = acbWindow(acb, d.x, d.y, d.w, d.h, p->wx == 0 && p->wy == 0 && p->ww == 1920 && p->wh == 1080, &task);
+  SDL_Rect d = to_plane(p->space, p->wx, p->wy, p->ww, p->wh);
+  int full = p->wx == 0 && p->wy == 0 && p->ww == 1920 && p->wh == 1080;
+  if (p->space.drawable && acbCustomWindow && !noCrop) {
+    pthread_mutex_lock(&mu);
+    int w = S.w, h = S.h;
+    pthread_mutex_unlock(&mu);
+    if (w > 0 && h > 0 && acbCustomWindow(acb, 0, 0, w, h, d.x, d.y, d.w, d.h, full, &task))
+      return;
+  }
+  int r = acbWindow(acb, d.x, d.y, d.w, d.h, full, &task);
   fprintf(stderr, "[video] plane window %d,%d %dx%d: %d\n", d.x, d.y, d.w, d.h, r);
 }
 static void unload_media(const char *mid) {
@@ -653,7 +701,8 @@ static void acb_queue(AcbKind kind, unsigned sess) {
     return;
   j->kind = kind;
   j->sess = sess;
-  j->plane = plane_rect();
+  if (kind == ACB_BIND || kind == ACB_WINDOW)
+    j->plane = plane_rect();
   if (!acb_enqueue(j))
     acb_job_free(j);
 }
@@ -806,6 +855,41 @@ static void parse_tracks(const char *p) {
   }
   fprintf(stderr, "[video] tracks: audio %d, subtitles %d\n", S.naud, S.ntxt);
 }
+/* Some ACB sets stay in SDR without the film's mastering values. As in Origin,
+   only use a complete set from videoInfo. Never infer HDR from sourceInfo. */
+static int colour_code(const cJSON *vui, const char *key, int fallback) {
+  double n = js_num(vui, key, 0);
+  return n >= 1 && n <= 255 && n == (int)n ? (int)n : fallback;
+}
+static void read_hdr10(const cJSON *info) {
+  const cJSON *sei = js_obj(info, "mediaSei"), *vui = js_obj(info, "mediaVui");
+  if (!sei)
+    sei = info;
+  if (!vui)
+    vui = info;
+  Hdr10Data data = { 0 };
+  const struct { const char *name; int *out; } fields[] = {
+    { "displayPrimariesX0", &data.primariesX[0] }, { "displayPrimariesX1", &data.primariesX[1] },
+    { "displayPrimariesX2", &data.primariesX[2] }, { "displayPrimariesY0", &data.primariesY[0] },
+    { "displayPrimariesY1", &data.primariesY[1] }, { "displayPrimariesY2", &data.primariesY[2] },
+    { "whitePointX", &data.whiteX }, { "whitePointY", &data.whiteY },
+    { "maxContentLightLevel", &data.maxLight }, { "maxPicAverageLightLevel", &data.maxAverage },
+    { "maxDisplayMasteringLuminance", &data.peak }, { "minDisplayMasteringLuminance", &data.minimum }
+  };
+  for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+    double n = js_num(sei, fields[i].name, -1);
+    if (!(n >= 0 && n <= INT_MAX && n == (int)n))
+      return;
+    *fields[i].out = (int)n;
+  }
+  if (data.peak > 0) {
+    data.colour = colour_code(vui, "colorPrimaries", 9);
+    data.matrix = colour_code(vui, "matrixCoeffs", 9);
+    data.transfer = colour_code(vui, "transferCharacteristics", 16);
+    data.fullRange = js_bool(vui, "videoFullRangeFlag", 0);
+    S.hdr10 = data;
+  }
+}
 /* Only videoInfo describes the playing picture. Updates can omit unchanged fields. */
 static void parse_video_info(const char *payload) {
   cJSON *j = cJSON_Parse(payload);
@@ -832,6 +916,10 @@ static void parse_video_info(const char *payload) {
       snprintf(S.hdr, sizeof S.hdr, "%s", hdr);
       fprintf(stderr, "[video] hdrType=\"%s\" at %.1f s\n", hdr_label(S.hdr), since_load_locked());
     }
+    if (!S.hdr[0] || !strcasecmp(S.hdr, "HDR10"))
+      read_hdr10(info);
+    else if (hdr)
+      S.hdr10 = (Hdr10Data){ 0 };
     if (S.dolby.firstDolbyAt < 0 && (strcasestr(S.hdr, "dolby") || !strcasecmp(S.hdr, "DV")))
       S.dolby.firstDolbyAt = since_load_locked();
   }
@@ -1401,6 +1489,24 @@ static int take_silent_next(void) {
   pthread_mutex_unlock(&mu);
   return r;
 }
+/* Origin found that exported-window TVs can wait indefinitely for an unlabelled
+   live playlist. Older ACB players can reject that hint with 601. Keep Noir's
+   converter master playlist exception on both paths. */
+static int declare_hls(const char *address) {
+  size_t scheme = !strncasecmp(address, "https://", 8) ? 8 : !strncasecmp(address, "http://", 7) ? 7 : 0;
+  if (!scheme)
+    return 0;
+  const char *path = strpbrk(address + scheme, "/?#");
+  if (!path || *path != '/')
+    return 0;
+  size_t n = strcspn(path, "?#");
+  int exported = expWin[0] && !acb;
+  if (!strncmp(address, "http://127.0.0.1:", 17) && !strncmp(path, "/h/", 3))
+    return (n >= 12 && !strncmp(path + n - 12, "/master.m3u8", 12)) ||
+           (exported && n >= 11 && !strncmp(path + n - 11, "/index.m3u8", 11));
+  return exported && ((n >= 5 && !strncasecmp(path + n - 5, ".m3u8", 5)) ||
+                  (n >= 4 && !strncasecmp(path + n - 4, ".m3u", 4)));
+}
 /* The stream address can contain arbitrary playlist or add-on text. Encode every string and only send a
    complete request, including when JSON escaping expands an address past the size of the URL buffer. */
 static char *load_json(void) {
@@ -1409,9 +1515,7 @@ static char *load_json(void) {
   cJSON *payload = cJSON_AddObjectToObject(root, "payload");
   if (!payload)
     goto done;
-  if (!strncmp(url, "http://127.0.0.1:", 17) && strstr(url, "/h/") &&
-      (strstr(url, "/master.m3u8") || (!acb && strstr(url, "/index.m3u8"))) &&
-      !cJSON_AddStringToObject(payload, "mediaTransportType", "HLS"))
+  if (declare_hls(url) && !cJSON_AddStringToObject(payload, "mediaTransportType", "HLS"))
     goto done;
   cJSON *opt = cJSON_AddObjectToObject(payload, "option");
   if (!opt)
@@ -2073,7 +2177,7 @@ void video_set_surface(int w, int h) {
     surfW = w;
     surfH = h;
     fprintf(stderr, "[video] plane rectangles in a %dx%d surface\n", w, h);
-    if (changed && expWin[0])
+    if (changed && (expWin[0] || acb))
       apply_plane();
   }
 }
