@@ -16,7 +16,7 @@ These are the results we have from TVs running Noir. We still need reports from 
 
 | TV and software | What happened |
 | --- | --- |
-| LG TV running webOS 5.6.9, model unknown | A viewer reported [brief audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14). The cause is still unknown. |
+| LG TV running webOS 5.x with an HDMI ARC soundbar | A viewer reported [brief audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14) about every three minutes across streams. The cause is still unknown. |
 | LG C6 running webOS 26, release 11.2.0 | The TV [played a Dolby Vision 8.1 MKV and reported Atmos](DOLBY.md#direct-observation-on-webos-1120) with FlexConnect speakers. |
 
 ## Reporting your setup
@@ -24,6 +24,12 @@ These are the results we have from TVs running Noir. We still need reports from 
 Open **Settings → About** in Noir for the app version. Select **This TV** and look for the **LG webOS** line, `modelName` or `model_name` and, if available, `firmwareVersion`. If a field is missing or the app won’t start, check the TV’s own information screen.
 
 In a [bug report](https://github.com/rrishi0309/nuvio-noir/issues/new?template=bug_report.yml), include those values and the shortest steps that reproduce the problem. For sound issues, mention the format shown under **Audio** during playback, which streams are affected and whether you use TV speakers, FlexConnect, HDMI ARC/eARC, optical or Bluetooth. Keep serial numbers, device IDs and the full report private.
+
+## If the sound cuts out
+
+Try the same scene with the TV’s built-in speakers, then switch back to your soundbar. Leave the stream and audio track unchanged. If the dropouts are intermittent, play long enough to cover the usual gap between them. Note whether the picture pauses too.
+
+Open **Audio** during playback and include the selected track in your report. The startup badge can describe the track without telling you what the soundbar received.
 
 ## When a file will not start
 
