@@ -17,6 +17,11 @@
       "text": "Noir tells the LG player when a link points to an HLS playlist. This can help channels that get stuck loading on webOS 5 and later."
     },
     {
+      "icon": "wn_av",
+      "title": "Keep your audio track",
+      "text": "When the player reconnects, Noir remembers your audio choice even if the TV takes a moment to list the tracks."
+    },
+    {
       "icon": "info",
       "title": "Check your sound output",
       "text": "With Sound system set to Auto, Noir shows more of the speaker and headphone combinations reported by webOS. Find your model in Settings → About → This TV."

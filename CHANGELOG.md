@@ -5,6 +5,7 @@
 - **Best for this TV** handles more LG responses for 4K, HDR and Dolby Vision. Noir checks incomplete results again on the next launch.
 - On webOS 3 and 4, Noir adjusts video placement to the display and forwards complete HDR10 mastering data to the player. On webOS 5 and later, it identifies remote HLS playlists so live channels can start more reliably.
 - Auto now distinguishes more sound outputs. **Settings → About → This TV** retries the model lookup on firmware that rejects the combined request.
+- After a reconnect, Noir waits for the audio track list before restoring your selection. If the TV is already playing that track, Noir leaves it alone.
 
 ## [0.8.0](docs/releases/0.8.0.md)
 
