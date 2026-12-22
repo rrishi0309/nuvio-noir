@@ -5,7 +5,7 @@
 static Uint32 ticks = 1000;
 static cJSON *request;
 static int seeks, position, plays, mutes;
-static int selectedAudio = -1, rejectAudio;
+static int selectedAudio = -1, rejectAudio, audioRequests;
 int SDL_GetDesktopDisplayMode(int display, SDL_DisplayMode *mode) {
   (void)display;
   (void)mode;
@@ -53,6 +53,7 @@ static bool capture(LSHandle *h, const char *uri, const char *data, LSFilterFunc
   if (!strcmp(uri, "luna://com.webos.media/play"))
     plays++;
   if (!strcmp(uri, "luna://com.webos.media/selectTrack") && !strcmp(js_str(j, "type", ""), "audio")) {
+    audioRequests++;
     if (rejectAudio) {
       cJSON_Delete(j);
       return false;
@@ -329,6 +330,7 @@ static void callbacks(void) {
   check_load("https://host/film", 0, 0);
   assert(!video_has_media() && !video_settling());
   on_load(NULL, (LSMessage *)"{\"mediaId\":\"replacement\"}", (void *)(uintptr_t)session);
+  event("{\"sourceInfo\":{\"audioTrackInfo\":[{},{},{}]}}");
   event("{\"loadCompleted\":true}");
   video_pump();
   assert(video_audio_current() == 2 && seeks == 3 && position == 8200 && video_settling());
@@ -354,6 +356,65 @@ static void callbacks(void) {
   ticks += 500;
   assert(video_time() == 46); /* consecutive reports release the hold even with a nonzero time base */
   video_unload();
+}
+static void reload_audio(void) {
+  const char *tracks = "{\"sourceInfo\":{\"audioTrackInfo\":[{},{}]}}";
+  enum { EARLY, LATE, MISSING, MANUAL, ALREADY_PLAYING, NEW_SEEK, PROGRESS, EMPTY, REFUSED, CASES };
+  for (int scenario = 0; scenario < CASES; scenario++) {
+    video_load("https://host/film");
+    check_load("https://host/film", 0, 0);
+    on_load(NULL, (LSMessage *)"{\"mediaId\":\"original\"}", (void *)(uintptr_t)session);
+    assert(video_select_audio(1));
+    event("{\"currentTime\":180000,\"errorCode\":500,\"errorText\":\"pipeline is not running\"}");
+    video_pump();
+    check_load("https://host/film", 0, 0);
+    on_load(NULL, (LSMessage *)"{\"mediaId\":\"new\"}", (void *)(uintptr_t)session);
+    int before = audioRequests, initial = seeks;
+    if (scenario == EARLY)
+      event(tracks);
+    event("{\"loadCompleted\":true}");
+    video_pump();
+    assert(seeks == initial + 1 && position == 180000);
+    if (scenario == EARLY) {
+      assert(audioRequests == before + 1 && selectedAudio == 1);
+    } else {
+      assert(audioRequests == before);
+      event("{\"sourceInfo\":{\"subtitleTrackInfo\":[{}]}}");
+      video_pump();
+      assert(audioRequests == before);
+      if (scenario == MISSING)
+        event("{\"sourceInfo\":{\"audioTrackInfo\":[{}]}}"); /* saved track is gone */
+      if (scenario == EMPTY)
+        event("{\"sourceInfo\":{\"audioTrackInfo\":\"\",\"subtitleTrackInfo\":[{},{}]}}");
+      if (scenario == MANUAL)
+        assert(video_select_audio(0)); /* a newer choice wins */
+      if (scenario == ALREADY_PLAYING)
+        event("{\"audioInfo\":{\"track\":1}}"); /* already playing */
+      if (scenario == NEW_SEEK)
+        video_seek_now(225);
+      if (scenario == PROGRESS)
+        event("{\"seekDone\":true,\"currentTime\":183000}");
+      video_pump();
+    }
+    rejectAudio = scenario == REFUSED;
+    event(tracks);
+    video_pump();
+    rejectAudio = 0;
+    event(tracks);
+    video_pump();
+    if (scenario == MISSING || scenario == EMPTY || scenario == ALREADY_PLAYING)
+      assert(audioRequests == before && seeks == initial + 1);
+    else if (scenario == REFUSED)
+      assert(audioRequests == before + 1 && seeks == initial + 1);
+    else if (scenario == MANUAL)
+      assert(audioRequests == before + 1 && selectedAudio == 0 && seeks == initial + 1);
+    else {
+      assert(audioRequests == before + 1 && selectedAudio == 1);
+      assert(seeks == initial + (scenario == EARLY ? 1 : scenario == NEW_SEEK ? 3 : 2));
+      assert(position == (scenario == NEW_SEEK ? 225000 : scenario == PROGRESS ? 183000 : 180000));
+    }
+    video_unload();
+  }
 }
 /* Exercise the UI reads against real callback writes, also suitable for ThreadSanitizer. */
 static void *reports(void *unused) {
@@ -393,6 +454,7 @@ int main(void) {
   loads();
   preview_gate();
   callbacks();
+  reload_audio();
   switch_languages();
   mastering();
   media_errors();

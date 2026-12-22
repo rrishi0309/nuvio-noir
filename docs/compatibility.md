@@ -16,7 +16,7 @@ These are the results we have from TVs running Noir. We still need reports from 
 
 | TV and software | What happened |
 | --- | --- |
-| LG TV running webOS 5.x with an HDMI ARC soundbar | A viewer reported [brief audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14) about every three minutes across streams. The cause is still unknown. |
+| webOS 5.x with a Vizio soundbar over HDMI ARC | A viewer reported [brief audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14) about every three minutes across streams. We don’t yet know whether the player reconnects when this happens. |
 | LG C6 running webOS 26, release 11.2.0 | The TV [played a Dolby Vision 8.1 MKV and reported Atmos](DOLBY.md#direct-observation-on-webos-1120) with FlexConnect speakers. |
 
 ## Reporting your setup

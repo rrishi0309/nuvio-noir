@@ -114,7 +114,8 @@ static struct {
   char hdr[24], scan[24], codec[32];
   Hdr10Data hdr10;
   VidTrack aud[64];
-  int naud;
+  int naud, audioListed, reportIndexed;
+  int restoreAud; /* saved index for this load, or -1 once handled */
   VidTrack txt[24];
   int ntxt;
   int curAud, curTxt;
@@ -793,11 +794,18 @@ static void parse_tracks(const char *p) {
   const char *a = strstr(p, "\"audioTrackInfo\"");
   if (a) {
     int wasAtmos = audio_evidence_locked();
+    S.audioListed = 1;
     S.naud = 0;
-    const char *o = strchr(a, '[');
+    const char *o = strchr(a, ':');
+    if (o) {
+      o++;
+      o += strspn(o, " \t\r\n");
+      if (*o != '[')
+        o = NULL; /* an empty string must not consume the subtitle array */
+    }
     while (o && *o && S.naud < (int)(sizeof S.aud / sizeof S.aud[0])) {
       o++;
-      while (*o == ' ' || *o == ',' || *o == '\n')
+      while (*o == ' ' || *o == ',' || *o == '\n' || *o == '\t' || *o == '\r')
         o++;
       if (*o != '{')
         break;
@@ -941,6 +949,7 @@ static void parse_audio_info(const char *payload) {
     }
     S.audioChanged |= S.awaitingAudio;
     S.awaitingAudio = 0;
+    S.reportIndexed = cJSON_IsNumber(idx) && idx->valueint >= 0;
     if (cJSON_IsNumber(idx) && idx->valueint >= 0 && (!S.hasAudioReport || S.audioReport.idx != track))
       fprintf(stderr, "[sound] LG report index=%d channels=%d\n", track,
               cJSON_IsNumber(channels) ? channels->valueint : 0);
@@ -1459,6 +1468,7 @@ static void stop_session(void) {
   session++;
   memset(&S, 0, sizeof S);
   S.st = VID_IDLE;
+  S.restoreAud = -1;
   S.curTxt = -1;
   S.atmosHint.idx = -1;
   S.dolby.sourceAt = S.dolby.audioAt = S.dolby.firstDolbyAt = -1;
@@ -1582,6 +1592,8 @@ static void start_load(int requireMute) {
   if (resume.on) {
     S.atmosHint = resume.atmosHint;
     S.tvAtmos = resume.tvAtmos;
+    if (resume.audioSelected)
+      S.restoreAud = resume.aud;
   }
   S.muteGate = requireMute;
   S.pausedByUs = pauseWanted;
@@ -1687,11 +1699,16 @@ void video_load_timed_at(const char *base, double durSec, double start, int paus
   }
   start_load(take_silent_next());
 }
+static void remember_audio_locked(int idx, int selected) {
+  /* Another reload can interrupt the first one before its track list arrives. */
+  resume.aud = S.restoreAud >= 0 ? S.restoreAud : idx;
+  resume.audioSelected = S.restoreAud >= 0 || selected;
+}
 static void remember_restart_locked(void) {
   resume.on = 1;
   resume.at = 0;
-  resume.aud = !S.audioSelected && S.hasAudioReport ? S.audioReport.idx : S.curAud;
-  resume.audioSelected = S.audioSelected || resume.aud > 0;
+  int aud = !S.audioSelected && S.hasAudioReport ? S.audioReport.idx : S.curAud;
+  remember_audio_locked(aud, S.audioSelected || aud > 0);
   resume.txt = S.curTxt;
   resume.atmosHint = S.atmosHint;
   resume.tvAtmos = 0;
@@ -1871,8 +1888,8 @@ static void pump_seek(double sec) {
   }
   seekRetryAt = 0;
   if (timed.on) { /* the stream starts again from there, with the tracks it had */
-    int aud = S.curAud, txt = S.curTxt, requireMute = S.muteGate;
-    resume.audioSelected = S.audioSelected;
+    int txt = S.curTxt, requireMute = S.muteGate;
+    remember_audio_locked(S.curAud, S.audioSelected);
     resume.atmosHint = S.atmosHint;
     resume.tvAtmos = S.tvAtmos;
     pthread_mutex_unlock(&mu);
@@ -1881,10 +1898,14 @@ static void pump_seek(double sec) {
     fprintf(stderr, "[video] the stream again from %.0f s\n", sec);
     resume.on = 1;
     resume.at = 0;
-    resume.aud = aud;
     resume.txt = txt;
     start_load(requireMute);
     return;
+  }
+  if (S.restoreAud >= 0) {
+    /* A delayed audio switch can restart decoding before seekDone arrives. */
+    S.pos = sec;
+    hold_on();
   }
   seekWait = 1;
   seekWaitAt = now;
@@ -2110,6 +2131,8 @@ int video_select_audio(int idx) {
   unsigned route = S.audioRoute;
   VidTrack report = S.audioReport;
   int previous = S.curAud, wasSelected = S.audioSelected;
+  int pending = S.restoreAud;
+  S.restoreAud = -1;
   int hadReport = S.hasAudioReport, refused = S.audioUnsup;
   S.audioUnsup = 0;
   S.audioSelected = 1;
@@ -2128,6 +2151,7 @@ int video_select_audio(int idx) {
     pthread_mutex_lock(&mu);
     if (mine == session && S.curAud == idx) {
       S.curAud = previous;
+      S.restoreAud = pending;
       S.audioSelected = wasSelected;
       if (S.audioRoute == route) {
         S.audioReport = report;
@@ -2363,7 +2387,9 @@ void video_pump(void) {
   int bind = 0, again = 0, died = 0, audioChanged;
   unsigned sess = 0;
   double pos = 0;
-  int aud = 0, txt = -1, loaded = 0, requireMute = 0;
+  int txt = -1, loaded = 0, requireMute = 0;
+  int restoreAud = -1;
+  double afterAudio = -1;
   pthread_mutex_lock(&mu);
   sess = session;
   if (S.silentInFlight && !S.error && SDL_TICKS_PASSED(SDL_GetTicks(), S.silentSince + 2000)) {
@@ -2381,14 +2407,30 @@ void video_pump(void) {
     S.died = 0;
     died = 1;
     pos = S.pos;
-    aud = !S.audioSelected && S.atmosHint.idx < 0 && S.hasAudioReport ? S.audioReport.idx : S.curAud;
+    int aud = !S.audioSelected && S.atmosHint.idx < 0 && S.hasAudioReport ? S.audioReport.idx : S.curAud;
     txt = S.curTxt;
-    resume.audioSelected = S.audioSelected || aud > 0;
+    remember_audio_locked(aud, S.audioSelected || aud > 0);
     resume.atmosHint = S.atmosHint;
     resume.tvAtmos = S.tvAtmos;
     requireMute = S.muteGate;
   }
   loaded = S.loaded;
+  /* loadCompleted and sourceInfo can arrive in either order. Seek and
+     restore subtitles independently, even if the TV never lists audio. */
+  if (loaded && !died && !S.error && !S.ended && S.restoreAud >= 0 && S.audioListed) {
+    int idx = S.restoreAud;
+    S.restoreAud = -1;
+    if (audio_source_track_locked(idx)) {
+      if (S.hasAudioReport && S.reportIndexed && S.audioReport.idx == idx && !S.audioUnsup) {
+        S.curAud = idx;
+        S.audioSelected = 1;
+      } else {
+        restoreAud = idx;
+        if (!resume.on && resume.at > 1 && !timed.on)
+          afterAudio = pos_now(); /* honour progress and newer seeks */
+      }
+    }
+  }
   audioChanged = loaded && S.audioChanged;
   S.audioChanged = 0;
   pthread_mutex_unlock(&mu);
@@ -2402,7 +2444,6 @@ void video_pump(void) {
     fprintf(stderr, "[video] the pipeline died: loading the same source again at %.0f s\n", pos);
     resume.on = 1;
     resume.at = pos;
-    resume.aud = aud;
     resume.txt = txt;
     start_load(requireMute);
     return;
@@ -2410,10 +2451,10 @@ void video_pump(void) {
   if (txtPending != -2 && loaded && !resume.on)
     video_select_text(txtPending);
   double resumeAt = -1;
+  if (restoreAud >= 0 && video_select_audio(restoreAud))
+    resumeAt = afterAudio;
   if (resume.on && loaded) { /* tracks first, then the position: a track change restarts the decode */
     resume.on = 0;
-    if (resume.audioSelected)
-      video_select_audio(resume.aud);
     if (resume.txt >= 0)
       video_select_text(resume.txt);
     if (resume.at > 1)
