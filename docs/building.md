@@ -103,6 +103,10 @@ For a local release package, build both native libraries, then run `RELEASE_KEYS
 
 Push a `v<version>` tag to publish. The workflow checks that the tag and webOS app version match `VERSION`, attaches the IPK and checksum to the GitHub Release, then deploys the feed to GitHub Pages. This repository uses GitHub Actions as its Pages source and allows `v*` tags in the `github-pages` environment.
 
+CI runs on pull requests and pushes to `main`. The `webos` job on `main` prepares the engine, audio converter, seek decoder and Starfish demuxer for release tags. Each library has its own cache key. If you add a build input, include it in the matching `hashFiles` list under `.github/actions/`.
+
+After a library changes, let the `webos` job on `main` finish before tagging to reuse its build. Tagging sooner still works. The release job builds any missing libraries and always rebuilds the app and packages the IPK.
+
 The webOS CLI may warn about a missing `requiredACG` field. Noir keeps the base app's native manifest permissions for sideloading on webOS 26. See [LG's Access Control Group guide](https://webostv.developer.lge.com/develop/guides/acg-guide) for details.
 
 ## Tests

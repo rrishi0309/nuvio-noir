@@ -30,13 +30,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends build-essential cmake ninja-build patch xz-utils
-          npm install --global @webos-tools/cli@3.2.6
-          rustup toolchain install 1.95.0 --profile minimal --target armv7-unknown-linux-gnueabi
-          echo 'RUSTUP_TOOLCHAIN=1.95.0' >> "$GITHUB_ENV"
+      - name: Install the webOS packaging CLI
+        run: npm install --global @webos-tools/cli@3.2.6
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -44,16 +39,14 @@ jobs:
             ~/origin-build/sdk
           key: webos-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci/setup.sh') }}
       - name: Install the cross compiler and sysroot
-        run: |
-          bash tools/ci/setup.sh zig webos-sdk
-          mkdir -p "$HOME/origin-build/src"
-          echo "ZIG=$HOME/origin-build/zig-x86_64-linux-0.17.0/zig" >> "$GITHUB_ENV"
-      - name: Build the P2P engine and audio converter
-        run: |
-          tools/build-engine.sh webos
-          tools/build-ffmpeg.sh webos
+        run: bash tools/ci/setup.sh zig webos-sdk
+      - uses: ./.github/actions/webos-libs
+      - uses: ./.github/actions/media-libs
+        with:
+          target: webos
       - name: Package the IPK and Homebrew Channel feed
         env:
+          WEBOS_PREBUILT_MEDIA: '1'
           NUVIO_KEYS_ENV: ${{ secrets.NUVIO_KEYS_ENV }}
         run: |
           # Nuvio's public sign-in settings only; tools/release.sh drops any other name.

@@ -1,0 +1,39 @@
+name: Build webOS release libraries
+description: Prepare the engine and audio converter on main and reuse them on release tags.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      id: engine
+      with:
+        path: build/webos/libsbengine.so
+        key: engine-${{ runner.os }}-${{ runner.arch }}-webos-${{ hashFiles('.github/actions/webos-libs/action.yml', 'tools/ci/setup.sh', 'tools/paths.sh', 'tools/webos-relocs.ld', 'tools/elfstrip.py', 'tools/build-engine.sh', 'tools/engine/sbengine.cpp', 'tools/engine/engine.patch', 'src/core/sbengine.h') }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      id: audio
+      with:
+        path: |
+          build/webos/libsbdts.so
+          third_party/licenses/ffmpeg-LGPL-2.1.txt
+          third_party/licenses/ffmpeg-SOURCE.txt
+          third_party/licenses/dovi
+        key: audio-${{ runner.os }}-${{ runner.arch }}-webos-${{ hashFiles('.github/actions/webos-libs/action.yml', 'tools/ci/setup.sh', 'tools/paths.sh', 'tools/webos-relocs.ld', 'tools/build-ffmpeg.sh', 'tools/dts/**', 'tools/dovi/**', 'src/core/sbdts.h', 'third_party/licenses/ffmpeg-*', 'third_party/licenses/dovi/**') }}
+    - name: Build missing libraries and check ARM relocations
+      shell: bash
+      env:
+        ENGINE_HIT: ${{ steps.engine.outputs.cache-hit }}
+        AUDIO_HIT: ${{ steps.audio.outputs.cache-hit }}
+        RUSTUP_TOOLCHAIN: '1.95.0'
+      run: |
+        export ZIG="$HOME/origin-build/zig-x86_64-linux-0.17.0/zig"
+        if [[ "$ENGINE_HIT" != true || ! -s build/webos/libsbengine.so ]]; then
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends build-essential cmake ninja-build
+          tools/build-engine.sh webos
+        fi
+        if [[ "$AUDIO_HIT" != true || ! -s build/webos/libsbdts.so ]]; then
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target armv7-unknown-linux-gnueabi
+          tools/build-ffmpeg.sh webos
+        fi
+        test -s build/webos/libsbengine.so
+        test -s build/webos/libsbdts.so
+        python3 tools/relocs-check.py build/webos/libsbengine.so build/webos/libsbdts.so
