@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
 
 permissions:
@@ -30,10 +30,9 @@ jobs:
           sudo apt-get install -yq --no-install-recommends build-essential libsdl2-dev libgles-dev libcurl4-openssl-dev zlib1g-dev python3 ffmpeg xz-utils
       - name: Set the address randomisation level for ASan
         run: sudo sysctl -w vm.mmap_rnd_bits=28 || true
-      - name: Build the host seek decoder for the offline video tests
-        run: KEYS=/dev/null bash tools/build-seek-preview.sh desktop build/desktop
-      - name: Build the Starfish demuxer for desktop
-        run: KEYS=/dev/null bash tools/build-starfish.sh desktop build/desktop
+      - uses: ./.github/actions/media-libs
+        with:
+          target: desktop
       - name: Run host tests
         run: bash tests/run-all.sh
 
@@ -54,7 +53,9 @@ jobs:
         run: bash tools/ci/setup.sh zig webos-sdk
       - name: Build the webOS app
         run: KEYS=/dev/null tools/build.sh webos
-      - name: Build and check the ARM seek decoder
-        run: KEYS=/dev/null bash tools/build-seek-preview.sh webos build/webos
-      - name: Build the Starfish demuxer for webos
-        run: KEYS=/dev/null bash tools/build-starfish.sh webos build/webos
+      - uses: ./.github/actions/media-libs
+        with:
+          target: webos
+      # Release tags can restore caches from main, but not from another tag or a PR.
+      - uses: ./.github/actions/webos-libs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'

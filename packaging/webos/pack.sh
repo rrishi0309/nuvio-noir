@@ -13,8 +13,16 @@ done
 
 "$ROOT/tools/build.sh" webos "$@"
 export BUILD_ROOT
-bash "$ROOT/tools/build-seek-preview.sh" webos "$BUILD_ROOT/webos"
-bash "$ROOT/tools/build-starfish.sh" webos "$BUILD_ROOT/webos"
+# The release workflow has already built or restored both libraries for this checkout.
+if [ "${WEBOS_PREBUILT_MEDIA:-0}" = 1 ]; then
+  test -s "$BUILD_ROOT/webos/libseekpreview.so" && test -s "$BUILD_ROOT/webos/libstarfish.so" || {
+    echo "Missing prebuilt webOS playback libraries" >&2
+    exit 1
+  }
+else
+  bash "$ROOT/tools/build-seek-preview.sh" webos "$BUILD_ROOT/webos"
+  bash "$ROOT/tools/build-starfish.sh" webos "$BUILD_ROOT/webos"
+fi
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/app"
