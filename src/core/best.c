@@ -2759,9 +2759,11 @@ int best_dur(const cJSON *meta, const char *type) {
 }
 
 /* ---- worker results, handed to the main thread ------------------------------------------------------ */
+typedef enum { CAPS_GUESSED, CAPS_PANEL, CAPS_COMPLETE } CapsConfidence;
 static pthread_mutex_t mailMu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
-  int capsReady, capsSure, dtsCfg, speedReady, speedOk;
+  int capsReady, dtsCfg, speedReady, speedOk;
+  CapsConfidence confidence;
   TvCaps caps;
   double mbps;
 } mail;
@@ -2885,6 +2887,8 @@ int best_tv_decodes_audio(void) {
 }
 
 /* ---- what the TV can show and decode ---------------------------------------------------------------- */
+/* Reprobe older snapshots that treated any nonempty string as HDR/DV support. Keep playback lessons. */
+#define CAPS_PROBE_VERSION 1
 static TvCaps caps;
 static int capsKnown = -1, capsAsking, capsTrusted; /* trusted: kept or handed over, not a guess for this run */
 static int capsDtsBase; /* DTS as the TV's config says (or Android's decoders): what playback learned goes over it */
@@ -2929,18 +2933,19 @@ const TvCaps *best_caps(void) {
   if (capsKnown < 0) {
     const cJSON *n = store_node("tvCaps2");
     capsKnown = 0;
-    if (cJSON_IsObject(n) && cJSON_GetObjectItemCaseSensitive(n, "maxRes")) {
-      caps.maxRes = (int)js_num(n, "maxRes", 1080);
-      caps.hdr = js_bool(n, "hdr", 0);
-      caps.dv = js_bool(n, "dv", 0);
+    double lines = js_num(n, "maxRes", 0);
+    int hdr = js_bool(n, "hdr", -1), dv = js_bool(n, "dv", -1);
+    if (js_num(n, "probeVersion", 0) == CAPS_PROBE_VERSION && (lines == 1080 || lines == 2160) && hdr >= 0 && dv >= 0) {
+      caps.maxRes = (int)lines;
+      caps.hdr = hdr;
+      caps.dv = dv;
       caps.av1 = js_bool(n, "av1", 0);
       caps.truehd = js_bool(n, "truehd", 0);
       capsKnown = 1;
       capsTrusted = 1;
       capsDtsBase = js_bool(n, "dtsCfg", 0);
     }
-  } /* the old "dts" (a guess from the webOS release) no longer counts */ /* the old "dts" (a guess from the webOS
-                                                                             release) no longer counts */
+  }
   if (capsKnown > 0) { /* what playback learned, each time: a "no" that expires gives the TV's own answer back */
     int l = best_learned("dts");
     caps.dts = l >= 0 ? l : capsDtsBase;
@@ -3042,10 +3047,22 @@ void best_reset_dolby_lessons(void) {
     store_remove(fmp4Refusals[i]);
   fprintf(stderr, "[best] Dolby Vision lessons reset\n");
 }
-/* a luna answer read the web's way: anything set and not false counts */
-static int truthy(const cJSON *v) {
-  return cJSON_IsTrue(v) || (cJSON_IsNumber(v) && v->valuedouble != 0) ||
-         (cJSON_IsString(v) && v->valuestring && *v->valuestring) || cJSON_IsObject(v) || cJSON_IsArray(v);
+/* Firmware can report flags as booleans, numbers or strings. Unknown (-1) permits a fallback. */
+static int tv_flag(const cJSON *obj, const char *key) {
+  const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+  if (cJSON_IsBool(v))
+    return cJSON_IsTrue(v);
+  if (cJSON_IsNumber(v) && (v->valuedouble == 0 || v->valuedouble == 1))
+    return (int)v->valuedouble;
+  const char *s = cJSON_GetStringValue(v);
+  if (s && (!strcasecmp(s, "true") || !strcasecmp(s, "on") || !strcmp(s, "1")))
+    return 1;
+  if (s && (!strcasecmp(s, "false") || !strcasecmp(s, "off") || !strcmp(s, "0")))
+    return 0;
+  return -1;
+}
+static const cJSON *tv_configs(const cJSON *reply) {
+  return tv_flag(reply, "returnValue") == 0 ? NULL : js_obj(reply, "configs");
 }
 static int webos_major(void) {
   const char *d = plat_device_name(), *p = d ? strstr(d, "webOS ") : NULL;
@@ -3057,12 +3074,11 @@ static void *caps_worker(void *arg) {
   char *r = plat_luna_call("luna://com.webos.service.tv.systemproperty/getSystemInfo", "{\"keys\":[\"UHD\"]}", 3000);
   cJSON *j = r ? cJSON_Parse(r) : NULL;
   free(r);
-  const cJSON *u = cJSON_GetObjectItemCaseSensitive(j, "UHD");
-  if (cJSON_IsTrue(u) || (cJSON_IsString(u) && !strcmp(u->valuestring, "true")))
+  int uhd = tv_flag(j, "returnValue") == 0 ? -1 : tv_flag(j, "UHD");
+  if (uhd == 1)
     c.maxRes = 2160;
-  int sure = u != NULL;
   cJSON_Delete(j);
-  if (!sure) {
+  if (uhd < 0) {
     int lines = plat_panel_lines();
     if (lines >= 2160)
       c.maxRes = 2160; /* the service refused or kept quiet: the panel as SDL sees it */
@@ -3072,9 +3088,9 @@ static void *caps_worker(void *arg) {
                      "{\"configNames\":[\"tv.model.supportHDR\",\"tv.model.supportDolbyVisionHDR\"]}", 3000);
   j = r ? cJSON_Parse(r) : NULL;
   free(r);
-  const cJSON *k = cJSON_GetObjectItemCaseSensitive(j, "configs");
-  c.hdr = truthy(cJSON_GetObjectItemCaseSensitive(k, "tv.model.supportHDR"));
-  c.dv = truthy(cJSON_GetObjectItemCaseSensitive(k, "tv.model.supportDolbyVisionHDR"));
+  const cJSON *k = tv_configs(j);
+  int hdr = tv_flag(k, "tv.model.supportHDR");
+  int dv = tv_flag(k, "tv.model.supportDolbyVisionHDR");
   cJSON_Delete(j);
   /* The codecs: the TV's media engine has no query for them (the web asked its browser's canPlayType):
      - DTS: LG decoded it up to the 2019 sets, dropped it in 2020-2022, brought it back on some 2023/24 models only
@@ -3092,7 +3108,14 @@ static void *caps_worker(void *arg) {
   r = plat_luna_call("luna://com.webos.service.config/getConfigs", "{\"configNames\":[\"tv.model.*\"]}", 3000);
   j = r ? cJSON_Parse(r) : NULL;
   free(r);
-  k = cJSON_GetObjectItemCaseSensitive(j, "configs");
+  k = tv_configs(j);
+  /* Fill gaps from the wildcard query without overriding explicit negatives. */
+  if (hdr < 0)
+    hdr = tv_flag(k, "tv.model.supportHDR");
+  if (dv < 0)
+    dv = tv_flag(k, "tv.model.supportDolbyVisionHDR");
+  c.hdr = hdr == 1;
+  c.dv = dv == 1;
   if (cJSON_IsObject(k)) {
     const cJSON *e;
     cJSON_ArrayForEach(e, k) {
@@ -3132,7 +3155,7 @@ static void *caps_worker(void *arg) {
           c.dv, c.av1, c.dts, c.truehd, v);
   pthread_mutex_lock(&mailMu);
   mail.caps = c;
-  mail.capsSure = sure;
+  mail.confidence = uhd < 0 ? CAPS_GUESSED : hdr < 0 || dv < 0 ? CAPS_PANEL : CAPS_COMPLETE;
   mail.dtsCfg = dtsCfg;
   mail.capsReady = 1;
   pthread_mutex_unlock(&mailMu);
@@ -3160,14 +3183,15 @@ void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud) {
   }
   pthread_detach(t);
 }
-static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
+static void caps_landed(const TvCaps *c, CapsConfidence confidence, int dtsCfg) {
   caps = *c;
   capsKnown = 1;
-  capsTrusted = sure;
+  capsTrusted = confidence != CAPS_GUESSED; /* A known resolution is enough for early autoplay. */
   capsAsking = 0;
   capsDtsBase = c->dts; /* (what playback learned goes over it in best_caps) */
-  if (sure) { /* kept only when the TV answered: a guess serves this run only */
+  if (confidence == CAPS_COMPLETE) {
     cJSON *n = cJSON_CreateObject();
+    cJSON_AddNumberToObject(n, "probeVersion", CAPS_PROBE_VERSION);
     cJSON_AddNumberToObject(n, "maxRes", c->maxRes);
     cJSON_AddBoolToObject(n, "hdr", c->hdr);
     cJSON_AddBoolToObject(n, "dv", c->dv);
@@ -3767,14 +3791,15 @@ void best_tick(void) {
 #if SB_WEBOS
   sound_tick();
 #endif
-  int cr = 0, csure = 0, ccfg = -1, sr = 0, sok = 0;
+  int cr = 0, ccfg = -1, sr = 0, sok = 0;
+  CapsConfidence confidence = CAPS_GUESSED;
   TvCaps c;
   double mb = 0;
   pthread_mutex_lock(&mailMu);
   if (mail.capsReady) {
     cr = 1;
     c = mail.caps;
-    csure = mail.capsSure;
+    confidence = mail.confidence;
     ccfg = mail.dtsCfg;
     mail.capsReady = 0;
   }
@@ -3786,7 +3811,7 @@ void best_tick(void) {
   }
   pthread_mutex_unlock(&mailMu);
   if (cr) {
-    caps_landed(&c, csure, ccfg);
+    caps_landed(&c, confidence, ccfg);
     if (F.on && (F.waitingCaps || F.tGrace)) {
       F.waitingCaps = 0;
       decide(F.done || F.t30);

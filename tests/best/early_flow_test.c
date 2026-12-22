@@ -102,14 +102,19 @@ void sb_streams_warm_clear(void) {}
 void sb_streams_cancel(unsigned tok) {
   (void)tok;
 }
+static const char *panelReply, *hdrReply, *modelReply;
+static int panelLookups;
 char *plat_luna_call(const char *uri, const char *payload, int timeoutMs) {
   (void)uri;
-  (void)payload;
   (void)timeoutMs;
-  abort(); /* The capability probe in this test is held and completed through its mailbox. */
+  assert(panelReply); /* Autoplay tests hold the probe and deliver the answer directly. */
+  if (strstr(payload, "UHD"))
+    return strdup(panelReply);
+  return strdup(strstr(payload, "tv.model.*") ? modelReply : hdrReply);
 }
 int plat_panel_lines(void) {
-  return 1080;
+  panelLookups++;
+  return 2160;
 }
 const char *plat_device_name(void) {
   return "Fixture TV";
@@ -325,7 +330,8 @@ static void lookup_during_caps_probe(void) {
   assert(F.done && !calls);
 
   mail.caps = (TvCaps){ .maxRes = 1080 };
-  mail.capsReady = mail.capsSure = 1;
+  mail.capsReady = 1;
+  mail.confidence = CAPS_COMPLETE;
   mail.dtsCfg = -1;
   tick();
   assert(calls == 1 && strstr(lastTitle, "Debrid"));
@@ -333,6 +339,53 @@ static void lookup_during_caps_probe(void) {
   settings = NULL;
 }
 
+static void panel_caps(void) {
+  unsetenv("SB_TVCAPS");
+  store_set_node("tvCaps2", cJSON_Parse("{\"maxRes\":1080,\"dv\":true,\"dv5Hls\":true}"));
+  best_learn("dts", 0);
+  capsKnown = -1;
+  assert(!best_caps()); /* Old probes accepted the string "false" as Dolby Vision support. */
+  panelReply = "{\"UHD\":null}";
+  hdrReply = "{\"configs\":{\"tv.model.supportHDR\":\"ON\",\"tv.model.supportDolbyVisionHDR\":\"false\"}}";
+  modelReply = "{\"configs\":{\"tv.model.supportHDR\":false,\"tv.model.supportDolbyVisionHDR\":true}}";
+  caps_worker(NULL);
+  tick();
+  assert(panelLookups == 1 && caps.maxRes == 2160 && caps.hdr && !caps.dv && !capsTrusted);
+  capsKnown = -1;
+  assert(!best_caps()); /* SDL fallback is session-only. */
+
+  panelReply = "{\"UHD\":\"0\"}";
+  hdrReply = "{\"returnValue\":false,\"configs\":{\"tv.model.supportHDR\":true}}";
+  modelReply = "{\"configs\":{\"tv.model.supportHDR\":{},\"tv.model.supportDolbyVisionHDR\":\"off\"}}";
+  caps_worker(NULL);
+  tick();
+  assert(panelLookups == 1 && caps.maxRes == 1080 && !caps.hdr && !caps.dv && capsTrusted);
+  capsKnown = -1;
+  assert(!best_caps()); /* A partial reply can guide early picks but must be retried next launch. */
+
+  panelReply = "{\"UHD\":1}";
+  hdrReply = "{\"configs\":{\"tv.model.supportDolbyVisionHDR\":\"0\"}}";
+  modelReply = "{\"configs\":{\"tv.model.supportHDR\":\"1\",\"tv.model.supportDolbyVisionHDR\":true}}";
+  caps_worker(NULL);
+  tick();
+  assert(panelLookups == 1 && caps.maxRes == 2160 && caps.hdr && !caps.dv);
+  capsKnown = -1;
+  assert(best_caps() && caps.maxRes == 2160 && caps.hdr && !caps.dv);
+  assert(best_learned("dv5Hls") == 1 && best_learned("dts") == 0);
+
+  cJSON_DeleteItemFromObjectCaseSensitive(store_node("tvCaps2"), "dv");
+  capsKnown = -1;
+  assert(!best_caps());
+  panelReply = "{\"returnValue\":true,\"UHD\":true}";
+  hdrReply = "{\"configs\":{\"tv.model.supportHDR\":true}}";
+  modelReply = "{\"configs\":{\"tv.model.supportDolbyVisionHDR\":\"TRUE\"}}";
+  caps_worker(NULL);
+  tick();
+  assert(panelLookups == 1 && caps.maxRes == 2160 && caps.hdr && caps.dv);
+  panelReply = NULL;
+  cJSON_Delete(settings);
+  settings = NULL;
+}
 static void dolby_lessons(void) {
   best_fmp4_result(7, 0);
   assert(best_learned("dv81Fmp4") == -1);
@@ -444,6 +497,7 @@ static void release_group_flow(void) {
 }
 
 int main(void) {
+  panel_caps();
   /* A lookup can finish after the first ranking pass but before the final provider reply. */
   start("100");
   strcpy(F.type, "movie");

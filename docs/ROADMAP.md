@@ -2,19 +2,19 @@
 
 See the [changelog](../CHANGELOG.md) for the latest release.
 
-Nuvio Noir is based on Better Stremio / Origin 3.1.0 and targets the LG C6 (webOS 26) with LG FlexConnect speakers. The [Dolby review](reviews/noir2-dolby-review-by-fable.md), [nuvio-native comparison](research/nuvio-native-vs-noir2.md) and [ecosystem scan](research/ecosystem-scan.md) explain the choices behind this plan.
+We need playback reports from more LG webOS TVs, from older LCD sets with built-in speakers to OLED models connected to a receiver. The [compatibility guide](compatibility.md) tracks what viewers have tried so far.
 
 ## Ways to help
 
 - Check where focus lands as you navigate and press Back with a Magic Remote, especially in Filters, What’s new and the source list.
 - If a translation gets cut off, include the interface language, screen name and a screenshot with personal details removed.
-- Compare direct and converted playback using the [TV checklist](DOLBY.md). Include the TV model, firmware and audio output.
+- Test playback on your LG model and [include the TV and sound details](compatibility.md#reporting-your-setup). Reports from older webOS versions and LCD TVs are especially useful.
 
 See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://github.com/rrishi0309/nuvio-noir/discussions/categories/ideas).
 
 ## Done
 
-- **0.2.0** rebuilt Noir on Better Stremio and put Nuvio sign-in first. It included the Dolby Vision and Atmos port, fixes from its review and the Sound system setting. We made Nuvio sync safer, normalized stylized source labels and kept logs on the TV. We also added This TV, removed interface sounds and changed the icon.
+- **0.2.0** put Nuvio sign-in first. It included the Dolby Vision and Atmos port, fixes from its review and the Sound system setting. We made Nuvio sync safer, normalized stylized source labels and kept logs on the TV. We also added This TV, removed interface sounds and changed the icon.
 - **0.2.1** added Remote diagnostics (off by default, see `docs/DIAGNOSTICS.md`) and fixes from both release reviews.
 - **0.3.0** updated the interface.
   - Streams grouped sources by resolution and added format badges, Best for this TV and a sound and HDR summary. Audio and subtitle tracks became easier to identify.
@@ -48,12 +48,12 @@ See the [contributor guide](../CONTRIBUTING.md) or [discuss a proposal](https://
 
 - **[0.7.0](releases/0.7.0.md)** adds a Live TV guide, shared movie picks, TV Mix, alternate episode orders and release group preferences.
 
-## Next C6 playback test
+## Playback checks across LG TVs
 
-1. Follow [DOLBY.md](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Try each Atmos declaration setting, then check seeking and sync.
-2. Use the results to tune Auto. Check whether the TV detects JOC on its own or needs an explicit ATMOS declaration.
+1. Start with an SDR H.264 file with AAC audio. Check startup, seeking, lip sync and resume on TV speakers and any available external output. Note if sound cuts out while the picture continues.
+2. On Dolby Vision and Atmos setups, follow the [Dolby checklist](DOLBY.md). Compare Direct file and fMP4 on the same profile 5 file with DD+ Atmos. Check whether the TV detects JOC on its own or needs an explicit ATMOS declaration.
 3. Measure frame timing and memory use on Home and in the player.
-4. Check whether the TV sustains 60 Hz while browsing and how quickly it responds to the first button press after Home has been idle for 30 seconds. Measure the delay after pressing Play, count TMDB requests and check memory use and FlexConnect output.
+4. Check whether the TV sustains 60 Hz while browsing and how quickly it responds to the first button press after Home has been idle for 30 seconds. Measure the delay after pressing Play, count TMDB requests and check memory use and the active sound output.
 5. Try a source that previously failed to start, then return to Home and check the preview volume.
 6. Compare seeking with thumbnails on and off on a high-bitrate MKV. Check memory use and listen for audio dropouts. Change episodes and confirm the player selects the right languages even if the track order changes.
 
@@ -82,12 +82,6 @@ See the [release notes](releases/0.5.0.md) for the new controls.
 - Declare only the groups Noir needs in `requiredACG` and test installs through Developer Mode and Homebrew Channel. LG plans to require the field for CLI packaging and Seller Lounge submissions in March 2027.
 - On the MR26 Magic Remote, test the pointer, wheel and Back button. Check voice typing on the TV keyboard and try waking the TV and resuming playback.
 - Let viewers rename and delete Nuvio profiles and change avatars on the TV, as in Nuvio's own TV app.
-
-## Keeping up with Better Stremio
-
-The [GitHub review after 0.6.2](research/upstream-after-0.6.2.md) covers the Atmos filter and the subtitle, episode timing and playback work that went into 0.6.3. Earlier notes cover [0.4.3](research/upstream-0.4.3.md) and [0.4.4](research/upstream-0.4.4.md).
-
-The `betterstremio` remote is read-only here. Merge each upstream release into a separate branch, preserve Noir's identity, privacy and Dolby changes, then run CI before merging into the main branch.
 
 ## Testing 0.6.0
 

@@ -2,7 +2,7 @@
 
 You can help by testing the remote controls on LG webOS, translating the interface, reporting a bug or sending a patch. The host tests run without a TV or an account.
 
-- [Report a bug](https://github.com/rrishi0309/nuvio-noir/issues/new?template=bug_report.yml) with the app version and the shortest steps that reproduce it.
+- [Report a bug](https://github.com/rrishi0309/nuvio-noir/issues/new?template=bug_report.yml) with the app version, [TV model and webOS version](docs/compatibility.md#reporting-your-setup) and the shortest steps that reproduce it.
 - [Propose a feature](https://github.com/rrishi0309/nuvio-noir/issues/new?template=feature_request.yml) or talk through a design in [Ideas](https://github.com/rrishi0309/nuvio-noir/discussions/categories/ideas).
 - [Ask a setup question](https://github.com/rrishi0309/nuvio-noir/discussions/categories/q-a) in GitHub Discussions or check the [roadmap](docs/ROADMAP.md) to see what's in progress.
 

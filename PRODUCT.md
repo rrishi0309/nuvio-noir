@@ -6,26 +6,21 @@
 
 web
 
-Recorded as `web` to mean one custom design language, not a web app. Nuvio Noir is native C that draws its own
-interface with OpenGL ES 2 through SDL2, built on Better Stremio / Origin 3.1.0. It ships for LG webOS, tuned for the
-LG C6 (webOS 26), with a Mac preview for development. The base's Android, Windows, macOS and Tizen code stays in the
-tree to keep merges from Better Stremio small, but those packages are not built or published. It does not follow
-Material, Fluent, webOS or Apple conventions.
+Noir draws its interface in C with OpenGL ES 2 and SDL2. It ships one ARM package for LG webOS TVs,
+with a Mac preview for development. Only the LG package is published.
 
 ## Users
 
-One owner first: an LG OLED65C6PUA in a living room, LG Sound Suite M5 speakers over Dolby Atmos FlexConnect, a
-Magic Remote, a Nuvio account shared with a phone, and debrid. Then anyone with a recent LG OLED who wants the same.
-They want the best picture and sound the TV can give, Dolby Vision with Dolby Atmos by default, without the slowness
-of web-based clients.
+Viewers with LG webOS TVs use Nuvio or Stremio accounts across their TV and phone. They want quick navigation
+and the best picture and sound their TV and audio equipment can play. Their setups range from built-in speakers
+to headphones, soundbars and home theatre receivers.
 
 ## Product Purpose
 
 Nuvio Noir is a fast native client for Nuvio and Stremio accounts and the addons they hold: Home, Discover, Library,
-Search, title pages and a player. It keeps Better Stremio's interface and adds what this TV needs: Nuvio sign-in
-first, Dolby Vision + DD+ Atmos ranked first and declared to the TV, a sound-system setting, sync that never
-overwrites the phone, and honest reporting of what actually played. It succeeds when a title starts quickly in
-Dolby Vision with Atmos on the owner's speakers.
+Search, title pages and a player. The sign-in screen opens on Nuvio. It ranks
+sources for the current TV and sound system, reports what played and protects newer changes made on the phone.
+It succeeds when a title starts quickly with a picture and soundtrack the viewer’s setup can handle.
 
 ## Positioning
 
@@ -35,10 +30,10 @@ settings (the server address and app key Nuvio's own apps ship); every other key
 
 ## Operating Context
 
-- Viewed from a sofa on a 65" 4K OLED. Driven by a Magic Remote: arrows, OK and Back do everything; the pointer and
-  wheel help but never move a row by hovering.
-- Sound: on FlexConnect the TV decodes the audio, so Atmos means DD+ Atmos (E-AC-3 JOC). TrueHD needs an eARC
-  receiver. The Sound system setting picks the path; Auto detects it.
+- Viewers sit across the room from OLED and LCD screens of different sizes. Arrows, OK and Back cover navigation.
+  The Magic Remote pointer and wheel are optional. Hovering must never move a row.
+- Sound depends on the selected output. Auto uses the TV’s report when available. With FlexConnect the TV
+  decodes DD+ Atmos (E-AC-3 JOC). TrueHD passthrough needs a compatible eARC receiver.
 - Signing in and typing keys happen on a phone: a QR code, or Settings sent from the phone to the TV.
 - Recommendations need the user's own TMDB key. Trakt is optional, with the user's own client id.
 - Releases go out as GitHub releases on rrishi0309/nuvio-noir and through the Homebrew Channel feed at
@@ -60,7 +55,7 @@ settings (the server address and app key Nuvio's own apps ship); every other key
 
 ## Brand Commitments
 
-- Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi, on Better Stremio / Origin.
+- Name: Nuvio Noir. Package id `io.github.rrishi0309.nuvionoir`. Built by Rishi.
 - The launcher and startup screen share a silver and blue N on a dark tile. The master is
   `assets/brand/nuvio-noir-icon.svg`. Run `tools/brand/render-icons.sh` to rebuild the icons and startup artwork.
   See the [artwork guide](docs/design/splash/README.md) for the other screens.
@@ -75,11 +70,13 @@ settings (the server address and app key Nuvio's own apps ship); every other key
 - Dolby Vision and Atmos: `docs/DOLBY.md` (on-TV procedure), `docs/C6-CAPABILITIES.md`,
   `docs/reviews/noir2-dolby-review-by-fable.md`.
 - Research: `docs/research/nuvio-native-vs-noir2.md`, `docs/research/ecosystem-scan.md`. Plan: `docs/ROADMAP.md`.
-- Nothing has been verified on the C6 yet. No testimonials, user counts or press exist; do not invent them.
+- See [compatibility](docs/compatibility.md) for Noir playback reports. The C6 with FlexConnect
+  is one reference setup. Keep hardware claims specific to the model, firmware and output tested.
+- Do not invent testimonials, user counts or press.
 
 ## Product Principles
 
-1. Picture and sound first: Dolby Vision with DD+ Atmos is the default, and the app says honestly what played.
+1. Prefer Dolby Vision and DD+ Atmos where supported. Report what the TV actually played.
 2. Speed beats features. When a choice costs startup time, memory or focus-to-picture time, lean against it.
 3. The remote does everything, from across the room. Pointers and touch are added, never required.
 4. Never damage the user's other devices: sync writes only what the TV changed.

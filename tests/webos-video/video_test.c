@@ -5,7 +5,15 @@
 static Uint32 ticks = 1000;
 static cJSON *request;
 static int seeks, position, plays, mutes;
-static int selectedAudio = -1, rejectAudio;
+static int selectedAudio = -1, rejectAudio, audioRequests;
+int SDL_GetDesktopDisplayMode(int display, SDL_DisplayMode *mode) {
+  (void)display;
+  (void)mode;
+  return -1;
+}
+const char *plat_device_name(void) {
+  return "LG webOS 4.10";
+}
 Uint32 SDL_GetTicks(void) {
   return ticks;
 }
@@ -45,6 +53,7 @@ static bool capture(LSHandle *h, const char *uri, const char *data, LSFilterFunc
   if (!strcmp(uri, "luna://com.webos.media/play"))
     plays++;
   if (!strcmp(uri, "luna://com.webos.media/selectTrack") && !strcmp(js_str(j, "type", ""), "audio")) {
+    audioRequests++;
     if (rejectAudio) {
       cJSON_Delete(j);
       return false;
@@ -82,6 +91,55 @@ static void check_load(const char *address, int hls, int startMs) {
   cJSON_Delete(request);
   request = NULL;
 }
+static int plainCalls, customCalls, refuse;
+static int plain_window(long handle, long x, long y, long w, long h, int full, long *task) {
+  (void)handle;
+  (void)task;
+  assert(!full && x == 0 && y == 134 && w == 1920 && h == 812);
+  plainCalls++;
+  return 1;
+}
+static int custom_window(long handle, long sx, long sy, long sw, long sh, long x, long y, long w, long h,
+                         int full, long *task) {
+  (void)handle;
+  (void)task;
+  assert(sx == 0 && sy == 0 && sw == 3840 && sh == 2160);
+  assert(!full && x == 0 && y == 134 && w == 1920 && h == 812);
+  customCalls++;
+  return !refuse;
+}
+static void display_modes(void) {
+  SDL_DisplayMode hd = { .w = 1280, .h = 720 }, fhd = { .w = 1920, .h = 1080 }, missing = { 0 };
+  PlaneSpace legacy = plane_space(NULL, hd, "LG webOS 4.10");
+  SDL_Rect d = to_plane(legacy, 0, 135, 1920, 810);
+  assert(!legacy.drawable && d.y == 90 && d.w == 1280 && d.h == 540);
+  d = to_plane(legacy, 1919, 1079, 1, 1);
+  assert(d.x == 1278 && d.y == 718 && d.w == 2 && d.h == 2);
+  assert(plane_space(NULL, fhd, "LG webOS 4.4").drawable);
+  assert(!plane_space(NULL, missing, "LG webOS 4.9").drawable);
+  assert(!plane_space(NULL, missing, NULL).drawable);
+  assert(plane_space(NULL, missing, "LG webOS 4.10.1").drawable);
+  PlaneSpace forced = plane_space("960x540", fhd, "LG webOS 4.10");
+  assert(!forced.drawable && forced.w == 960 && forced.h == 540);
+  acbWindow = plain_window;
+  acbCustomWindow = custom_window;
+  S.w = 3840;
+  S.h = 2160;
+  unsetenv("SB_PLANE");
+  PlaneRect p = plane_rect();
+  p.wy = 135;
+  p.wh = 810;
+  acb_apply_window(session, &p);
+  assert(customCalls == 1 && plainCalls == 0);
+  refuse = 1;
+  acb_apply_window(session, &p);
+  assert(customCalls == 2 && plainCalls == 1);
+  acbCustomWindow = NULL;
+  acb_apply_window(session, &p);
+  assert(plainCalls == 2);
+  acbWindow = NULL;
+  S.w = S.h = 0;
+}
 static void loads(void) {
   const char *master = "http://127.0.0.1:9000/h/abc/master.m3u8";
   const char *index = "http://127.0.0.1:9000/h/abc/index.m3u8";
@@ -90,13 +148,21 @@ static void loads(void) {
   check_load(master, 1, 65125);
   video_load(index);
   check_load(index, 0, 0);
+  video_load("https://host/live.m3u8");
+  check_load("https://host/live.m3u8", 0, 0);
   acb = acbStarted = 0;
+  assert(!declare_hls(index) && !declare_hls("https://host/live.m3u8") && declare_hls(master));
   strcpy(expWin, "window-1");
   video_load_at(index, 7 * 86400 + 1);
   check_load(index, 1, 0);
   const char *injected = "https://host/h/master.m3u8?x=\",\"type\":\"other\",\"uri\":\"replaced";
   video_load(injected);
-  check_load(injected, 0, 0);
+  check_load(injected, 1, 0);
+  assert(declare_hls("https://host/live.M3U8#position"));
+  assert(declare_hls("http://host/playlist.m3u?channel=1"));
+  assert(!declare_hls("https://host/movie.mkv?ref=live.m3u8"));
+  assert(!declare_hls("https://host/movie.m3u8.mp4"));
+  assert(!declare_hls("file:///test.m3u8"));
   const char *special = "https://host/caf\xc3\xa9\\clip \"title\"\n\t\x01\x1f?x=%22&y=2";
   strcpy(expWin, "quoted\"window");
   video_load_at(special, 3.5);
@@ -116,9 +182,40 @@ static void loads(void) {
 static void event(const char *data) {
   on_event(NULL, (LSMessage *)data, (void *)(uintptr_t)session);
 }
+static void check_mastering(int peak, int colour) {
+  char vd[2048];
+  video_data_json(vd, sizeof vd, "test");
+  cJSON *root = cJSON_Parse(vd);
+  const cJSON *video = js_obj(root, "video"), *sei = js_obj(video, "mediaSei"), *vui = js_obj(video, "mediaVui");
+  assert(js_num(sei, "maxDisplayMasteringLuminance", -1) == peak);
+  assert(js_num(sei, "displayPrimariesY2", -1) == (peak ? 16000 : 0));
+  assert(js_num(vui, "colorPrimaries", -1) == colour);
+  assert(js_num(vui, "transferCharacteristics", -1) == (peak ? 16 : 2));
+  cJSON_Delete(root);
+}
+static void mastering(void) {
+  video_load("https://host/film.mkv");
+  check_load("https://host/film.mkv", 0, 0);
+  event("{\"videoInfo\":{\"mediaSei\":{\"maxDisplayMasteringLuminance\":1000}}}");
+  check_mastering(0, 2);
+  event("{\"videoInfo\":{\"mediaSei\":{\"displayPrimariesX0\":13250,\"displayPrimariesX1\":7500,"
+        "\"displayPrimariesX2\":34000,\"displayPrimariesY0\":34500,\"displayPrimariesY1\":3000,"
+        "\"displayPrimariesY2\":16000,\"whitePointX\":15635,\"whitePointY\":16450,"
+        "\"maxContentLightLevel\":0,\"maxPicAverageLightLevel\":0,\"maxDisplayMasteringLuminance\":1000,"
+        "\"minDisplayMasteringLuminance\":1},\"mediaVui\":{\"colorPrimaries\":12}}}");
+  check_mastering(0, 2);
+  event("{\"videoInfo\":{\"hdrType\":\"HDR10\"}}");
+  event("{\"videoInfo\":{\"width\":3840}}");
+  check_mastering(1000, 12);
+  event("{\"videoInfo\":{\"hdrType\":\"DolbyVision\"}}");
+  check_mastering(0, 2);
+  event("{\"videoInfo\":{\"hdrType\":\"HDR10\"}}");
+  check_mastering(0, 2);
+  video_unload();
+}
 static void media_errors(void) {
   video_load("https://host/live.m3u8");
-  check_load("https://host/live.m3u8", 0, 0);
+  check_load("https://host/live.m3u8", 1, 0);
   on_load(NULL, (LSMessage *)"{\"mediaId\":\"live\"}", (void *)(uintptr_t)session);
   event("{\"error\":{\"errorCode\":200,\"errorText\":\"audio\"}}");
   assert(video_audio_unsupported() && video_state() != VID_ERROR);
@@ -127,7 +224,7 @@ static void media_errors(void) {
   assert(!strcmp(video_error(), "301 Network"));
   video_unload();
   video_load("https://host/live.m3u8");
-  check_load("https://host/live.m3u8", 0, 0);
+  check_load("https://host/live.m3u8", 1, 0);
   event("{\"errorCode\":\"200bad\",\"errorText\":\"unexpected private detail\"}");
   assert(video_state() == VID_ERROR && video_error_code() == -1 && !strstr(video_error(), "private"));
   video_unload();
@@ -233,6 +330,7 @@ static void callbacks(void) {
   check_load("https://host/film", 0, 0);
   assert(!video_has_media() && !video_settling());
   on_load(NULL, (LSMessage *)"{\"mediaId\":\"replacement\"}", (void *)(uintptr_t)session);
+  event("{\"sourceInfo\":{\"audioTrackInfo\":[{},{},{}]}}");
   event("{\"loadCompleted\":true}");
   video_pump();
   assert(video_audio_current() == 2 && seeks == 3 && position == 8200 && video_settling());
@@ -258,6 +356,65 @@ static void callbacks(void) {
   ticks += 500;
   assert(video_time() == 46); /* consecutive reports release the hold even with a nonzero time base */
   video_unload();
+}
+static void reload_audio(void) {
+  const char *tracks = "{\"sourceInfo\":{\"audioTrackInfo\":[{},{}]}}";
+  enum { EARLY, LATE, MISSING, MANUAL, ALREADY_PLAYING, NEW_SEEK, PROGRESS, EMPTY, REFUSED, CASES };
+  for (int scenario = 0; scenario < CASES; scenario++) {
+    video_load("https://host/film");
+    check_load("https://host/film", 0, 0);
+    on_load(NULL, (LSMessage *)"{\"mediaId\":\"original\"}", (void *)(uintptr_t)session);
+    assert(video_select_audio(1));
+    event("{\"currentTime\":180000,\"errorCode\":500,\"errorText\":\"pipeline is not running\"}");
+    video_pump();
+    check_load("https://host/film", 0, 0);
+    on_load(NULL, (LSMessage *)"{\"mediaId\":\"new\"}", (void *)(uintptr_t)session);
+    int before = audioRequests, initial = seeks;
+    if (scenario == EARLY)
+      event(tracks);
+    event("{\"loadCompleted\":true}");
+    video_pump();
+    assert(seeks == initial + 1 && position == 180000);
+    if (scenario == EARLY) {
+      assert(audioRequests == before + 1 && selectedAudio == 1);
+    } else {
+      assert(audioRequests == before);
+      event("{\"sourceInfo\":{\"subtitleTrackInfo\":[{}]}}");
+      video_pump();
+      assert(audioRequests == before);
+      if (scenario == MISSING)
+        event("{\"sourceInfo\":{\"audioTrackInfo\":[{}]}}"); /* saved track is gone */
+      if (scenario == EMPTY)
+        event("{\"sourceInfo\":{\"audioTrackInfo\":\"\",\"subtitleTrackInfo\":[{},{}]}}");
+      if (scenario == MANUAL)
+        assert(video_select_audio(0)); /* a newer choice wins */
+      if (scenario == ALREADY_PLAYING)
+        event("{\"audioInfo\":{\"track\":1}}"); /* already playing */
+      if (scenario == NEW_SEEK)
+        video_seek_now(225);
+      if (scenario == PROGRESS)
+        event("{\"seekDone\":true,\"currentTime\":183000}");
+      video_pump();
+    }
+    rejectAudio = scenario == REFUSED;
+    event(tracks);
+    video_pump();
+    rejectAudio = 0;
+    event(tracks);
+    video_pump();
+    if (scenario == MISSING || scenario == EMPTY || scenario == ALREADY_PLAYING)
+      assert(audioRequests == before && seeks == initial + 1);
+    else if (scenario == REFUSED)
+      assert(audioRequests == before + 1 && seeks == initial + 1);
+    else if (scenario == MANUAL)
+      assert(audioRequests == before + 1 && selectedAudio == 0 && seeks == initial + 1);
+    else {
+      assert(audioRequests == before + 1 && selectedAudio == 1);
+      assert(seeks == initial + (scenario == EARLY ? 1 : scenario == NEW_SEEK ? 3 : 2));
+      assert(position == (scenario == NEW_SEEK ? 225000 : scenario == PROGRESS ? 183000 : 180000));
+    }
+    video_unload();
+  }
 }
 /* Exercise the UI reads against real callback writes, also suitable for ThreadSanitizer. */
 static void *reports(void *unused) {
@@ -293,10 +450,13 @@ int main(void) {
   bus = (LSHandle *)&ready;
   lsCall = capture;
   lsPayload = message;
+  display_modes();
   loads();
   preview_gate();
   callbacks();
+  reload_audio();
   switch_languages();
+  mastering();
   media_errors();
   concurrent_reads();
   puts("webOS video loads and callbacks passed");

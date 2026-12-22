@@ -2,6 +2,7 @@
    Wayland driver, and the hint that hands the Back key to the app (otherwise the system takes
    it). Remote keys arrive as scancodes defined by the TV's SDL. */
 #include "platform/webos/search_ime.h"
+#include "platform/webos/release.h"
 #include "platform/plat.h"
 #include "core/keys.h"
 #include "core/applog.h"
@@ -129,27 +130,9 @@ void plat_pre_init(const char *appId) {
                  it */
   applog_start(
       dataDir); /* /tmp/<appid>.log keeps every line as before; the kept log (for Share logs) gets them scrubbed */
-  /* the device, for logs */
-  FILE *f = fopen("/var/run/nyx/os_info.json", "r");
-  char buf[8192] = "";
-  if (f) {
-    size_t n = fread(buf, 1, sizeof buf - 1, f);
-    buf[n] = 0;
-    fclose(f);
-  }
-  const char *r = strstr(buf, "\"webos_release\"");
-  char rel[32] = "?";
-  if (r) {
-    r = strchr(r + 15, '"');
-    if (r) {
-      r++;
-      size_t k = 0;
-      while (*r && *r != '"' && k + 1 < sizeof rel)
-        rel[k++] = *r++;
-      rel[k] = 0;
-    }
-  }
-  snprintf(devName, sizeof devName, "LG webOS %s", rel);
+  char rel[32];
+  webos_read_release(rel, "/var/run/nyx/os_info.json", "/etc/starfish-release");
+  snprintf(devName, sizeof devName, "LG webOS %s", *rel ? rel : "?");
 }
 /* Overlap the settings call with startup. Only the first read can wait, and only
    for the remainder of the budget from window creation. Recommendations also

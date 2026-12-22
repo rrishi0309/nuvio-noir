@@ -12,6 +12,14 @@ static char nativeUrl[256];
 static atomic_int busyNetwork, holdNetwork, networkReads, badRange;
 static atomic_uint advance;
 static int routeDuringEvent;
+int SDL_GetDesktopDisplayMode(int display, SDL_DisplayMode *mode) {
+  (void)display;
+  (void)mode;
+  return -1;
+}
+const char *plat_device_name(void) {
+  return "LG webOS 4.10";
+}
 Uint32 SDL_GetTicks(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -158,8 +166,16 @@ static void native(void) {
   assert(nativeStart == 31250 && video_pause_intent() && !S.tvAtmos && !video_audio_report(&t));
   on_event(NULL, (LSMessage *)report, ctx);
   assert(!video_audio_report(&t));
+  nativeAudio = nativeText = -1;
   loaded();
+  assert(nativeAudio == -1 && nativeText == 4 && video_pause_intent());
+  on_event(NULL, (LSMessage *)"{\"sourceInfo\":{\"audioTrackInfo\":[{},{},{}]}}", ctx);
+  video_pump();
+  assert(nativeAudio == -1); /* the previous session can't supply the list */
+  on_event(NULL, (LSMessage *)"{\"sourceInfo\":{\"audioTrackInfo\":[{},{},{}]}}", (void *)(uintptr_t)session);
+  video_pump();
   assert(nativeAudio == 2 && nativeText == 4 && video_pause_intent());
+  assert(video_time() == 31.25 && video_settling());
   video_load_timed_at("http://127.0.0.1:55/local", 100, 4, 1);
   loaded();
   assert(video_restart_here(45.5) && !strcmp(nativeUrl, "http://127.0.0.1:55/local?t=45.500"));

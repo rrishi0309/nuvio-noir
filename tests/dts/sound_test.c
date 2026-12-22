@@ -65,14 +65,29 @@ int main(void) {
   assert(sound_path_atmos(&p) == 0);
   assert(!sound_path_caps(&p, SOUND_RECEIVER));
 
-  const char *local[] = { "tv_speaker",         "bt_soundbar",           "optical",
-                          "tv_speaker_optical", "dolbyAtmosFlexConnect", "unknown_new_route" };
-  const int expectedAtmos[] = { 1, 0, 0, 0, 1, -1 };
+  const struct {
+    const char *output, *label;
+    int atmos;
+  } local[] = {
+    { "tv_speaker", "TV speakers", 1 },
+    { "bt_soundbar", "Bluetooth", 0 },
+    { "optical", "Optical", 0 },
+    { "tv_speaker_optical", "TV speakers + optical", 0 },
+    { "dolbyAtmosFlexConnect", "LG FlexConnect", 1 },
+    { "tv_external_speaker", "TV speakers + optical", -1 },
+    { "tv_speaker_headphone", "TV speakers + headphones", -1 },
+    { "tv_speaker_bluetooth", "TV speakers + Bluetooth", -1 },
+    { "headphone", "Headphones", -1 },
+    { "lineout", "Line out", -1 },
+    { "external_speaker", "External speakers", -1 },
+    { "unknown_new_route", "Sound output unknown", -1 }
+  };
   for (unsigned i = 0; i < sizeof local / sizeof *local; i++) {
-    assert(sound_path_settings(&p, local[i], "passThrough", 1));
-    assert(!sound_path_settings(&p, local[i], NULL, 0));
-    assert(!strcmp(p.rawOutput, local[i]));
-    assert(sound_path_atmos(&p) == expectedAtmos[i]);
+    assert(sound_path_settings(&p, local[i].output, "passThrough", 1));
+    assert(!sound_path_settings(&p, local[i].output, NULL, 0));
+    assert(!strcmp(p.rawOutput, local[i].output));
+    assert(!strcmp(sound_output_label(&p), local[i].label));
+    assert(sound_path_atmos(&p) == local[i].atmos);
     assert(!sound_path_caps(&p, SOUND_RECEIVER));
     assert(sound_codec_bad(SOUND_TRUEHD, sound_path_caps(&p, SOUND_AUTO), 0, 0, 0));
     assert(!sound_codec_bad(SOUND_EAC3, 0, 0, 1, 0));
@@ -91,7 +106,7 @@ int main(void) {
   assert(!p.formatsKnown && !p.formats && !sound_path_caps(&p, SOUND_AUTO));
   assert(sound_path_settings(&p, "tv_speaker", NULL, 0));
   assert(!sound_path_caps(&p, SOUND_AUTO));
-  assert(!strcmp(sound_output_label(&p), "TV speakers or FlexConnect"));
+  assert(!strcmp(sound_output_label(&p), "TV speakers"));
   assert(sound_path_notification(&p, "{\"soundOutput\":\"\"}") < 0);
   assert(!strcmp(p.rawOutput, "tv_speaker"));
   assert(!strcmp(sound_reported_output(&p), "tv_speaker"));

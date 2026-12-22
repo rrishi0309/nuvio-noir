@@ -11,16 +11,31 @@ body:
     attributes:
       label: Nuvio Noir version
       description: Find this in Settings → About, or give the commit for a development build.
-      placeholder: "0.4.3"
+      placeholder: "0.8.1"
     validations:
       required: true
   - type: input
     id: device
     attributes:
-      label: Device and software
-      description: Include the LG model and webOS version, or the Mac model and macOS version. Omit serial numbers.
+      label: LG TV or Mac model
+      description: In Noir, open Settings → About → This TV and look for modelName or model_name. You can also check the TV’s information screen. Omit serial numbers and the full report.
+      placeholder: "LG OLED55C1PUB or Mac mini M1"
     validations:
       required: true
+  - type: input
+    id: os
+    attributes:
+      label: webOS or macOS version
+      description: For LG, include webos_release from This TV or the version shown by the TV. Add firmwareVersion separately if available.
+      placeholder: "webOS 6.5 or macOS 15.2"
+    validations:
+      required: true
+  - type: input
+    id: sound
+    attributes:
+      label: Sound output for playback issues
+      description: Include the connection type if you use a soundbar, receiver or headphones.
+      placeholder: "TV speakers, FlexConnect, HDMI ARC/eARC, optical or Bluetooth"
   - type: textarea
     id: steps
     attributes:
@@ -49,4 +64,4 @@ body:
     id: context
     attributes:
       label: Additional details
-      description: For playback, include video and audio formats, subtitle type and sound output if known. Only attach screenshots or short log excerpts after reviewing them for private information.
+      description: For playback, include the video format, the track shown under Audio, subtitle type and whether other streams are affected. Check screenshots and short log excerpts for private information before sharing.
