@@ -116,6 +116,7 @@ static struct {
   VidTrack aud[64];
   int naud, audioListed, reportIndexed;
   int restoreAud; /* saved index for this load, or -1 once handled */
+  int restorePosition;
   VidTrack txt[24];
   int ntxt;
   int curAud, curTxt;
@@ -1594,6 +1595,11 @@ static void start_load(int requireMute) {
     S.tvAtmos = resume.tvAtmos;
     if (resume.audioSelected)
       S.restoreAud = resume.aud;
+    /* An explicit restart sends its position in the load request. A dead
+       pipeline instead needs a seek once the replacement has loaded. */
+    S.restorePosition = !timed.on && (loadStart > 1 || resume.at > 1);
+    if (!timed.on && loadStart > 0)
+      S.pos = loadStart;
   }
   S.muteGate = requireMute;
   S.pausedByUs = pauseWanted;
@@ -2426,7 +2432,7 @@ void video_pump(void) {
         S.audioSelected = 1;
       } else {
         restoreAud = idx;
-        if (!resume.on && resume.at > 1 && !timed.on)
+        if (!resume.on && S.restorePosition)
           afterAudio = pos_now(); /* honour progress and newer seeks */
       }
     }
