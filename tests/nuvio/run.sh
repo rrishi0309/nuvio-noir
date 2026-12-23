@@ -20,10 +20,12 @@ gcc $F $UI_FLAGS -ffunction-sections -fdata-sections $(sdl2-config --cflags) -I"
   "$ROOT/src/core/catalog.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/reltime.c" \
   "$ROOT/src/core/upnext.c" "$ROOT/third_party/cjson/cJSON.c" $STRIP -lz -lm -o "$O/activity" || exit 1
 python3 "$ROOT/tools/sbkeys.py" /dev/null "$O/sbkeys.h" || exit 1
-gcc $F -ffunction-sections -fdata-sections -I"$O" $(sdl2-config --cflags) -I"$sdl_include" "$HERE/session_test.c" \
-  "$ROOT/src/core/nuvio.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/store.c" \
-  "$ROOT/src/core/movieguests.c" "$ROOT/src/core/prof.c" "$ROOT/src/core/stprof.c" "$ROOT/src/core/tonight.c" "$ROOT/third_party/cjson/cJSON.c" \
-  $STRIP -lm -lpthread -o "$O/session" || exit 1
+for webos in 0 1; do
+  gcc $F -DSB_WEBOS=$webos -ffunction-sections -fdata-sections -I"$O" $(sdl2-config --cflags) -I"$sdl_include" "$HERE/session_test.c" \
+    "$ROOT/src/core/nuvio.c" "$ROOT/src/core/nuvio_merge.c" "$ROOT/src/core/store.c" \
+    "$ROOT/src/core/movieguests.c" "$ROOT/src/core/prof.c" "$ROOT/src/core/stprof.c" "$ROOT/src/core/tonight.c" "$ROOT/third_party/cjson/cJSON.c" \
+    $STRIP -lm -lpthread -o "$O/session$webos" || exit 1
+done
 # leak checking exists on Linux only (macOS AddressSanitizer aborts when asked for it)
 LEAKS=0; [ "$(uname -s)" = Linux ] && LEAKS=1
 rc=0
@@ -32,8 +34,9 @@ echo "== library"; TZ=UTC ASAN_OPTIONS=detect_leaks=$LEAKS "$O/library" || rc=1
 echo "== activity"; ASAN_OPTIONS=detect_leaks=$LEAKS "$O/activity" || rc=1
 echo "== home"; ASAN_OPTIONS=detect_leaks=$LEAKS "$O/home" || rc=1
 echo "== store"; mkdir -p "$O/data"; ASAN_OPTIONS=detect_leaks=0 "$O/store" "$O/data" || rc=1
-echo "== session"; mkdir -p "$O/account" "$O/restart"
-ASAN_OPTIONS=detect_leaks=0 "$O/session" "$O/account" || rc=1
-ASAN_OPTIONS=detect_leaks=0 "$O/session" "$O/restart" save &&
-  ASAN_OPTIONS=detect_leaks=0 "$O/session" "$O/restart" restart || rc=1
+echo "== session"; mkdir -p "$O/account" "$O/webos" "$O/restart"
+ASAN_OPTIONS=detect_leaks=0 "$O/session0" "$O/account" || rc=1
+ASAN_OPTIONS=detect_leaks=0 "$O/session1" "$O/webos" || rc=1
+ASAN_OPTIONS=detect_leaks=0 "$O/session0" "$O/restart" save &&
+  ASAN_OPTIONS=detect_leaks=0 "$O/session0" "$O/restart" restart || rc=1
 rm -rf "$O"; [ $rc = 0 ] && echo "ALL PASSED" || echo "FAILED"; exit $rc

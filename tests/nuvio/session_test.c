@@ -9,6 +9,7 @@
 #include "core/stremio.h"
 #include "core/tmdb.h"
 #include "core/url.h"
+#include "screens/player.h"
 #include "cJSON.h"
 #include <assert.h>
 #include <stdio.h>
@@ -87,6 +88,14 @@ static Uint64 ticks;
 Uint64 SDL_GetPerformanceCounter(void) { return ticks; }
 Uint32 SDL_GetTicks(void) { return (Uint32)ticks; }
 
+static int playing, paused;
+int player_open(void) { return playing; }
+int player_paused(void) { return paused; }
+cJSON *lib_get(const char *id) { return cJSON_GetObjectItemCaseSensitive(lib_all(), id); }
+void lib_commit(void) { store_set_node("lib", lib_all()); }
+void sb_meta(const char *type, const char *id, void (*cb)(cJSON *, void *), void *ud) {
+  cb(sb_meta_cached(type, id), ud);
+}
 
 static void logout(int chosen, const char *expires) {
   store_set("nvAccess", "tv-session");
@@ -568,6 +577,61 @@ static void addon_refresh(void) {
   }
 }
 
+/* Start real library jobs against the fake transport, stopping before the threaded merge. */
+static void playback_sync(void) {
+  unsigned req = count;
+  playing = 1;
+  cJSON *row = cJSON_AddObjectToObject(lib_all(), "movie");
+  cJSON_AddNumberToObject(row, NM_PROGRESS_EDIT, 123);
+  lib_commit();
+  nv_push_soon();
+  ticks += 4999;
+  nv_tick();
+  assert(count == req);
+  ticks += 1;
+  nv_tick();
+  assert(count == req);
+  ticks += 174999;
+  nv_push_soon();
+  nv_tick();
+  assert(count == req);
+  ticks += 1; /* the previous job finished exactly 180 seconds ago */
+  nv_tick();
+#if SB_WEBOS
+  ticks += 240000;
+  nv_tick();
+  assert(count == req && !nv_sync_status().busy && nv_sync_status().pending == 1);
+  paused = 1;
+  nv_tick();
+#endif
+  assert(count == req + 1 && nv_sync_status().busy && strstr(requests[req].url, "sync_pull_library"));
+  paused = 0;
+  nv_push_soon(); /* a further save during the job must survive */
+  ticks += 5000;
+  nv_tick();
+  assert(count == req + 1);
+  reply(req++, 200, "[]");
+  assert(count == req + 1 && strstr(requests[req].url, "sync_pull_watch_progress"));
+  reply(req++, 503, "[]");
+  nv_tick();
+  assert(count == req);
+  playing = 0;
+  nv_tick();
+  assert(count == req + 1 && nv_sync_status().busy);
+  reply(req++, 503, "[]");
+  playing = 1;
+  nv_push_soon();
+  ticks += 5000;
+  nv_tick();
+  assert(count == req);
+  nv_sync_library(NULL, NULL); /* an explicit sync goes straight through */
+  assert(count == req + 1);
+  reply(req++, 503, "[]");
+  playing = 0;
+  nv_tick();
+  assert(count == req && nv_sync_status().pending == 1);
+}
+
 static void full_progress_snapshot(void) {
   store_set("nvAccess", "tv-session");
   store_set("nvRefresh", "tv-refresh");
@@ -611,6 +675,7 @@ static void full_progress_snapshot(void) {
   NvSyncStatus sync = nv_sync_status();
   assert(!sync.busy && !sync.last && sync.error == NV_SYNC_ERROR_READ);
   free(rows);
+  playback_sync();
   nv_logout();
 }
 

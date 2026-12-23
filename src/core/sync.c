@@ -8,9 +8,13 @@
 #include "platform/plat.h"
 #include "ui/img.h"
 #include <SDL2/SDL.h>
+#include <stdio.h>
 
 static double bootAt, idleAt;
 static int libBoot, addonBoot;
+#if SB_WEBOS
+static int pullDeferred;
+#endif
 static volatile int resumed; /* set from SDL's event watch, read once a frame */
 static volatile int purgeWanted; /* sent away on another thread: webOS lets pictures go after the grace period */
 static volatile Uint32 awayAt; /* when it left, in SDL's ticks: app_now() stands still while no frame runs */
@@ -69,9 +73,25 @@ void sb_sync_soon(int force) {
     return; /* the pull a moment after start covers it */
   if (!force && sb_lib_sync_age() < 60000)
     return;
+#if SB_WEBOS
+  if (!force && acct_is_nuvio() && player_open() && !player_paused()) {
+    if (!pullDeferred) {
+      pullDeferred = 1;
+      fprintf(stderr, "[playback] nuvioPull=deferred ticks=%u\n", (unsigned)SDL_GetTicks());
+    }
+    return;
+  }
+  if (pullDeferred) {
+    pullDeferred = 0;
+    fprintf(stderr, "[playback] nuvioPull=started ticks=%u\n", (unsigned)SDL_GetTicks());
+  }
+#endif
   sb_pull_library(on_lib, NULL);
 }
 void sync_after_switch(void) {
+#if SB_WEBOS
+  pullDeferred = 0;
+#endif
   libBoot = addonBoot = 1;
   sb_sync_addons(on_addons, NULL);
   sb_pull_library(on_lib, NULL);
@@ -84,6 +104,14 @@ void sync_init(void) {
 }
 void sync_tick(void) {
   double now = app_now();
+#if SB_WEBOS
+  /* Pause resets app_idle(). Pull before nv_tick to include due edits, unless a forced refresh is coming. */
+  if (pullDeferred && !resumed && !app_away() && (!player_open() || player_paused())) {
+    if (acct_is_nuvio() && sb_signed_in())
+      sb_sync_soon(0);
+    pullDeferred = 0;
+  }
+#endif
   if (acct_is_nuvio()) {
     nv_tick(); /* (a Stremio account never comes here) */
     static int gone;

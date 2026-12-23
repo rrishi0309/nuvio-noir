@@ -1568,7 +1568,12 @@ static int pendSync;
 static void (*pendCb)(int, void *);
 static void *pendUd;
 static Uint32 syncT;
-static double pushAt, lastSyncDone;
+static double pushAt;
+#if SB_WEBOS
+static int pushDeferred;
+#else
+static double lastSyncDone;
+#endif
 static int fillDirty;
 static double fillAt;
 NvSyncStatus nv_sync_status(void) {
@@ -1635,7 +1640,9 @@ static void job_end(Job *j, int ok) {
   }
   J = NULL;
   job_free(j);
+#if !SB_WEBOS
   lastSyncDone = SDL_GetTicks() / 1000.0;
+#endif
   if (cb)
     cb(ch, ud);
   if (pendSync) {
@@ -2013,6 +2020,12 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
   }
   syncT = SDL_GetTicks();
   pushAt = 0;
+#if SB_WEBOS
+  if (pushDeferred) {
+    pushDeferred = 0;
+    fprintf(stderr, "[playback] nuvioSync=started ticks=%u\n", (unsigned)syncT);
+  }
+#endif
   Job *j = calloc(1, sizeof *j);
   j->cb = cb;
   j->ud = ud;
@@ -2279,14 +2292,31 @@ static void job_tick(Job *j) {
   j->write = o->writes;
   job_push(j);
 }
+static int push_ready(double now) {
+  if (!pushAt || now < pushAt || J)
+    return 0;
+#if SB_WEBOS
+  /* A push also reads and merges the entire library. Leave the timer due until pause or close. */
+  if (player_open() && !player_paused()) {
+    if (!pushDeferred) {
+      pushDeferred = 1;
+      fprintf(stderr, "[playback] nuvioSync=deferred ticks=%u\n", (unsigned)SDL_GetTicks());
+    }
+    return 0;
+  }
+  return 1;
+#else
+  return !player_open() || now - lastSyncDone >= 180;
+#endif
+}
 void nv_tick(void) {
   double now = SDL_GetTicks() / 1000.0;
   if (J)
     job_tick(J);
-  if (pushAt > 0 && now >= pushAt && !J && (!player_open() || now - lastSyncDone >= 180)) {
+  if (push_ready(now)) {
     pushAt = 0;
     nv_sync_library(NULL, NULL);
-  } /* (during a film at most every 3 minutes; stopping sends it at once) */
+  }
   if (fillDirty && now >= fillAt) {
     fillDirty = 0;
     lib_commit();

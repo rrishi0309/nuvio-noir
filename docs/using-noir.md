@@ -6,6 +6,7 @@
 
 - **Paste your Gemini key from your phone.** Open **Settings → Keys → AI episode guide → Use your phone**, scan the code and tap **Send to TV** after pasting your key. Confirm on the TV, then select **Allow Gemini requests**. Use trusted Wi-Fi. [How the TV stores your key](privacy.md#episode-guide)
 - **If only Noir goes silent**, open **Audio → Restart playback here** during a movie or episode. It keeps your place and track choices.
+- **Switching devices?** On LG TVs, Noir saves your place locally during playback. With a Nuvio account, automatic library sync waits until you pause or leave the player. Give it a few seconds before you continue on another device.
 - **Look for PGS** in Subtitles on Blu-ray MKVs. Image captions keep their original lettering and colours.
 
 The [playback notes](releases/0.6.0.md) cover buffering, the experimental Starfish player and what to look for in a sound report.
