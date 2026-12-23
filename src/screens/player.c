@@ -718,6 +718,9 @@ static void live_hold(void);
 int player_away(void) {
   P.subHold = 0;
   P.backUntil = 0;
+#if SB_WEBOS || SB_PREVIEW
+  P.metrics.running = P.metrics.buffering = 0;
+#endif
   if (!P.open || P.closing)
     return 0;
   if (lv_active(&P.lv)) { /* nothing reconnects behind another app; Play does it on return */
@@ -3460,15 +3463,8 @@ static int audio_native_current(void) {
 }
 /* Diagnostic strings are fixed, even if firmware or file metadata contains control characters or URLs. */
 static const char *audio_codec_label(const char *codec) {
-  static const char *const dolby[] = { "", "DTS", "DTS-HD", "TrueHD", "EAC3", "AC3" };
-  int k = sound_codec(codec);
-  if (k != SOUND_OTHER)
-    return dolby[k];
-  static const char *const other[] = { "AAC", "MP3", "PCM", "LPCM", "Opus", "FLAC", "Vorbis" };
-  for (size_t i = 0; i < sizeof other / sizeof *other; i++)
-    if (!strcasecmp(aud_codec_name(codec), other[i]))
-      return other[i];
-  return *codec ? "other" : "unreported";
+  const char *label = sound_codec_label(codec);
+  return label ? label : codec && *codec ? "other" : "unreported";
 }
 static const char *audio_immersive_label(const char *value) {
   SoundImmersive kind = sound_immersive(value);
@@ -11227,7 +11223,11 @@ static void playback_sample(VidState vs) {
   PlayMetrics *m = &P.metrics;
   int ready = P.live && P.didResume && P.loadAt <= 0 && P.seekT < 0 && P.dts.conv != 1 && !video_pause_intent();
   unsigned stalls = m->stalls;
-  int result = pm_tick(m, now, vs, ready, video_settling(), m->pending ? video_reported_time() : -1);
+  int settling = video_settling();
+  double gap = pm_tick_gap(m, now, vs, ready, settling);
+  if (gap > 0)
+    fprintf(stderr, "[playback] source=%u appTickGap=%.0fms position=%.1f\n", loadGen, gap * 1000, video_time());
+  int result = pm_tick(m, now, vs, ready, settling, m->pending ? video_reported_time() : -1);
   if (result > 0)
     fprintf(stderr, "[playback] source=%u seek=%u clockConfirmed=%.0fms\n", loadGen, m->seeks, m->lastSeekMs);
   else if (result < 0)

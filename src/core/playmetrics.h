@@ -8,6 +8,7 @@
 typedef struct {
   unsigned seeks, confirmed, timedOut, stalls;
   double seekAt, target, lastSeekMs, stalledSec, lastTick;
+  double nextGapLog;
   int pending, running, buffering;
 } PlayMetrics;
 
@@ -17,6 +18,18 @@ static inline void pm_seek(PlayMetrics *m, double now, double target) {
   m->seekAt = now;
   m->target = target;
   m->running = m->buffering = 0;
+}
+
+/* Sample before pm_tick advances lastTick. Both ends must be playing. A long
+   interval between app ticks says nothing about the TV's decoder or speakers.
+   Keep a slow app from filling the shared playback log with repeated gaps. */
+static inline double pm_tick_gap(PlayMetrics *m, double now, VidState state, int ready, int settling) {
+  double dt = now - m->lastTick;
+  if (!m->running || m->buffering || m->pending || !ready || settling || state != VID_PLAYING ||
+      dt < 0.25 || now < m->nextGapLog)
+    return 0;
+  m->nextGapLog = now + 45;
+  return dt;
 }
 
 /* Return 1 for confirmation, -1 on timeout. Ignore startup, intentional pauses,

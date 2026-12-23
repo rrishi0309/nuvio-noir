@@ -167,7 +167,10 @@ static void routes(void) {
   fprintf(stderr, "[guide] day=+0 http=200 rows=12 withShows=11\n");
   for (int i = 0; i < 60; i++)
     fprintf(stderr, "[catalog] kind=live http=200 rows=%d usable=%d\n", i, i);
-  for (int i = 70; i < 610; i++)
+  fprintf(stderr, "[playback] nuvioSync=deferred ticks=65000\n");
+  fprintf(stderr, "[playback] source=1 appTickGap=405ms position=180.5\n");
+  fprintf(stderr, "[sound] LG change index=0 channels=2 codec=EAC3 immersive=none position=181.0\n");
+  for (int i = 73; i < 610; i++)
     fprintf(stderr, "[fixture] message %d\n", i);
   fprintf(stderr, "[dv] summary route=Direct\n");
   enum { PRIVATE_LINES = 9, LAST = 611 + PRIVATE_LINES };
@@ -178,6 +181,9 @@ static void routes(void) {
   assert(strstr(bundle, "curl=47 http=302 redirects=5") && strstr(bundle, "route=TS file=8 sent=8"));
   assert(strstr(bundle, "[btr] audio target=0"));
   char *shared = logscrub_share(bundle);
+  assert(shared && strstr(shared, "[playback] nuvioSync=deferred"));
+  assert(strstr(shared, "appTickGap=405ms position=180.5"));
+  assert(strstr(shared, "[sound] LG change index=0 channels=2 codec=EAC3 immersive=none position=181.0"));
   assert(shared && strstr(shared, "== latest lookups this session (UTC) =="));
   assert(strstr(shared, "kind=movie received=6 retained=6 displayed=4 predictedAtmos=1"));
   assert(strstr(shared, "kind=series received=3 displayed=2"));

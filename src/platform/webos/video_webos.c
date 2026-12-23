@@ -93,6 +93,11 @@ typedef struct {
   int idx, eac3, evidence;
 } AudioHint;
 typedef struct {
+  int idx, channels;
+  const char *codec; /* fixed label */
+  SoundImmersive immersive;
+} AudioLog;
+typedef struct {
   int primariesX[3], primariesY[3], whiteX, whiteY;
   int maxLight, maxAverage, peak, minimum;
   int colour, matrix, transfer, fullRange;
@@ -132,6 +137,8 @@ static struct {
   int framesReady, framesDropped;
 #endif
   VidTrack audioReport;
+  AudioLog audioLog;
+  int audioLogChanges;
   int bindWanted, died;
   int muteGate, muteOk, silentInFlight, silentFailed, muteTries;
   Uint32 silentSince;
@@ -157,6 +164,7 @@ static int fbX, fbY, fbW, fbH, fbOn; /* video_crop_fallback: for the next video_
 static _Atomic int noCrop;
 static int surfW = 1920, surfH = 1080;
 /* Seek debounce and replies share mu with the position they describe. */
+static double lastCT = -1; /* last reported clock, as in video_reported_time() */
 static int seekWait;
 static Uint32 seekWaitAt; /* a seek sent, its seekDone not yet seen */
 static double seekTarget = -1;
@@ -770,8 +778,7 @@ static void apply_plane(void) { /* the window or the crop, now (after the bind, 
 static double since_load_locked(void) {
   return (SDL_GetTicks() - S.loadedAt) / 1000.0;
 }
-static const char *immersive_label(const char *raw) {
-  SoundImmersive v = sound_immersive(raw);
+static const char *immersive_label(SoundImmersive v) {
   return v == SOUND_IMMERSIVE_ATMOS ? "Atmos" : v == SOUND_IMMERSIVE_NONE ? "none" : "unknown";
 }
 static const char *hdr_label(const char *raw) {
@@ -788,7 +795,8 @@ static void source_immersive_locked(void) {
   if (strcmp(S.dolby.sourceImmersive, raw)) {
     snprintf(S.dolby.sourceImmersive, sizeof S.dolby.sourceImmersive, "%s", raw);
     S.dolby.sourceAt = since_load_locked();
-    fprintf(stderr, "[video] sourceInfo immersive=\"%s\" at %.1f s\n", immersive_label(raw), S.dolby.sourceAt);
+    fprintf(stderr, "[video] sourceInfo immersive=\"%s\" at %.1f s\n", immersive_label(sound_immersive(raw)),
+            S.dolby.sourceAt);
   }
 }
 static void parse_tracks(const char *p) {
@@ -934,6 +942,33 @@ static void parse_video_info(const char *payload) {
   }
   cJSON_Delete(j);
 }
+/* LG can send partial updates. Keep the last known fields for diagnostics only:
+   a missing field or zero channel count doesn't establish that audio stopped. */
+static void log_audio_info_locked(int track, const cJSON *channels, const char *codec, const char *immersive) {
+  int first = S.audioLog.idx != track;
+  /* Bound extra lines per load without suppressing track confirmations. */
+  if (!first && S.audioLogChanges >= 12)
+    return;
+  AudioLog next = first ? (AudioLog){ .idx = track, .codec = "unknown" } : S.audioLog;
+  const char *label = sound_codec_label(codec);
+  if (label)
+    next.codec = label;
+  if (cJSON_IsNumber(channels) && channels->valuedouble == channels->valueint &&
+      channels->valueint > 0 && channels->valueint <= 32)
+    next.channels = channels->valueint;
+  SoundImmersive kind = sound_immersive(immersive);
+  if (kind != SOUND_IMMERSIVE_UNKNOWN)
+    next.immersive = kind;
+  if (!first) {
+    if (next.channels == S.audioLog.channels && next.immersive == S.audioLog.immersive &&
+        !strcmp(next.codec, S.audioLog.codec))
+      return;
+    S.audioLogChanges++;
+  }
+  S.audioLog = next;
+  fprintf(stderr, "[sound] LG %s index=%d channels=%d codec=%s immersive=%s position=%.1f\n",
+          first ? "report" : "change", next.idx, next.channels, next.codec, immersive_label(next.immersive), lastCT);
+}
 static void parse_audio_info(const char *payload) {
   cJSON *j = cJSON_Parse(payload);
   const cJSON *a = cJSON_GetObjectItemCaseSensitive(j, "audioInfo");
@@ -951,9 +986,10 @@ static void parse_audio_info(const char *payload) {
     S.audioChanged |= S.awaitingAudio;
     S.awaitingAudio = 0;
     S.reportIndexed = cJSON_IsNumber(idx) && idx->valueint >= 0;
-    if (cJSON_IsNumber(idx) && idx->valueint >= 0 && (!S.hasAudioReport || S.audioReport.idx != track))
-      fprintf(stderr, "[sound] LG report index=%d channels=%d\n", track,
-              cJSON_IsNumber(channels) ? channels->valueint : 0);
+    if (!S.hasAudioReport)
+      S.audioLog.idx = -1; /* new load, output or selection, even if the first event has no index */
+    if (S.reportIndexed && idx->valuedouble == track)
+      log_audio_info_locked(track, channels, codec, immersive);
     S.audioReport = (VidTrack){ .idx = track, .channels = cJSON_IsNumber(channels) ? channels->valueint : 0 };
     snprintf(S.audioReport.codec, sizeof S.audioReport.codec, "%s", codec ? codec : "");
     snprintf(S.audioReport.immersive, sizeof S.audioReport.immersive, "%s", immersive ? immersive : "");
@@ -966,8 +1002,8 @@ static void parse_audio_info(const char *payload) {
     if (strcmp(S.dolby.audioImmersive, S.audioReport.immersive)) {
       snprintf(S.dolby.audioImmersive, sizeof S.dolby.audioImmersive, "%s", S.audioReport.immersive);
       S.dolby.audioAt = since_load_locked();
-      fprintf(stderr, "[video] audioInfo immersive=\"%s\" at %.1f s\n", immersive_label(S.dolby.audioImmersive),
-              S.dolby.audioAt);
+      fprintf(stderr, "[video] audioInfo immersive=\"%s\" at %.1f s\n",
+              immersive_label(sound_immersive(S.dolby.audioImmersive)), S.dolby.audioAt);
     }
     source_immersive_locked();
     S.audioChanged |= wasAtmos != audio_evidence_locked();
@@ -978,7 +1014,7 @@ static double posAt; /* (s, SDL clock) when S.pos was last set; under mu */
 /* the position stands still from a seek or a buffering start until the picture runs again: the TV's own time has moved
    on since (reported twice, differently), with nothing pending and no buffering; under mu */
 static int hold;
-static double lastCT = -1, holdAt;
+static double holdAt;
 static void hold_on(void) {
   hold = 1;
   lastCT = -1;

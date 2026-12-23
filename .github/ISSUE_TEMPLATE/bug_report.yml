@@ -51,7 +51,7 @@ body:
     id: observed
     attributes:
       label: What happened?
-      description: Include any error text and how often the problem occurs.
+      description: Include any error text and how often the problem occurs. If the sound cuts out, note the time on the progress bar and whether the picture keeps moving.
     validations:
       required: true
   - type: textarea

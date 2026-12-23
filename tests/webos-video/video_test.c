@@ -294,6 +294,68 @@ static void switch_languages(void) {
   assert(selectedAudio == 1 && video_audio_report(&now) && now.idx == 1);
   video_unload();
 }
+static const char *change_output_during_event(LSMessage *m) {
+  video_audio_output_changed();
+  return message(m);
+}
+static void audio_diagnostics(void) {
+  video_load("https://host/surround");
+  check_load("https://host/surround", 0, 0);
+  void *gen = (void *)(uintptr_t)session;
+  on_load(NULL, (LSMessage *)"{\"mediaId\":\"PRIVATE_AUDIO\"}", gen);
+  assert(video_select_audio(0));
+  fprintf(stderr, "[test] audio reports\n");
+  event("{\"audioInfo\":{\"track\":0,\"codec\":\"PRIVATE_AUDIO\\nurl\",\"immersive\":\"PRIVATE_AUDIO\"}}");
+  const char *surround = "{\"audioInfo\":{\"track\":0,\"codec\":\"EAC3\",\"channels\":6,\"immersive\":\"none\"}}";
+  event(surround);
+  event(surround);
+  event("{\"audioInfo\":{\"track\":0,\"codec\":\"E-AC-3\",\"immersive\":\"off\"}}");
+  event("{\"audioInfo\":{\"track\":0,\"codec\":\"PRIVATE_AUDIO\",\"channels\":0,\"immersive\":\"PRIVATE_AUDIO\"}}");
+  event("{\"audioInfo\":{\"track\":0,\"channels\":2.5}}");
+  event("{\"audioInfo\":{\"track\":0,\"channels\":99999}}");
+  event("{\"audioInfo\":{\"track\":0.5,\"channels\":2}}");
+  event("{\"audioInfo\":{\"track\":0}}");
+  VidTrack now;
+  assert(video_audio_report(&now) && !now.channels && !now.codec[0] && !now.immersive[0]);
+  event(surround); /* A partial report must not create a spurious loss and return. */
+
+  event("{\"currentTime\":180000}");
+  const char *stereo = "{\"audioInfo\":{\"track\":0,\"channels\":2}}";
+  on_event(NULL, (LSMessage *)stereo, (void *)(uintptr_t)(session - 1));
+  event("{\"mediaId\":\"old\",\"audioInfo\":{\"track\":0,\"channels\":2}}");
+  event("{\"audioInfo\":{\"mediaId\":\"old\",\"track\":0,\"channels\":2}}");
+  event("{\"audioInfo\":{\"track\":1,\"channels\":2}}");
+  event("{\"audioInfo\":{\"channels\":2}}"); /* no confirmed index */
+  event("{\"currentTime\":181000}");
+  event(stereo);
+  event("{\"audioInfo\":{\"track\":0,\"codec\":\"AAC\"}}");
+  event(surround);
+  event("{\"audioInfo\":{\"track\":0,\"immersive\":\"Dolby_Atmos_JOC\"}}");
+  event("{\"audioInfo\":{\"track\":0,\"immersive\":\"ATMOS\"}}");
+  event(surround);
+
+  lsPayload = change_output_during_event;
+  event(stereo); /* callback from the previous output */
+  lsPayload = message;
+  assert(!video_audio_report(&now));
+  event("{\"audioInfo\":{\"codec\":\"EAC3\"}}"); /* unindexed after the route change */
+  event("{\"audioInfo\":{\"track\":0}}");
+  assert(video_select_audio(1));
+  event("{\"audioInfo\":{\"track\":1,\"codec\":\"AC-3\"}}");
+  fprintf(stderr, "[test] end audio reports\n");
+  video_unload();
+
+  /* A rapidly alternating TV report must leave room for other playback events. */
+  video_load("https://host/noisy");
+  check_load("https://host/noisy", 0, 0);
+  fprintf(stderr, "[test] noisy reports\n");
+  for (int i = 0; i < 80; i++)
+    event(i % 2 ? "{\"audioInfo\":{\"track\":3,\"channels\":6}}" : "{\"audioInfo\":{\"track\":3,\"channels\":2}}");
+  assert(video_audio_report(&now) && now.idx == 3 && now.channels == 6);
+  event("{\"audioInfo\":{\"track\":4}}"); /* track confirmation still gets through */
+  fprintf(stderr, "[test] end noisy reports\n");
+  video_unload();
+}
 static void callbacks(void) {
   video_load("https://host/film");
   check_load("https://host/film", 0, 0);
@@ -456,6 +518,7 @@ int main(void) {
   callbacks();
   reload_audio();
   switch_languages();
+  audio_diagnostics();
   mastering();
   media_errors();
   concurrent_reads();
