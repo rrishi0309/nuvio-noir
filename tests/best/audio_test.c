@@ -833,7 +833,7 @@ static void dual_range(void) {
   assert(!dv81_ready() && probeStarts == 5 && probeFlags == (HC_COPYAUDIO | HC_KEEP_DV81));
   probeInfo.dvOut = 8;
   assert(dv81_ready() && P.probe81 == 1 && P.probeRoute == DV_TS && P.live);
-  dv81_cancel();
+  cancel_playback_probe();
   P.dts.dvTried = 0;
   assert(!dv81_ready() && P.probe81 == 1);
   playback += 6.1;

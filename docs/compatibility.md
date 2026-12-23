@@ -16,7 +16,7 @@ These are the results we have from TVs running Noir. We still need reports from 
 
 | TV and software | What happened |
 | --- | --- |
-| webOS 5.x with a Vizio soundbar over HDMI ARC | A viewer reported [brief audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14) about every three minutes across streams. We don’t yet know whether the player reconnects when this happens. |
+| webOS 5.6.0 with TV speakers or a Vizio soundbar over HDMI ARC | A viewer reported [brief audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14) about every three minutes on both outputs. The [five-minute log](https://github.com/rrishi0309/nuvio-noir/issues/14#issuecomment-7992938748) shows Direct playback with Dolby Digital Plus 5.1 and no recorded stalls or reconnects. |
 | LG C6 running webOS 26, release 11.2.0 | The TV [played a Dolby Vision 8.1 MKV and reported Atmos](DOLBY.md#direct-observation-on-webos-1120) with FlexConnect speakers. |
 
 ## Reporting your setup
@@ -27,9 +27,17 @@ In a [bug report](https://github.com/rrishi0309/nuvio-noir/issues/new?template=b
 
 ## If the sound cuts out
 
+On webOS 5.6.x, leave **Settings → Audio → Sound system** on **Auto** and play the same stream as usual. If the TV reports SDR video and plain Dolby Digital Plus 5.1, Noir checks whether it can play that track as Dolby Digital 5.1. It does this automatically on compatible MKV and MP4 files. The picture may pause briefly near the start while the player switches over.
+
+The conversion keeps all six channels but recompresses the audio. Noir keeps the video unchanged. It skips the switch for detected Atmos tracks, uncertain track matches, live channels and watch parties. If the check fails, the original stream keeps playing. If the TV rejects the converted stream, Noir goes back to the original at your place.
+
+### If the problem continues
+
 Try the same scene with the TV’s built-in speakers, then switch back to your soundbar. Leave the stream and audio track unchanged. If the dropouts are intermittent, play long enough to cover the usual gap between them. Note whether the picture pauses too.
 
-Open **Audio** during playback and include the selected track in your report. The startup badge can describe the track without telling you what the soundbar received.
+Note the time on the movie’s progress bar when the sound cuts out. Open **Audio** and check the selected track. If the same file offers a different format, such as AAC or Dolby Digital, replay the same stretch with that track. The startup badge alone can’t tell you what the soundbar received.
+
+After the test, open **Settings → About → Share logs**. Include the [playback section](DIAGNOSTICS.md#reading-a-playback-report) and the times you noted. Keep the QR code and sharing link private.
 
 ## When a file will not start
 

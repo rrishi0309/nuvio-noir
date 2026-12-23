@@ -18,7 +18,7 @@ void hproxy_stop_preview(void);
    /h/<id>/all.ts?t=<seconds>. One conversion at a time; calls for the main thread (the work is on threads) */
 typedef struct {
   int indexed, continuous; /* a keyframe index, and whether served as one stream (no index or HC_CONTINUOUS) */
-  int outCh, dvIn, dvOut, joc, copiedAudio;
+  int outCh, dvIn, dvOut, joc, copiedAudio, audioTracks, inCh;
   double dur;
   char vcodec[16], acodec[16], path[96];
 } HlsConvInfo;

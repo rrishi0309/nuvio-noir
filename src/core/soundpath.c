@@ -220,6 +220,24 @@ int sound_codec(const char *codec) {
     return SOUND_EAC3;
   return strstr(c, "ac3") || strstr(c, "ac-3") ? SOUND_AC3 : SOUND_OTHER;
 }
+const char *sound_codec_label(const char *codec) {
+  if (!codec || !*codec)
+    return NULL;
+  static const char *const labels[] = {
+    [SOUND_DTS] = "DTS", [SOUND_DTSHD] = "DTS-HD", [SOUND_TRUEHD] = "TrueHD",
+    [SOUND_EAC3] = "EAC3", [SOUND_AC3] = "AC3"
+  };
+  int k = sound_codec(codec);
+  if (k > SOUND_OTHER && (size_t)k < sizeof labels / sizeof *labels)
+    return labels[k];
+  static const char *const other[] = { "AAC", "MP3", "PCM", "LPCM", "Opus", "FLAC", "Vorbis" };
+  if (!strncasecmp(codec, "A_", 2))
+    codec += 2;
+  for (size_t i = 0; i < sizeof other / sizeof *other; i++)
+    if (!strcasecmp(codec, other[i]))
+      return other[i];
+  return NULL;
+}
 int sound_atmos_label(const char *text, int allowJoc) {
   int negated = 0;
   for (const char *p = text; *p;) {

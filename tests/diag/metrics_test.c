@@ -1,7 +1,28 @@
 #include "core/playmetrics.h"
 #include <assert.h>
 
+static void tick_gaps(void) {
+  PlayMetrics m = { 0 };
+  assert(!pm_tick_gap(&m, 180, VID_PLAYING, 1, 0));
+  pm_tick(&m, 180, VID_PLAYING, 1, 0, -1);
+  assert(!pm_tick_gap(&m, 180.125, VID_PLAYING, 1, 0));
+  assert(!pm_tick_gap(&m, 181, VID_PAUSED, 1, 0));
+  assert(!pm_tick_gap(&m, 181, VID_PLAYING, 0, 0));
+  assert(!pm_tick_gap(&m, 181, VID_PLAYING, 1, 1));
+  assert(pm_tick_gap(&m, 181.5, VID_PLAYING, 1, 0) == 1.5);
+  pm_tick(&m, 181.5, VID_PLAYING, 1, 0, -1);
+  assert(!m.stalls && !pm_tick_gap(&m, 182, VID_PLAYING, 1, 0));
+  pm_tick(&m, 359, VID_PLAYING, 1, 0, -1);
+  assert(pm_tick_gap(&m, 360, VID_PLAYING, 1, 0) == 1);
+  pm_tick(&m, 420, VID_PLAYING, 1, 0, -1);
+  pm_tick(&m, 420.1, VID_BUFFERING, 1, 0, -1);
+  assert(!pm_tick_gap(&m, 421, VID_PLAYING, 1, 0));
+  pm_seek(&m, 421, 300);
+  assert(!pm_tick_gap(&m, 422, VID_PLAYING, 1, 0));
+}
+
 int main(void) {
+  tick_gaps();
   PlayMetrics m = { 0 };
   pm_tick(&m, 1, VID_BUFFERING, 1, 0, -1);
   pm_tick(&m, 2, VID_PLAYING, 1, 0, -1);

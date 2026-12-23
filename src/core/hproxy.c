@@ -1039,6 +1039,8 @@ int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *
       info->continuous = !c->info.indexed || c->continuous;
       info->dur = c->info.dur;
       info->outCh = c->info.outCh;
+      info->inCh = c->info.inCh;
+      info->audioTracks = c->info.audioTracks;
       info->copiedAudio = c->info.copiedAudio;
       info->dvIn = c->info.dvIn;
       info->dvOut = strip_dv(c) ? 0 : c->info.dvOut;

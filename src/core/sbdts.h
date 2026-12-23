@@ -6,7 +6,7 @@
 #ifndef SB_DTS_H
 #define SB_DTS_H
 #include <stddef.h>
-#define SBD_API_VERSION 5
+#define SBD_API_VERSION 6
 #define SBD_NOINDEX 1
 #define SBD_DV81 \
   2 /* a Dolby Vision profile 7 picture goes out as profile 8.1: its enhancement layer dropped, each RPU rewritten */
@@ -35,6 +35,7 @@ typedef struct {
   double fps; /* HLS CODECS values for fMP4 */
   char supplementalCodec[32];
   int copiedAudio;
+  int audioTracks; /* count in the file, including tracks hidden by the TV */
 } sbd_info;
 typedef struct {
   long long bytes;
