@@ -82,7 +82,7 @@ struct SbdSrc {
   AVAudioFifo *fifo;
   AVFrame *fr, *ef, *cv;
   AVPacket *pk;
-  int outRate;
+  int outRate, dialnorm;
   double *seg;
   int nseg;
   sbd_info info;
@@ -1081,6 +1081,10 @@ static int enc_open(SbdSrc *s, char *err,
   AVChannelLayout five = AV_CHANNEL_LAYOUT_5POINT1, two = AV_CHANNEL_LAYOUT_STEREO;
   av_channel_layout_copy(&s->enc->ch_layout, s->info.outCh >= 6 ? &five : &two);
   s->enc->bit_rate = s->info.outCh >= 6 ? 640000 : 256000;
+  if (s->dialnorm && av_opt_set_int(s->enc->priv_data, "dialnorm", s->dialnorm, 0) < 0) {
+    snprintf(err, errn, "cannot preserve dialogue level");
+    return -1;
+  }
   int r = avcodec_open2(s->enc, ec, NULL);
   if (r < 0) {
     say(err, errn, "AC3 encoder", r);
@@ -1278,7 +1282,8 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
   /* FFmpeg's Matroska header reader stops just after the first Cluster ID. Save its position before reading Cues. */
   if (strstr(s->ic->iformat->name, "matroska"))
     s->matroskaStart = avio_tell(s->io) - 4;
-  for (unsigned i = 0, na = 0; i < s->ic->nb_streams; i++) {
+  unsigned na = 0;
+  for (unsigned i = 0; i < s->ic->nb_streams; i++) {
     AVCodecParameters *p = s->ic->streams[i]->codecpar;
     if (p->codec_type == AVMEDIA_TYPE_VIDEO && s->vi < 0 &&
         (p->codec_id == AV_CODEC_ID_H264 || p->codec_id == AV_CODEC_ID_HEVC))
@@ -1298,6 +1303,7 @@ static SbdSrc *sbd_open(sbd_read rd, void *ud, long long size, int audioOrd, int
     snprintf(err, errn, "no such audio track");
     goto fail;
   }
+  s->info.audioTracks = na;
   for (unsigned i = 0; i < s->ic->nb_streams; i++)
     if ((int)i != s->vi && (int)i != s->ai)
       s->ic->streams[i]->discard = AVDISCARD_ALL; /* other tracks are not even queued */
@@ -1572,18 +1578,31 @@ index:
     }
     if (mp4_prepare(s, stop, err, errn) < 0)
       goto fail;
-  } else if (!s->dvCheck && s->info.dvOut && s->copyA && A->codecpar->codec_id == AV_CODEC_ID_EAC3) {
-    /* Expose the source JOC on TS too. The first run seeks back to its own keyframe. */
+  } else if (!s->dvCheck && (s->info.dvOut || !s->copyA) && A->codecpar->codec_id == AV_CODEC_ID_EAC3) {
+    /* An automatic DD+ conversion must leave JOC on Direct. The first run
+       seeks back and reopens the AC3 encoder with the source dialogue level. */
     s->readCnt = 0;
     s->budget = 4 << 20;
     for (int n = 0; n < 12 && !s->info.joc && av_read_frame(s->ic, s->pk) >= 0;) {
       if (s->pk->stream_index == s->ai) {
         n++;
+        const uint8_t *p = s->pk->data;
+        if (!s->copyA && !s->dialnorm && s->pk->size >= 7 && AV_RB16(p) == 0x0b77 &&
+            !(p[2] >> 3) && (p[5] >> 3) > 10 && (p[5] >> 3) <= 16) {
+          /* Independent E-AC-3 substream 0. The five bits following bsid
+             give dialogue normalization in negative dB (0 means -31). */
+          int level = (AV_RB16(p + 5) >> 6) & 31;
+          s->dialnorm = level ? -level : -31;
+        }
         s->info.joc = avpriv_eac3_joc_complexity(s->pk->data, (size_t)s->pk->size);
       }
       av_packet_unref(s->pk);
     }
     s->budget = 0;
+    if (!s->copyA && (!s->dialnorm || s->info.joc)) {
+      snprintf(err, errn, "keep the original DD+ track");
+      goto fail;
+    }
   }
   return s;
 fail:

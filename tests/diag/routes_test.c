@@ -170,7 +170,9 @@ static void routes(void) {
   fprintf(stderr, "[playback] nuvioSync=deferred ticks=65000\n");
   fprintf(stderr, "[playback] source=1 appTickGap=405ms position=180.5\n");
   fprintf(stderr, "[sound] LG change index=0 channels=2 codec=EAC3 immersive=none position=181.0\n");
-  for (int i = 73; i < 610; i++)
+  fprintf(stderr, "[dts] track=0 segments input=EAC3 output=AC3 (no Atmos) channels=6 at=183.0\n");
+  fprintf(stderr, "[dts] falling back to native audio\n");
+  for (int i = 75; i < 610; i++)
     fprintf(stderr, "[fixture] message %d\n", i);
   fprintf(stderr, "[dv] summary route=Direct\n");
   enum { PRIVATE_LINES = 9, LAST = 611 + PRIVATE_LINES };
@@ -184,6 +186,8 @@ static void routes(void) {
   assert(shared && strstr(shared, "[playback] nuvioSync=deferred"));
   assert(strstr(shared, "appTickGap=405ms position=180.5"));
   assert(strstr(shared, "[sound] LG change index=0 channels=2 codec=EAC3 immersive=none position=181.0"));
+  assert(strstr(shared, "[dts] track=0 segments input=EAC3 output=AC3 (no Atmos)"));
+  assert(strstr(shared, "[dts] falling back to native audio"));
   assert(shared && strstr(shared, "== latest lookups this session (UTC) =="));
   assert(strstr(shared, "kind=movie received=6 retained=6 displayed=4 predictedAtmos=1"));
   assert(strstr(shared, "kind=series received=3 displayed=2"));

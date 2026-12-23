@@ -23,7 +23,13 @@ int app_away(void) { return T_away; }
 unsigned store_scope_serial(void) { return T_scope; }
 unsigned store_serial(void) { return T_serial; }
 const char *T(const char *en) { return en; }
-const char *plat_device_name(void) { return "LG webOS 10"; }
+static const char *deviceName = "LG webOS 10";
+const char *plat_device_name(void) { return deviceName; }
+void best_fold_label(const char *s, char *out, size_t cap) {
+  snprintf(out, cap, "%s", s);
+  for (; *out; out++)
+    *out = (char)tolower((unsigned char)*out);
+}
 const char *i18n_lang(void) { return "en"; }
 unsigned i18n_gen(void) { return 1; }
 const char *T1(const char *en, const char *k, const char *v) {
@@ -113,6 +119,7 @@ static struct {
 } V = { .wait = 1, .seek = -1, .text = -1 };
 static struct {
   int nTv, nFile, now, picks, refuse, copies; /* now: the TV's track playing; copies: streams made with a file's track */
+  int ord, flags, mp4, extraTracks, reported, refused;
   int ready; /* of a stream being made: 0 never, 1 it plays, -1 it fails */
   VidTrack tv[8];
   MkvAudio file[8];
@@ -121,6 +128,8 @@ int video_init(const char *id) { (void)id; return 1; }
 void video_load(const char *u) {
   snprintf(V.url, sizeof V.url, "%s", u);
   V.loads++;
+  if (A.refused)
+    V.dead = strstr(u, "copy.m3u8") != NULL;
   V.gen++;
   V.st = VID_LOADING;
   V.live = V.pauseWanted = V.frozen = 0;
@@ -215,6 +224,13 @@ int video_audio_tracks(VidTrack *out, int max) {
   memcpy(out, A.tv, (size_t)A.nTv * sizeof *out);
   return A.nTv;
 }
+int video_audio_report(VidTrack *out) {
+  if (!A.reported || !A.nTv || A.now < 0 || A.now >= A.nTv)
+    return 0;
+  *out = (VidTrack){ .idx = A.now }; /* channels and codec only in the TV track list */
+  snprintf(out->immersive, sizeof out->immersive, "%s", A.reported == 1 ? "none" : "Atmos");
+  return 1;
+}
 int video_audio_current(void) { return A.nTv ? A.now : -1; }
 int video_select_audio(int idx) {
   if (A.refuse)
@@ -234,12 +250,25 @@ int mkv_video_codec(MkvSession *s, char *out, int cap) {
 }
 int hls_conv_available(void) { return 1; }
 void hls_conv_start(const char *url, int ord, int flags) {
-  (void)url, (void)ord, (void)flags;
+  (void)url;
+  A.ord = ord;
+  A.flags = flags;
   A.copies++;
 }
 int hls_conv_poll(char *url, size_t cap, char *why, size_t whyCap, HlsConvInfo *info) {
   memset(info, 0, sizeof *info);
-  info->copiedAudio = info->indexed = 1;
+  info->indexed = 1;
+  info->dur = V.dur;
+  info->audioTracks = (A.mp4 ? A.nTv : A.nFile) + A.extraTracks;
+  if (A.mp4) {
+    info->inCh = info->outCh = 6;
+    strcpy(info->acodec, "eac3");
+  }
+  info->copiedAudio = !!(A.flags & HC_COPYAUDIO);
+  if (A.ord >= 0 && A.ord < A.nFile) {
+    info->inCh = info->outCh = A.file[A.ord].channels;
+    snprintf(info->acodec, sizeof info->acodec, "%s", A.file[A.ord].codec);
+  }
   snprintf(why, whyCap, "%s", A.ready < 0 ? "made to fail" : "");
   if (A.ready > 0)
     snprintf(url, cap, "http://127.0.0.1/copy.m3u8");
@@ -459,7 +488,8 @@ MkvSession *mkv_open_index(const char *url, double at, int p2p, int index) {
   return M.on ? (MkvSession *)&M : NULL;
 }
 int mkv_state(MkvSession *s) { return s ? M.state : MKV_FALLBACK; }
-int mkv_listed(MkvSession *s) { return s != NULL; }
+int mkv_listed(MkvSession *s) { return s != NULL && !A.mp4; }
+int mkv_file_kind(MkvSession *s) { return A.mp4 ? MKV_FILE_MP4 : s ? MKV_FILE_MATROSKA : MKV_FILE_UNKNOWN; }
 int mkv_tracks(MkvSession *s, MkvTrack *out, int max) {
   static const char *const lang[] = { "eng", "fra", "deu" };
   assert(s && max >= 3);
@@ -515,6 +545,7 @@ static void fresh(void) {
   memset(&V, 0, sizeof V);
   memset(&M, 0, sizeof M);
   memset(&A, 0, sizeof A);
+  deviceName = "LG webOS 10";
   T_pri[0] = T_fb[0] = T_savedAudio = 0;
   M.state = MKV_HARVESTING;
   M.a = M.b = -1;

@@ -27,6 +27,12 @@ In a [bug report](https://github.com/rrishi0309/nuvio-noir/issues/new?template=b
 
 ## If the sound cuts out
 
+On webOS 5.6.x, leave **Settings → Audio → Sound system** on **Auto** and play the same stream as usual. If the TV reports SDR video and plain Dolby Digital Plus 5.1, Noir checks whether it can play that track as Dolby Digital 5.1. It does this automatically on compatible MKV and MP4 files. The picture may pause briefly near the start while the player switches over.
+
+The conversion keeps all six channels but recompresses the audio. Noir keeps the video unchanged. It skips the switch for detected Atmos tracks, uncertain track matches, live channels and watch parties. If the check fails, the original stream keeps playing. If the TV rejects the converted stream, Noir goes back to the original at your place.
+
+### If the problem continues
+
 Try the same scene with the TV’s built-in speakers, then switch back to your soundbar. Leave the stream and audio track unchanged. If the dropouts are intermittent, play long enough to cover the usual gap between them. Note whether the picture pauses too.
 
 Note the time on the movie’s progress bar when the sound cuts out. Open **Audio** and check the selected track. If the same file offers a different format, such as AAC or Dolby Digital, replay the same stretch with that track. The startup badge alone can’t tell you what the soundbar received.

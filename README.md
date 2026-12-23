@@ -70,6 +70,8 @@ During playback, open **Sources** to switch files at your current position. If y
 
 Open **Audio** during playback to see what webOS reports for the current track. A file can have Atmos in one language and stereo in another. [How to check Dolby Vision and Atmos](docs/DOLBY.md)
 
+On webOS 5.6.x, Noir can [convert Dolby Digital Plus 5.1 to Dolby Digital 5.1](docs/compatibility.md#if-the-sound-cuts-out) automatically with the default sound settings.
+
 If only Noir goes silent, try **Audio → Restart playback here**. It keeps your place and track choices. If an SDR MKV stutters, turn off [Starfish playback](docs/compatibility.md#starfish-playback) under **Settings → Playback** and reopen the file to try the usual LG player.
 
 Noir remembers audio and subtitle choices for each series, including when you turn subtitles off. You can clear those choices under **Settings → Preferences**. [More playback settings](docs/using-noir.md#picture-and-sound)

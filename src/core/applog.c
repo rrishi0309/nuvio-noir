@@ -90,6 +90,7 @@ static void remember_playback(const char *line) {
   }
   static const char *const prefixes[] = {
     "[playback] ",   "[sound] ",     "[starfish] ",  "[player] first picture ", "[dts] input ",
+    "[dts] track=",  "[dts] converter failed", "[dts] falling back", "[dts] local stream failed",
     "[dts] range ",  "[dv] input ",  "[dv] output ", "[dv] display ",           "[btr] audio ",
     "[dv] summary ", "[life] away:", "[life] back:", "[video] error ",          "[player] the TV's player "
   };
