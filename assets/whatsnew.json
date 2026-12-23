@@ -1,33 +1,53 @@
 {
-  "version": "0.8.1",
+  "version": "0.8.2",
   "items": [
     {
-      "icon": "p_src",
-      "title": "Better matches for your TV",
-      "text": "Best for this TV now checks more of LG’s display settings before recommending 4K, HDR or Dolby Vision."
+      "icon": "p_aud",
+      "title": "Audio on webOS 5.6",
+      "text": "If your sound cuts out, try the same stream again. With Sound system on Auto, Noir can switch compatible Dolby Digital Plus tracks to Dolby Digital 5.1."
     },
     {
-      "icon": "wn_av",
-      "title": "Picture fixes on older LG TVs",
-      "text": "Noir adjusts the picture to the display on webOS 3 and 4 and passes HDR10 colour information to the TV when available."
-    },
-    {
-      "icon": "nav_search",
-      "title": "Live TV on newer models",
-      "text": "Noir tells the LG player when a link points to an HLS playlist. This can help channels that get stuck loading on webOS 5 and later."
-    },
-    {
-      "icon": "wn_av",
-      "title": "Keep your audio track",
-      "text": "When the player reconnects, Noir remembers your audio choice even if the TV takes a moment to list the tracks."
+      "icon": "g_sync",
+      "title": "Nuvio sync waits until you pause",
+      "text": "Noir saves your place on the TV as you watch. Other devices may see your progress after you pause or stop playback."
     },
     {
       "icon": "info",
-      "title": "Check your sound output",
-      "text": "With Sound system set to Auto, Noir shows more of the speaker and headphone combinations reported by webOS. Find your model in Settings → About → This TV."
+      "title": "Reporting a sound problem",
+      "text": "If the sound cuts out again, note the time on the progress bar. The playback log now includes changes in the audio format your TV reports."
     }
   ],
   "releases": [
+    {
+      "version": "0.8.1",
+      "items": [
+        {
+          "icon": "p_src",
+          "title": "Better matches for your TV",
+          "text": "Best for this TV now checks more of LG’s display settings before recommending 4K, HDR or Dolby Vision."
+        },
+        {
+          "icon": "wn_av",
+          "title": "Picture fixes on older LG TVs",
+          "text": "Noir adjusts the picture to the display on webOS 3 and 4 and passes HDR10 colour information to the TV when available."
+        },
+        {
+          "icon": "nav_search",
+          "title": "Live TV on newer models",
+          "text": "Noir tells the LG player when a link points to an HLS playlist. This can help channels that get stuck loading on webOS 5 and later."
+        },
+        {
+          "icon": "wn_av",
+          "title": "Keep your audio track",
+          "text": "When the player reconnects, Noir remembers your audio choice even if the TV takes a moment to list the tracks."
+        },
+        {
+          "icon": "info",
+          "title": "Check your sound output",
+          "text": "With Sound system set to Auto, Noir shows more of the speaker and headphone combinations reported by webOS. Find your model in Settings → About → This TV."
+        }
+      ]
+    },
     {
       "version": "0.8.0",
       "items": [

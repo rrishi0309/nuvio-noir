@@ -6,7 +6,7 @@ Nuvio Noir brings your Nuvio or Stremio library to LG webOS TVs. Pick up an epis
 
 You’ll need your own addons and sources. Noir doesn’t include any movies, shows or channels.
 
-[Download the latest release](https://github.com/rrishi0309/nuvio-noir/releases/latest) · [Check your TV](docs/compatibility.md) · [What’s new in 0.8.1](docs/releases/0.8.1.md) · [Ask a question](https://github.com/rrishi0309/nuvio-noir/discussions)
+[Download the latest release](https://github.com/rrishi0309/nuvio-noir/releases/latest) · [Check your TV](docs/compatibility.md) · [What’s new in 0.8.2](docs/releases/0.8.2.md) · [Ask a question](https://github.com/rrishi0309/nuvio-noir/discussions)
 
 | Discover | Movie details |
 | :---: | :---: |

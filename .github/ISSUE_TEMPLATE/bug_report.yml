@@ -11,7 +11,7 @@ body:
     attributes:
       label: Nuvio Noir version
       description: Find this in Settings → About, or give the commit for a development build.
-      placeholder: "0.8.1"
+      placeholder: "0.8.2"
     validations:
       required: true
   - type: input

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.2](docs/releases/0.8.2.md)
+
+- On webOS 5.6.x, Noir can automatically convert Dolby Digital Plus 5.1 to Dolby Digital 5.1 on compatible SDR streams to help with [audio dropouts](https://github.com/rrishi0309/nuvio-noir/issues/14). Detected Atmos tracks stay unchanged.
+- Automatic Nuvio library syncs on webOS wait until you pause or stop playback. Noir still saves your place locally.
+- Playback logs now record audio format changes reported by the TV and gaps between player updates.
+
 ## [0.8.1](docs/releases/0.8.1.md)
 
 - **Best for this TV** handles more LG responses for 4K, HDR and Dolby Vision. Noir checks incomplete results again on the next launch.
