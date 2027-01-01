@@ -18,6 +18,7 @@
 #include "core/net.h"
 #include "core/tmdb.h"
 #include "core/recs_core.h"
+#include "core/similar_core.h"
 #include "core/recs.h"
 #include "core/upnext.h"
 #include "core/store.h"
@@ -150,6 +151,8 @@ static void person_load(void) {
 #define SIM_MAX 30
 #define SIM_CAND 48
 #define SIM_FLY 4
+#define FB_PAGE 50 /* titles in a Cinemeta page */
+#define FB_REQS 12 /* three genres, four pages each */
 static struct {
   unsigned gen;
   int on, done, waits;
@@ -171,9 +174,14 @@ static char (*disTT)[16]; /* the same as IMDb ids, as far as Home's id file know
 static int nDisTT;
 static struct {
   unsigned gen;
-  int on, base, ng, answered; /* answered: a bit per genre list that has come */
+  int on, base, ng, left, shown; /* left: pages not in yet */
   char ge[3][128];
-  ItemList l[3];
+  SimFeat seed;
+  unsigned req[FB_REQS];
+  Item *best; /* the titles most like this one so far, best first */
+  int n, rank[SIM_MAX];
+  float score[SIM_MAX];
+  double until; /* a slow page no longer holds up what came */
 } FB;
 typedef struct {
   int key;
@@ -216,9 +224,15 @@ static void tm_free(void) {
   free(TM.cand);
   memset(&TM, 0, sizeof TM);
 }
+static void fb_cancel(void) {
+  for (int i = 0; i < FB_REQS; i++)
+    if (FB.req[i])
+      net_cancel(FB.req[i]);
+  memset(FB.req, 0, sizeof FB.req);
+}
 static void fb_free(void) {
-  for (int i = 0; i < 3; i++)
-    itemlist_clear(&FB.l[i]);
+  fb_cancel();
+  free(FB.best);
   memset(&FB, 0, sizeof FB);
 }
 static int tt_ok(const char *s) {
@@ -292,8 +306,8 @@ static void sim_ready(void) {
     G.items.n = 0;
   }
 }
-/* -- the Cinemeta lists: each genre's latest answer replaces its own part (a cached one, then the fresh one) -- */
-static void fb_merge(void) {
+/* -- the Cinemeta lists: the popular titles of this one's genres, the most alike first (core/similar_core.h) -- */
+static void fb_show(void) {
   sim_ready();
   if (!G.items.items)
     return;
@@ -301,24 +315,8 @@ static void fb_merge(void) {
   if (G.idx < G.items.n)
     snprintf(was, sizeof was, "%s", G.items.items[G.idx].id); /* the title under the focus stays under it */
   G.items.n = FB.base;
-  int nl = FB.ng ? FB.ng : 1;
-  for (int want = nl; want >= 1 && G.items.n < SIM_MAX; want--) /* in all the lists first, then in fewer */
-    for (int s = 0; s < nl && G.items.n < SIM_MAX; s++)
-      for (int i = 0; i < FB.l[s].n && G.items.n < SIM_MAX; i++) {
-        const Item *it = &FB.l[s].items[i];
-        int in = 0, first = 1;
-        for (int t = 0; t < nl; t++)
-          for (int j = 0; j < FB.l[t].n; j++)
-            if (!strcmp(FB.l[t].items[j].id, it->id)) {
-              in++;
-              if (t < s)
-                first = 0; /* counted with an earlier list */
-              break;
-            }
-        if (in != want || !first || sim_skip(it->id, G.items.n, 0))
-          continue;
-        G.items.items[G.items.n++] = *it;
-      }
+  for (int i = 0; i < FB.n && G.items.n < SIM_MAX; i++)
+    G.items.items[G.items.n++] = FB.best[i];
   for (int i = 0; was[0] && i < G.items.n; i++)
     if (!strcmp(G.items.items[i].id, was)) {
       G.idx = i;
@@ -326,22 +324,48 @@ static void fb_merge(void) {
     }
   if (G.idx >= G.items.n)
     G.idx = G.items.n ? G.items.n - 1 : 0;
-  if (G.items.n || FB.answered == (1 << nl) - 1)
-    sim_shown(); /* ("Nothing found" only once every list has answered) */
+  FB.shown = 1;
+  sim_shown();
 }
-static void on_fb(ItemList *l, int cached, void *ud) {
-  uintptr_t u = (uintptr_t)ud;
-  int s = (int)(u & 3);
-  if ((unsigned)(u >> 2) != (FB.gen & 0x3fffffffu) || !FB.on || SCR != SCR_SIM) {
-    itemlist_free(l);
+static void fb_add(const cJSON *m, int rank) {
+  const char *id = js_str(m, "id", "");
+  if (!FB.best || strlen(id) >= sizeof FB.best->id || sim_skip(id, FB.base, 0))
     return;
-  }
-  itemlist_clear(&FB.l[s]);
-  FB.l[s] = *l;
-  free(l);
-  (void)cached;
-  FB.answered |= 1 << s; /* (a kept answer may be all that comes: it counts; a fresh one after it replaces it) */
-  fb_merge();
+  for (int i = 0; i < FB.n; i++)
+    if (!strcmp(FB.best[i].id, id))
+      return; /* in an earlier page */
+  SimFeat f;
+  simc_read(&f, m, NULL);
+  float score = simc_score(&FB.seed, &f);
+  int at = simc_place(FB.score, FB.rank, FB.n, SIM_MAX, score, rank);
+  if (at < 0)
+    return;
+  if (FB.n < SIM_MAX)
+    FB.n++;
+  size_t after = (size_t)(FB.n - 1 - at);
+  memmove(FB.best + at + 1, FB.best + at, after * sizeof *FB.best);
+  memmove(FB.score + at + 1, FB.score + at, after * sizeof *FB.score);
+  memmove(FB.rank + at + 1, FB.rank + at, after * sizeof *FB.rank);
+  memset(&FB.best[at], 0, sizeof *FB.best);
+  sb_fill_item(&FB.best[at], m, G.p.it.type);
+  FB.score[at] = score;
+  FB.rank[at] = rank;
+}
+static void on_fb(int st, const unsigned char *b, size_t len, void *ud) {
+  uintptr_t u = (uintptr_t)ud;
+  int s = (int)(u & 15);
+  (void)len;
+  if ((unsigned)(u >> 4) != (FB.gen & 0x0fffffffu) || !FB.on || SCR != SCR_SIM)
+    return;
+  FB.req[s] = 0;
+  cJSON *j = st == 200 ? net_json(b) : NULL;
+  const cJSON *m;
+  int i = 0;
+  cJSON_ArrayForEach(m, js_arr(j, "metas"))
+    fb_add(m, s * 1000 + i++);
+  net_json_free(j);
+  if (--FB.left == 0 || (FB.shown && FB.n))
+    fb_show(); /* ("Nothing found" only once every page has answered) */
 }
 static void fb_start(void) {
   if (FB.on)
@@ -350,15 +374,24 @@ static void fb_start(void) {
   FB.gen = G.gen;
   sim_ready();
   FB.base = G.items.n;
-  int nl = FB.ng ? FB.ng : 1;
-  for (int s = 0; s < nl; s++) {
-    char u[512];
+  FB.best = calloc(SIM_MAX, sizeof *FB.best);
+  FB.until = app_now() + 4;
+  int nl = FB.ng ? FB.ng : 1, pages = strcmp(G.p.it.type, "series") ? 4 : 2; /* (a page of series is four times the size) */
+  FB.left = nl * pages;
+  for (int s = 0; s < nl * pages; s++) { /* every genre's first page, then the second ones */
+    char u[512], skip[24] = "", ge[160] = "";
+    if (s / nl)
+      snprintf(skip, sizeof skip, "skip=%d", s / nl * FB_PAGE);
     if (FB.ng)
-      snprintf(u, sizeof u, CINEMETA "/catalog/%s/top/genre=%s.json", G.p.it.type, FB.ge[s]);
-    else
-      snprintf(u, sizeof u, CINEMETA "/catalog/%s/top.json", G.p.it.type);
-    sb_catalog_url(u, G.p.it.type, 31, on_fb, (void *)(((uintptr_t)(G.gen & 0x3fffffffu) << 2) | (uintptr_t)s));
+      snprintf(ge, sizeof ge, "genre=%s", FB.ge[s % nl]);
+    snprintf(u, sizeof u, CINEMETA "/catalog/%s/top%s%s%s%s.json", G.p.it.type, ge[0] || skip[0] ? "/" : "", ge,
+             ge[0] && skip[0] ? "&" : "", skip);
+    void *ud = (void *)(((uintptr_t)(G.gen & 0x0fffffffu) << 4) | (uintptr_t)s);
+    if (!(FB.req[s] = net_get_cached_json(u, NULL, u, 15000, on_fb, ud)))
+      FB.left--;
   }
+  if (!FB.left)
+    fb_show();
 }
 /* -- TMDB -- */
 /* kept for every profile alike: the whole ranked list, each profile's seen and dismissed ones left out on reading */
@@ -693,6 +726,9 @@ static void on_meta(cJSON *m, void *ud) {
   const cJSON *gs = js_arr(m, "_genresEn"), *g;
   if (!gs || !cJSON_GetArraySize(gs))
     gs = js_arr(m, "genres");
+  if (FB.on)
+    return; /* (a second answer: the lists are on their way) */
+  simc_read(&FB.seed, m, "_genresEn");
   FB.ng = 0;
   cJSON_ArrayForEach(g, gs) {
     if (FB.ng >= 3)
@@ -814,6 +850,8 @@ static void tick(float dt) {
       TM.st[i] = 2;
     tm_publish();
   }
+  if (FB.on && FB.left && !FB.shown && FB.n && app_now() > FB.until)
+    fb_show();
   logos_ahead();
   timer_tick(&G.ring.pop, dt);
   tween_tick(&G.gridY, dt);
@@ -919,5 +957,6 @@ static void draw(void) {
 /* gone from the screen: the asks still out are called off (their answers would be thrown away) */
 static void leave(void) {
   tm_cancel();
+  fb_cancel();
 }
 Screen simScreen = { enter, leave, key, tick, draw, focused, open_it, NULL, origin };
