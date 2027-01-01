@@ -742,6 +742,20 @@ static int edit_key(int k) {
 static int more_button(void) {
   return G.more || G.failed;
 }
+/* the next page comes by itself near the end, in Discover as in a catalogue. Not under a score floor or an order made
+   here: its titles would land above the focus, or none at all, page after page */
+static int auto_pages(void) {
+  return G.more && !G.failed && !G.active.floor && G.active.order == CAT_ORDER_ORIGINAL;
+}
+static int wants_page(void) {
+  return auto_pages() && !G.paging && G.header < 0 && !app_overlay && !player_open() &&
+         ((G.nview && G.nview - G.idx <= COLS * 3) || (catgrid_is_channels() && G.restore.id[0]));
+}
+/* down from the last row: to the button only when a page has to be asked for; one on its way keeps the focus here */
+static void past_end(void) {
+  if (more_button() && !auto_pages())
+    G.header = HEADER_MORE;
+}
 
 static void open_filters(void) {
   G.draft = G.active;
@@ -814,7 +828,7 @@ static int key(int k) {
     if (k == K_UP && !G.idx)
       G.header = HEADER_FILTERS;
     else if (k == K_DOWN && G.idx + 1 == G.nview && more_button())
-      G.header = HEADER_MORE;
+      past_end();
     else if (k == K_UP || k == K_DOWN || k == K_CH_UP || k == K_CH_DOWN) {
       G.idx += k == K_UP ? -1 : k == K_DOWN ? 1 : k == K_CH_UP ? -TV_ROWS : TV_ROWS;
       G.idx = G.idx < 0 ? 0 : G.idx >= G.nview ? G.nview - 1 : G.idx;
@@ -843,8 +857,8 @@ static int key(int k) {
       G.idx += COLS;
     else if (G.idx / COLS < (G.nview - 1) / COLS)
       G.idx = G.nview - 1;
-    else if (more_button())
-      G.header = HEADER_MORE;
+    else
+      past_end();
   } else if (k == K_UP) {
     if (G.idx >= COLS)
       G.idx -= COLS;
@@ -896,9 +910,7 @@ static void tick(float dt) {
   timer_tick(&G.fade, dt);
   timer_tick(&G.slide, dt);
   sglass_tick(&filterGlass, dt);
-  if (!G.p.discover && G.more && !G.paging && !G.failed && !G.active.floor &&
-      G.active.order == CAT_ORDER_ORIGINAL && G.header < 0 && !app_overlay && !player_open() &&
-      ((G.nview && G.nview - G.idx <= COLS * 3) || (catgrid_is_channels() && G.restore.id[0])))
+  if (wants_page())
     ask_page();
   if (catgrid_is_channels()) {
     if (!app_overlay && !player_open() && G.nview) {

@@ -29,6 +29,45 @@ static void page(const char *ids) {
   on_page(items, 0, (void *)(uintptr_t)G.gen);
 }
 
+static int playing;
+Screen *app_overlay;
+int player_open(void) { return playing; }
+/* near the end the next page is asked for without a press, in Discover as in an addon's catalogue */
+static void check_auto(int discover) {
+  memset(&G, 0, sizeof G);
+  G.p.discover = discover;
+  G.header = -1;
+  G.more = 1;
+  G.nview = 40;
+  assert(!wants_page()); /* far from the end */
+  G.idx = 22;
+  assert(wants_page());
+  G.paging = 1;
+  G.idx = 39;
+  assert(!wants_page()); /* one at a time */
+  past_end();
+  assert(G.header == -1); /* it is on its way: the focus stays on the poster */
+  G.paging = 0;
+  playing = 1;
+  assert(!wants_page());
+  playing = 0;
+  G.failed = 1;
+  assert(!wants_page()); /* no asking again and again after a failure: Retry is a press */
+  past_end();
+  assert(G.header == HEADER_MORE);
+  G.failed = 0;
+  G.header = -1;
+  G.more = 0;
+  assert(!wants_page());
+  past_end();
+  assert(G.header == -1); /* the end */
+  G.more = 1;
+  G.active.floor = 70;
+  assert(!wants_page());
+  past_end();
+  assert(G.header == HEADER_MORE); /* a local filter still pages by hand */
+  memset(&G, 0, sizeof G);
+}
 static void start(void) {
   free(G.items.items);
   memset(&G, 0, sizeof G);
@@ -43,6 +82,8 @@ static void start(void) {
 }
 
 int main(void) {
+  check_auto(0);
+  check_auto(1);
   G.gen = G.profile = G.scope = 1;
   G.header = -1;
   G.p.def.skip = G.more = G.loading = 1;
