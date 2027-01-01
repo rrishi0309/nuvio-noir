@@ -215,6 +215,8 @@ int gfx_init(int w, int h) {
   glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   gfx_resize(w, h);
   fprintf(stderr, "[gfx] %s | %s | %s\n", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  gfx_etc_caps(); /* asked here, on the thread with the context: a picture worker asking first got no answer from GL, and
+                     "off" was kept for the whole run */
   return 1;
 }
 static int vpX, vpY, vpW, vpH, winH; /* viewport in GL coordinates */

@@ -20,5 +20,6 @@
 #define SB_TEX_COMPRESS 1 /* pictures kept as ETC1/ETC2 textures where the GPU takes them (ui/etc.c) */
 #define SB_VTX_CLIENT_ARRAYS 1 /* the driver maps new memory for every buffer update */
 #define SB_SDL_QUEUE_BY_NAME 1 /* older TVs have an SDL without the audio queue */
+#define SB_BG_HD 1 /* a title page at rest takes its backdrop in Full HD (core/bghd.h) */
 #define SB_720_FULLSCREEN 1 /* 720p drawing goes to a fullscreen window, which the TV scales */
 #endif

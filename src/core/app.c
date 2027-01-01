@@ -1,6 +1,7 @@
 #include "core/partyapp.h"
 #include "core/app.h"
 #include "platform/plat.h"
+#include "core/bghd.h"
 #include "core/bgtrailer.h"
 #include "core/best.h"
 #include "core/keys.h"
@@ -1293,6 +1294,11 @@ void topnav_draw(void) {
 /* ---- the backdrop: two layers, the new one fades in over the old (never a dip to black) ---- */
 #define BGW 1280
 #define BGH 720
+#define BGW_HD 1920 /* a title page at rest: TMDB's Full HD copy of the same picture takes over */
+#define BGH_HD 1080
+#ifndef SB_BG_HD
+#define SB_BG_HD 0
+#endif
 typedef struct {
   char url[512];
   GLuint tex;
@@ -1300,6 +1306,7 @@ typedef struct {
   GfxTarget baked;
   char bakedUrl[512];
   int mode, bakedMode, bakedRtl, bakedOk;
+  int hd, bakedHd; /* the Full HD copy (url stays the 1280 one: the page and the player know it by that) */
   float bakedW, bakedH;
 } BgLayer; /* baked = the picture with its shading, made once per change */
 static BgLayer bgL[2];
@@ -1307,6 +1314,8 @@ static int bgTop; /* bgL[bgTop] is above */
 static Timer1 bgFade;
 static int bgFadingIn, bgFadingOut;
 static unsigned bgGen; /* bumps each time a new backdrop takes over */
+static unsigned bgHdGen; /* the backdrop (bgGen) whose Full HD copy is settled: shown, or there is none */
+static double bgShownAt;
 static char bgCur[512], bgWant[512], bgAlt[512];
 static double bgNotBefore;
 static int bgWaiting;
@@ -1370,7 +1379,7 @@ void bg_set(const char *u, int delayMs, const char *alt) {
   bgNotBefore = NOW + delayMs / 1000.0;
   bgWaiting = 1;
 }
-static void bg_show(const char *u, GLuint tex, float aspect) {
+static void bg_show(const char *u, GLuint tex, float aspect, int hd) {
   if (bgFade.on) { /* a fade still running ends now */
     if (bgFadingOut) {
       bgL[bgTop].url[0] = 0;
@@ -1388,17 +1397,48 @@ static void bg_show(const char *u, GLuint tex, float aspect) {
   bgL[nx].tex = tex;
   bgL[nx].aspect = aspect;
   bgL[nx].mode = bgMode;
+  bgL[nx].hd = hd;
   bgTop = nx;
   bgFadingIn = 1;
   bgFadingOut = 0;
   timer_start(&bgFade, 0.3f);
   bgGen++;
+  bgShownAt = NOW;
   snprintf(bgCur, sizeof bgCur, "%s", u);
 }
 static int bgBakeBroken; /* the driver cannot draw offscreen: draw it all every frame */
 static int bg_baked_current(const BgLayer *l) {
   return !bgBakeBroken && l->bakedOk && !strcmp(l->bakedUrl, l->url) && l->bakedMode == l->mode &&
+         l->bakedHd == l->hd &&
          l->bakedRtl == app_rtl() && l->bakedW == SB_W && l->bakedH == SB_H;
+}
+/* the Full HD copy: asked for only once the page rests (never in the way of what the page itself loads), then
+   crossfaded in like a new picture. Only its bake is kept: the picture itself may go as soon as it is baked */
+static void bg_hd_tick(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("SB_BGHD");
+    on = e ? atoi(e) != 0 : SB_BG_HD;
+  }
+  const BgLayer *l = &bgL[bgTop];
+  if (!on || bgBakeBroken || bgHdGen == bgGen || bgWaiting || bgFade.on || bgMode != 1 || l->mode != 1 || !l->url[0])
+    return;
+  if (NOW - bgShownAt < 0.5 || NOW - lastIn < 0.5)
+    return;
+  char u[512];
+  if (!bg_hd_url(l->url, u, sizeof u)) {
+    bgHdGen = bgGen;
+    return;
+  }
+  float aspect = l->aspect;
+  double since = bgShownAt;
+  GLuint tex = img_get(u, BGW_HD, BGH_HD, &aspect);
+  if (tex) {
+    bg_show(l->url, tex, aspect, 1);
+    fprintf(stderr, "[bg] full hd after %.0f ms\n", (NOW - since) * 1000);
+  }
+  if (tex || img_failed(u))
+    bgHdGen = bgGen; /* (bg_show counted it as a new backdrop) */
 }
 void bg_tick(float dt) {
   if (timer_tick(&bgFade, dt) >= 1 && !bgFade.on && (bgFadingIn || bgFadingOut)) {
@@ -1408,6 +1448,10 @@ void bg_tick(float dt) {
     } else {
       bgL[!bgTop].url[0] = 0;
       bgL[!bgTop].tex = 0;
+      if ((bgL[bgTop].hd || bgL[!bgTop].bakedHd) && bgL[!bgTop].baked.fbo) { /* a Full HD bake is 8 MB: the other layer's goes back */
+        gfx_target_free(&bgL[!bgTop].baked);
+        bgL[!bgTop].bakedOk = 0;
+      }
     } /* the old one is dropped once the fade really ended */
     bgFadingIn = bgFadingOut = 0;
   }
@@ -1419,7 +1463,7 @@ void bg_tick(float dt) {
     if (tex) {
       if (NOW >= bgNotBefore && !(bgFade.on && bgFadingIn)) {
         bgWaiting = 0;
-        bg_show(bgWant, tex, aspect);
+        bg_show(bgWant, tex, aspect, 0);
       }
     } else if (img_failed(bgWant)) {
       char fallback[512];
@@ -1439,9 +1483,16 @@ void bg_tick(float dt) {
      a change of shading bakes from it again */
   for (int i = 0; i < 2; i++)
     if (bgL[i].url[0]) {
-      GLuint t = img_get(bgL[i].url, BGW, BGH, &bgL[i].aspect);
+      float aspect = bgL[i].aspect;
+      GLuint t = img_get(bgL[i].url, BGW, BGH, &aspect);
+      char u[512];
+      if (bgL[i].hd) /* (baked: the big one is not kept as well) */
+        t = bg_baked_current(&bgL[i]) || !bg_hd_url(bgL[i].url, u, sizeof u) ? 0 : img_get(u, BGW_HD, BGH_HD, &aspect);
+      if (t || !bgL[i].hd)
+        bgL[i].aspect = aspect;
       bgL[i].tex = t;
     }
+  bg_hd_tick();
   if (!bgL[0].url[0] && !bgL[1].url[0])
     for (int i = 0; i < 2; i++)
       if (bgL[i].baked.fbo) {
@@ -1556,7 +1607,7 @@ static int bg_bake(BgLayer *l) {
   if (!l->tex)
     return l->bakedOk && !strcmp(l->bakedUrl, l->url); /* the picture is reloading: the last bake of it stays */
   int bw, bh;
-  gfx_screen_target_size(BGW, BGH, &bw, &bh);
+  gfx_screen_target_size(l->hd ? BGW_HD : BGW, l->hd ? BGH_HD : BGH, &bw, &bh);
   if (l->baked.fbo && (l->baked.w != bw || l->baked.h != bh)) {
     gfx_target_free(&l->baked);
     l->bakedOk = 0; /* (the last bake went with it) */
@@ -1573,6 +1624,7 @@ static int bg_bake(BgLayer *l) {
     return 0; /* (begun inside too many other pictures: drawn straight now, made next time) */
   snprintf(l->bakedUrl, sizeof l->bakedUrl, "%s", l->url);
   l->bakedMode = l->mode;
+  l->bakedHd = l->hd;
   l->bakedRtl = app_rtl();
   l->bakedW = SB_W;
   l->bakedH = SB_H;

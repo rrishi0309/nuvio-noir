@@ -6,6 +6,7 @@
 #include <SDL2/SDL.h>
 #include "ui/gfx.h"
 #include "ui/etc.h"
+#include "ui/etckind.h"
 #include "core/net.h"
 #include "core/store.h"
 #include <stdio.h>
@@ -480,7 +481,7 @@ static double mono_s(void) {
 /* ---- compressed pictures: where the GPU takes ETC1 / ETC2 a picture is kept as blocks (a poster is 0.5 byte a pixel, 1
    with alpha, against 4 as RGBA: the same budget holds 4-8 times more of them). The first show never waits for an encode
    (on the TV it is ~1 us a pixel): the picture loads as RGBA as before, and ONE encoder thread, at the lowest priority
-   and only while the loader has no on-screen work, turns its small copy into blocks, writes them to disk ("etc:" key:
+   and only while the loader has no on-screen work, turns its small copy into blocks, writes them to disk ("et2:" key:
    the next visit loads them with no decode at all) and hands them to the main thread, which swaps the texture ---- */
 #define ETC_MAGIC "SBETC2"
 #define ETC_HDR 28 /* magic(6) fmt(1) 0(1) pw(4) ph(4) aspect(4) focal(4) corner(4), then the blocks */
@@ -508,7 +509,7 @@ static void etc_write(const Img *im, int fmt, int w, int h, const unsigned char 
   memcpy(b + 24, &corner, 4);
   memcpy(b + ETC_HDR, blocks, sz);
   char key[2400];
-  snprintf(key, sizeof key, "etc:%dx%d:%s", im->w, im->h, im->url);
+  snprintf(key, sizeof key, "et2:%dx%d:%s", im->w, im->h, im->url);
   cache_write(key, b, ETC_HDR + sz);
   free(b);
 }
@@ -517,7 +518,7 @@ static int etc_load(Img *im) {
   if (!caps || (im->wantPal && !im->palReady))
     return 0; /* (the colours are made from RGBA: the old way) */
   char key[2400];
-  snprintf(key, sizeof key, "etc:%dx%d:%s", im->w, im->h, im->url);
+  snprintf(key, sizeof key, "et2:%dx%d:%s", im->w, im->h, im->url);
   size_t len = 0;
   unsigned char *d = cache_read(key, 14 * 86400, &len);
   if (!d)
@@ -610,10 +611,11 @@ static void enc_run(Img *im) {
     free(px);
     return;
   }
-  /* a picture with no alpha of its own is RGB (half the bytes) and its corners are the shader's; one with alpha (a logo)
-     keeps them in its alpha, baked */
-  int fmt = etc_alpha(px, w, h) ? 2 : 1;
-  float corner = fmt == 1 && im->fit >= 0 ? im->radius : 0;
+  /* corners are baked into the alpha (etckind.h); only a GPU without ETC2 leaves them to the shader */
+  float corner = im->fit >= 0 ? im->radius : 0;
+  int fmt = etc_kind(etc_alpha(px, w, h), corner, caps);
+  if (fmt == 2)
+    corner = 0;
   if (fmt == 2 && !(caps & 1)) {
     free(px);
     return;
@@ -1219,7 +1221,7 @@ int img_back_shaped(const char *url, int w, int h, float radius, int fit) {
   char sk[2400];
   int ok = 0; /* (cache_known: the index in memory, never the disk: this runs while drawing, and a stat of a missing file waited seconds on the TV) */
   if (gfx_etc_caps()) { /* (the compressed copy first: it is what is written when ETC is in use) */
-    snprintf(sk, sizeof sk, "etc:%dx%d:%s", sw, sh, k);
+    snprintf(sk, sizeof sk, "et2:%dx%d:%s", sw, sh, k);
     ok = cache_known(sk, 14 * 86400);
   }
   if (!ok) {

@@ -6,6 +6,7 @@
 #include "ui/atlas.h"
 #include "ui/etc.h"
 #include <SDL2/SDL.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -145,7 +146,12 @@ void glGetProgramiv(GLuint p, GLenum n, GLint *v) { (void)p, (void)n, *v = 1; }
 void glGetProgramInfoLog(GLuint p, GLsizei n, GLsizei *l, GLchar *s) { (void)p, (void)n, (void)l, (void)s; }
 void glGetShaderiv(GLuint s, GLenum n, GLint *v) { (void)s, (void)n, *v = 1; }
 void glGetShaderInfoLog(GLuint p, GLsizei n, GLsizei *l, GLchar *s) { (void)p, (void)n, (void)l, (void)s; }
-const GLubyte *glGetString(GLenum n) { return (void)n, (const GLubyte *)"test"; }
+static pthread_t glThread; /* as on a device: GL answers only on the thread that has the context */
+const GLubyte *glGetString(GLenum n) {
+  if (!pthread_equal(pthread_self(), glThread))
+    return NULL;
+  return (const GLubyte *)(n == GL_VERSION ? "OpenGL ES 3.2 test" : "test");
+}
 GLint glGetUniformLocation(GLuint p, const GLchar *n) {
   (void)p;
   return !strcmp(n, "uScale") ? LOC_SCALE : !strcmp(n, "uView") ? LOC_VIEW : !strcmp(n, "uTex") ? LOC_TEX : -1;
@@ -342,9 +348,21 @@ static void batching(void) {
   gfx_end();
 }
 
+static void *worker_caps(void *out) {
+  *(int *)out = gfx_etc_caps();
+  return NULL;
+}
 int main(void) {
+  glThread = pthread_self();
   client = getenv("SB_CLIENTVTX") != NULL;
   CHECK(gfx_init(1920, 1080));
+  { /* a picture worker (no context) is the first to ask whether pictures can stay compressed */
+    int caps = -1;
+    pthread_t t;
+    CHECK(!pthread_create(&t, NULL, worker_caps, &caps));
+    pthread_join(t, NULL);
+    CHECK(caps == 3);
+  }
   CHECK(allocCount == (client ? 0 : 3));
 
   /* 1. nested, on the window, then on a hidden window's picture letterboxed in a wider surface */
