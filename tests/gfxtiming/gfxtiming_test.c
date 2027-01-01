@@ -100,7 +100,12 @@ int main(void) {
   setenv("SB_GPU_TIMER", "0", 1);
   unavailable();
   assert(!extensionReads);
-  unsetenv("SB_GPU_TIMER");
+  unsetenv("SB_GPU_TIMER"); /* off unless asked for: the queries froze the picture on a Mali-G52 TV */
+  extensions = "GL_EXT_disjoint_timer_query";
+  unavailable();
+  assert(!extensionReads);
+  extensions = NULL;
+  setenv("SB_GPU_TIMER", "1", 1);
   unavailable(); /* null extension list */
   extensions = "GL_EXT_disjoint_timer_query2 XGL_EXT_disjoint_timer_query";
   unavailable();

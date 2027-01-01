@@ -43,11 +43,9 @@ static int has_timer(const char *list) {
 
 void gfx_timing_init(void) {
   const char *enable = getenv("SB_GPU_TIMER");
-#if SB_WEBOS
-  if (enable && !strcmp(enable, "0"))
-#else
+  /* Development only. On a webOS TV with a Mali-G52 these queries led to a GPU page fault (a write to
+     address 0), and the picture stayed frozen until the app restarted. */
   if (!enable || strcmp(enable, "1"))
-#endif
     return;
   if (!has_timer((const char *)glGetString(GL_EXTENSIONS)))
     return;
