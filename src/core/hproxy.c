@@ -53,9 +53,12 @@ static double mono_s(void) {
   clock_gettime(CLOCK_MONOTONIC, &t);
   return t.tv_sec + t.tv_nsec / 1e9;
 }
-static int send_all(int fd, const void *p, size_t n) {
+/* secs: how long one write may wait for the reader; below 0, until the reader takes it or the socket ends. The continuous
+   stream (all.ts) needs that: a player with a full buffer, or a paused one, reads nothing for minutes. A seek, a stop and
+   a player that goes away all end the socket, so the wait ends too. */
+static int send_wait(int fd, const void *p, size_t n, double secs) {
   const char *c = p;
-  double until = mono_s() + 5;
+  double start = mono_s(), until = start + secs;
   while (n) {
     ssize_t k = send(fd, c, n, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (k > 0) {
@@ -63,20 +66,35 @@ static int send_all(int fd, const void *p, size_t n) {
       n -= (size_t)k;
       continue;
     }
-    int left = (int)((until - mono_s()) * 1000);
+    int e = errno, left = secs < 0 ? 1000 : (int)((until - mono_s()) * 1000);
     if (left <= 0 || !k)
       return 0;
-    if (errno == EINTR)
+    if (e == EINTR)
       continue;
-    if (errno != EAGAIN && errno != EWOULDBLOCK)
+    if (e != EAGAIN && e != EWOULDBLOCK) {
+      if (secs < 0)
+        fprintf(stderr, "[dts] stream write ended: %s\n", strerror(e));
       return 0;
+    }
     struct pollfd wait = { .fd = fd, .events = POLLOUT };
     int ready = poll(&wait, 1, left);
-    if ((ready <= 0 && !(ready < 0 && errno == EINTR)) ||
-        (wait.revents & (POLLERR | POLLHUP | POLLNVAL)))
+    if (ready < 0 && errno == EINTR)
+      continue;
+    if (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      if (secs < 0)
+        fprintf(stderr, "[dts] stream write ended: socket closed (0x%x) after %.1f s\n", (unsigned)wait.revents,
+                mono_s() - start);
+      return 0;
+    }
+    if (ready <= 0 && secs >= 0)
       return 0;
   }
+  if (secs < 0 && mono_s() - start >= 5)
+    fprintf(stderr, "[dts] player read nothing for up to %.1f s, stream kept\n", mono_s() - start);
   return 1;
+}
+static int send_all(int fd, const void *p, size_t n) {
+  return send_wait(fd, p, n, 5);
 }
 /* one answer's head, kept until its end so it is sent once, for the last hop (redirects are followed here) */
 typedef struct {
@@ -1075,19 +1093,20 @@ void hls_conv_stop(void) {
     conv_unref(c);
   }
 }
-static int chunk_out(int fd, const unsigned char *p, int n) {
+static int chunk_out(int fd, const unsigned char *p, int n, double secs) {
   char h[16];
   int hl = snprintf(h, sizeof h, "%x\r\n", n);
-  return !n || (send_all(fd, h, (size_t)hl) && send_all(fd, p, (size_t)n) && send_all(fd, "\r\n", 2));
+  return !n || (send_wait(fd, h, (size_t)hl, secs) && send_wait(fd, p, (size_t)n, secs) && send_wait(fd, "\r\n", 2, secs));
 }
-static int payload_out(int fd, int chunked, const unsigned char *p, int n) {
-  return chunked ? chunk_out(fd, p, n) : send_all(fd, p, (size_t)n);
+static int payload_out(int fd, int chunked, const unsigned char *p, int n, double secs) {
+  return chunked ? chunk_out(fd, p, n, secs) : send_wait(fd, p, (size_t)n, secs);
 }
 /* Base-layer fallback only. The converter labels the stream in each PMT (a "DOVI" registration and the 0xB0
    configuration in the HEVC entry); those two tags become private ones the TV ignores, lengths kept, the CRC again. The
    packets go out whole (a 188-byte tail is held) */
 typedef struct {
   int fd, strip, chunked, failed;
+  double secs; /* send_wait's */
   unsigned char carry[188];
   int cl;
 } Wr;
@@ -1139,7 +1158,7 @@ static int fd_write(void *ud, const unsigned char *p, int n) { /* one HTTP chunk
   if (w->failed)
     return -1;
   if (!w->strip) {
-    w->failed = !payload_out(w->fd, w->chunked, p, n);
+    w->failed = !payload_out(w->fd, w->chunked, p, n, w->secs);
     return w->failed ? -1 : n;
   }
   unsigned char *b = malloc((size_t)n + 188);
@@ -1152,7 +1171,7 @@ static int fd_write(void *ud, const unsigned char *p, int n) { /* one HTTP chunk
   int all = w->cl + n, whole = all - all % 188;
   for (int o = 0; o < whole; o += 188)
     pmt_undv(b + o);
-  w->failed = !payload_out(w->fd, w->chunked, b, whole);
+  w->failed = !payload_out(w->fd, w->chunked, b, whole, w->secs);
   w->cl = all - whole;
   memcpy(w->carry, b + whole, (size_t)w->cl);
   free(b);
@@ -1356,7 +1375,7 @@ static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
   AudioFrag *cache = &c->audio[slot];
   if (audio && c->audioSeg[slot] == seg + 1) {
     pthread_mutex_unlock(&mu);
-    int sent = payload_out(fd, chunked, cache->b, (int)cache->n) && (!chunked || send_all(fd, "0\r\n\r\n", 5));
+    int sent = payload_out(fd, chunked, cache->b, (int)cache->n, 5) && (!chunked || send_all(fd, "0\r\n\r\n", 5));
     pthread_mutex_unlock(&c->runMu);
     return sent && out->keep;
   }
@@ -1373,7 +1392,7 @@ static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
   {
     sbd_stats st = { 0 };
     char err[160] = "";
-    Wr w = { .fd = fd, .strip = strip_dv(c), .chunked = chunked };
+    Wr w = { .fd = fd, .strip = strip_dv(c), .chunked = chunked, .secs = seg < 0 ? -1 : 5 };
     int r;
     c->rd.interrupted = 0;
     if (!split)
@@ -1393,8 +1412,8 @@ static int conv_serve(Conv *c, ConvOutput *out, const Request *q) {
     pthread_mutex_lock(&mu);
     int stopped = c->stop;
     pthread_mutex_unlock(&mu);
-    if (r == 0 && (stopped || w.failed || !payload_out(fd, chunked, w.carry, w.cl) ||
-                   (chunked && !send_all(fd, "0\r\n\r\n", 5))))
+    if (r == 0 && (stopped || w.failed || !payload_out(fd, chunked, w.carry, w.cl, w.secs) ||
+                   (chunked && !send_wait(fd, "0\r\n\r\n", 5, w.secs))))
       r = -2; /* (a run cut short ends without the final chunk: the player sees it incomplete) */
     /* Clear the active writer as soon as framing is done. A later seek must leave an idle socket alone. */
     pthread_mutex_lock(&mu);
