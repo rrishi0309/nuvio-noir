@@ -30,6 +30,9 @@ static struct {
   double at;
   int on;
   Tween a;
+  Tween s; /* the title's step back (btr_title_small) */
+  double since; /* when the card opened onto the video */
+  int small, back; /* stepped back; returned for the end (once a preview) */
 } CD;
 void btr_card_rect(float x, float y, float w, float h) {
   CD.x = x;
@@ -40,6 +43,29 @@ void btr_card_rect(float x, float y, float w, float h) {
 }
 float btr_card_alpha(void) {
   return CD.a.v;
+}
+float btr_title_small(void) {
+  return CD.s.v;
+}
+/* the title reads whole first, steps back while the video runs, and is whole again just before it ends */
+#define TITLE_READ 1.5 /* seconds whole at the start */
+#define TITLE_BACK 2.5 /* it starts back this long before the end */
+#define TITLE_MIN 6.0 /* less than this left: it stays as it is */
+static void title_tick(double now, double left, float dt) {
+  if (CD.on && !CD.small && !CD.back && now - CD.since > TITLE_READ) {
+    if (left > TITLE_MIN) {
+      CD.small = 1;
+      tween_to(&CD.s, 1, 0.6f, EASE_STD);
+      fprintf(stderr, "[btr] title: small %.1f s in\n", now - CD.since);
+    } else
+      CD.back = 1;
+  } else if (CD.on && CD.small && left < TITLE_BACK) {
+    CD.small = 0;
+    CD.back = 1;
+    tween_to(&CD.s, 0, 0.6f, EASE_STD);
+    fprintf(stderr, "[btr] title: whole again, %.1f s left\n", left);
+  }
+  tween_tick(&CD.s, dt);
 }
 static int card_place(void) {
   int vw = video_width(), vh = video_height();
@@ -120,10 +146,15 @@ static void h_load(const char *url, const char *mime, const char *titleId, void 
 static void h_hide(int now, void *ud) {
   (void)ud;
   CD.on = 0;
-  if (B.byKey || now)
+  CD.small = 0;
+  if (B.byKey || now) {
     tween_set(&CD.a, 0);
-  else
+    tween_set(&CD.s, 0);
+  } else {
     tween_to(&CD.a, 0, 0.4f, EASE_CSS_EASE);
+    if (CD.s.v > 0 && CD.s.to > 0)
+      tween_to(&CD.s, 0, 0.4f, EASE_CSS_EASE); /* (it stopped early) */
+  }
   if (B.own && !player_open()) {
     if (now) {
       if (!B.videoOnly)
@@ -290,6 +321,9 @@ played:
         if (bgt_state() == BGT_LOAD) {
           bgt_playing();
           CD.on = 1;
+          CD.since = now;
+          CD.small = CD.back = 0;
+          tween_set(&CD.s, 0);
           fprintf(stderr, "[btr] showing %dx%d\n", video_width(), video_height());
           B.endFade = 0;
           B.pauseAt = 0;
@@ -338,5 +372,9 @@ played:
         video_set_volume(0, 1300);
     }
   } /* its last moments: the sound fades out before it ends */
+  double left = bgt_left(), d = B.own && !player_open() ? video_duration() : 0;
+  if (d > 3 && d - video_time() < left)
+    left = d - video_time();
+  title_tick(app_now(), left, dt);
   tween_tick(&CD.a, dt);
 }

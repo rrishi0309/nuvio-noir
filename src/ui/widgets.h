@@ -50,6 +50,9 @@ typedef struct {
               poster if neither can be had. 0: art is the poster itself, drawn and fetched ahead as one */
 } CardPrep;
 void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride);
+/* over an open card's picture: watched, saved, the episode and time left, the progress bar */
+void card_open_info(const Item *it, float x, float y, float w, float h, float marks, float place);
+float card_open_chip_w(const Item *it);
 int card_draw_prep(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label,
                    int loadArt);
 /* the same at any size (the boards' rows: 300x450 and 500x281); returns 1 when the art is in, 0 while it waits, -1 when

@@ -19,6 +19,7 @@ const char *store_get(const char *key, const char *fallback) {
   return *pref(key) ? pref(key) : fallback;
 }
 
+unsigned anim_moves;
 static int playing, gate, unavailable, proxyStops, volRequest, loads;
 static char loaded[128];
 int player_open(void) {
@@ -88,6 +89,46 @@ static void browsing_audio(void) {
   assert(loads == 2 && gate == 1);
 }
 
+/* the title steps back once the preview runs, and is whole again before it ends */
+static void title_steps(void) {
+  memset(&CD, 0, sizeof CD);
+  double t = 100;
+  CD.on = 1;
+  CD.since = t;
+  for (; t < 101; t += 0.1)
+    title_tick(t, 30, 0.1f);
+  assert(btr_title_small() == 0); /* read first */
+  for (; t < 103; t += 0.1)
+    title_tick(t, 28, 0.1f);
+  assert(btr_title_small() == 1);
+  title_tick(t, 2.1, 0.1f);
+  title_tick(t + 0.1, 9, 0.1f); /* the clock jumps about: it does not turn round again */
+  for (t += 0.2; t < 105; t += 0.1)
+    title_tick(t, 1, 0.1f);
+  assert(btr_title_small() == 0);
+  CD.back = 0;
+  CD.small = 0;
+  CD.since = t;
+  for (double e = t + 3; t < e; t += 0.1)
+    title_tick(t, e - t, 0.1f);
+  assert(btr_title_small() == 0); /* too short a preview: it stays */
+  /* a key: whole at once */
+  CD.on = 1;
+  tween_set(&CD.s, 1);
+  B.byKey = 1;
+  h_hide(1, NULL);
+  B.byKey = 0;
+  assert(btr_title_small() == 0);
+  /* the timed stop is known ahead */
+  clip = 1;
+  st = S_SHOW;
+  showAt = now_s() - 20;
+  assert(bgt_left() > 9.5 && bgt_left() < 10.5);
+  st = S_OFF;
+  assert(bgt_left() > 1e6);
+  clip = 0;
+  puts("The title steps back and returns before the end");
+}
 int main(void) {
   assert(!strcmp(bgt_preference(), "imdb") && bgt_volume() == 0);
   ram = 900;
@@ -115,5 +156,6 @@ int main(void) {
     assert(bgt_volume() == 0);
   }
   browsing_audio();
+  title_steps();
   puts("Muted preview routing, opt-in volume and master switch passed");
 }

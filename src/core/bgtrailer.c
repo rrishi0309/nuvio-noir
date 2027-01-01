@@ -220,6 +220,10 @@ void bgt_playing(void) {
     fprintf(stderr, "[btr] clip sli %.2f s from settling (link picked %.2f, resolved %.2f)\n", showAt - settleAt,
             CP.pickAt > 0 ? CP.pickAt - settleAt : -1, CP.resolvedAt > 0 ? CP.resolvedAt - settleAt : -1);
 }
+double bgt_left(void) {
+  int most = clip ? CLIP_SECONDS : quick ? QUICK_SECONDS : 0;
+  return st == S_SHOW && showAt && most ? most - (now_s() - showAt) : 1e9;
+}
 void bgt_ended(void) {
   if (st == S_LOAD || st == S_SHOW) {
     fprintf(stderr, "[btr] stop: the video ended or failed\n");

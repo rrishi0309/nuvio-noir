@@ -8,5 +8,6 @@ void btr_key(int arrow); /* any key or pointer action (arrow: a move to another 
 void btr_release(void); /* the player is about to load: the decoder is let go now */
 void btr_card_rect(float x, float y, float w,
                    float h); /* the expanded card, in screen units, once a frame while it is fully open */
+float btr_title_small(void); /* the card's title while the video runs: 0 whole, 1 stepped back into its corner */
 float btr_card_alpha(void); /* how far the card has opened onto the video, 0..1 */
 #endif

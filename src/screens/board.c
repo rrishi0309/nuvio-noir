@@ -2551,22 +2551,29 @@ static void crop_logo(const Item *it, const CardPrep *cp, float x, float y, floa
               -0.2f, w - 40, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
 }
 /* the open card's own logo and badges (cinematic Home) */
-static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch, float ek, int rtl) {
-  gfx_rrect_v(ox, cy + ch * 0.45f, ow, ch * 0.55f, CARD_R, RGBA(0, 0, 0, 0), RGBA(0, 0, 0, (int)(190 * ek)));
+#define TITLE_SMALL 0.55f /* the title's size while its preview runs */
+/* (small: how far the title has stepped back for the preview, 0..1: it shrinks into its corner, its shade lighter) */
+static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch, float ek, float small, int rtl) {
+  gfx_rrect_v(ox, cy + ch * 0.45f, ow, ch * 0.55f, CARD_R, RGBA(0, 0, 0, 0),
+              RGBA(0, 0, 0, (int)((190 - 70 * small) * ek)));
   char lu[512];
   logo_src(it, lu, sizeof lu);
   float lw, lh;
   GLuint lt;
   char key[80];
   snprintf(key, sizeof key, "logo:%s", it->id);
-  if (logo_fit(lu, 360, 130, &lw, &lh, &lt))
+  float ts = 1 - (1 - TITLE_SMALL) * small;
+  gfx_scale_push(ts, ts, rtl ? ox + ow - 28 : ox + 28, cy + ch - 28);
+  float chip = card_open_chip_w(it), room = ow - 56 - (chip > 0 ? chip + 6 : 0); /* beside the place's chip */
+  if (logo_fit(lu, room < 360 ? room : 360, 130, &lw, &lh, &lt))
     sx_image(key, lt, rtl ? ox + ow - 28 - lw : ox + 28, cy + ch - 28 - lh, lw, lh, 0,
              WHITE_A((int)(255 * ek)), 0, 0, 1, 1);
   else if ((!lu[0] || img_failed(lu)) && it->name[0])
-    sx_text_wrapped(key, it->name, rtl ? ox + ow - 28 : ox + 28, cy + ch - 28 - 2 * 44, ow - 56, 2, 40,
+    sx_text_wrapped(key, it->name, rtl ? ox + ow - 28 : ox + 28, cy + ch - 28 - 2 * 44, room, 2, 40,
                     TEXT_DISPLAY, WHITE_A((int)(255 * ek)), -1.0f, rtl ? ALIGN_RIGHT : ALIGN_LEFT, 44);
+  gfx_scale_pop();
   int bd = recs_badges(it);
-  float bx = rtl ? ox + 22 : ox + ow - 22, byy = cy + ch - 22 - 42;
+  float bx = rtl ? ox + 22 : ox + ow - 22, byy = cy + ch - 22 - 42 - (chip > 0 ? 46 : 0);
   for (int k = 0; k < 2; k++) {
     int on = k == 0 ? (bd & RECS_LOVE) : (bd & RECS_NEW);
     if (!on)
@@ -2583,6 +2590,24 @@ static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch
     text_draw(t, px + 38, byy + (42 - text_line_height(21)) / 2, 21, 600, WHITE_A((int)(248 * ek)), 0, 0, ALIGN_LEFT);
     byy -= 50;
   }
+}
+/* what lies over the focused card's picture (sd: the slot's slide, 0 at rest). The video's window clears all that was
+   drawn before it, so the title comes after it, as on the billboard: the card keeps its name while its preview plays */
+static void card_open_over(Board *b, const Item *it, float ox, float cy, float ow, float ch, float ek, float sd,
+                           int rtl) {
+  float va = 0;
+  if (ek >= 0.999f) {
+    btr_card_rect(ox, cy + b->hostY.v + (spotk(b) ? b->spotY.v : 0), ow, ch);
+    va = btr_card_alpha();
+  }
+  if (va > 0.001f)
+    gfx_hole(ox, cy, ow, ch, CARD_R, va);
+  if (b->cine && ek > 0.001f)
+    cine_card_art(it, ox, cy, ow, ch, ek * (1 - sd), ek >= 0.999f ? btr_title_small() : 0, rtl);
+  if (ek > 0.001f)
+    card_open_info(it, ox, cy, ow, ch, 1 - sd, ek * (1 - sd));
+  if (va > 0.001f)
+    gfx_ring(ox, cy, ow, ch, CARD_R, 3, WHITE_A((int)(235 * va))); /* the card's own edge, over both */
 }
 /* a Top 10 numeral: sculpted obsidian fill with soft shadow and bright silver-blue bevel rim */
 static void rank_draw(int n, float x, float y, float h) {
@@ -4495,7 +4520,8 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
       gfx_rrect(ox, cy, ow, ch, CARD_R, RGB(0x12, 0x12, 0x14));
       card_wide(b, r, &r->items.items[i], cp, x, ox, ow, cy, cw, ch, eki, rtl, 0);
       if (b->cine)
-        cine_card_art(&r->items.items[i], ox, cy, ow, ch, eki, rtl);
+        cine_card_art(&r->items.items[i], ox, cy, ow, ch, eki, 0, rtl);
+      card_open_info(&r->items.items[i], ox, cy, ow, ch, 1, eki);
       continue;
     }
     card_hit(x, cy, cw, ch, ri, i);
@@ -4569,7 +4595,8 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
       int hp2;
       const CardPrep *cpv = row_prep(r, pv, 1, &hp2, NULL);
       card_wide(b, r, &r->items.items[pv], cpv, x, ox, ow, cy, cw, ch, 1, rtl, 0);
-      cine_card_art(&r->items.items[pv], ox, cy, ow, ch, sd, rtl);
+      cine_card_art(&r->items.items[pv], ox, cy, ow, ch, sd, 0, rtl);
+      card_open_info(&r->items.items[pv], ox, cy, ow, ch, sd, sd);
       gfx_opacity_push(1 - sd);
     } else
       sd = 0;
@@ -4584,16 +4611,7 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
     if (hp > 0)
       hold_trace_draw(ox, cy, ow, ch, CARD_R, ease_apply(EASE_IN_OUT, hp));
     lift_end(lk, ox, cy, ow, ch, CARD_R);
-    if (b->cine && ek > 0.001f)
-      cine_card_art(&r->items.items[r->col], ox, cy, ow, ch, ek * (1 - sd), rtl);
-    if (ek >= 0.999f) {
-      btr_card_rect(ox, cy + b->hostY.v + (spotk(b) ? b->spotY.v : 0), ow, ch);
-      float va = btr_card_alpha();
-      if (va > 0.001f) {
-        gfx_hole(ox, cy, ow, ch, CARD_R, va);
-        gfx_ring(ox, cy, ow, ch, CARD_R, 3, WHITE_A((int)(235 * va)));
-      }
-    } /* the video shows through, under the card's own edge */
+    card_open_over(b, &r->items.items[r->col], ox, cy, ow, ch, ek, sd, rtl);
     if (b->cine && r->extra > 0)
       cine_details(b, rtl ? ox + ow : ox, cy + ch + 24, rtl);
     if (ra < 1)

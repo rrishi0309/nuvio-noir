@@ -570,6 +570,45 @@ static void card_art(const char *src, float x, float y, float w, float h, float 
   if (ph_picture(tex, x, y, w, h, r, WHITE_A(255)))
     *shown = 1; /* corners are in the picture: the plain program */
 }
+/* the episode an item's place is in; 0: its video names none */
+static int item_episode(const Item *it, int *se, int *ep) {
+  const char *c = strrchr(it->videoId, ':');
+  *se = *ep = 0;
+  if (it->up && it->upEp > 0) {
+    *ep = it->upEp;
+    *se = it->upSe;
+    c = it->videoId;
+  } else if (c) {
+    *ep = atoi(c + 1);
+    const char *p = c - 1;
+    while (p > it->videoId && *p != ':')
+      p--;
+    if (*p == ':')
+      *se = atoi(p + 1);
+  }
+  return c != NULL;
+}
+/* how far along: "9 min left", "Up next"; an anime's episode goes before it */
+static void left_words(const Item *it, int anime, int ep, char *out, size_t cap) {
+  out[0] = 0;
+  char ea[24] = "";
+  if (anime)
+    snprintf(ea, sizeof ea, "E%d \xC2\xB7 ", ep);
+  if (it->left > 0) {
+    if (it->left < 1)
+      snprintf(out, cap, "%s%s", ea, T("Less than a minute left"));
+    else {
+      char r[32], l[48];
+      sb_fmt_runtime((int)(it->left + 0.5f) < 1 ? 1 : (int)(it->left + 0.5f), r, sizeof r);
+      snprintf(l, sizeof l, "%s", T1("{t} left", "t", r));
+      snprintf(out, cap, "%s%s", ea, l);
+    }
+  } else if (it->up) { /* Continue Watching's next episode of a finished one */
+    snprintf(out, cap, "%s%s", ea, T("Up next"));
+  } else if (anime && it->progress <= 0.001f) {
+    snprintf(out, cap, "E%d %s", ep, T("next"));
+  }
+}
 void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) {
   cp->lg = i18n_gen();
   cp->crop = 0;
@@ -609,20 +648,7 @@ void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) 
   }
   if (!wide)
     return;
-  const char *c = strrchr(it->videoId, ':');
-  int ep = 0, se = 0;
-  if (it->up && it->upEp > 0) {
-    ep = it->upEp;
-    se = it->upSe;
-    c = it->videoId;
-  } else if (c) {
-    ep = atoi(c + 1);
-    const char *p = c - 1;
-    while (p > it->videoId && *p != ':')
-      p--;
-    if (*p == ':')
-      se = atoi(p + 1);
-  }
+  int se, ep, c = item_episode(it, &se, &ep);
   /* anime episodes are numbered without seasons: "Name" with "E17 · 9 min left" in the chip, "E6 next" for the next one
    */
   int anime = (it->anime || lib_id_is_anime(it->type, it->id)) && c && ep > 0;
@@ -632,26 +658,166 @@ void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) 
     snprintf(cp->lbl, sizeof cp->lbl, "%s  S%d E%d", it->name, se, ep);
   else
     snprintf(cp->lbl, sizeof cp->lbl, "%s", it->name);
-  char ea[24] = "";
-  if (anime)
-    snprintf(ea, sizeof ea, "E%d \xC2\xB7 ", ep);
-  if (it->left > 0) {
-    if (it->left < 1)
-      snprintf(cp->left, sizeof cp->left, "%s%s", ea, T("Less than a minute left"));
-    else {
-      char r[32], l[48];
-      sb_fmt_runtime((int)(it->left + 0.5f) < 1 ? 1 : (int)(it->left + 0.5f), r, sizeof r);
-      snprintf(l, sizeof l, "%s", T1("{t} left", "t", r));
-      snprintf(cp->left, sizeof cp->left, "%s%s", ea, l);
-    }
+  left_words(it, anime, ep, cp->left, sizeof cp->left);
+  if (cp->left[0])
     cp->leftW = text_width(cp->left, 22, 500, 0) + 16;
-  } else if (it->up) { /* Continue Watching's next episode of a finished one */
-    snprintf(cp->left, sizeof cp->left, "%s%s", ea, T("Up next"));
-    cp->leftW = text_width(cp->left, 22, 500, 0) + 16;
-  } else if (anime && it->progress <= 0.001f) {
-    snprintf(cp->left, sizeof cp->left, "E%d %s", ep, T("next"));
-    cp->leftW = text_width(cp->left, 22, 500, 0) + 16;
+}
+static void card_marks(const Item *it, float x, float y, float w, int watched, int inLib) {
+  int rtl = app_rtl();
+  float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
+  if (inLib) {
+    float sx =
+        watched ? (rtl ? bx + 42 + 8 : bx - 8 - 42)
+                : bx; /* saved: a disc of the same make, a bookmark in it, beside the check (or in the corner alone) */
+    gfx_shadow(sx, by + 4, 42, 42, 21, 14, BLACK_A(140));
+    gfx_rrect_v(sx, by, 42, 42, 21, ACC2 | 0xff000000u, ACC | 0xff000000u);
+    gfx_rrect_v(sx, by, 42, 21, 21, WHITE_A(64), WHITE_A(0));
+    gfx_ring(sx, by, 42, 42, 21, 1.5f, WHITE_A(96));
+    icon_draw("saved", sx + 10, by + 10, 22, ACC_FG);
   }
+  if (watched) {
+    float pk = 1;
+    double pt = app_now() - markAt; /* just marked: it pops in */
+    if (markId[0] && !strcmp(markId, it->id) && pt < 0.45) {
+      float u = (float)(pt / 0.45);
+      pk = 0.55f + 0.45f * ease_apply(EASE_ROW, u);
+      float ra = 1 - u;
+      gfx_ring(bx - 14 * u, by - 14 * u, 42 + 28 * u, 42 + 28 * u, 21 + 14 * u, 2, col_alpha(ACC2, 0.5f * ra));
+    }
+    gfx_scale_push(pk, pk, bx + 21, by + 21);
+    gfx_shadow(bx, by + 4, 42, 42, 21, 14, BLACK_A(140));
+    gfx_rrect_v(bx, by, 42, 42, 21, ACC2 | 0xff000000u, ACC | 0xff000000u);
+    gfx_rrect_v(bx, by, 42, 21, 21, WHITE_A(64), WHITE_A(0));
+    gfx_ring(bx, by, 42, 42, 21, 1.5f, WHITE_A(96));
+    icon_draw("check", bx + 9, by + 9, 24, ACC_FG);
+    gfx_scale_pop();
+  }
+}
+static void place_chip(const char *t, float tw, float x, float y, float w, float h) {
+  float lh = text_line_height(26);
+  float ch = text_line_height(21) + 10, cw2 = tw + 6,
+        cx2 = app_rtl() ? x + 14 : x + w - 14 - cw2, cy2 = y + h - 27 - lh + (lh - ch) / 2;
+  gfx_rrect(cx2, cy2, cw2, ch, ch / 2, RGBA(12, 16, 26, 188));
+  gfx_ring(cx2, cy2, cw2, ch, ch / 2, 1.0f, WHITE_A(36));
+  text_draw(t, cx2 + cw2 / 2, cy2 + (ch - text_line_height(21)) / 2, 21, 600, WHITE_A(222), 0, cw2 - 12,
+            ALIGN_CENTER);
+}
+static void place_bar(float at, float x, float y, float w, float h) {
+  float bw = w - 32, pw = bw * (at > 1 ? 1 : at);
+  gfx_rrect(x + 16, y + h - 13 - 6, bw, 6, 3, WHITE_A(56));
+  if (pw >= 1) {
+    float px = app_rtl() ? x + 16 + bw - pw : x + 16;
+    gfx_rrect_h(px, y + h - 13 - 6, pw, 6, 3, WHITE_A(248), col_mix(WHITE_A(255), ACC2 | 0xff000000u, 0.32f));
+  }
+}
+/* ---- where the viewer is ---- said on a poster and over an open card's picture. Continue Watching's items bring their
+   place; any other row's is looked up in the library, once per title and library change. A title seen to its end says
+   so with its check alone: no bar, no time left */
+typedef struct {
+  char id[64], vid[80], chip[112], ep[64];
+  float progress, left, at, chipW, epW;
+  int up, watched, logged;
+  unsigned lib, lang;
+} OpenInfo;
+static const OpenInfo *open_info(const Item *it) {
+  static OpenInfo M[64][4]; /* a screenful of posters, and room */
+  static unsigned char next[64];
+  unsigned lib = lib_version(), lang = i18n_gen(), h = 5381;
+  for (const char *c = it->id; *c; c++)
+    h = h * 33 + (unsigned char)*c;
+  h = (h ^ h >> 8) & 63;
+  for (int i = 0; i < 4; i++) {
+    OpenInfo *o = &M[h][i];
+    if (o->id[0] && o->lib == lib && o->lang == lang && o->up == it->up && o->progress == it->progress &&
+        o->left == it->left && !strcmp(o->id, it->id) && !strcmp(o->vid, it->videoId))
+      return o;
+  }
+  OpenInfo *o = &M[h][next[h]];
+  next[h] = (next[h] + 1) % 4;
+  memset(o, 0, sizeof *o);
+  snprintf(o->id, sizeof o->id, "%s", it->id);
+  snprintf(o->vid, sizeof o->vid, "%s", it->videoId);
+  o->progress = it->progress;
+  o->left = it->left;
+  o->up = it->up;
+  o->lib = lib;
+  o->lang = lang;
+  o->watched = lib_item_watched(it);
+  static Item t;
+  t = *it;
+  if (!(t.progress > 0) && !(t.left > 0) && !t.up) {
+    const cJSON *l = lib_get(it->id);
+    CwInfo p;
+    if (!l || !(lib_standing(l, it, &p) & LIB_PLACE))
+      return o;
+    snprintf(t.videoId, sizeof t.videoId, "%s", p.vid);
+    t.progress = p.pct;
+    t.left = p.leftMin;
+  }
+  if (o->watched)
+    t.left = 0, t.up = 0;
+  o->at = o->watched ? 0 : t.progress;
+  int se = 0, ep = 0, film = !strcmp(t.type, "movie"), has = !film && item_episode(&t, &se, &ep) && ep > 0;
+  int anime = has && (t.anime || lib_id_is_anime(t.type, t.id));
+  char e[64] = "", left[64];
+  if (has && anime)
+    snprintf(o->ep, sizeof o->ep, "E%d", ep);
+  else if (has)
+    sb_episode_words(se, ep, o->ep, sizeof o->ep);
+  if (!anime || o->watched)
+    snprintf(e, sizeof e, "%s", o->ep);
+  left[0] = 0;
+  if (!o->watched)
+    left_words(&t, anime, ep, left, sizeof left);
+  snprintf(o->chip, sizeof o->chip, "%s%s%s", e, e[0] && left[0] ? " \xC2\xB7 " : "", left);
+  if (o->chip[0])
+    o->chipW = text_width(o->chip, 22, 500, 0) + 16;
+  if (o->ep[0])
+    o->epW = text_width(o->ep, 22, 500, 0) + 16;
+  return o;
+}
+/* the room the chip takes from the card's edge; 0 without one */
+float card_open_chip_w(const Item *it) {
+  const OpenInfo *o = open_info(it);
+  return o->chip[0] ? o->chipW + 20 : 0;
+}
+/* marks, place: how far each has faded in (the marks were on the poster already) */
+void card_open_info(const Item *it, float x, float y, float w, float h, float marks, float place) {
+  char bu[512];
+  if (!sb_bg_card(it, bu, sizeof bu)[0])
+    return; /* no wide picture: the card stays as it was, marks and all */
+  const OpenInfo *o = open_info(it);
+  int saved = SCR != SCR_LIB && lib_has(it->id);
+  if (!o->logged) {
+    ((OpenInfo *)o)->logged = 1;
+    fprintf(stderr, "[card] place: %s, %d%%, watched %d, saved %d\n", o->chip[0] ? o->chip : "-", (int)(o->at * 100),
+            o->watched, saved);
+  }
+  if (o->watched || saved) {
+    gfx_opacity_push(marks);
+    card_marks(it, x, y, w, o->watched, saved);
+    gfx_opacity_pop();
+  }
+  if (!o->chip[0] && !(o->at > 0))
+    return;
+  gfx_opacity_push(place);
+  if (o->chip[0])
+    place_chip(o->chip, o->chipW, x, y, w, h);
+  if (o->at > 0)
+    place_bar(o->at, x, y, w, h);
+  gfx_opacity_pop();
+}
+/* a poster begun and not finished, in any row: the bar, and a series' episode where no name is in the way */
+static void poster_place(const Item *it, float x, float y, float w, float h, int label) {
+  const OpenInfo *o = open_info(it);
+  if (!(o->at > 0))
+    return;
+  if (!label) {
+    gfx_rrect_v(x, y + h - 84, w, 84, 0, BLACK_A(0), BLACK_A(200));
+    if (o->ep[0] && o->epW + 34 <= w)
+      place_chip(o->ep, o->epW, x, y, w, h);
+  }
+  place_bar(o->at, x, y, w, h);
 }
 static int card_body(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label,
                      int loadArt) {
@@ -696,8 +862,8 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
   /* on a poster: watched, a disc with a check, always in the top corner; saved to the Library (not on the Library's own
      page) a disc of the same make with a bookmark, beside it: the accent lit from above, a fine light edge, a soft
      shadow, the marks in the accent's own contrast colour */
-  int watched = !wide && lib_item_watched(it), inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
-  float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
+  int watched = lib_item_watched(it), inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
+  float by = y + 12;
   if (!wide && shown > 0 && cp->ratingW && w >= cp->ratingW + 32 + (watched + inLib) * 50 &&
       strcmp(store_get("posterRatings", "true"), "false")) {
     float sw = cp->ratingW, sx = rtl ? x + w - sw - 12 : x + 12;
@@ -707,54 +873,20 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
     text_draw(cp->rating, sx + sw / 2, by + (38 - text_line_height(21)) / 2, 21, 700, WHITE_A(250), 0,
               sw - 12, ALIGN_CENTER);
   }
-  if (inLib) {
-    float sx =
-        watched ? (rtl ? bx + 42 + 8 : bx - 8 - 42)
-                : bx; /* saved: a disc of the same make, a bookmark in it, beside the check (or in the corner alone) */
-    gfx_shadow(sx, by + 4, 42, 42, 21, 14, BLACK_A(140));
-    gfx_rrect_v(sx, by, 42, 42, 21, ACC2 | 0xff000000u, ACC | 0xff000000u);
-    gfx_rrect_v(sx, by, 42, 21, 21, WHITE_A(64), WHITE_A(0));
-    gfx_ring(sx, by, 42, 42, 21, 1.5f, WHITE_A(96));
-    icon_draw("saved", sx + 10, by + 10, 22, ACC_FG);
-  }
-  if (watched) {
-    float pk = 1;
-    double pt = app_now() - markAt; /* just marked: it pops in */
-    if (markId[0] && !strcmp(markId, it->id) && pt < 0.45) {
-      float u = (float)(pt / 0.45);
-      pk = 0.55f + 0.45f * ease_apply(EASE_ROW, u);
-      float ra = 1 - u;
-      gfx_ring(bx - 14 * u, by - 14 * u, 42 + 28 * u, 42 + 28 * u, 21 + 14 * u, 2, col_alpha(ACC2, 0.5f * ra));
-    }
-    gfx_scale_push(pk, pk, bx + 21, by + 21);
-    gfx_shadow(bx, by + 4, 42, 42, 21, 14, BLACK_A(140));
-    gfx_rrect_v(bx, by, 42, 42, 21, ACC2 | 0xff000000u, ACC | 0xff000000u);
-    gfx_rrect_v(bx, by, 42, 21, 21, WHITE_A(64), WHITE_A(0));
-    gfx_ring(bx, by, 42, 42, 21, 1.5f, WHITE_A(96));
-    icon_draw("check", bx + 9, by + 9, 24, ACC_FG);
-    gfx_scale_pop();
-  }
-  if (wide) {
+  card_marks(it, x, y, w, watched, inLib);
+  if (!wide)
+    poster_place(it, x, y, w, h, label);
+  else {
     /* the name over a deep cinema fade, time-left pill chip, and luminous progress bar */
-    float lh = text_line_height(26), gh = 26 + lh + 28, lw = cp->left[0] ? cp->leftW + 10 : 0;
+    float lh = text_line_height(26), gh = 26 + lh + 28, lw = cp->left[0] && !watched ? cp->leftW + 10 : 0;
     gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), RGBA(4, 6, 12, 236));
     text_draw(cp->lbl, app_rtl() ? x + w - 16 : x + 16, y + h - 27 - lh, 26, 650, WHITE_A(255), -0.15f, w - 32 - lw,
               ALIGN_START);
     if (lw > 0) {
-      float ch = text_line_height(21) + 10, cw2 = cp->leftW + 6,
-            cx2 = app_rtl() ? x + 14 : x + w - 14 - cw2, cy2 = y + h - 27 - lh + (lh - ch) / 2;
-      gfx_rrect(cx2, cy2, cw2, ch, ch / 2, RGBA(12, 16, 26, 188));
-      gfx_ring(cx2, cy2, cw2, ch, ch / 2, 1.0f, WHITE_A(36));
-      text_draw(cp->left, cx2 + cw2 / 2, cy2 + (ch - text_line_height(21)) / 2, 21, 600, WHITE_A(222), 0, cw2 - 12,
-                ALIGN_CENTER);
+      place_chip(cp->left, cp->leftW, x, y, w, h);
     }
-    if (it->progress > 0) {
-      float bw = w - 32, pw = bw * (it->progress > 1 ? 1 : it->progress);
-      gfx_rrect(x + 16, y + h - 13 - 6, bw, 6, 3, WHITE_A(56));
-      if (pw >= 1) {
-        float px = app_rtl() ? x + 16 + bw - pw : x + 16;
-        gfx_rrect_h(px, y + h - 13 - 6, pw, 6, 3, WHITE_A(248), col_mix(WHITE_A(255), ACC2 | 0xff000000u, 0.32f));
-      }
+    if (it->progress > 0 && !watched) {
+      place_bar(it->progress, x, y, w, h);
     }
   }
   gfx_clip_pop();

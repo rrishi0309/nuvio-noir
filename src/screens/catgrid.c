@@ -75,7 +75,21 @@ static struct {
   Tween gridY;
   Timer1 fade, slide;
   Nudge nudge;
+  int idFly, idAt;
+  double idWait;
 } G;
+
+/* Discover's titles carry TMDB ids and the library IMDb ones: what a poster needs to find its marks. By place in G.items */
+enum { ID_NEW, ID_ASKED, ID_KNOWN, ID_NONE };
+typedef struct {
+  unsigned req;
+  char tt[16];
+  unsigned char state;
+} PosterId;
+static PosterId posterIds[CATALOG_GRID_LIMIT];
+#define ID_FLIGHTS 3
+#define ID_REST 0.25 /* seconds the focus stays put before its surroundings are looked up */
+#define ID_RETRY 15.0
 
 static Screen filterSheet;
 static SGlass filterGlass;
@@ -260,6 +274,11 @@ static void cancel_requests(void) {
   if (G.resolve)
     net_cancel(G.resolve);
   G.request = G.resolve = 0;
+  for (int i = 0; i < CATALOG_GRID_LIMIT; i++)
+    if (posterIds[i].state == ID_ASKED && posterIds[i].req)
+      net_cancel(posterIds[i].req);
+  memset(posterIds, 0, sizeof posterIds);
+  G.idFly = 0;
 }
 
 static void load(void) {
@@ -390,6 +409,85 @@ static void open_detail(const Item *it) {
   app_go(SCR_DETAIL, &p, 0);
 }
 
+static int imdb_id(const char *id, size_t cap) {
+  return id[0] == 't' && id[1] == 't' && id[2] && strlen(id) < cap && !id[2 + strspn(id + 2, "0123456789")];
+}
+static unsigned ask_ids(const Item *it, NetCb cb, void *ud) {
+  char path[96];
+  snprintf(path, sizeof path, "/%s/%s/external_ids", !strcmp(it->type, "series") ? "tv" : "movie", it->id + 5);
+  return tmdb_request(path, cb, ud);
+}
+
+static void on_poster_id(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned u = (unsigned)(uintptr_t)ud, i = u % CATALOG_GRID_LIMIT;
+  if (u / CATALOG_GRID_LIMIT != G.gen % (UINT_MAX / CATALOG_GRID_LIMIT) || posterIds[i].state != ID_ASKED)
+    return;
+  PosterId *p = &posterIds[i];
+  p->req = 0;
+  G.idFly--;
+  cJSON *j = status == 200 ? net_json(body) : NULL;
+  const char *id = js_str(j, "imdb_id", "");
+  if (imdb_id(id, sizeof p->tt)) {
+    snprintf(p->tt, sizeof p->tt, "%s", id);
+    p->state = ID_KNOWN;
+  } else if (j || status == 404)
+    p->state = ID_NONE;
+  else {
+    p->state = ID_NEW;
+    G.idWait = app_now() + ID_RETRY;
+  }
+  net_json_free(j);
+}
+
+/* the posters on screen, the focused row first: a few at a time, and none while the focus is on the move */
+static void ids_ahead(void) {
+  if (!G.p.discover || !G.nview)
+    return;
+  double now = app_now();
+  if (G.idAt != G.idx) {
+    G.idAt = G.idx;
+    if (G.idWait < now + ID_REST)
+      G.idWait = now + ID_REST;
+  }
+  if (G.resolve)
+    return;
+  static const int rows[] = { 0, 1, -1, 2 };
+  for (int r = 0; r < 4; r++)
+    for (int c = 0; c < COLS; c++) {
+      int i = (G.idx / COLS + rows[r]) * COLS + c;
+      if (i < 0 || i >= G.nview || strncmp(at(i)->id, "tmdb:", 5))
+        continue;
+      if (G.idFly >= ID_FLIGHTS || now < G.idWait)
+        return;
+      PosterId *p = &posterIds[G.view[i]];
+      if (p->state != ID_NEW)
+        continue;
+      p->state = ID_ASKED;
+      G.idFly++;
+      unsigned tag = G.gen % (UINT_MAX / CATALOG_GRID_LIMIT) * CATALOG_GRID_LIMIT + (unsigned)G.view[i];
+      unsigned req = ask_ids(at(i), on_poster_id, (void *)(uintptr_t)tag);
+      if (p->state != ID_ASKED)
+        continue; /* answered at once */
+      p->req = req;
+      if (!req) {
+        p->state = ID_NEW;
+        G.idFly--;
+        G.idWait = now + ID_RETRY;
+      }
+    }
+}
+
+/* the title as the library knows it, in own; NULL when it isn't there, or not known yet */
+static const Item *library_item(int i, Item *own) {
+  const PosterId *p = &posterIds[G.view[i]];
+  if (!G.p.discover || p->state != ID_KNOWN || !lib_get(p->tt))
+    return NULL;
+  *own = *at(i);
+  snprintf(own->id, sizeof own->id, "%s", p->tt);
+  return own;
+}
+
 static void on_external_ids(int status, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   if ((unsigned)(uintptr_t)ud != G.gen)
@@ -400,8 +498,7 @@ static void on_external_ids(int status, const unsigned char *body, size_t len, v
     return;
   cJSON *j = status == 200 ? net_json(body) : NULL;
   const char *id = js_str(j, "imdb_id", "");
-  if (id[0] == 't' && id[1] == 't' && id[2] && strlen(id) < sizeof G.opening.id &&
-      !id[2 + strspn(id + 2, "0123456789")]) {
+  if (imdb_id(id, sizeof G.opening.id)) {
     snprintf(G.opening.id, sizeof G.opening.id, "%s", id);
     net_json_free(j);
     open_detail(&G.opening);
@@ -428,10 +525,8 @@ static void open_it(const Item *it) {
   }
   if (G.resolve || !tmdb_has_user_key())
     return;
-  char path[96];
   G.opening = *it;
-  snprintf(path, sizeof path, "/%s/%s/external_ids", !strcmp(it->type, "series") ? "tv" : "movie", it->id + 5);
-  G.resolve = tmdb_request(path, on_external_ids, (void *)(uintptr_t)G.gen);
+  G.resolve = ask_ids(it, on_external_ids, (void *)(uintptr_t)G.gen);
   if (!G.resolve)
     toast(T("Couldn't open this title. Try again."), 2200, NULL);
 }
@@ -910,6 +1005,7 @@ static void tick(float dt) {
     return;
   }
   logos_ahead();
+  ids_ahead();
   tween_tick(&G.gridY, dt);
   nudge_tick(&G.nudge, dt);
   int row = G.idx / COLS;
@@ -1073,7 +1169,13 @@ static void draw(void) {
       unsigned long long lk = lift_key(&G, G.view[i]);
       float lift = lift_begin(lk, pass, pass ? hp : 0, x, y, POSTER_W, POSTER_H, CARD_R);
       const Item *it = at(i);
-      card_draw_prep(it, NULL, x, y, POSTER_W, POSTER_H, 0, 0, abs(row - G.idx / COLS) <= 2);
+      static Item own;
+      const Item *known = library_item(i, &own);
+      CardPrep prep;
+      if (known)
+        card_prep(&prep, it, 0, NULL); /* the picture stays the one its own id gives */
+      card_draw_prep(known ? known : it, known ? &prep : NULL, x, y, POSTER_W, POSTER_H, 0, 0,
+                     abs(row - G.idx / COLS) <= 2);
       if (pass && hp > 0)
         hold_trace_draw(x, y, POSTER_W, POSTER_H, CARD_R, ease_apply(EASE_IN_OUT, hp));
       lift_end(lk, x, y, POSTER_W, POSTER_H, CARD_R);
