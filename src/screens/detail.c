@@ -78,6 +78,8 @@ static struct {
   cJSON *meta, *pend;
   int zone; /* 0 btns, 1 seasons, 2 eps, 3 the people */
   Person ppl[MAXPPL];
+  int idFor, idOpen; /* whose IMDb id is on its way (index + 1), and whether OK waits for it */
+  double facesAt;    /* when the strip's faces were asked for */
   int nppl, pIdx;
   Timer1 pRingPop;
   Tween pRingA, pRingX;
@@ -943,24 +945,6 @@ static void btn_act(int kind) {
 void detail_paint_lib(void) {}
 /* ---- the people: a strip of faces (directors, writers, then the cast in billing order); the names show at once,
    the faces and IMDb ids arrive one by one ---- */
-static void ppl_add(const char *n) {
-  char t[128];
-  snprintf(t, sizeof t, "%s", n);
-  char *a = t;
-  while (*a == ' ')
-    a++;
-  char *e = a + strlen(a);
-  while (e > a && e[-1] == ' ')
-    *--e = 0;
-  if (!*a || D.nppl >= MAXPPL)
-    return;
-  for (int i = 0; i < D.nppl; i++)
-    if (!strcmp(D.ppl[i].name, a))
-      return;
-  Person *p = &D.ppl[D.nppl++];
-  memset(p, 0, sizeof *p);
-  snprintf(p->name, sizeof p->name, "%s", a);
-}
 static void on_face(int i, const char *id, const char *img, void *ud) {
   if ((unsigned)(uintptr_t)ud != D.gen || i >= D.nppl)
     return;
@@ -968,6 +952,39 @@ static void on_face(int i, const char *id, const char *img, void *ud) {
   snprintf(p->id, sizeof p->id, "%s", id);
   snprintf(p->img, sizeof p->img, "%s", img);
   p->settled = 1;
+}
+static void person_page(const Person *p) {
+  if (!p->id[0]) {
+    toast(T("No films found for this person"), 2600, NULL);
+    return;
+  }
+  DetailParams pp;
+  memset(&pp, 0, sizeof pp);
+  snprintf(pp.it.type, sizeof pp.it.type, "person");
+  snprintf(pp.it.id, sizeof pp.it.id, "%s", p->id);
+  snprintf(pp.it.name, sizeof pp.it.name, "%s", p->name);
+  snprintf(pp.it.poster, sizeof pp.it.poster, "%s", p->img);
+  app_go(SCR_SIM, &pp, 0);
+}
+static void on_person_id(const char *id, void *ud) {
+  int i = D.idFor - 1, open = D.idOpen;
+  if ((unsigned)(uintptr_t)ud != D.gen || i < 0 || i >= D.nppl)
+    return;
+  D.idFor = D.idOpen = 0;
+  snprintf(D.ppl[i].id, sizeof D.ppl[i].id, "%s", id);
+  if (open && D.zone == 3 && D.pIdx == i)
+    person_page(&D.ppl[i]);
+}
+/* a face from TMDB comes with TMDB's number: their page needs the IMDb id, asked for when they are highlighted */
+static int ppl_need_id(int i) {
+  if (strncmp(D.ppl[i].id, "tm", 2))
+    return 0;
+  if (D.idFor != i + 1) {
+    D.idFor = i + 1;
+    D.idOpen = 0;
+    faces_id(D.ppl[i].name, D.ppl[i].id, on_person_id, (void *)(uintptr_t)D.gen);
+  }
+  return !strncmp(D.ppl[i].id, "tm", 2); /* still on its way */
 }
 static void ppl_build(void) {
   int keep = D.pIdx;
@@ -978,50 +995,12 @@ static void ppl_build(void) {
   Person kept[MAXPPL];
   memcpy(kept, D.ppl, sizeof kept);
   D.nppl = 0;
-  const char *keys[3] = { "director", "writer", "cast" };
-  int maxn[3] = { 2, 2, 8 };
-  for (int k = 0; k < 3; k++) {
-    const cJSON *x = cJSON_GetObjectItem(D.meta, keys[k]), *e;
-    int n = 0;
-    if (cJSON_IsArray(x))
-      cJSON_ArrayForEach(e, x) {
-        if (n >= maxn[k])
-          break;
-        if (cJSON_IsString(e)) {
-          ppl_add(e->valuestring);
-          n++;
-        }
-      }
-    else if (cJSON_IsString(x)) {
-      char buf[512];
-      snprintf(buf, sizeof buf, "%s", x->valuestring);
-      char *sv;
-      for (char *t = strtok_r(buf, ",", &sv); t && n < maxn[k]; t = strtok_r(NULL, ",", &sv)) {
-        ppl_add(t);
-        n++;
-      }
-    }
-  }
-  /* the details' links when the old name lists are missing (the protocol's newer form: {name, category, url}) */
-  if (!D.nppl) {
-    static const char *cats[3] = { "Directors", "Writers", "Cast" };
-    int maxl[3] = { 2, 2, 8 };
-    for (int k = 0; k < 3; k++) {
-      const cJSON *l;
-      int n = 0;
-      cJSON_ArrayForEach(l, js_arr(D.meta, "links")) {
-        if (n >= maxl[k])
-          break;
-        const char *c = js_str(l, "category", "");
-        if (strcasecmp(c, cats[k]) && !(k < 2 && !strncasecmp(c, cats[k], strlen(cats[k]) - 1)))
-          continue;
-        const char *nm = js_str(l, "name", "");
-        if (*nm) {
-          ppl_add(nm);
-          n++;
-        }
-      }
-    }
+  char who[MAXPPL][128];
+  int nwho = faces_people(D.meta, who, MAXPPL);
+  for (int i = 0; i < nwho; i++) {
+    Person *p = &D.ppl[D.nppl++];
+    memset(p, 0, sizeof *p);
+    snprintf(p->name, sizeof p->name, "%s", who[i]);
   }
   D.pIdx = keep < D.nppl ? keep : (D.nppl ? D.nppl - 1 : 0);
   int same = nold == D.nppl;
@@ -1034,26 +1013,22 @@ static void ppl_build(void) {
   const char *names[MAXPPL];
   for (int i = 0; i < D.nppl; i++)
     names[i] = D.ppl[i].name;
+  D.idFor = D.idOpen = 0;
+  FaceTitle t;
+  faces_title(D.meta, is_series(), ID(), &t);
+  D.facesAt = app_now();
   if (D.nppl)
-    faces_find(names, D.nppl, on_face, (void *)(uintptr_t)D.gen);
+    faces_find(names, D.nppl, &t, on_face, (void *)(uintptr_t)D.gen);
   else
     faces_cancel();
 }
 static void ppl_open(void) {
   if (D.pIdx >= D.nppl)
     return;
-  Person *p = &D.ppl[D.pIdx];
-  if (!p->id[0]) {
-    toast(T("No films found for this person"), 2600, NULL);
-    return;
-  }
-  DetailParams pp;
-  memset(&pp, 0, sizeof pp);
-  snprintf(pp.it.type, sizeof pp.it.type, "person");
-  snprintf(pp.it.id, sizeof pp.it.id, "%s", p->id);
-  snprintf(pp.it.name, sizeof pp.it.name, "%s", p->name);
-  snprintf(pp.it.poster, sizeof pp.it.poster, "%s", p->img);
-  app_go(SCR_SIM, &pp, 0);
+  if (ppl_need_id(D.pIdx))
+    D.idOpen = 1; /* their page opens when the id is here */
+  else
+    person_page(&D.ppl[D.pIdx]);
 }
 /* the facts under the meta line: the awards in gold (their first phrase), then where it comes from */
 static int num_after(const char *s, const char *pre, const char *post) { /* "won 3 oscars" -> 3 */
@@ -1987,6 +1962,7 @@ static void enter(const void *pp) {
   D.btnIdx = 0;
   D.nbtn = 0;
   D.nppl = 0;
+  D.idFor = D.idOpen = 0;
   D.pIdx = 0;
   D.nfacts = 0;
   D.hadPpl = 0;
@@ -2373,6 +2349,8 @@ static void tick(float dt) {
   nudge_tick(&D.nudge, dt);
   fpill_tick(&D.pill, dt);
   faces_tick();
+  if (D.zone == 3 && D.pIdx < D.nppl && D.ppl[D.pIdx].f.v > 0.95f)
+    ppl_need_id(D.pIdx);
   tween_tick(&D.lowerY, dt);
   tween_to(&D.titleY, is_series() ? 114 : D.nppl ? 162 : 260, .32f, GLIDE_EASE);
   tween_tick(&D.titleY, dt);
@@ -3133,15 +3111,17 @@ static void draw(void) {
           if (FK[i] < 0.999f)
             gfx_opacity_push(FK[i]);
           lift_begin(lk, pass, 0, fx, fy, 124, 124, 62);
-          int failed = p->img[0] && img_shaped_failed(p->img, 124, 124, 62, 2);
-          GLuint t = p->img[0] && !failed ? img_get_shaped(p->img, 124, 124, 62, 2) : 0;
+          int failed = p->img[0] && img_shaped_failed(p->img, 124, 124, 62, IMG_FIT_FACE);
+          GLuint t = p->img[0] && !failed ? img_get_shaped(p->img, 124, 124, 62, IMG_FIT_FACE) : 0;
           if (p->settled && (!p->img[0] || failed))
             face_none(fx, fy);
           else if (p->a.v < 0.999f || !t || ph_hold())
             face_wait(fx + 62, fy + 62);
           if (t && !ph_hold()) {
-            if (!p->a.on && p->a.to < 1)
+            if (!p->a.on && p->a.to < 1) {
               tween_to(&p->a, 1, 0.3f, EASE_IN_OUT); /* the photo fades in */
+              fprintf(stderr, "[faces] photo %d of %d at %d ms\n", i + 1, D.nppl, (int)((app_now() - D.facesAt) * 1e3));
+            }
             gfx_image(t, fx, fy, 124, 124, 0, WHITE_A((int)(255 * p->a.v)), 0, 0, 1, 1);
           }
           lift_end(lk, fx, fy, 124, 124, 62);

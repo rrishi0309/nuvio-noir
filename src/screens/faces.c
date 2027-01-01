@@ -1,15 +1,20 @@
 #include "screens/faces.h"
 #include "core/app.h"
 #include "core/net.h"
+#include "core/tmdb.h"
 #include "core/json.h"
 #include "core/store.h"
+#include "core/stremio.h"
+#include "ui/img.h"
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdint.h>
 
 #define MAXN 9
 #define MEMN 120
+#define LATE 1.5 /* s: TMDB has not answered by then: IMDb starts beside it */
 typedef struct {
   char key[128], id[16], img[600];
 } FaceMem;
@@ -25,8 +30,9 @@ static struct {
   unsigned gen;
   FaceCb cb;
   void *ud;
-  int round, pend;
-  double retryAt;
+  int round, pend, asked; /* asked: IMDb's round has begun */
+  double retryAt, lateAt;
+  FaceTitle t;
 } F;
 
 /* ---- names: lower case, accents folded ("Bagiński" = "baginski") ---- */
@@ -136,11 +142,15 @@ static void urlenc(const char *s, char *out, size_t cap) {
   }
   out[o] = 0;
 }
-static void imdb_img(const char *u, char *out, size_t cap) { /* IMDb's own headshot, at twice the size it is shown */
-  const char *v = strstr(u, "._V1_");
+/* IMDb's own headshot. 185 px on its shorter side is half as much again as the 124 px circle, and a sixth of the bytes
+ * of the 400 px one. JPEG: IMDb's WebP is hardly smaller and the TV opens it more slowly. */
+static void imdb_img(const cJSON *e, char *out, size_t cap) {
+  const cJSON *im = js_obj(e, "i");
+  const char *u = js_str(im, "imageUrl", ""), *v = strstr(u, "._V1_");
   size_t l = strlen(u);
   if (v && l >= 4 && !strcmp(u + l - 4, ".jpg"))
-    snprintf(out, cap, "%.*s._V1_QL90_UX400_.jpg", (int)(v - u), u);
+    snprintf(out, cap, "%.*s._V1_QL75_U%c185_.jpg", (int)(v - u), u,
+             js_num(im, "width", 0) > js_num(im, "height", 0) ? 'Y' : 'X');
   else
     snprintf(out, cap, "%s", u);
 }
@@ -151,25 +161,27 @@ static FaceMem *mem_find(const char *key) {
       return &mem[i];
   return NULL;
 }
+/* kept in memory and on disk: the next visit has every face at once */
+static void keep(const char *name, const char *id, const char *img) {
+  char k[128], ck[160], v[700];
+  norm(name, k, sizeof k, 1);
+  FaceMem *m = mem_find(k);
+  if (!m)
+    m = &mem[memN++ % MEMN];
+  snprintf(m->key, sizeof m->key, "%s", k);
+  snprintf(m->id, sizeof m->id, "%s", id);
+  snprintf(m->img, sizeof m->img, "%s", img);
+  snprintf(ck, sizeof ck, "face:%s", k);
+  int n = snprintf(v, sizeof v, "%s\n%s", id, img);
+  cache_write(ck, (const unsigned char *)v, (size_t)n);
+}
 static void settle(int i) {
   P *p = &F.p[i];
   if (p->state == 3)
     return;
+  if (p->state != 1) /* no answer at all is not "no photo": the next visit asks again */
+    keep(p->name, p->id, p->img);
   p->state = 3;
-  char k[128];
-  norm(p->name, k, sizeof k, 1);
-  if (!mem_find(k)) {
-    FaceMem *m = &mem[memN++ % MEMN];
-    snprintf(m->key, sizeof m->key, "%s", k);
-    snprintf(m->id, sizeof m->id, "%s", p->id);
-    snprintf(m->img, sizeof m->img, "%s", p->img);
-  }
-  {
-    char ck[160], v[700];
-    snprintf(ck, sizeof ck, "face:%s", k);
-    int n = snprintf(v, sizeof v, "%s\n%s", p->id, p->img);
-    cache_write(ck, (const unsigned char *)v, (size_t)n);
-  } /* kept on disk: the next visit has every face at once */
   if (F.cb)
     F.cb(i, p->id, p->img, F.ud);
 }
@@ -205,6 +217,10 @@ static void on_wiki(int st, const unsigned char *body, size_t len, void *ud) {
     return;
   int i = IDX(ud);
   P *p = &F.p[i];
+  if (p->state == 3) { /* TMDB's late list had them */
+    done_one();
+    return;
+  }
   cJSON *j = st == 200 ? net_json(body) : NULL;
   if (!j && st != 404)
     p->state = 1;
@@ -212,7 +228,7 @@ static void on_wiki(int st, const unsigned char *body, size_t len, void *ud) {
     const char *u = js_str(js_obj(j, "thumbnail"), "source", "");
     char b[600];
     snprintf(b, sizeof b, "%s", u);
-    if (js_num(js_obj(j, "originalimage"), "width", 0) >= 400) {
+    if (js_num(js_obj(j, "originalimage"), "width", 0) >= 250) {
       char *px = strstr(b, "px-");
       if (px) {
         char *q = px;
@@ -221,7 +237,7 @@ static void on_wiki(int st, const unsigned char *body, size_t len, void *ud) {
         if (q > b && q[-1] == '/') {
           char rest[600];
           snprintf(rest, sizeof rest, "%s", px);
-          snprintf(q, sizeof b - (q - b), "400%s", rest);
+          snprintf(q, sizeof b - (q - b), "250%s", rest);
         }
       }
     }
@@ -233,161 +249,212 @@ static void on_wiki(int st, const unsigned char *body, size_t len, void *ud) {
     settle(i);
   done_one();
 }
-static void stage_wiki(void) {
-  int n = 0;
-  for (int i = 0; i < F.n; i++)
-    if (F.p[i].state == 2 && !F.p[i].img[0])
-      n++;
-  for (int i = 0; i < F.n; i++)
-    if (F.p[i].state == 2 && F.p[i].img[0])
-      settle(i);
-  if (!n) {
-    stage_free();
-    return;
-  }
-  F.pend = n;
-  for (int i = 0; i < F.n; i++) {
-    P *p = &F.p[i];
-    if (p->state != 2 || p->img[0])
-      continue;
-    char t[128], e[400], u[512];
-    snprintf(t, sizeof t, "%s", p->name);
-    for (char *c = t; *c; c++)
-      if (*c == ' ')
-        *c = '_';
-    urlenc(t, e, sizeof e);
-    snprintf(u, sizeof u, "https://en.wikipedia.org/api/rest_v1/page/summary/%s", e);
-    net_get(u, on_wiki, TOK(i));
-  }
+static void ask_wiki(int i) {
+  char t[128], e[400], u[512];
+  snprintf(t, sizeof t, "%s", F.p[i].name);
+  for (char *c = t; *c; c++)
+    if (*c == ' ')
+      *c = '_';
+  urlenc(t, e, sizeof e);
+  snprintf(u, sizeof u, "https://en.wikipedia.org/api/rest_v1/page/summary/%s", e);
+  net_get(u, on_wiki, TOK(i));
 }
-/* ---- 2: Wikidata's image of each IMDb id, one query for everyone missing ---- */
+/* ---- 2: Wikidata's image of the IMDb id ---- */
 static void on_commons(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   if (!OK_TOK(ud))
     return;
-  cJSON *j = st == 200 ? net_json(body) : NULL;
-  const cJSON *b = js_arr(js_obj(j, "results"), "bindings");
-  for (int i = 0; i < F.n; i++) {
-    P *p = &F.p[i];
-    if (p->state != 2 || p->img[0] || !p->id[0])
-      continue;
-    if (!b) {
-      p->state = 1;
-      continue;
-    }
-    const cJSON *r;
-    cJSON_ArrayForEach(r, b) {
-      if (strcmp(js_str(js_obj(r, "id"), "value", ""), p->id))
-        continue;
-      const char *u = js_str(js_obj(r, "im"), "value", "");
-      const char *fp = strstr(u, "commons.wikimedia.org/wiki/Special:FilePath/");
-      if (fp && (!strncmp(u, "http://", 7) || !strncmp(u, "https://", 8)))
-        snprintf(p->img, sizeof p->img, "https://%s?width=400", fp);
-      break;
-    }
-  }
-  net_json_free(j);
-  stage_wiki();
-}
-static void stage_commons(void) {
-  char vals[600] = "";
-  size_t o = 0;
-  int n = 0;
-  for (int i = 0; i < F.n; i++) {
-    P *p = &F.p[i];
-    if (p->state == 2 && !p->img[0] && p->id[0] && o + 20 < sizeof vals) {
-      o += snprintf(vals + o, sizeof vals - o, "\"%s\" ", p->id);
-      n++;
-    }
-  }
-  if (!n) {
-    stage_wiki();
+  int i = IDX(ud);
+  P *p = &F.p[i];
+  if (p->state == 3) {
+    done_one();
     return;
   }
-  char q[1000];
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  const cJSON *b = js_arr(js_obj(j, "results"), "bindings");
+  if (!b)
+    p->state = 1;
+  else {
+    const char *u = js_str(js_obj(cJSON_GetArrayItem(b, 0), "im"), "value", "");
+    const char *fp = strstr(u, "commons.wikimedia.org/wiki/Special:FilePath/");
+    if (fp && (!strncmp(u, "http://", 7) || !strncmp(u, "https://", 8)))
+      snprintf(p->img, sizeof p->img, "https://%s?width=250", fp);
+  }
+  net_json_free(j);
+  if (p->state == 2 && !p->img[0]) {
+    ask_wiki(i);
+    return;
+  }
+  if (p->state == 2)
+    settle(i);
+  done_one();
+}
+static void ask_commons(int i) {
+  char q[300], u[1200] = "https://query.wikidata.org/sparql?format=json&query=";
   snprintf(q, sizeof q,
-           "SELECT ?id (SAMPLE(?img) AS ?im) WHERE { VALUES ?id { %s} ?p wdt:P345 ?id . ?p wdt:P18 ?img } GROUP BY ?id",
-           vals);
-  char u[3200] = "https://query.wikidata.org/sparql?format=json&query=";
+           "SELECT ?id (SAMPLE(?img) AS ?im) WHERE { VALUES ?id { \"%s\" } ?p wdt:P345 ?id . ?p wdt:P18 ?img } GROUP BY ?id",
+           F.p[i].id);
   size_t l = strlen(u);
   urlenc(q, u + l, sizeof u - l);
-  net_get(u, on_commons, TOK(0));
+  net_get(u, on_commons, TOK(i));
 }
 /* ---- 1: IMDb's name suggestions ---- */
+static const cJSON *imdb_pick(const cJSON *d, const char *name) {
+  char fn[128];
+  norm(name, fn, sizeof fn, 1);
+  const cJSON *top = NULL, *exact = NULL, *e;
+  cJSON_ArrayForEach(e, d) {
+    if (strncmp(js_str(e, "id", ""), "nm", 2))
+      continue;
+    if (!top)
+      top = e;
+    char n2[128];
+    norm(js_str(e, "l", ""), n2, sizeof n2, 1);
+    if (!exact && !strcmp(n2, fn))
+      exact = e;
+  }
+  int same = 0;
+  if (top) {
+    char tl[128];
+    norm(js_str(top, "l", ""), tl, sizeof tl, 1);
+    same = !strcmp(last_word(tl), last_word(fn)) && tl[0] == fn[0];
+  }
+  const cJSON *pick = exact ? exact : same ? top : NULL;
+#define HASIMG(x) (*js_str(js_obj(x, "i"), "imageUrl", ""))
+  if (pick && !HASIMG(pick) && same && top != pick && HASIMG(top))
+    pick = top; /* an exact entry without a photo gives way to the plainly same popular one */
+  return pick;
+}
+static int ask_imdb(const char *name, NetCb cb, void *ud) { /* 0: nothing in the name to ask for */
+  char nn[128], enc[400], u[512];
+  norm(name, nn, sizeof nn, 0);
+  if (!nn[0])
+    return 0;
+  urlenc(nn, enc, sizeof enc);
+  snprintf(u, sizeof u, "https://v3.sg.media-imdb.com/suggestion/x/%s.json", enc);
+  net_get(u, cb, ud);
+  return 1;
+}
 static void on_imdb(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   if (!OK_TOK(ud))
     return;
   int i = IDX(ud);
   P *p = &F.p[i];
+  if (p->state == 3) {
+    done_one();
+    return;
+  }
   cJSON *j = st == 200 ? net_json(body) : NULL;
   const cJSON *d = js_arr(j, "d");
   if (!d)
     p->state = 1;
   else {
-    char fn[128];
-    norm(p->name, fn, sizeof fn, 1);
-    const cJSON *top = NULL, *exact = NULL, *e;
-    cJSON_ArrayForEach(e, d) {
-      if (strncmp(js_str(e, "id", ""), "nm", 2))
-        continue;
-      if (!top)
-        top = e;
-      char n2[128];
-      norm(js_str(e, "l", ""), n2, sizeof n2, 1);
-      if (!exact && !strcmp(n2, fn))
-        exact = e;
-    }
-    int same = 0;
-    if (top) {
-      char tl[128];
-      norm(js_str(top, "l", ""), tl, sizeof tl, 1);
-      same = !strcmp(last_word(tl), last_word(fn)) && tl[0] == fn[0];
-    }
-    const cJSON *pick = exact ? exact : same ? top : NULL;
-#define HASIMG(x) (*js_str(js_obj(x, "i"), "imageUrl", ""))
-    if (pick && !HASIMG(pick) && same && top != pick && HASIMG(top))
-      pick = top; /* an exact entry without a photo gives way to the plainly same popular one */
+    const cJSON *pick = imdb_pick(d, p->name);
     p->id[0] = p->img[0] = 0;
     if (pick) {
       snprintf(p->id, sizeof p->id, "%s", js_str(pick, "id", ""));
-      imdb_img(js_str(js_obj(pick, "i"), "imageUrl", ""), p->img, sizeof p->img);
+      imdb_img(pick, p->img, sizeof p->img);
     }
     p->state = 2;
-    if (p->img[0])
-      settle(i);
-  } /* a photo from IMDb shows at once, not after the slowest name */
+  }
   net_json_free(j);
-  if (--F.pend == 0)
-    stage_commons();
+  /* each person goes on alone: nobody waits for the slowest name */
+  if (p->state == 2 && !p->img[0]) {
+    if (p->id[0])
+      ask_commons(i);
+    else
+      ask_wiki(i);
+    return;
+  }
+  if (p->state == 2)
+    settle(i);
+  done_one();
 }
 static void round_start(void) {
+  F.lateAt = 0;
+  F.asked = 1;
   F.pend = 0;
   for (int i = 0; i < F.n; i++)
     if (F.p[i].state == 0)
       F.pend++;
-  if (!F.pend) {
-    stage_commons();
-    return;
-  }
-  int n = F.pend;
-  (void)n;
   for (int i = 0; i < F.n; i++) {
     P *p = &F.p[i];
-    if (p->state != 0)
-      continue;
-    char nn[128], enc[400], u[512];
-    norm(p->name, nn, sizeof nn, 0);
-    if (!nn[0]) {
+    if (p->state == 0 && !ask_imdb(p->name, on_imdb, TOK(i))) {
       p->state = 2;
-      if (--F.pend == 0)
-        stage_commons();
-      continue;
+      ask_wiki(i);
     }
-    urlenc(nn, enc, sizeof enc);
-    snprintf(u, sizeof u, "https://v3.sg.media-imdb.com/suggestion/x/%s.json", enc);
-    net_get(u, on_imdb, TOK(i));
   }
+}
+
+/* ---- 0: with a TMDB key, the title's cast list: every name and photo in one answer ---- */
+static const cJSON *tmdb_person(const cJSON *j, const char *name) {
+  char want[128], n[128];
+  norm(name, want, sizeof want, 1);
+  if (!want[0])
+    return NULL;
+  const char *lists[2] = { "cast", "crew" };
+  for (int k = 0; k < 2; k++) {
+    const cJSON *e;
+    cJSON_ArrayForEach(e, js_arr(j, lists[k])) {
+      if (js_str(e, "profile_path", "")[0] != '/' || js_num(e, "id", 0) < 1)
+        continue;
+      norm(js_str(e, "name", ""), n, sizeof n, 1);
+      if (strcmp(n, want))
+        norm(js_str(e, "original_name", ""), n, sizeof n, 1);
+      if (!strcmp(n, want))
+        return e;
+    }
+  }
+  return NULL;
+}
+static void tmdb_over(void) { /* whoever it did not have goes to IMDb, unless they are already there */
+  F.lateAt = 0;
+  if (!F.asked)
+    round_start();
+}
+static void on_credits(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if (!OK_TOK(ud))
+    return;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  for (int i = 0; j && i < F.n; i++) {
+    P *p = &F.p[i];
+    const cJSON *e = p->state == 3 ? NULL : tmdb_person(j, p->name);
+    if (!e)
+      continue;
+    if (strncmp(p->id, "nm", 2)) /* IMDb may have told the id already, without a photo */
+      snprintf(p->id, sizeof p->id, "tm%d", (int)js_num(e, "id", 0));
+    snprintf(p->img, sizeof p->img, "https://image.tmdb.org/t/p/w185%s", js_str(e, "profile_path", ""));
+    settle(i);
+  }
+  net_json_free(j);
+  tmdb_over();
+}
+static int ask_credits(void) {
+  char u[120];
+  snprintf(u, sizeof u, F.t.tv ? "/tv/%d/aggregate_credits" : "/movie/%d/credits", F.t.tmdb);
+  return tmdb_request(u, on_credits, TOK(0)) != 0;
+}
+static void on_found(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if (!OK_TOK(ud))
+    return;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  const cJSON *l = js_arr(j, F.t.tv ? "tv_results" : "movie_results");
+  F.t.tmdb = l ? (int)js_num(cJSON_GetArrayItem(l, 0), "id", 0) : 0;
+  net_json_free(j);
+  if (F.t.tmdb < 1 || !ask_credits())
+    tmdb_over();
+}
+static int ask_tmdb(void) {
+  if (F.t.tmdb > 0)
+    return ask_credits();
+  if (strncmp(F.t.imdb, "tt", 2))
+    return 0;
+  char u[120];
+  snprintf(u, sizeof u, "/find/%s?external_source=imdb_id", F.t.imdb); /* the age rating asks the same: one request */
+  return tmdb_request(u, on_found, TOK(0)) != 0;
 }
 /* the end of a round: what failed is asked again later (2.5 s, 5 s, 7.5 s); after three rounds it rests without a photo
  */
@@ -409,6 +476,8 @@ static void stage_free(void) {
     }
 }
 void faces_tick(void) {
+  if (F.lateAt && app_now() >= F.lateAt)
+    round_start();
   if (!F.retryAt || app_now() < F.retryAt)
     return;
   F.retryAt = 0;
@@ -421,18 +490,23 @@ void faces_tick(void) {
     }
   round_start();
 }
+static char ahead[64]; /* the title looked up before its page */
 void faces_cancel(void) {
+  ahead[0] = 0;
   F.gen++;
   F.cb = NULL;
   F.n = 0;
-  F.retryAt = 0;
+  F.retryAt = F.lateAt = 0;
 }
-void faces_find(const char *const *names, int n, FaceCb cb, void *ud) {
+void faces_find(const char *const *names, int n, const FaceTitle *t, FaceCb cb, void *ud) {
   F.gen++;
   F.cb = cb;
   F.ud = ud;
-  F.round = 0;
-  F.retryAt = 0;
+  F.round = F.asked = F.pend = 0;
+  F.retryAt = F.lateAt = 0;
+  memset(&F.t, 0, sizeof F.t);
+  if (t)
+    F.t = *t;
   F.n = n > MAXN ? MAXN : n;
   for (int i = 0; i < F.n; i++) {
     P *p = &F.p[i];
@@ -472,5 +546,167 @@ void faces_find(const char *const *names, int n, FaceCb cb, void *ud) {
       free(t);
     }
   }
-  round_start();
+  int open = 0;
+  for (int i = 0; i < F.n; i++)
+    open += F.p[i].state == 0;
+  if (!open)
+    return;
+  F.lateAt = app_now() + LATE;
+  if (!ask_tmdb())
+    round_start();
+}
+
+/* ---- ahead of the page: the same lookup for the card the remote rests on, and its photos opened ---- */
+static int add_name(char (*names)[128], int n, int cap, const char *s) {
+  while (*s == ' ')
+    s++;
+  int l = (int)strlen(s);
+  while (l > 0 && s[l - 1] == ' ')
+    l--;
+  if (!l || n >= cap)
+    return n;
+  snprintf(names[n], 128, "%.*s", l > 127 ? 127 : l, s);
+  for (int i = 0; i < n; i++)
+    if (!strcmp(names[i], names[n]))
+      return n;
+  return n + 1;
+}
+int faces_people(const cJSON *meta, char (*names)[128], int cap) {
+  static const char *keys[3] = { "director", "writer", "cast" }, *cats[3] = { "Directors", "Writers", "Cast" };
+  static const int most[3] = { 2, 2, 8 };
+  int all = 0;
+  for (int k = 0; k < 3; k++) {
+    const cJSON *x = cJSON_GetObjectItem(meta, keys[k]), *e;
+    int n = 0;
+    if (cJSON_IsArray(x)) {
+      cJSON_ArrayForEach(e, x) {
+        if (n >= most[k])
+          break;
+        if (cJSON_IsString(e)) {
+          all = add_name(names, all, cap, e->valuestring);
+          n++;
+        }
+      }
+    } else if (cJSON_IsString(x)) {
+      char buf[512], *sv;
+      snprintf(buf, sizeof buf, "%s", x->valuestring);
+      for (char *t = strtok_r(buf, ",", &sv); t && n < most[k]; t = strtok_r(NULL, ",", &sv)) {
+        all = add_name(names, all, cap, t);
+        n++;
+      }
+    }
+  }
+  /* the details' links when the old name lists are missing (the protocol's newer form: {name, category, url}) */
+  for (int k = 0, old = all; !old && k < 3; k++) {
+    const cJSON *l;
+    int n = 0;
+    cJSON_ArrayForEach(l, js_arr(meta, "links")) {
+      if (n >= most[k])
+        break;
+      const char *c = js_str(l, "category", ""), *nm = js_str(l, "name", "");
+      if (strcasecmp(c, cats[k]) && !(k < 2 && !strncasecmp(c, cats[k], strlen(cats[k]) - 1)))
+        continue;
+      if (*nm) {
+        all = add_name(names, all, cap, nm);
+        n++;
+      }
+    }
+  }
+  return all;
+}
+void faces_title(const cJSON *meta, int tv, const char *id, FaceTitle *t) {
+  const char *imdb = js_str(meta, "imdb_id", "");
+  memset(t, 0, sizeof *t);
+  t->tv = tv;
+  t->tmdb = (int)js_num(meta, "moviedb_id", 0);
+  snprintf(t->imdb, sizeof t->imdb, "%s", tmdb_imdb_id(imdb) ? imdb : tmdb_imdb_id(id) ? id : "");
+}
+static void on_ahead(int i, const char *id, const char *img, void *ud) {
+  (void)i, (void)id, (void)ud;
+  if (!img[0])
+    return;
+  img_prefetch_mode(1);
+  img_ahead_shaped(img, 124, 124, 62, IMG_FIT_FACE); /* as the strip draws it */
+  img_prefetch_mode(0);
+}
+void faces_ahead(const char *type, const char *id) {
+  if (F.cb && F.cb != on_ahead)
+    return;
+  if (!strcmp(ahead, id)) {
+    if (F.cb)
+      faces_tick();
+    return;
+  }
+  const cJSON *m = sb_meta_cached(type, id);
+  if (!m)
+    return;
+  char who[MAXN][128];
+  const char *names[MAXN];
+  int n = faces_people(m, who, MAXN);
+  for (int i = 0; i < n; i++)
+    names[i] = who[i];
+  FaceTitle t;
+  faces_title(m, !strcmp(type, "series"), id, &t);
+  snprintf(ahead, sizeof ahead, "%s", id);
+  faces_find(names, n, &t, on_ahead, NULL);
+}
+void faces_forget(void) { /* the timing run's */
+  faces_cancel();
+  memN = 0;
+  memset(mem, 0, sizeof mem);
+}
+
+/* ---- the IMDb id of a person TMDB gave ("tm123"), for their page ---- */
+static struct {
+  char name[128];
+  unsigned gen;
+  FaceIdCb cb;
+  void *ud;
+} I;
+static void id_done(const char *id) {
+  char k[128];
+  norm(I.name, k, sizeof k, 1);
+  FaceMem *m = mem_find(k);
+  if (m && id[0]) {
+    char img[600];
+    snprintf(img, sizeof img, "%s", m->img);
+    keep(I.name, id, img);
+  }
+  if (I.cb)
+    I.cb(id, I.ud);
+}
+static void on_id_imdb(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if ((unsigned)(uintptr_t)ud != I.gen)
+    return;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  const cJSON *pick = imdb_pick(js_arr(j, "d"), I.name);
+  char id[16];
+  snprintf(id, sizeof id, "%s", js_str(pick, "id", ""));
+  net_json_free(j);
+  id_done(id);
+}
+static void on_id_tmdb(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if ((unsigned)(uintptr_t)ud != I.gen)
+    return;
+  cJSON *j = st == 200 ? net_json(body) : NULL;
+  char id[16];
+  snprintf(id, sizeof id, "%s", js_str(j, "imdb_id", ""));
+  net_json_free(j);
+  if (!strncmp(id, "nm", 2))
+    id_done(id);
+  else if (!ask_imdb(I.name, on_id_imdb, ud))
+    id_done("");
+}
+void faces_id(const char *name, const char *tm, FaceIdCb cb, void *ud) {
+  I.gen++;
+  I.cb = cb;
+  I.ud = ud;
+  snprintf(I.name, sizeof I.name, "%s", name);
+  char u[64];
+  snprintf(u, sizeof u, "/person/%d/external_ids", atoi(tm + 2));
+  void *tok = (void *)(uintptr_t)I.gen;
+  if (!tmdb_request(u, on_id_tmdb, tok) && !ask_imdb(name, on_id_imdb, tok))
+    id_done("");
 }

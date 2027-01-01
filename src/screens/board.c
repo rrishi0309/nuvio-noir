@@ -26,6 +26,7 @@
 #include "screens/player.h"
 #include "screens/lib.h"
 #include "screens/catgrid.h"
+#include "screens/faces.h"
 #include "screens/sports.h"
 #include "core/store.h"
 #include "core/colstore.h"
@@ -2030,6 +2031,10 @@ static void hero_ahead(Board *b) {
   float idle = app_idle();
   if (b->rowIdx >= b->n)
     return;
+  /* the people on its page, so their photos are there when it opens: one request with a TMDB key, one per name
+     without, so that waits longer */
+  if (idle >= (tmdb_has_key() ? 0.6f : 1.0f) && b->hero.id[0])
+    faces_ahead(b->hero.type, b->hero.id);
   char bu[512];
   if (b->cine && b->aheadDone && !b->aheadBg && idle >= 1.0f && !spotOn(b)) {
     b->aheadBg = 1;

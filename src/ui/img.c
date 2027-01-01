@@ -825,7 +825,7 @@ static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, c
         cx = (w - cw) / 2;
       } else if (ta < ba) {
         ch = w / ba;
-        cy = im->fit == 2 ? 0 : (h - ch) / 2;
+        cy = img_crop_top(im->fit, h - ch);
       }
     }
     unsigned char *out = resample(px, w, h, cx, cy, cw, ch, im->w, im->h);

@@ -12,7 +12,7 @@ int img_init(const char *cacheDir);
    texture or 0. Also reports the texture's own aspect so the caller can cover-crop. */
 GLuint img_get(const char *url, int w, int h, float *aspect);
 /* the same picture made to fit the box exactly (fit 0: stretched to it, 1: cover-cropped at the
-   centre, 2: cover-cropped from the top) with its corners rounded by `radius` (layout units), so it
+   centre, 2: cover-cropped from the top, IMG_FIT_FACE: a person's photo) with its corners rounded by `radius` (layout units), so it
    draws with the plain image program. A variant of its own; shares the download with img_get. */
 GLuint img_get_shaped(const char *url, int w, int h, float radius, int fit);
 /* Optional high-resolution art for the stable selection. Call each visible frame after drawing/choosing a fallback. */
@@ -24,6 +24,13 @@ int img_shaped_failed(const char *url, int w, int h, float radius, int fit);
    a picture rw wide for it: the open card puts its 16:9 picture so that the crop's part of it stays where it was */
 float img_shaped_focal(const char *url, int w, int h, float radius, int fit);
 float img_crop_left(float focal, float rw, float cw);
+/* fit 4: a person's photo in a circle. A portrait has room above the hair, so cut from the very top the face sits low
+   (24 px of 124 on average, MEASURED on 28 faces); a quarter of the spare height off the top puts the head in the
+   middle and keeps the hair in */
+#define IMG_FIT_FACE 4
+static inline float img_crop_top(int fit, float spare) {
+  return fit == 2 ? 0 : fit == IMG_FIT_FACE ? spare * 0.25f : spare / 2;
+}
 int img_back_shaped(const char *url, int w, int h, float radius,
                     int fit); /* 1: shown before, or its small copy is on disk: ask it at once, it comes back in one step */
 int img_seen_shaped(const char *url, int w, int h, float radius, int fit); /* it had a texture before (a hash find, no disk) */
