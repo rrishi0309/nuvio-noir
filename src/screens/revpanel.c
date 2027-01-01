@@ -1607,6 +1607,12 @@ float revpanel_page_k(void) {
   float u = R.closing ? 1 - timer_x(&R.out) : R.in.on ? timer_x(&R.in) : 1;
   return R.closing ? u * u * (3 - 2 * u) : quint(u);
 }
+void revpanel_page_drop(void) {
+  if (R.page && (R.open || R.closing)) {
+    app_occluder_drop();
+    finish();
+  }
+}
 void revpanel_page_close(void) {
   if (R.page && R.open && !R.closing)
     close_panel();

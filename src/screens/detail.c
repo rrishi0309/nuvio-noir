@@ -2060,6 +2060,7 @@ static void enter(const void *pp) {
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
 }
 static void leave(void) {
+  revpanel_page_drop(); /* (the reviews risen: an overlay, it would stay over the next screen) */
   D.orderOpening = D.playWait = 0;
   order_close(0, 0);
   detail_warm_clear();

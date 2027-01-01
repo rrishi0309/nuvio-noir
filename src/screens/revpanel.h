@@ -15,6 +15,7 @@ void revpanel_show_page(
 float revpanel_page_k(void); /* 0..1: how far it has risen into the title page (0 not there) */
 int revpanel_page_btns(void);
 void revpanel_page_close(void);
+void revpanel_page_drop(void); /* gone at once: the title page is being left for another screen */
 int revpanel_page_episode(Item *out);
 /* risen for an episode: 1, and that episode (the page's Watched button acts on it) */
 /* risen: let it down again (the Reviews button pressed a second time) */ /* risen, with the title page's buttons in
